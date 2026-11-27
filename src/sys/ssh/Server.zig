@@ -14,6 +14,7 @@
 //! ```
 
 const std = @import("std");
+const event = @import("../system/event.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const wire = @import("wire.zig");
@@ -240,7 +241,9 @@ const Connection = struct {
         var login: Login = .{ .conn = conn };
         var logging_in = try io.concurrent(Login.run, .{&login});
         const deadline: Io.Timeout = .{ .duration = .{ .raw = conn.config.login_timeout, .clock = .awake } };
-        login.done.waitTimeout(io, deadline) catch {};
+        // Not `login.done.waitTimeout`: it also returns on a spurious wakeup, which would
+        // give up on a login before its timeout.
+        event.waitSet(&login.done, io, deadline) catch {};
         logging_in.cancel(io);
         try (login.result orelse return error.Timeout);
         try conn.serve();

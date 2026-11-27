@@ -31,6 +31,9 @@ pub const dynlib = @import("dynlib.zig");
 /// The local time zone: offset and abbreviation at an instant, from `TZ`, zoneinfo, or
 /// Windows.
 pub const timezone = @import("timezone.zig");
+/// Waiting for an `Io.Event` until it is set or a deadline really passes, through
+/// spurious wakeups.
+pub const event = @import("event.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -38,6 +41,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(dirs);
     std.testing.refAllDecls(process);
+    std.testing.refAllDecls(event);
     std.testing.refAllDecls(exe);
     std.testing.refAllDecls(env);
     std.testing.refAllDecls(signal);

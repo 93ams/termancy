@@ -77,6 +77,8 @@ const strict_client = "kex-strict-c-v00@openssh.com";
 
 /// The longest packet accepted (RFC 4253 asks for at least 35000 bytes).
 pub const max_packet = 256 * 1024;
+/// How much of a packet is read, and its buffer grown, at a time.
+const packet_piece = 16 * 1024;
 
 pub const Error = error{
     ProtocolError,
@@ -249,9 +251,17 @@ pub const Transport = struct {
         const tag_len: usize = if (t.recv_cipher == .none) 0 else 16;
         t.packet.clearRetainingCapacity();
         try t.packet.appendSlice(t.gpa, first[0..4]);
-        // Read through, not taken: a packet may be longer than the reader's buffer.
-        const rest = try t.packet.addManyAsSlice(t.gpa, length + tag_len);
-        t.in.readSliceAll(rest) catch |err| return t.readError(err);
+        // Read through, not taken: a packet may be longer than the reader's buffer. In
+        // pieces, so the buffer grows as the bytes arrive: reserving the length a header
+        // claims let a peer that sent 4 bytes, before any login, make the server set aside
+        // 256 KiB per connection (found under TARDIS).
+        var remaining: usize = length + tag_len;
+        while (remaining > 0) {
+            const piece = @min(remaining, packet_piece);
+            const dest = try t.packet.addManyAsSlice(t.gpa, piece);
+            t.in.readSliceAll(dest) catch |err| return t.readError(err);
+            remaining -= piece;
+        }
         const whole = t.packet.items;
         const body = whole[4 .. 4 + length];
         switch (t.recv_cipher) {

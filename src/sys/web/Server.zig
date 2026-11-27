@@ -33,6 +33,7 @@
 //! A `tui` model runs in each session with `tui.runSession(gpa, io, &model, session, .{})`.
 
 const std = @import("std");
+const event = @import("../system/event.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const http = std.http;
@@ -447,7 +448,9 @@ fn serveConnection(
     var head: Head = .{ .server = &server };
     var receiving = io.concurrent(Head.receive, .{ &head, io }) catch return;
     const deadline: Io.Timeout = .{ .duration = .{ .raw = config.head_timeout, .clock = .awake } };
-    head.done.waitTimeout(io, deadline) catch {};
+    // Not `head.done.waitTimeout`: it also returns on a spurious wakeup, which dropped a
+    // browser's connection before its request was read (found under TARDIS).
+    event.waitSet(&head.done, io, deadline) catch {};
     receiving.cancel(io);
     var request = (head.request orelse return) catch return;
     const ws = (accept(&request, config, sessions, local) catch return) orelse return;

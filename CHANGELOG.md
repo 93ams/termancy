@@ -579,6 +579,19 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **The SSH server set aside a whole packet's claimed length before reading it**, found
+  under TARDIS with a hostile peer: a peer that had not logged in could send a 4-byte
+  header claiming 256 KiB and stall, and the server held 256 KiB for it; four such
+  connections that had sent 80 bytes held 1.5 MB, and `max_connections` (256) of them
+  about 100 MB. A packet is now read in 16 KiB pieces, its buffer growing as its bytes
+  arrive; a stalled connection holds about 25 KB.
+- **Timeouts that gave up early on a spurious wakeup**, found by testing `sys.web.Server`
+  against a hostile peer under TARDIS. `Io.Event.waitTimeout` returns `error.Timeout`
+  on a spurious wakeup as well as at its deadline, and three places took every such
+  return for the deadline: the web server dropped a browser's connection before reading
+  its request, the SSH server could give up on a login, and `termancy ui spin --timeout`
+  could report a timeout and stop its command early. The new `sys.event.waitSet` waits
+  again until the event is set or the deadline has really passed; all three use it.
 - **Crash safety of `sys.files` and `sys.update`**, found by testing them under simulated
   power loss with TARDIS, a deterministic simulator for `std.Io`:
   - `writeAtomic` (so `Store` and every file termancy writes) syncs the directory after

@@ -211,7 +211,9 @@ fn runPlain(ctx: *cli.Context, flags: Flags) !void {
     var task = io.concurrent(waitAndSet, .{ &job, &done }) catch
         return exitWith(ctx, sys.process.exitStatus(try child.wait(io)));
     const timeout: Io.Timeout = .{ .duration = .{ .raw = flags.timeout.toIo(), .clock = .awake } };
-    done.waitTimeout(io, timeout) catch |err| switch (err) {
+    // Not `done.waitTimeout`: it also returns on a spurious wakeup, which would report a
+    // timeout and stop the command early.
+    sys.event.waitSet(&done, io, timeout) catch |err| switch (err) {
         error.Timeout => {
             // It may have ended meanwhile.
             if (task.cancel(io)) |ended| {
