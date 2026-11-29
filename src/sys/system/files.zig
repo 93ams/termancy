@@ -212,7 +212,12 @@ fn breakStale(
     return error.Locked;
 }
 
+/// The PID of a lock file's line, which `create` ends with a newline. A line without it was
+/// cut short (a power loss between the parts of a short write keeps a prefix, `93` of
+/// `932`), and its digits would name some other process, perhaps one that never exits:
+/// it holds no PID, and is broken once `stale_grace` has passed.
 fn parsePid(text: []const u8) ?process.Pid {
+    if (text.len == 0 or text[text.len - 1] != '\n') return null;
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     const pid = std.fmt.parseInt(process.Pid, trimmed, 10) catch return null;
     return if (pid == 0) null else pid;
@@ -457,7 +462,7 @@ test "lock: a live owner or a fresh unreadable file holds the lock" {
     try testing.expectError(error.Locked, Lock.acquire(testing.io, tmp.dir, "junk.lock"));
     if (builtin.os.tag != .windows) {
         // PID 1 (init) is always running.
-        try tmp.dir.writeFile(testing.io, .{ .sub_path = "init.lock", .data = "1" });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "init.lock", .data = "1\n" });
         try testing.expectError(error.Locked, Lock.acquire(testing.io, tmp.dir, "init.lock"));
     }
 }
@@ -476,6 +481,9 @@ test "parsePid" {
     try testing.expectEqual(null, parsePid("0"));
     try testing.expectEqual(null, parsePid("-3"));
     try testing.expectEqual(null, parsePid(""));
+    // Cut short by a power loss: no PID, not PID 93.
+    try testing.expectEqual(null, parsePid("93"));
+    try testing.expectEqual(932, parsePid("932\n").?);
 }
 
 test "store round trip" {

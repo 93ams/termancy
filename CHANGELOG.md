@@ -579,6 +579,12 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **A lock file cut short by a power loss could name another process for good**, found
+  under TARDIS: a power loss between the two parts of a short write of the PID left a
+  prefix of it (`93` of `932`), which `sys.files.Lock` read as PID 93. While a process of
+  that number ran (on Linux a torn `1` names init), the lock could not be taken. A PID
+  now counts only with the newline its writer ends it with; a line without it holds no
+  PID, and is broken once `stale_grace` has passed, as an empty file is.
 - **The SSH server set aside a whole packet's claimed length before reading it**, found
   under TARDIS with a hostile peer: a peer that had not logged in could send a 4-byte
   header claiming 256 KiB and stall, and the server held 256 KiB for it; four such
