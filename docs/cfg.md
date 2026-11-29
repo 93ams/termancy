@@ -99,7 +99,10 @@ Reloading:
 
 - `reload` reads every source again and returns what changed.
 - `changed(io)` says whether a loaded file (or one it includes) changed on disk, with one
-  `stat` each, for a watch loop that calls `reload`.
+  `stat` each, for a watch loop that calls `reload`. A file read within
+  `Config.racy_window_ns` (two seconds) of its last write is compared by its bytes too,
+  until a look after that finds them the same: a second write of the same size in one
+  clock tick can leave size, time and inode as they were.
 
 ## Reading
 

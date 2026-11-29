@@ -170,13 +170,28 @@ const FileSource = struct {
     /// Loaded through another file's include: `reload` reaches it from that file again,
     /// or not at all if the file no longer includes it.
     included: bool = false,
-    /// The file's size and modification time when read, for `changed`.
+    /// The file's size, modification time and inode when read, for `changed`.
     stamp: ?Stamp = null,
     /// The text parsed, to point at keys in it (`locateDiagnostic`); empty when it was
     /// read as a stream or from a `Source`.
     text: []const u8 = "",
 
-    const Stamp = struct { size: u64, mtime: i96, inode: Io.File.INode };
+    const Stamp = struct {
+        size: u64,
+        mtime: i96,
+        inode: Io.File.INode,
+        /// The bytes read (encrypted ones as they are on disk).
+        digest: [32]u8 = @splat(0),
+        /// Modified less than `racy_window_ns` before it was read, or later than
+        /// that: another write in the same clock tick, of the same size, onto a
+        /// reused inode number, would leave the stamp as it is. Until the window
+        /// has passed, `changed` compares the bytes too.
+        racy: bool = false,
+
+        fn sameFile(a: Stamp, b: Stamp) bool {
+            return a.size == b.size and a.mtime == b.mtime and a.inode == b.inode;
+        }
+    };
 
     const From = union(enum) {
         /// `loadSource`: the text given, which a reload keeps.
@@ -686,9 +701,16 @@ fn readFile(
     var arena: std.heap.ArenaAllocator = .init(config.gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
+    // The clock first, then the stamp, then the bytes: a write in the bytes' tick lands
+    // after the clock was read, so an early reading errs toward racy, never away.
+    const read_at = Io.Clock.real.now(io).nanoseconds;
     // Taken before reading, so a write racing the read shows up as a change later.
-    const stamp = stampOf(io, dir, file_path);
+    var stamp = stampOf(io, dir, file_path);
     var source: []const u8 = try dir.readFileAlloc(io, file_path, a, .limited(max_file_size));
+    if (stamp) |*s| {
+        std.crypto.hash.sha2.Sha256.hash(source, &s.digest, .{});
+        s.racy = racy(s.mtime, read_at);
+    }
     var f = named orelse .toml;
     // A decrypted file's text, wiped once parsed, on every path.
     var plaintext: ?[]u8 = null;
@@ -744,21 +766,60 @@ fn stampOf(io: Io, dir: Io.Dir, file_path: []const u8) ?FileSource.Stamp {
     return .{ .size = stat.size, .mtime = stat.mtime.nanoseconds, .inode = stat.inode };
 }
 
+/// How close to the moment a file was read its modification time may be for `changed`
+/// to compare its bytes as well as its `stat`. File systems keep modification times in
+/// ticks (a kernel tick on Linux, about 16 ms on Windows, 2 s on FAT) and give a deleted
+/// file's inode number to the next file made, so a second write of the same size within
+/// one tick, by rename as `writeAtomic` does, can leave all three as they were. Git calls
+/// such an index entry racily clean, and handles it the same way.
+pub const racy_window_ns: i96 = 2 * std.time.ns_per_s;
+
+fn racy(mtime: i96, now: i96) bool {
+    return mtime + racy_window_ns >= now;
+}
+
 /// Whether a file `loadFile` or `loadDir` read (an included one too) has changed on disk
-/// since: its size, modification time, or inode differs, or it is gone. Cheap: one `stat`
-/// per file, nothing read. For a watch loop without threads, call it on a timer and
-/// `reload` when it says so. Text from `loadSource` and `loadReader` never changes, and a
-/// `Source` cannot be checked this way, so neither counts.
-pub fn changed(config: *const Config, io: Io) bool {
-    for (config.files.items) |file| switch (file.from) {
+/// since: its size, modification time, or inode differs, or it is gone. Usually one
+/// `stat` per file, nothing read; a file modified within `racy_window_ns` of being read
+/// is also read and its bytes compared, until a look after the window finds them the
+/// same. For a watch loop without threads, call it on a timer and `reload` when it says
+/// so. Text from `loadSource` and `loadReader` never changes, and a `Source` cannot be
+/// checked this way, so neither counts.
+pub fn changed(config: *Config, io: Io) bool {
+    for (config.files.items) |*file| switch (file.from) {
         .file => |dir| {
             const now = stampOf(io, dir, file.name) orelse return true;
-            const then = file.stamp orelse return true;
-            if (!std.meta.eql(now, then)) return true;
+            const then = &(file.stamp orelse return true);
+            if (!now.sameFile(then.*)) return true;
+            if (!then.racy) continue;
+            // Taken before reading: once past the window, bytes found the same were
+            // there since the tick in question, and later writes move the stamp.
+            const settled = !racy(then.mtime, Io.Clock.real.now(io).nanoseconds);
+            if (!sameBytes(io, dir, file.name, then.digest)) return true;
+            if (settled) then.racy = false;
         },
         .text, .source => {},
     };
     return false;
+}
+
+/// Whether the file holds bytes of `digest`; unreadable counts as not.
+fn sameBytes(io: Io, dir: Io.Dir, file_path: []const u8, digest: [32]u8) bool {
+    var file = dir.openFile(io, file_path, .{}) catch return false;
+    defer file.close(io);
+    var reader_buf: [4096]u8 = undefined;
+    var reader = file.reader(io, &reader_buf);
+    var buf: [4096]u8 = undefined;
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+    var total: u64 = 0;
+    while (true) {
+        const n = reader.interface.readSliceShort(&buf) catch return false;
+        if (n == 0) break;
+        total += n;
+        if (total > max_file_size) return false;
+        hash.update(buf[0..n]);
+    }
+    return std.mem.eql(u8, &hash.finalResult(), &digest);
 }
 
 /// Lets `loadFile` open files encrypted with `encrypted.encrypt` (`termancy cfg encrypt`).
@@ -3788,6 +3849,76 @@ test "changed sees a file or an included file change, and reload settles it" {
 
     try tmp.dir.deleteFile(io, "a.toml");
     try testing.expect(config.changed(io));
+}
+
+test "changed sees a write of the same size within one clock tick" {
+    // Found under TARDIS (a deterministic simulator): `writeAtomic` twice, both writes
+    // in one tick, the second onto the inode number the first freed, left size, mtime
+    // and inode as they were, and a watch loop kept the old value for good.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "level = 1\n" });
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    try testing.expect(!config.changed(io));
+    const before = try tmp.dir.statFile(io, "app.toml", .{});
+    // The other write, made to look as the tick would: same size, same inode (written in
+    // place), and the modification time set back to what it was.
+    {
+        var file = try tmp.dir.openFile(io, "app.toml", .{ .mode = .read_write });
+        defer file.close(io);
+        try file.writePositionalAll(io, "level = 2\n", 0);
+        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = before.mtime } });
+    }
+    const after = try tmp.dir.statFile(io, "app.toml", .{});
+    try testing.expectEqual(before.size, after.size);
+    try testing.expectEqual(before.mtime.nanoseconds, after.mtime.nanoseconds);
+    try testing.expectEqual(before.inode, after.inode);
+    // Racy, unless loading took longer than the window: then nothing could tell.
+    if (!config.files.items[0].stamp.?.racy) return error.SkipZigTest;
+    try testing.expect(config.changed(io));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try config.reload(io, arena.allocator(), null);
+    try testing.expect(!config.changed(io));
+    try testing.expectEqual(2, (try config.get("level")).?.int);
+}
+
+test "changed stops reading a file once its window has passed" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "level = 1\n" });
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    // As if read just after a write long ago: still racy, but past the window now.
+    const long_ago: Io.Timestamp = .{ .nanoseconds = Io.Clock.real.now(io).nanoseconds - 10 * std.time.ns_per_s };
+    {
+        var file = try tmp.dir.openFile(io, "app.toml", .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = long_ago } });
+    }
+    const stamp = &config.files.items[0].stamp.?;
+    stamp.mtime = (try tmp.dir.statFile(io, "app.toml", .{})).mtime.nanoseconds;
+    stamp.racy = true;
+    // The bytes are the same: not changed, and from now on one stat is enough.
+    try testing.expect(!config.changed(io));
+    try testing.expect(!stamp.racy);
+    // Loaded long after its last write, a file is not racy at all.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try config.reload(io, arena.allocator(), null);
+    try testing.expect(!config.files.items[0].stamp.?.racy);
+}
+
+test "a stamp is racy only near the moment the file was read" {
+    try testing.expect(racy(100, 100));
+    try testing.expect(racy(100 + racy_window_ns, 100)); // written later than read: a clock step
+    try testing.expect(racy(100, 100 + racy_window_ns));
+    try testing.expect(!racy(100, 101 + racy_window_ns));
 }
 
 test "reload follows includes as they are now" {

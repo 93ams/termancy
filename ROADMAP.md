@@ -57,7 +57,7 @@ key set; and YAML from a reader, parsed a top-level entry at a time (`yaml.parse
 used by `loadReader`). Then: decode problems that point at the file and line that set
 the key, with the line shown (`cfg.locate`, for every format, checked by a property over
 the fuzz corpus); `meta.deprecated`; and `Config.changed`, a `stat` per file for watch
-loops. Nothing is left.
+loops (and the bytes of a file read within two seconds of its last write). Nothing is left.
 
 ---
 

@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`Config.changed` takes `*Config`**, not `*const Config`: it notes when a file it
+  compared by its bytes has settled. Call it from the thread that owns the `Config`.
 - **`termancy ui` commands behave differently:**
   - `write` submits with enter; ctrl+j (or alt+enter) starts a line, and Ctrl-D
     still submits.
@@ -579,6 +581,13 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **A watch loop could miss a configuration change for good**, found under TARDIS:
+  `Config.changed` compared size, modification time and inode, and two writes of one size
+  in one clock tick (as two quick `termancy cfg set` make, by rename), the second onto
+  the inode number the first freed, left all three as they were. A file read within
+  `racy_window_ns` (two seconds) of its last write is now compared by its bytes too,
+  until a look after the window finds them the same, as git does for a racily clean
+  entry.
 - **A lock file cut short by a power loss could name another process for good**, found
   under TARDIS: a power loss between the two parts of a short write of the PID left a
   prefix of it (`93` of `932`), which `sys.files.Lock` read as PID 93. While a process of
