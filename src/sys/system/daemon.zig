@@ -32,14 +32,16 @@ const has_fork = !is_windows and native != .wasi and native != .freestanding;
 /// A process ID.
 pub const Pid = process.Pid;
 
-/// A PID file: a lock file holding the daemon's PID. See `files.Lock`.
+/// A PID file: a lock file holding the daemon's PID, as a line ended by a newline. See
+/// `files.Lock`. A file another program wrote without the newline holds no PID: it reads
+/// as not running, and is broken once `files.Lock.stale_grace` has passed.
 pub const PidFile = files.Lock;
 
 /// Whether a process with ID `pid` exists. See `process.isAlive`.
 pub const isAlive = process.isAlive;
 
 /// Whether the PID file at `sub_path` names a running process. A missing or unreadable
-/// file means "not running".
+/// file, or one without a newline-ended PID, means "not running".
 pub fn isRunning(io: Io, dir: Io.Dir, sub_path: []const u8) Io.Dir.ReadFileError!bool {
     const pid = (try PidFile.owner(io, dir, sub_path)) orelse return false;
     return process.isAlive(pid);
@@ -390,7 +392,7 @@ test "isRunning follows the PID file" {
     try testing.expect(try isRunning(testing.io, tmp.dir, "d.pid"));
     pid_file.release(testing.io);
     try testing.expect(!try isRunning(testing.io, tmp.dir, "d.pid"));
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dead.pid", .data = "2000000000" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dead.pid", .data = "2000000000\n" });
     try testing.expect(!try isRunning(testing.io, tmp.dir, "dead.pid"));
 }
 
