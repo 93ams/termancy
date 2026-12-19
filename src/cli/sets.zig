@@ -78,12 +78,33 @@ pub fn FlagOptions(comptime T: type) type {
         /// SCREAMING_SNAKE (`APP_` gives `--dry-run` `APP_DRY_RUN`), unless it names its own
         /// `.env`.
         env_prefix: ?[]const u8 = null,
+        /// How a field's name becomes a flag's, here and in every group: `.kebab` spells
+        /// `dry_run` `--dry-run`, `.preserve` keeps `--dry_run`. A field's `.name` wins.
+        naming: Naming = .kebab,
         /// In each group, at most one may be given.
         exclusive: []const []const Name = &.{},
         /// In each group, all or none must be given.
         together: []const []const Name = &.{},
         /// In each group, at least one must be given.
         one_required: []const []const Name = &.{},
+    };
+}
+
+/// See `FlagOptions.naming`.
+pub const Naming = enum { kebab, preserve };
+
+fn spell(comptime naming: Naming, comptime name: []const u8) []const u8 {
+    return switch (naming) {
+        .kebab => text.kebab(name),
+        .preserve => name,
+    };
+}
+
+/// What joins a group's prefix to its flags' names, unless the group says otherwise.
+fn joiner(comptime naming: Naming) []const u8 {
+    return switch (naming) {
+        .kebab => "-",
+        .preserve => "_",
     };
 }
 
@@ -158,8 +179,9 @@ pub fn GroupPlace(comptime C: type) type {
         /// The prefix of the group's flags (`--public-host`), instead of the field's name;
         /// `""` puts them at this level.
         name: ?[]const u8 = null,
-        /// Between the prefix and each flag's own name: `"."` spells `--public.host`.
-        separator: []const u8 = "-",
+        /// Between the prefix and each flag's own name: `"."` spells `--public.host`. By
+        /// default `-`, or `_` under `.naming = .preserve`.
+        separator: ?[]const u8 = null,
         /// The variables' prefix for the group's flags, instead of the enclosing prefix and
         /// the group's name (`APP_PUBLIC_`); see `FlagOptions.env_prefix`.
         env_prefix: ?[]const u8 = null,
@@ -262,7 +284,9 @@ fn build(comptime T: type, comptime S: type, comptime options: FlagOptions(T)) B
         @setEvalBranchQuota(10_000 + 20_000 * field.fieldNames(T).len);
         var out: Built = .{ .flags = &.{}, .groups = &.{} };
         const env = options.env_prefix;
-        collect(T, T, S, options.fields, "", "", null, "", false, "-", env, &out);
+        const naming = options.naming;
+        const sep = joiner(naming);
+        collect(T, T, S, options.fields, "", "", null, "", false, sep, env, naming, &out);
         // `.requires` named fields; now that every flag has its name, name the flags.
         var final: [out.flags.len]Flag = out.flags[0..out.flags.len].*;
         for (&final) |*flag| {
@@ -328,6 +352,7 @@ fn collect(
     comptime separator: []const u8,
     /// The variables' prefix here; null when the flags have none but their own `.env`.
     comptime env: ?[]const u8,
+    comptime naming: Naming,
     comptime out: *Built,
 ) void {
     const spec = S.of(T);
@@ -343,14 +368,15 @@ fn collect(
         }
         if (@hasField(@TypeOf(place), "internal") and place.internal) continue;
         const hide = hidden or place.hidden;
-        const own = place.name orelse text.kebab(name);
+        const own = place.name orelse spell(naming, name);
         const long = prefixed(prefix, separator, own);
         const field_spec = @field(spec.fields, name);
         if (field.isGroup(C)) {
             out.groups = out.groups ++ .{Group{ .path = sub, .prefix = long }};
             const genv = place.env_prefix orelse envPrefix(env, own);
-            const sep = place.separator;
-            collect(Root, C, S, place.fields, long, sub, choice, variant, hide, sep, genv, out);
+            const sep = place.separator orelse joiner(naming);
+            const fields = place.fields;
+            collect(Root, C, S, fields, long, sub, choice, variant, hide, sep, genv, naming, out);
             continue;
         }
         var flag: Flag = .{
@@ -386,15 +412,29 @@ fn collect(
                 if (P == void) continue;
                 const vplace = @field(place.variants, vn);
                 if (vplace.internal) continue;
-                const vown = vplace.name orelse text.kebab(vn);
-                const vprefix = prefixed(long, "-", vown);
+                const vown = vplace.name orelse spell(naming, vn);
+                const vprefix = prefixed(long, joiner(naming), vown);
                 const vpath = join(sub, vn);
                 out.groups = out.groups ++ .{Group{ .path = vpath, .prefix = vprefix }};
                 const vhide = hide or vplace.hidden;
                 const venv = vplace.env_prefix orelse envPrefix(envPrefix(env, own), vown);
-                const vsep = vplace.separator;
+                const vsep = vplace.separator orelse joiner(naming);
                 const vfields = vplace.fields;
-                collect(Root, P, S, vfields, vprefix, vpath, long, vn, vhide, vsep, venv, out);
+                collect(
+                    Root,
+                    P,
+                    S,
+                    vfields,
+                    vprefix,
+                    vpath,
+                    long,
+                    vn,
+                    vhide,
+                    vsep,
+                    venv,
+                    naming,
+                    out,
+                );
             }
             continue;
         }
@@ -711,6 +751,37 @@ test "a flag opts out of the prefix with .env = \"\"" {
     } });
     try testing.expectEqual(null, set.list[0].env);
     try testing.expectEqualStrings("APP_LEVEL", set.list[1].env.?);
+}
+
+test ".naming = .preserve keeps snake_case, in groups and choices too" {
+    const Flags = struct {
+        dry_run: bool = false,
+        rerun: bool = false,
+        cache_dir: struct { max_size: u32 = 0 } = .{},
+        remote_store: union(enum) {
+            http_cache: struct { base_url: []const u8 = "" },
+            none,
+        } = .none,
+        log_level: u8 = 0,
+    };
+    const set = flags(Flags, field.none, .{ .env_prefix = "PLZ_", .naming = .preserve, .fields = .{
+        .rerun = .{ .aliases = &.{"nocache_test_results"} },
+        .log_level = .{ .name = "log-level" },
+    } });
+    const expected = [_][2][]const u8{
+        .{ "dry_run", "PLZ_DRY_RUN" },
+        .{ "rerun", "PLZ_RERUN" },
+        .{ "cache_dir_max_size", "PLZ_CACHE_DIR_MAX_SIZE" },
+        .{ "remote_store", "PLZ_REMOTE_STORE" },
+        .{ "remote_store_http_cache_base_url", "PLZ_REMOTE_STORE_HTTP_CACHE_BASE_URL" },
+        .{ "log-level", "PLZ_LOG_LEVEL" },
+    };
+    try testing.expectEqual(expected.len, set.list.len);
+    for (expected, set.list) |e, f| {
+        try testing.expectEqualStrings(e[0], f.name);
+        try testing.expectEqualStrings(e[1], f.env.?);
+    }
+    try testing.expect(set.list[1].matches("nocache_test_results"));
 }
 
 const Copy = struct {

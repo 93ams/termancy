@@ -142,7 +142,9 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.internal = true` | state, such as a flow's, that is not a flag |
 
 Beside `.fields`, `.exclusive`, `.together`, and `.one_required` take groups of fields:
-`.exclusive = &.{&.{ .json, .yaml }}`.
+`.exclusive = &.{&.{ .json, .yaml }}`. `.naming = .preserve` keeps the fields' snake_case
+names (`--dry_run`, groups joined with `_`: `--cache_dir`) instead of kebab case; a
+field's `.name` and a group's `.separator` still win, and `--no-` still negates.
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,
 `[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`. A field without a
@@ -255,8 +257,11 @@ Two more ways to run a tree:
 
 - `App.executeLine` runs a command line given as one string, with shell-style quoting, for
   REPLs and WASM hosts.
-- `cli.repl.run(app, env, .{})` runs the tree as an interactive shell; the `shell` component
-  (`termancy tui add shell`) gives it history and tab completion.
+- `cli.repl.run(app, env, .{})` runs the tree as an interactive shell. At a terminal it edits
+  each line with readline's keys (`cli.LineEditor`): up and down walk the history, tab
+  completes from the command tree. `.history_path` keeps the history in a file between
+  runs. Piped input is read as plain lines. A `read_line` of your own (such as the `shell`
+  component, `termancy tui add shell`) replaces the editor.
 
 ## Flows
 

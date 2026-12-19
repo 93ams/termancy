@@ -1725,3 +1725,38 @@ test "a group spelled with dots: values, negation, variables, and help" {
     try testing.expect(std.mem.indexOf(u8, help.out, "--paint.fg <string>   Color " ++
         "[env: APP_PAINT_FG]") != null);
 }
+
+const PlzFlags = struct {
+    rerun: bool = false,
+    num_runs: u16 = 1,
+    cache: struct { dir: []const u8 = "" } = .{},
+};
+const plz_flags = sets.flags(PlzFlags, field.none, .{ .naming = .preserve, .fields = .{
+    .rerun = .{ .aliases = &.{"nocache_test_results"} },
+} });
+
+fn plzRun(ctx: *Context, flags: PlzFlags) !void {
+    try ctx.out.print("{} {d} {s}\n", .{ flags.rerun, flags.num_runs, flags.cache.dir });
+}
+
+const plz_root = spec.command(.{ .name = "plz", .flags = plz_flags, .run = plzRun });
+
+test "snake_case flags and an alias set the same field" {
+    const app: App = .{ .root = &plz_root };
+    const spellings = [_][]const []const u8{
+        &.{ "--rerun", "--num_runs=3", "--cache_dir", "out" },
+        &.{ "--nocache_test_results", "--num_runs", "3", "--cache_dir=out" },
+    };
+    for (spellings) |args| {
+        const run = try cli_testing.run(app, args, .{});
+        defer run.deinit();
+        try run.expect(0, "true 3 out\n", "");
+    }
+    const negated = try cli_testing.run(app, &.{ "--rerun", "--no-rerun" }, .{});
+    defer negated.deinit();
+    try negated.expect(0, "false 1 \n", "");
+    // The kebab spelling is not accepted under `.preserve`.
+    const kebab = try cli_testing.run(app, &.{"--num-runs=3"}, .{});
+    defer kebab.deinit();
+    try testing.expectEqual(App.exit_usage, kebab.status);
+}

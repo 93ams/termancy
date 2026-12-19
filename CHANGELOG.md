@@ -195,6 +195,28 @@ git history.
 
 ### Added
 
+- **INI keys given more than once can be lists,** as git, systemd, and Please's
+  `.plzconfig` read them: `config.ini_options = .{ .repeated = .list }` (or
+  `cfg.ini.parseWith(..., .{ .repeated = .list })`) keeps every value in order, and a
+  list field decodes them (a field that is not a list must then be given once). With
+  `ignoreKeyCase`, called before loading, the INI reader also folds section and key
+  names, so `[Build]` and `[build]` add to one list instead of the later replacing the
+  earlier.
+- **`cli.repl` edits lines at a terminal out of the box** (`cli.LineEditor`): left and
+  right, home and end, ctrl+a/e/b/f/w/u/k, backspace and delete, up and down through the
+  history keeping the line being typed, and tab completing the word before the cursor from
+  the command tree. Ctrl+c drops the line and ctrl+d on an empty one ends the shell. Piped
+  input is still read as plain lines. `Options.history_path` reads the history from a
+  file at the start and writes it back at the end, keeping `history_limit` lines.
+- **`term.highlight` knows Starlark,** for Bazel, Buck, and Please build files (`BUILD`,
+  `BUILD.bazel`, `BUILD.plz`, `.bzl`, `.build_defs`, `WORKSPACE`, `Tiltfile`): rule calls
+  as functions, `glob`/`select`/`load` and the other built-ins, and labels
+  (`"//pkg:target"`, `":target"`, `"@repo//pkg"`) apart from other strings.
+- **`cli.flags(..., .{ .naming = .preserve })` keeps snake_case flag names:** `dry_run`
+  is `--dry_run`, and a group joins its prefix with `_` (`--cache_dir`) unless its
+  `.separator` says otherwise. `GroupPlace.separator` is now optional: unset, it follows
+  the naming (`-`, or `_`).
+
 - **`termancy ui` grows into a full set of shell-script widgets,** with shared flags,
   defaults, keys, and exit statuses:
   - Every interactive command takes `--timeout 500ms` (status 124 and `timed out` on stderr;
@@ -581,6 +603,10 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`app | head` no longer crashes on Windows when the pipe came from Git Bash or MSYS2,**
+  or an IDE console: a standard stream inherited for asynchronous I/O answered a write
+  into a full pipe with "pending", which std took for unreachable. `App.run` marks such a
+  stream nonblocking (`cli.terminal.standardStream`), so the write waits.
 - **A watch loop could miss a configuration change for good**, found under TARDIS:
   `Config.changed` compared size, modification time and inode, and two writes of one size
   in one clock tick (as two quick `termancy cfg set` make, by rename), the second onto
@@ -588,6 +614,15 @@ From a review before the repository went public:
   `racy_window_ns` (two seconds) of its last write is now compared by its bytes too,
   until a look after the window finds them the same, as git does for a racily clean
   entry.
+- **A command tree of more than a few inline subcommands no longer needs
+  `@setEvalBranchQuota` from its author:** commands nested in one `cli.command` share one
+  compile-time evaluation, and the default quota of 1000 ran out after about eight
+  without flags. `cli.command` now raises it to 1,000,000 for the whole tree. The only
+  cost is that a compile-time loop that never ends, elsewhere in the same evaluation, is
+  reported later.
+- **A required question nobody can answer names its flag as declared,** renamed or
+  snake_case, not as the field's name in kebab case.
+
 - **A lock file cut short by a power loss could name another process for good**, found
   under TARDIS: a power loss between the two parts of a short write of the PID left a
   prefix of it (`93` of `932`), which `sys.files.Lock` read as PID 93. While a process of
