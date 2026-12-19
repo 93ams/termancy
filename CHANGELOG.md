@@ -193,6 +193,10 @@ git history.
 
 ### Added
 
+- **`term.highlight` knows Starlark,** for Bazel, Buck, and Please build files (`BUILD`,
+  `BUILD.bazel`, `BUILD.plz`, `.bzl`, `.build_defs`, `WORKSPACE`, `Tiltfile`): rule calls
+  as functions, `glob`/`select`/`load` and the other built-ins, and labels
+  (`"//pkg:target"`, `":target"`, `"@repo//pkg"`) apart from other strings.
 - **`cli.flags(..., .{ .naming = .preserve })` keeps snake_case flag names:** `dry_run`
   is `--dry_run`, and a group joins its prefix with `_` (`--cache_dir`) unless its
   `.separator` says otherwise. `GroupPlace.separator` is now optional: unset, it follows
