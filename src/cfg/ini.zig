@@ -4,8 +4,9 @@
 //! key paths (`[server.tls]` is the table `tls` in `server`; `["a.b"]` is one key), `;` and
 //! `#` comments on their own lines or after a value (following a space), and values either
 //! bare (trimmed) or double-quoted with `\"`, `\\`, `\n`, `\t` escapes. Keys before the
-//! first header belong to the root. A repeated key keeps its last value. All values are
-//! strings, as INI has no types; decoding coerces them.
+//! first header belong to the root. A repeated key keeps its last value, or with
+//! `.repeated = .list` all of them, as git and systemd read multi-valued keys. All values
+//! are strings, as INI has no types; decoding coerces them.
 //!
 //! Writing: a table's plain keys, then each sub-table as a section, so the output reads
 //! back to the same strings. Arrays of scalars join with `,`, as in dotenv; null leaves are
@@ -16,6 +17,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = @import("value.zig").Value;
 const Table = @import("value.zig").Table;
+const Array = @import("value.zig").Array;
 const Diagnostic = @import("Diagnostic.zig");
 const path = @import("path.zig");
 const bomLength = @import("format.zig").bomLength;
@@ -23,9 +25,30 @@ const bomLength = @import("format.zig").bomLength;
 /// What parsing can fail with; the diagnostic says where.
 pub const Error = error{SyntaxError} || Allocator.Error;
 
+/// How `parseWith` reads a document.
+pub const ParseOptions = struct {
+    /// A key given more than once in a section: `.last` keeps the last value; `.list`
+    /// keeps every value, in order, as an array of strings. A key given once stays a
+    /// string, which a list field still decodes by splitting it on commas.
+    repeated: enum { last, list } = .last,
+    /// Section and key names are lower-cased, so `[Build]` and `[build]` are one section
+    /// and their keys repeat each other (`Config.ignoreKeyCase` sets this).
+    ignore_case: bool = false,
+};
+
 /// Parses one INI document into a `.table`. All memory comes from `arena`.
 pub fn parse(arena: Allocator, source: []const u8, diag: ?*Diagnostic) Error!Value {
-    return parseInto(arena, source, diag, null);
+    return parseInto(arena, source, diag, null, .{});
+}
+
+/// `parse` with `options`.
+pub fn parseWith(
+    arena: Allocator,
+    source: []const u8,
+    diag: ?*Diagnostic,
+    options: ParseOptions,
+) Error!Value {
+    return parseInto(arena, source, diag, null, options);
 }
 
 /// A section header or a key/value line, for editing in place.
@@ -49,7 +72,7 @@ pub const Span = struct {
 /// does.
 pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
     var list: std.ArrayList(Span) = .empty;
-    _ = try parseInto(arena, source, null, &list);
+    _ = try parseInto(arena, source, null, &list, .{});
     return list.items;
 }
 
@@ -58,6 +81,7 @@ fn parseInto(
     source: []const u8,
     diag: ?*Diagnostic,
     list: ?*std.ArrayList(Span),
+    options: ParseOptions,
 ) Error!Value {
     var root: Value = .empty_table;
     var section: []const []const u8 = &.{};
@@ -81,7 +105,8 @@ fn parseInto(
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidPath => return fail(diag, source, at, "invalid section name"),
             };
-            put(arena, &root, section, null, .empty_table, true) catch |err| switch (err) {
+            if (options.ignore_case) section = try lower(arena, section);
+            put(arena, &root, section, null, .empty_table, .last) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.NotATable => return fail(diag, source, at, "section crosses a value"),
             };
@@ -95,12 +120,17 @@ fn parseInto(
         }
         const separator = std.mem.indexOfAny(u8, line, "=:") orelse
             return fail(diag, source, at, "expected '=' after a key");
-        const key = std.mem.trim(u8, line[0..separator], " \t");
-        if (key.len == 0) return fail(diag, source, at, "expected a key");
+        const written_key = std.mem.trim(u8, line[0..separator], " \t");
+        if (written_key.len == 0) return fail(diag, source, at, "expected a key");
+        const key = if (options.ignore_case)
+            try std.ascii.allocLowerString(arena, written_key)
+        else
+            written_key;
         const written = std.mem.trim(u8, line[separator + 1 ..], " \t");
         const text = try value(arena, written) orelse
             return fail(diag, source, at, "unterminated or invalid quoted value");
-        put(arena, &root, section, key, .{ .string = text }, false) catch |err| switch (err) {
+        const string: Value = .{ .string = text };
+        put(arena, &root, section, key, string, options.repeated) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.NotATable => return fail(diag, source, at, "key is also a section"),
         };
@@ -118,6 +148,12 @@ fn parseInto(
         }
     }
     return root;
+}
+
+fn lower(arena: Allocator, names: []const []const u8) Allocator.Error![]const []const u8 {
+    const out = try arena.alloc([]const u8, names.len);
+    for (names, out) |name, *o| o.* = try std.ascii.allocLowerString(arena, name);
+    return out;
 }
 
 fn fail(diag: ?*Diagnostic, source: []const u8, offset: usize, message: []const u8) Error {
@@ -190,15 +226,15 @@ fn value(arena: Allocator, text: []const u8) Allocator.Error!?[]const u8 {
     return null;
 }
 
-/// Stores `new` at `section` + `key` (or at `section` itself when `key` is null and
-/// `merge_table` is set, keeping a table already there).
+/// Stores `new` at `section` + `key`, after a value already there under `.list`; with
+/// `key` null, makes `section` a table, keeping one already there.
 fn put(
     arena: Allocator,
     root: *Value,
     section: []const []const u8,
     key: ?[]const u8,
     new: Value,
-    merge_table: bool,
+    repeated: @FieldType(ParseOptions, "repeated"),
 ) (Allocator.Error || error{NotATable})!void {
     var current = root;
     for (section) |segment| {
@@ -208,12 +244,22 @@ fn put(
         current = entry.value_ptr;
     }
     if (current.* != .table) return error.NotATable;
-    const name = key orelse {
-        std.debug.assert(merge_table);
-        return;
-    };
+    const name = key orelse return;
     const entry = try current.table.getOrPut(arena, try arena.dupe(u8, name));
-    if (entry.found_existing and entry.value_ptr.* == .table) return error.NotATable;
+    if (!entry.found_existing) {
+        entry.value_ptr.* = new;
+        return;
+    }
+    switch (entry.value_ptr.*) {
+        .table => return error.NotATable,
+        .array => |*items| if (repeated == .list) return items.append(arena, new),
+        else => if (repeated == .list) {
+            var items: Array = .empty;
+            try items.appendSlice(arena, &.{ entry.value_ptr.*, new });
+            entry.value_ptr.* = .{ .array = items };
+            return;
+        },
+    }
     entry.value_ptr.* = new;
 }
 
@@ -345,6 +391,32 @@ test parse {
     try testing.expectEqualStrings("c.pem", tree.lookup("server.tls.cert").?.string);
     try testing.expectEqualStrings("v", tree.lookup("\"a.b\".k").?.string);
     try testing.expectEqual(0, tree.lookup("empty").?.table.count());
+}
+
+test "a repeated key: the last value, or every value" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const source =
+        \\[build]
+        \\path = /usr/bin
+        \\path = /bin
+        \\lang = zig
+        \\[Build]
+        \\path = /opt/bin
+    ;
+    const last = try parse(a, source, null);
+    try testing.expectEqualStrings("/bin", last.lookup("build.path").?.string);
+    const all = try parseWith(a, source, null, .{ .repeated = .list });
+    const paths = all.lookup("build.path").?.array.items;
+    try testing.expectEqual(2, paths.len);
+    try testing.expectEqualStrings("/usr/bin", paths[0].string);
+    try testing.expectEqualStrings("/bin", paths[1].string);
+    try testing.expectEqualStrings("zig", all.lookup("build.lang").?.string);
+    try testing.expectEqualStrings("/opt/bin", all.lookup("Build.path").?.string);
+    const folded = try parseWith(a, source, null, .{ .repeated = .list, .ignore_case = true });
+    try testing.expectEqual(3, folded.lookup("build.path").?.array.items.len);
+    try testing.expectEqual(null, folded.lookup("Build"));
 }
 
 test "parse errors have a line" {

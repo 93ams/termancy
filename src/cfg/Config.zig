@@ -95,6 +95,10 @@ layers: [Layer.count]Value = @splat(.empty_table),
 sources: [Layer.count]std.StringArrayHashMapUnmanaged([]const u8) = @splat(.empty),
 
 environ: ?*const std.process.Environ.Map = null,
+/// How INI files and sources are read from the next load on: `.{ .repeated = .list }`
+/// keeps every value of a key given more than once, for list fields; a field that is not
+/// a list, given twice, then fails to decode, naming the key.
+ini_options: ini.ParseOptions = .{},
 automatic_env: bool = false,
 env_prefix: []const u8 = "",
 /// Key path -> environment variable name, from `bindEnv`.
@@ -891,6 +895,11 @@ fn parseSource(
 ) (error{SyntaxError} || Allocator.Error)!Value {
     const parsed = switch (format) {
         .dotenv => dotenv.parseWith(a, source, diag, .{ .environ = config.environ }),
+        .ini => ini.parseWith(a, source, diag, options: {
+            var options = config.ini_options;
+            options.ignore_case = options.ignore_case or config.case_insensitive;
+            break :options options;
+        }),
         else => format.parse(a, source, diag),
     };
     const tree = parsed catch |err| {
@@ -1395,7 +1404,10 @@ fn sameVariant(lower: Value, higher: Value) bool {
 /// Makes keys compare without regard to ASCII case, as viper does: `Server.Port` in a file,
 /// `server.port` in a call, and `SERVER_PORT` from the environment are one key. The
 /// effective tree's keys are all lower-cased, so they no longer round-trip as written; for
-/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`.
+/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`,
+/// except INI files loaded after this call: their names are folded as they are read, so
+/// `[Build]` and `[build]` add to one list under `ini_options.repeated = .list`. Call it
+/// before loading them.
 pub fn ignoreKeyCase(config: *Config) void {
     config.case_insensitive = true;
     config.invalidate();
@@ -2227,7 +2239,8 @@ fn hintMissing(config: *Config, a: Allocator, d: *Diagnostic) Allocator.Error!vo
 
 /// A warning for each key a file sets twice, at the later one, which wins. TOML and YAML
 /// reject duplicates when parsing; JSON, `.env`, and INI keep the last, as their readers
-/// usually do, so a repeated key would otherwise go unnoticed.
+/// usually do, so a repeated key would otherwise go unnoticed. INI read with
+/// `.repeated = .list` keeps them all, so it has none to warn about.
 fn duplicateKeys(
     config: *Config,
     a: Allocator,
@@ -2251,12 +2264,16 @@ fn duplicateKeys(
             .dotenv => for (dotenv.spans(a, file.text) catch continue) |span| {
                 try written.append(a, .{ .path = span.path, .start = span.start });
             },
-            .ini => for (ini.spans(a, file.text) catch continue) |span| {
-                if (span.kind != .entry) continue;
-                try written.append(
-                    a,
-                    .{ .path = try joinSegments(a, span.path), .start = span.start },
-                );
+            .ini => {
+                // Under `.repeated = .list` a repeated key adds a value, as meant.
+                if (config.ini_options.repeated == .list) continue;
+                for (ini.spans(a, file.text) catch continue) |span| {
+                    if (span.kind != .entry) continue;
+                    try written.append(
+                        a,
+                        .{ .path = try joinSegments(a, span.path), .start = span.start },
+                    );
+                }
             },
             .toml, .yaml, .zon => continue,
         }
@@ -3361,6 +3378,38 @@ test "ignoreKeyCase makes keys from every source one key" {
     defer out.deinit();
     try config.write(&out.writer, .json, .{});
     try testing.expect(std.mem.indexOf(u8, out.written(), "\"token\": \"<redacted>\"") != null);
+}
+
+test "an INI file with sections in any case and keys given more than once" {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    config.ignoreKeyCase();
+    config.ini_options = .{ .repeated = .list };
+    try config.loadSource(".plzconfig",
+        \\[Build]
+        \\Path = /usr/local/bin
+        \\path = /usr/bin
+        \\timeout = 600
+        \\[build]
+        \\path = /bin
+        \\[cache]
+        \\dir = .plz-cache
+    , .ini, null);
+    const Settings = struct {
+        build: struct { path: []const []const u8 = &.{}, timeout: u32 = 0 } = .{},
+        cache: struct { dir: []const u8 = "" } = .{},
+    };
+    const got = try config.decode(Settings, .{}, null);
+    try testing.expectEqual(3, got.build.path.len);
+    try testing.expectEqualStrings("/usr/local/bin", got.build.path[0]);
+    try testing.expectEqualStrings("/bin", got.build.path[2]);
+    try testing.expectEqual(600, got.build.timeout);
+    try testing.expectEqualStrings(".plz-cache", got.cache.dir);
+    // A key that is not a list, given twice, is an error naming it.
+    try config.loadSource("twice.ini", "[build]\ntimeout = 1\ntimeout = 2\n", .ini, null);
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidValue, config.decode(Settings, .{}, &diag));
+    try testing.expectEqualStrings("build.timeout", diag.key);
 }
 
 test "references expand across layers, and cycles and missing keys are reported" {

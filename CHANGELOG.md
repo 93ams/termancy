@@ -193,6 +193,13 @@ git history.
 
 ### Added
 
+- **INI keys given more than once can be lists,** as git, systemd, and Please's
+  `.plzconfig` read them: `config.ini_options = .{ .repeated = .list }` (or
+  `cfg.ini.parseWith(..., .{ .repeated = .list })`) keeps every value in order, and a
+  list field decodes them (a field that is not a list must then be given once). With
+  `ignoreKeyCase`, called before loading, the INI reader also folds section and key
+  names, so `[Build]` and `[build]` add to one list instead of the later replacing the
+  earlier.
 - **`cli.repl` edits lines at a terminal out of the box** (`cli.LineEditor`): left and
   right, home and end, ctrl+a/e/b/f/w/u/k, backspace and delete, up and down through the
   history keeping the line being typed, and tab completing the word before the cursor from

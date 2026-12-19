@@ -33,7 +33,7 @@ All read and written, with errors at line and column:
 | YAML | the configuration subset: block and flow collections, quoted, plain, and block scalars over several lines, indentation indicators, comments; anchors and aliases with `parseWith(.{ .aliases = true })`, under a node budget; tags and multiple documents are rejected rather than misread; read from a reader a top-level entry at a time (`yaml.parseReader`, `Config.loadReader`) |
 | ZON | everything `@import` of a `.zon` file accepts, parsed by the compiler's own front end; writes zig-fmt output |
 | dotenv | `export`, quotes, escapes, `$VAR` / `${VAR}` / `${VAR:-default}`; `A__B` nests as `a.b` |
-| INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text |
+| INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text. A repeated key keeps its last value, or every value as a list with `config.ini_options = .{ .repeated = .list }`; `ignoreKeyCase` makes `[Build]` and `[build]` one section |
 
 ## Layers
 
@@ -169,7 +169,8 @@ app.toml:4:8: server.port: must be at most 65535
 any key in any format's text. With `Options.errors`, every problem is reported at once. A
 required key nothing set says where it can be: `set it in a file, $APP_TOKEN, or --token`
 (`nameFlags` tells the configuration the flags; `askWith` asks for it at a terminal instead).
-With `Options.warnings`, a key set twice in one JSON, `.env`, or INI file is reported too
+With `Options.warnings`, a key set twice in one JSON, `.env`, or INI file (unless INI keys
+are lists) is reported too
 (TOML and YAML reject it while parsing).
 
 `cfg.schema.write(settings, arena, writer)` emits JSON Schema (draft-07), and `cfg.schema.validate`
