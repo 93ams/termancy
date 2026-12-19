@@ -899,3 +899,108 @@ test "a tree of many inline subcommands needs no branch quota from the caller" {
     } });
     try testing.expectEqual(30, root.subcommands.len);
 }
+
+test "a nested tree of 78 inline commands, each with flags, builds and runs" {
+    const Leaf = struct { verbose: bool = false, count: u32 = 0, name: []const u8 = "", ratio: f64 = 0 };
+    const handlers = struct {
+        fn leaf(_: *Context, f: Leaf) !void {
+            if (f.count != 3 or !std.mem.eql(u8, f.name, "n")) return error.Wrong;
+        }
+    };
+    const root = comptime command(.{ .name = "big", .flags = Leaf, .subcommands = .{
+        command(.{ .name = "g0", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+        command(.{ .name = "g1", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+        command(.{ .name = "g2", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+        command(.{ .name = "g3", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+        command(.{ .name = "g4", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+        command(.{ .name = "g5", .summary = "group", .flags = Leaf, .subcommands = .{
+            command(.{ .name = "s0", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s1", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s2", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s3", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s4", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s5", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s6", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s7", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s8", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s9", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s10", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+            command(.{ .name = "s11", .summary = "x", .flags = Leaf, .run = handlers.leaf }),
+        } }),
+    } });
+    try testing.expectEqual(6, root.subcommands.len);
+    try testing.expectEqual(12, root.subcommands[5].subcommands.len);
+    const app: @import("App.zig") = .{ .root = &root };
+    const ok = try @import("testing.zig").run(app, &.{ "g5", "s11", "--count", "3", "--name", "n" }, .{});
+    defer ok.deinit();
+    try ok.expect(0, "", "");
+    const help = try @import("testing.zig").run(app, &.{ "g3", "--help" }, .{});
+    defer help.deinit();
+    try testing.expectEqual(0, help.status);
+    try testing.expect(std.mem.indexOf(u8, help.out, "s11") != null);
+}
