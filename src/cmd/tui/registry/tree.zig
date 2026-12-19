@@ -16,6 +16,10 @@
 //! to the parent; enter and space toggle. Like `list`, the tree never quits: the model
 //! that embeds it decides what choosing means. Nesting deeper than `max_depth` is not
 //! shown.
+//!
+//! Filtering: with a `query`, only the nodes whose label contains it (ignoring ASCII
+//! case) are shown, with their ancestors, opened whether expanded or not; set it, then
+//! `moveTo(0)`. Only the rows on screen are drawn, however many nodes there are.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -30,6 +34,8 @@ cursor: usize = 0,
 offset: usize = 0,
 /// The most rows shown at once.
 height: usize = 10,
+/// Shows only the nodes whose label contains it, and their ancestors; empty for all.
+query: []const u8 = "",
 /// The terminal's width, from the last resize; rows are cut to fit.
 width: ?usize = null,
 styles: Styles = .{},
@@ -151,6 +157,7 @@ pub fn visible(tree: *const Tree) Rows {
     var rows: Rows = .{};
     rows.stack[0] = .{ .nodes = tree.roots, .parent = null };
     rows.depth = 1;
+    rows.query = tree.query;
     return rows;
 }
 
@@ -158,6 +165,7 @@ pub const Rows = struct {
     stack: [max_depth]Frame = undefined,
     depth: usize = 0,
     index: usize = 0,
+    query: []const u8 = "",
 
     const Frame = struct { nodes: []Node, next: usize = 0, parent: ?usize };
 
@@ -170,10 +178,12 @@ pub const Rows = struct {
             }
             const node = &frame.nodes[frame.next];
             frame.next += 1;
+            const opened = if (rows.query.len == 0) node.expanded else descendantMatches(node, rows.query);
+            if (rows.query.len > 0 and !opened and !labelMatches(node, rows.query)) continue;
             const row: Row = .{ .node = node, .depth = rows.depth - 1, .parent = frame.parent };
             const index = rows.index;
             rows.index += 1;
-            if (node.expanded and !node.isLeaf() and rows.depth < max_depth) {
+            if (opened and !node.isLeaf() and rows.depth < max_depth) {
                 rows.stack[rows.depth] = .{ .nodes = node.children, .parent = index };
                 rows.depth += 1;
             }
@@ -182,6 +192,19 @@ pub const Rows = struct {
         return null;
     }
 };
+
+fn labelMatches(node: *const Node, query: []const u8) bool {
+    return std.ascii.findIgnoreCase(node.label, query) != null;
+}
+
+// shortcut: walks each shown node's subtree, O(nodes x depth) per pass; cache per query
+// if trees of hundreds of thousands of nodes are filtered.
+fn descendantMatches(node: *const Node, query: []const u8) bool {
+    for (node.children) |*child| {
+        if (labelMatches(child, query) or descendantMatches(child, query)) return true;
+    }
+    return false;
+}
 
 /// One row per visible node on screen, indented two columns a level, with ▸ before a
 /// collapsed node and ▾ before an expanded one.
@@ -291,4 +314,18 @@ test "labels are cut to the width" {
     });
     defer d.deinit();
     try d.expectFrame(">   a rathe…");
+}
+
+test "a query shows the matching nodes and their ancestors, opened" {
+    var nodes = sample();
+    var tree: Tree = .{ .roots = &nodes, .styles = plain, .query = "MAIN" };
+    try testing.expectEqual(2, tree.visibleCount());
+    var rows = tree.visible();
+    try testing.expectEqualStrings("src", rows.next().?.node.label);
+    const row = rows.next().?;
+    try testing.expectEqualStrings("main.zig", row.node.label);
+    try testing.expectEqual(1, row.depth);
+    try testing.expect(!nodes[0].expanded);
+    tree.query = "";
+    try testing.expectEqual(3, tree.visibleCount());
 }

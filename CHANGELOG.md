@@ -202,6 +202,11 @@ git history.
 - **`examples/buildlog`:** a build's output in the scrollback under a live status line, no
   alternate screen, so compiler diagnostics stay after it ends (`Model.above` with
   `Cmd.stream`).
+- **Large, filterable `table` and `tree` components:** `table.filterRows(gpa, query)`
+  narrows the rows to those with a matching cell, keeping the highlight, and
+  `fit = .shown` sizes columns from the rows on screen, so a frame of a million rows
+  reads only those (`freeFilter` frees the filter). A tree's `query` shows the matching
+  nodes and their ancestors, opened.
 - **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text; `textAlloc`
   stays as its earlier name.
 

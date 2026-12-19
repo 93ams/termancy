@@ -27,6 +27,12 @@
 //! scrolling with the highlight; without a `height`, as many as fit the terminal
 //! (`reserved` rows left to the rest of the view). Embedded in a larger model, a table
 //! takes keys through `handleKey`, which only moves, so quitting stays the parent's choice.
+//!
+//! Large tables: only the rows on screen are drawn, so a frame costs the same for a
+//! million rows as for ten, except for sizing columns, which reads every row; set
+//! `Column.width`, or `fit = .shown` to size them from the rows on screen. `filterRows(gpa,
+//! query)` narrows the rows to those with a cell containing `query` (ignoring ASCII case),
+//! keeping the highlighted row when it still matches; `freeFilter` frees what it keeps.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -55,11 +61,22 @@ screen_height: ?usize = null,
 screen_width: ?usize = null,
 /// Whether a row is highlighted and can be chosen.
 selectable: bool = true,
+/// Which rows size the columns that have no `width`.
+fit: Fit = .all,
+/// After `filterRows`: the rows shown, by index into `rows`, in order; null for all of them.
+matches: ?[]usize = null,
 border: ?Border = .rounded,
 /// The screen row this is drawn from, for mouse clicks.
 top: usize = 0,
 status: Status = .active,
 styles: Styles = .{},
+
+pub const Fit = enum {
+    /// Every row: stable widths, a pass over all rows each frame.
+    all,
+    /// The rows on screen: widths change as the table scrolls, at any size.
+    shown,
+};
 
 pub const Column = struct {
     title: []const u8,
@@ -152,7 +169,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
         table.status = .canceled;
         return .quit;
     }
-    if (table.selectable and key.matches("enter") and table.rows.len > 0) {
+    if (table.selectable and key.matches("enter") and table.count() > 0) {
         table.status = .submitted;
         return .quit;
     }
@@ -164,7 +181,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
 /// `key` was one of them. Never quits. A table that is not selectable takes none.
 pub fn handleKey(table: *Table, key: tui.input.Key) bool {
     if (!table.selectable) return false;
-    const page: isize = @intCast(@max(table.shown() orelse table.rows.len, 1));
+    const page: isize = @intCast(@max(table.shown() orelse table.count(), 1));
     if (key.matches("up") or key.matches("k")) {
         table.moveBy(-1);
     } else if (key.matches("down") or key.matches("j")) {
@@ -176,7 +193,7 @@ pub fn handleKey(table: *Table, key: tui.input.Key) bool {
     } else if (key.matches("home") or key.matches("g")) {
         table.moveTo(0);
     } else if (key.matches("end") or key.matches("G")) {
-        table.moveTo(table.rows.len -| 1);
+        table.moveTo(table.count() -| 1);
     } else return false;
     return true;
 }
@@ -189,7 +206,7 @@ pub fn moveBy(table: *Table, delta: isize) void {
 
 /// Highlights row `index` (clamped) and scrolls it into view.
 pub fn moveTo(table: *Table, index: usize) void {
-    table.cursor = @min(index, table.rows.len -| 1);
+    table.cursor = @min(index, table.count() -| 1);
     const height = table.shown() orelse return;
     if (table.cursor < table.offset) table.offset = table.cursor;
     if (table.cursor >= table.offset + height) table.offset = table.cursor + 1 - height;
@@ -206,29 +223,81 @@ pub fn shown(table: *const Table) ?usize {
 
 /// The highlighted (or chosen) row; null when there are none.
 pub fn selected(table: *const Table) ?[]const []const u8 {
-    if (table.rows.len == 0) return null;
-    return table.rows[table.cursor];
+    if (table.count() == 0) return null;
+    return table.rowAt(table.cursor);
+}
+
+/// The number of rows shown, after `filterRows`.
+pub fn count(table: *const Table) usize {
+    return if (table.matches) |m| m.len else table.rows.len;
+}
+
+/// Row `i` among those shown, after `filterRows`.
+pub fn rowAt(table: *const Table, i: usize) []const []const u8 {
+    return table.rows[table.source(i)];
+}
+
+/// Shows only the rows with a cell containing `query`, ignoring ASCII case; an empty
+/// query shows them all. The highlight stays on its row when that still matches.
+pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.mem.Allocator.Error!void {
+    const was: ?usize = if (table.count() > 0) table.source(table.cursor) else null;
+    var kept: std.ArrayList(usize) = .empty;
+    errdefer kept.deinit(gpa);
+    if (query.len > 0) {
+        for (table.rows, 0..) |row, i| {
+            for (row) |cell| {
+                if (std.ascii.findIgnoreCase(cell, query) != null) {
+                    try kept.append(gpa, i);
+                    break;
+                }
+            }
+        }
+    }
+    table.freeFilter(gpa);
+    if (query.len > 0) table.matches = try kept.toOwnedSlice(gpa);
+    table.offset = 0;
+    var cursor: usize = 0;
+    if (was) |row| for (0..table.count()) |i| {
+        if (table.source(i) == row) cursor = i;
+    };
+    table.moveTo(cursor);
+}
+
+/// Frees what `filterRows` keeps; the table shows every row again.
+pub fn freeFilter(table: *Table, gpa: std.mem.Allocator) void {
+    if (table.matches) |m| gpa.free(m);
+    table.matches = null;
+}
+
+/// The index into `rows` of shown row `i`.
+fn source(table: *const Table, i: usize) usize {
+    return if (table.matches) |m| m[i] else i;
 }
 
 /// The width of each column, at most `max_columns` of them, narrowed to fit
 /// `screen_width`.
 pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
-    const count = @min(table.columns.len, max_columns);
-    for (table.columns[0..count], buffer[0..count], 0..) |column, *width, i| {
+    const n = @min(table.columns.len, max_columns);
+    for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
         if (column.width) |fixed| {
             width.* = fixed;
             continue;
         }
         width.* = tui.width.of(column.title);
-        for (table.rows) |row| {
+        const from, const to = switch (table.fit) {
+            .all => .{ 0, table.count() },
+            .shown => table.window(),
+        };
+        for (from..to) |r| {
+            const row = table.rowAt(r);
             if (i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
         }
     }
-    const columns = buffer[0..count];
+    const columns = buffer[0..n];
     const limit = table.screen_width orelse return columns;
     // Beside the cells: with a border, a space each side and a line between and around
     // them all; without, two spaces between.
-    const around = if (table.border != null) 3 * count + 1 else 2 * (count -| 1);
+    const around = if (table.border != null) 3 * n + 1 else 2 * (n -| 1);
     var total: usize = around;
     for (columns) |width| total += width;
     while (total > limit) : (total -= 1) {
@@ -251,8 +320,8 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
             const above: usize = if (table.border != null) 3 else 1;
             if (mouse.y < table.top + above) return .none;
             const index = table.offset + (mouse.y - table.top - above);
-            const end = if (table.shown()) |height| table.offset + height else table.rows.len;
-            if (index >= @min(end, table.rows.len)) return .none;
+            const end = if (table.shown()) |height| table.offset + height else table.count();
+            if (index >= @min(end, table.count())) return .none;
             table.moveTo(index);
             table.status = .submitted;
             return .quit;
@@ -266,11 +335,7 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
     var buffer: [max_columns]usize = undefined;
     const columns = table.widths(&buffer);
     if (columns.len == 0) return;
-    const end = if (table.shown()) |height|
-        @min(table.offset + height, table.rows.len)
-    else
-        table.rows.len;
-    const start = @min(table.offset, end);
+    const start, const end = table.window();
     if (table.border != null) {
         try table.rule(w, columns, .top);
         try w.writeByte('\n');
@@ -280,7 +345,8 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         try w.writeByte('\n');
         try table.rule(w, columns, .middle);
     }
-    for (table.rows[start..end], start..) |row, i| {
+    for (start..end) |i| {
+        const row = table.rowAt(i);
         try w.writeByte('\n');
         const highlighted = table.selectable and i == table.cursor;
         const style = if (highlighted) table.styles.selected else table.styles.cell;
@@ -290,6 +356,15 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         try w.writeByte('\n');
         try table.rule(w, columns, .bottom);
     }
+}
+
+/// The rows on screen: from `offset`, at most `shown()` of them.
+fn window(table: *const Table) struct { usize, usize } {
+    const end = if (table.shown()) |height|
+        @min(table.offset + height, table.count())
+    else
+        table.count();
+    return .{ @min(table.offset, end), end };
 }
 
 fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.Error!void {
@@ -548,4 +623,44 @@ test "the mouse: the wheel moves, a click chooses a row" {
     try d.send(.{ .mouse = .{ .x = 0, .y = 3, .button = .left, .action = .press } });
     try testing.expect(d.done());
     try testing.expectEqualStrings("Linus", d.model().selected().?[0]);
+}
+
+test "filter narrows the rows, keeps the highlighted one, and an empty query shows all" {
+    var table: Table = .{ .columns = &person_columns, .rows = &people, .height = 5 };
+    defer table.freeFilter(testing.allocator);
+    table.moveTo(1);
+    const before = table.selected().?;
+    try table.filterRows(testing.allocator, before[0][1..3]);
+    try testing.expect(table.count() >= 1 and table.count() < people.len);
+    try testing.expectEqualDeep(before, table.selected().?);
+    try table.filterRows(testing.allocator, "no row has this");
+    try testing.expectEqual(0, table.count());
+    try testing.expectEqual(null, table.selected());
+    try table.filterRows(testing.allocator, "");
+    try testing.expectEqual(people.len, table.count());
+}
+
+test "a million rows: a frame reads only the rows on screen with fit = .shown" {
+    const n = 1_000_000;
+    const rows = try testing.allocator.alloc([]const []const u8, n);
+    defer testing.allocator.free(rows);
+    const cell: []const []const u8 = &.{ "target", "ok" };
+    for (rows) |*row| row.* = cell;
+    rows[n - 1] = &.{ "//last:one", "failed" };
+    var table: Table = .{
+        .columns = &.{ .{ .title = "Target" }, .{ .title = "Status" } },
+        .rows = rows,
+        .height = 3,
+        .fit = .shown,
+        .border = null,
+    };
+    defer table.freeFilter(testing.allocator);
+    table.moveTo(n - 1);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try table.view(&out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "//last:one") != null);
+    try table.filterRows(testing.allocator, "LAST");
+    try testing.expectEqual(1, table.count());
+    try testing.expectEqualStrings("failed", table.selected().?[1]);
 }
