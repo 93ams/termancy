@@ -96,7 +96,8 @@ sources: [Layer.count]std.StringArrayHashMapUnmanaged([]const u8) = @splat(.empt
 
 environ: ?*const std.process.Environ.Map = null,
 /// How INI files and sources are read from the next load on: `.{ .repeated = .list }`
-/// keeps every value of a key given more than once.
+/// keeps every value of a key given more than once, for list fields; a field that is not
+/// a list, given twice, then fails to decode, naming the key.
 ini_options: ini.ParseOptions = .{},
 automatic_env: bool = false,
 env_prefix: []const u8 = "",
@@ -1403,7 +1404,10 @@ fn sameVariant(lower: Value, higher: Value) bool {
 /// Makes keys compare without regard to ASCII case, as viper does: `Server.Port` in a file,
 /// `server.port` in a call, and `SERVER_PORT` from the environment are one key. The
 /// effective tree's keys are all lower-cased, so they no longer round-trip as written; for
-/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`.
+/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`,
+/// except INI files loaded after this call: their names are folded as they are read, so
+/// `[Build]` and `[build]` add to one list under `ini_options.repeated = .list`. Call it
+/// before loading them.
 pub fn ignoreKeyCase(config: *Config) void {
     config.case_insensitive = true;
     config.invalidate();
@@ -3401,6 +3405,11 @@ test "an INI file with sections in any case and keys given more than once" {
     try testing.expectEqualStrings("/bin", got.build.path[2]);
     try testing.expectEqual(600, got.build.timeout);
     try testing.expectEqualStrings(".plz-cache", got.cache.dir);
+    // A key that is not a list, given twice, is an error naming it.
+    try config.loadSource("twice.ini", "[build]\ntimeout = 1\ntimeout = 2\n", .ini, null);
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.InvalidValue, config.decode(Settings, .{}, &diag));
+    try testing.expectEqualStrings("build.timeout", diag.key);
 }
 
 test "references expand across layers, and cycles and missing keys are reported" {
