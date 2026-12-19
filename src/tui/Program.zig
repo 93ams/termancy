@@ -36,7 +36,7 @@
 //! | `pub fn cursor(*const Model) ?Cursor` | where the terminal's own cursor shows, in the view |
 //! | `pub fn title(*const Model) []const u8` | the window title, set when it changes |
 //! | `pub fn filter(*Model, Msg) ?Msg` | sees each message first: change it, or drop it (null) |
-//! | `pub fn above(*const Model, *Writer) !void` | lines to print above the frame, once |
+//! | `pub fn above(*Model, *Writer) !void` | lines to print above the frame, once; drain a queue here |
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
 //! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
 //!

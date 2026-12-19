@@ -119,6 +119,11 @@ const examples = [_]Example{
         .stdout = "hello\nKEY       VALUE\ngreeting  hello\nname      ada\n",
     },
     .{
+        .name = "buildlog",
+        .args = &.{ "--demo", "--snapshot" },
+        .stdout = "⠋ building  0.0s  0 lines\n",
+    },
+    .{
         .name = "monitor",
         .args = &.{"--snapshot"},
         .stdout =

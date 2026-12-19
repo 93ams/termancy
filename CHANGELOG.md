@@ -199,6 +199,9 @@ git history.
   sink)` alongside the program for a source that keeps going (a socket, a child's output,
   a followed file); each `sink.send(msg)` arrives as an `.app` message, in order, and the
   stream is canceled when the program quits. `tui.Sink(Message)` is its type.
+- **`examples/buildlog`:** a build's output in the scrollback under a live status line, no
+  alternate screen, so compiler diagnostics stay after it ends (`Model.above` with
+  `Cmd.stream`).
 - **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text; `textAlloc`
   stays as its earlier name.
 
