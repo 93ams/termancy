@@ -133,7 +133,7 @@ fn fuzzParser(_: void, smith: *testing.Smith) anyerror!void {
     try screen.resize(.{ .width = 5, .height = 7 });
     screen.write(bytes[cut..]);
     testing.allocator.free(try screen.takeResponses());
-    testing.allocator.free(try screen.textAlloc(testing.allocator));
+    testing.allocator.free(try screen.text(testing.allocator));
 }
 
 test "fuzz: escape-sequence parser and vt screen" {

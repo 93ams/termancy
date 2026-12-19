@@ -195,6 +195,13 @@ git history.
 
 ### Added
 
+- **`tui` event streams:** `Cmd.stream(id, arg)` runs `Model.stream(io, gpa, id, arg,
+  sink)` alongside the program for a source that keeps going (a socket, a child's output,
+  a followed file); each `sink.send(msg)` arrives as an `.app` message, in order, and the
+  stream is canceled when the program quits. `tui.Sink(Message)` is its type.
+- **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text; `textAlloc`
+  stays as its earlier name.
+
 - **INI keys given more than once can be lists,** as git, systemd, and Please's
   `.plzconfig` read them: `config.ini_options = .{ .repeated = .list }` (or
   `cfg.ini.parseWith(..., .{ .repeated = .list })`) keeps every value in order, and a

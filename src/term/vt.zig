@@ -8,7 +8,7 @@
 //! var screen: term.vt.Screen = try .init(gpa, .{ .width = 80, .height = 24 });
 //! defer screen.deinit();
 //! screen.write("\x1b[1;31mhello\x1b[0m\r\n");
-//! const text = try screen.textAlloc(gpa); // "hello"
+//! const text = try screen.text(gpa); // "hello"
 //! ```
 //!
 //! Interpreted: printing with autowrap and the pending-wrap column, grapheme clusters
@@ -1137,8 +1137,11 @@ pub const Screen = struct {
         }
     }
 
-    /// `writeText` into memory the caller owns.
-    pub fn textAlloc(s: *Screen, gpa: Allocator) Allocator.Error![]u8 {
+    /// The earlier name of `text`, kept for existing callers.
+    pub const textAlloc = text;
+
+    /// The scrollback and the screen as text (`writeText`), in memory the caller owns.
+    pub fn text(s: *Screen, gpa: Allocator) Allocator.Error![]u8 {
         var out: Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         s.writeText(&out.writer) catch return error.OutOfMemory;
@@ -1408,7 +1411,7 @@ const dec_special = [32]u21{
 const testing = std.testing;
 
 fn expectText(screen: *Screen, expected: []const u8) !void {
-    const text = try screen.textAlloc(testing.allocator);
+    const text = try screen.text(testing.allocator);
     defer testing.allocator.free(text);
     try testing.expectEqualStrings(expected, text);
 }

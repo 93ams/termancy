@@ -983,7 +983,7 @@ fn screenText(bytes: []const u8, columns: u16) ![]u8 {
     var screen: vt.Screen = try .init(testing.allocator, .{ .width = columns, .height = 6 });
     defer screen.deinit();
     screen.write(bytes);
-    return screen.textAlloc(testing.allocator);
+    return screen.text(testing.allocator);
 }
 
 fn expectScreen(expected: []const u8, bytes: []const u8, columns: u16) !void {

@@ -296,7 +296,7 @@ fn writeText(gpa: Allocator, io: Io, path: []const u8, recording: *const Recordi
     defer if (previous) |p| gpa.free(p);
     for (recording.frames.items) |frame| {
         @memcpy(screen.grid().cells, frame.cells);
-        const text = try screen.textAlloc(gpa);
+        const text = try screen.text(gpa);
         if (previous) |p| if (std.mem.eql(u8, p, text)) {
             gpa.free(text);
             continue;
