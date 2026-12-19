@@ -133,7 +133,7 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
     defer repl.deinit();
     if (options.history_path) |file| repl.load(file);
     defer if (options.history_path) |file| repl.save(file);
-    if (options.read_line == null and env.interactive) open: {
+    if (options.read_line == null and env.interactive and env.terminal != null) open: {
         repl.terminal = term.Terminal.open(env.io, &repl.terminal_buffer) catch break :open;
         repl.editor = .{ .gpa = env.gpa };
     }

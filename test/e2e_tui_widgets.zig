@@ -642,15 +642,16 @@ const accessible = [_][2][]const u8{.{ "ACCESSIBLE", "1" }};
 
 const pty_cases = [_]PtyCase{
     .{
-        // Tab completes the command, up recalls the line, ctrl+d on an empty line ends.
+        // Tab completes the command; the first line fails, up recalls it to be fixed;
+        // ctrl+d on an empty line ends.
         .name = "cli repl: completion, history, ctrl+d",
         .command = "\"$TERMANCY\" cli repl",
-        .keys = "cf\\tget nam\\033[D\\033[Cx\\be\\r",
+        .keys = "cf\\tget nop\\033[D\\033[Cx\\be\\r",
         .wait_for = "termancy> ",
-        .then_wait_for = "termancy> ",
-        .then_count = 2,
-        .then_keys = "\\033[A\\r\\004",
-        .stdout = "demo\ndemo\n",
+        .then_wait_for = "is not set",
+        .then_keys = "\\033[A\\b\\b\\b\\bname\\r\\004",
+        .stdout = "demo\n",
+        .shows = "key \"nope\" is not set",
     },
     .{ .name = "choose: down, enter", .command = choose_abc, .keys = "j\\r", .stdout = "b\n" },
     .{ .name = "choose: esc", .command = choose_abc, .keys = "\\033", .status = 1 },
