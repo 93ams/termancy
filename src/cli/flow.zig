@@ -73,6 +73,7 @@ const Flag = @import("Flag.zig");
 const Messages = @import("Messages.zig");
 const prompt = @import("prompt.zig");
 const text = @import("text.zig");
+const parse = @import("parse.zig");
 const values = @import("values.zig");
 
 /// How a flow asks its questions. Each function returns null when the user gave no answer
@@ -332,7 +333,7 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                     try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
                     try Messages.render(ctx.err, ctx.messages.flow_unanswered, &.{
                         ctx.translate(ask.label),
-                        comptime text.kebab(ask.field),
+                        flagName(ctx, ask.field) orelse comptime text.kebab(ask.field),
                     });
                     try ctx.err.writeByte('\n');
                     return ctx.exit(2);
@@ -376,6 +377,13 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
             return ctx.exit(1);
         }
     };
+}
+
+/// The name of the flag that sets `field`, as declared (renamed, or under `.naming`).
+fn flagName(ctx: *const Context, field: []const u8) ?[]const u8 {
+    var it = parse.visible(ctx.path);
+    while (it.next()) |flag| if (std.mem.eql(u8, flag.field, field)) return flag.name;
+    return null;
 }
 
 fn givenAsFlag(ctx: *const Context, field: []const u8) bool {
