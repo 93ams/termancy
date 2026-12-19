@@ -257,8 +257,11 @@ Two more ways to run a tree:
 
 - `App.executeLine` runs a command line given as one string, with shell-style quoting, for
   REPLs and WASM hosts.
-- `cli.repl.run(app, env, .{})` runs the tree as an interactive shell; the `shell` component
-  (`termancy tui add shell`) gives it history and tab completion.
+- `cli.repl.run(app, env, .{})` runs the tree as an interactive shell. At a terminal it edits
+  each line with readline's keys (`cli.LineEditor`): up and down walk the history, tab
+  completes from the command tree. `.history_path` keeps the history in a file between
+  runs. Piped input is read as plain lines. A `read_line` of your own (such as the `shell`
+  component, `termancy tui add shell`) replaces the editor.
 
 ## Flows
 

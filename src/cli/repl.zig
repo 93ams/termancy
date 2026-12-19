@@ -5,25 +5,32 @@
 //! const status = cli.repl.run(app, env, .{ .prompt = "app> " });
 //! ```
 //!
-//! The default reader takes plain lines from `env.in`, so a script can be piped in. For
-//! editing, history, and tab completion, give `read_line` a line editor (such as the `tui`
-//! component `termancy tui add shell` copies into a project): it gets the `Repl`, whose
-//! `history` it can offer and whose `complete` answers the tab key from the same command
-//! tree the shell scripts complete from.
+//! At a terminal the default reader is a line editor (`LineEditor`): readline's editing
+//! keys, up and down through the history, and tab completing from the same command tree
+//! the shell scripts complete from. Elsewhere it takes plain lines from `env.in`, so a
+//! script can be piped in. `history_path` keeps the history between runs. Another editor
+//! (such as the `tui` component `termancy tui add shell` copies into a project) can be
+//! given as `read_line`: it gets the `Repl`, whose `history` it can offer and whose
+//! `complete` answers the tab key.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const term = @import("term");
 const App = @import("App.zig");
 const shell = @import("shell.zig");
+const LineEditor = @import("LineEditor.zig");
 
 /// How the shell prompts and what it runs.
 pub const Options = struct {
     /// Written before each line, to `env.err`, when the run is interactive.
     prompt: []const u8 = "> ",
     /// Reads the next line, without its line break; null at the end of input. The default
-    /// reads one line from `env.in`.
+    /// edits one at a terminal (when the run is interactive), or reads one from `env.in`.
     read_line: ?*const fn (repl: *Repl) anyerror!?[]const u8 = null,
+    /// A file holding the history, one line each: read at the start, written at the end
+    /// (keeping `history_limit` lines). Null keeps the history for this run only.
+    history_path: ?[]const u8 = null,
     /// Lines that end the shell.
     exit_words: []const []const u8 = &.{ "exit", "quit" },
     /// The most lines kept in `history`.
@@ -43,6 +50,10 @@ pub const Repl = struct {
     history: std.ArrayList([]const u8) = .empty,
     /// The status of the last line run.
     status: u8 = 0,
+    /// The default reader's editor and terminal, at a terminal.
+    editor: ?LineEditor = null,
+    terminal: ?term.Terminal = null,
+    terminal_buffer: [1024]u8 = undefined,
 
     /// The completions of the last word of `line` (empty after a space), as the shell
     /// scripts would get them: each a value without description. In `arena`.
@@ -82,9 +93,36 @@ pub const Repl = struct {
         try repl.history.append(repl.env.gpa, try repl.env.gpa.dupe(u8, line));
     }
 
+    /// Reads the history from `file`, if there is one.
+    fn load(repl: *Repl, file: []const u8) void {
+        const gpa = repl.env.gpa;
+        const text = Io.Dir.cwd().readFileAlloc(repl.env.io, file, gpa, .limited(16 << 20)) catch
+            return;
+        defer gpa.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            const trimmed = std.mem.trimEnd(u8, line, "\r");
+            if (trimmed.len > 0) repl.remember(trimmed) catch return;
+        }
+    }
+
+    /// Writes the history to `file`, creating its directory. A history that cannot be
+    /// written is not worth failing the shell for, so errors are dropped.
+    fn save(repl: *Repl, file: []const u8) void {
+        const io = repl.env.io;
+        const cwd = Io.Dir.cwd();
+        if (std.fs.path.dirname(file)) |parent| cwd.createDirPath(io, parent) catch return;
+        var text: Io.Writer.Allocating = .init(repl.env.gpa);
+        defer text.deinit();
+        for (repl.history.items) |line| text.writer.print("{s}\n", .{line}) catch return;
+        cwd.writeFile(io, .{ .sub_path = file, .data = text.written() }) catch return;
+    }
+
     fn deinit(repl: *Repl) void {
         for (repl.history.items) |line| repl.env.gpa.free(line);
         repl.history.deinit(repl.env.gpa);
+        if (repl.editor) |*editor| editor.deinit();
+        if (repl.terminal) |*terminal| terminal.close();
     }
 };
 
@@ -93,6 +131,12 @@ pub const Repl = struct {
 pub fn run(app: App, env: App.Environment, options: Options) u8 {
     var repl: Repl = .{ .app = app, .env = env, .options = options };
     defer repl.deinit();
+    if (options.history_path) |file| repl.load(file);
+    defer if (options.history_path) |file| repl.save(file);
+    if (options.read_line == null and env.interactive and env.terminal != null) open: {
+        repl.terminal = term.Terminal.open(env.io, &repl.terminal_buffer) catch break :open;
+        repl.editor = .{ .gpa = env.gpa };
+    }
     while (true) {
         const read = options.read_line orelse readLine;
         const line_or_null = read(&repl) catch |err| {
@@ -111,13 +155,27 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
     return repl.status;
 }
 
+/// Tab's completions for the editor, from the command tree.
+const Completer = struct {
+    repl: *Repl,
+
+    pub fn complete(c: *const Completer, arena: Allocator, line: []const u8) ![]const []const u8 {
+        return c.repl.complete(arena, line);
+    }
+};
+
 fn isExit(options: Options, line: []const u8) bool {
     for (options.exit_words) |word| if (std.mem.eql(u8, word, line)) return true;
     return false;
 }
 
-/// The default reader: the prompt (when interactive), then one line from `env.in`.
+/// The default reader: the line editor at a terminal; otherwise the prompt (when
+/// interactive), then one line from `env.in`.
 fn readLine(repl: *Repl) anyerror!?[]const u8 {
+    if (repl.editor) |*editor| {
+        editor.history = repl.history.items;
+        return editor.readLine(&repl.terminal.?, repl.options.prompt, &Completer{ .repl = repl });
+    }
     const in = repl.env.in orelse return null;
     if (repl.env.interactive) {
         try repl.env.err.writeAll(repl.options.prompt);
@@ -185,6 +243,35 @@ test "the end of input ends the shell with the last status" {
     defer err.deinit();
     try testing.expectEqual(2, runScript("hello --nope", &out, &err));
     try testing.expect(std.mem.startsWith(u8, err.written(), "app: unknown flag: --nope\n"));
+}
+
+test "history_path keeps the history between runs" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const file = try std.fs.path.join(testing.allocator, &.{ dir, "state", "history" });
+    defer testing.allocator.free(file);
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const app: App = .{ .root = &root };
+    for ([_][]const u8{ "hello a\nhello b\n", "hello b\nhello c\n" }) |script| {
+        var in: Io.Reader = .fixed(script);
+        _ = run(app, .{
+            .io = testing.io,
+            .gpa = testing.allocator,
+            .environ = &environ,
+            .out = &out.writer,
+            .err = &out.writer,
+            .in = &in,
+        }, .{ .history_path = file, .history_limit = 3 });
+    }
+    const gpa = testing.allocator;
+    const saved = try tmp.dir.readFileAlloc(testing.io, "state/history", gpa, .unlimited);
+    defer gpa.free(saved);
+    try testing.expectEqualStrings("hello a\nhello b\nhello c\n", saved);
 }
 
 test "complete answers from the command tree" {
