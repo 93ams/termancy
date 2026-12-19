@@ -193,6 +193,11 @@ git history.
 
 ### Added
 
+- **`cli.flags(..., .{ .naming = .preserve })` keeps snake_case flag names:** `dry_run`
+  is `--dry_run`, and a group joins its prefix with `_` (`--cache_dir`) unless its
+  `.separator` says otherwise. `GroupPlace.separator` is now optional: unset, it follows
+  the naming (`-`, or `_`).
+
 - **`termancy ui` grows into a full set of shell-script widgets,** with shared flags,
   defaults, keys, and exit statuses:
   - Every interactive command takes `--timeout 500ms` (status 124 and `timed out` on stderr;
@@ -578,6 +583,15 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **A command tree of more than a few inline subcommands no longer needs
+  `@setEvalBranchQuota` from its author:** commands nested in one `cli.command` share one
+  compile-time evaluation, and the default quota of 1000 ran out after about eight
+  without flags. `cli.command` now raises it to 1,000,000 for the whole tree. The only
+  cost is that a compile-time loop that never ends, elsewhere in the same evaluation, is
+  reported later.
+- **A required question nobody can answer names its flag as declared,** renamed or
+  snake_case, not as the field's name in kebab case.
 
 - **A lock file cut short by a power loss could name another process for good**, found
   under TARDIS: a power loss between the two parts of a short write of the PID left a

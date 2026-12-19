@@ -107,6 +107,10 @@ pub const color_flag = builtin_flags[5];
 /// usually stored in a `const`.
 pub fn command(comptime spec: anytype) Command {
     comptime {
+        // Commands nested inline share one evaluation, so the default quota of 1000 runs
+        // out after a handful; the quota only ever rises, so this is a ceiling for the
+        // whole tree, not a budget per command.
+        @setEvalBranchQuota(1_000_000);
         const S = @TypeOf(spec);
         const named = @hasField(S, "name");
         const where = if (named) "cli.command(\"" ++ spec.name ++ "\"): " else "cli.command: ";
@@ -855,4 +859,43 @@ test "a handler decodes and checks many flags, as settings too, within the budge
     const result = try @import("testing.zig").run(app, &.{ "--f0", "1", "--f47", "9" }, .{});
     defer result.deinit();
     try result.expect(0, "", "");
+}
+
+test "a tree of many inline subcommands needs no branch quota from the caller" {
+    const run = struct {
+        fn run(_: *Context) !void {}
+    }.run;
+    const root = comptime command(.{ .name = "big", .subcommands = .{
+        command(.{ .name = "a0", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a1", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a2", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a3", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a4", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a5", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a6", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a7", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a8", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "a9", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b0", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b1", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b2", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b3", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b4", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b5", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b6", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b7", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b8", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "b9", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c0", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c1", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c2", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c3", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c4", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c5", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c6", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c7", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c8", .summary = "x", .description = "y", .hidden = false, .run = run }),
+        command(.{ .name = "c9", .summary = "x", .description = "y", .hidden = false, .run = run }),
+    } });
+    try testing.expectEqual(30, root.subcommands.len);
 }

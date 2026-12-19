@@ -142,7 +142,9 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.internal = true` | state, such as a flow's, that is not a flag |
 
 Beside `.fields`, `.exclusive`, `.together`, and `.one_required` take groups of fields:
-`.exclusive = &.{&.{ .json, .yaml }}`.
+`.exclusive = &.{&.{ .json, .yaml }}`. `.naming = .preserve` keeps the fields' snake_case
+names (`--dry_run`, groups joined with `_`: `--cache_dir`) instead of kebab case; a
+field's `.name` and a group's `.separator` still win, and `--no-` still negates.
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,
 `[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`. A field without a
