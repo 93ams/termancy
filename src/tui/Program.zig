@@ -38,7 +38,7 @@
 //! | `pub fn filter(*Model, Msg) ?Msg` | sees each message first: change it, or drop it (null) |
 //! | `pub fn above(*const Model, *Writer) !void` | lines to print above the frame, once |
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
-//! | `pub fn handoff`, `pub fn work` | see `Cmd.handoff`, `Cmd.work` |
+//! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
 //!
 //! The program core is free of I/O and clocks: `start`, `send`, `feed`, `advance`, and
 //! `resize` drive it and write frames to a `*std.Io.Writer`. `run` connects it to a
@@ -111,6 +111,19 @@ pub fn Message(comptime App: type) type {
 /// The message type of a model without application messages.
 pub const Msg = Message(void);
 
+/// Where `Model.stream` sends its messages (see `Cmd.stream`): safe from any thread.
+pub fn Sink(comptime App: type) type {
+    return struct {
+        context: *anyopaque,
+        sendFn: *const fn (context: *anyopaque, msg: App) Allocator.Error!void,
+
+        /// Delivers `msg` to the model as an `.app` message, soon after.
+        pub fn send(sink: @This(), msg: App) Allocator.Error!void {
+            return sink.sendFn(sink.context, msg);
+        }
+    };
+}
+
 /// What `update` asks the program to do next: nothing, quit, start timers, or several of
 /// these. A plain value with no pointers, so it is always safe to return.
 pub const Cmd = struct {
@@ -128,6 +141,8 @@ pub const Cmd = struct {
         handoff: u32,
         /// Run `Model.work` in the background (see `work`).
         work: Work,
+        /// Run `Model.stream` in the background (see `stream`).
+        stream: Work,
         /// Stop the process as Ctrl-Z does in a shell (see `suspend_process`).
         suspend_process,
         /// A timer aligned to the clock (see `every`).
@@ -155,7 +170,12 @@ pub const Cmd = struct {
 
     /// Background work: `Model.work(io, gpa, id, arg)`, whose result arrives as an `.app`
     /// message.
-    pub const Work = struct { id: u32, arg: u64 = 0 };
+    pub const Work = struct {
+        id: u32,
+        arg: u64 = 0,
+        /// A `Cmd.stream`, not a `Cmd.work`.
+        stream: bool = false,
+    };
 
     /// A timer: after `after`, the model receives `.tick = id`. Timers fire once; set the
     /// next one from the `.tick` handler to repeat.
@@ -196,6 +216,19 @@ pub const Cmd = struct {
     /// model that returns this must declare `work` and `Message`.
     pub fn work(id: u32, arg: u64) Cmd {
         return one(.{ .work = .{ .id = id, .arg = arg } });
+    }
+
+    /// Runs `Model.stream(io, gpa, id, arg, sink: Sink(Message)) void` concurrently with
+    /// the program, for a source of events that keeps going: a socket, a child process's
+    /// output, a file being followed, a build's log. Each `sink.send(msg)` arrives as an
+    /// `.app` message, in order; payloads that point at memory must outlive their
+    /// delivery (the model frees them). The stream ends when the function returns, and is
+    /// canceled when the program quits: blocking `Io` calls in it then fail with
+    /// `error.Canceled`, and it should return. Like `work`, it cannot see the model, and
+    /// allocates with the program's allocator. Without concurrency it runs at once, to its
+    /// end. A model that returns this must declare `stream` and `Message`.
+    pub fn stream(id: u32, arg: u64) Cmd {
+        return one(.{ .stream = .{ .id = id, .arg = arg, .stream = true } });
     }
 
     /// Stops the process as Ctrl-Z does in a shell: the terminal is restored, the process
@@ -560,6 +593,16 @@ pub fn Program(comptime Model: type) type {
             if (builtin.os.tag != .windows and p.wakeable.load(.acquire)) winch.wake();
         }
 
+        /// A sink that posts to this program, for `Model.stream`.
+        pub fn sink(p: *Self) Sink(App) {
+            return .{ .context = p, .sendFn = sinkSend };
+        }
+
+        fn sinkSend(context: *anyopaque, msg: App) Allocator.Error!void {
+            const p: *Self = @ptrCast(@alignCast(context));
+            return p.post(.{ .app = msg });
+        }
+
         /// Delivers what was posted, oldest first, and draws the result once.
         pub fn deliverPosted(p: *Self) Error!void {
             if (!p.posting.load(.acquire)) return;
@@ -831,6 +874,13 @@ pub fn Program(comptime Model: type) type {
                     if (!@hasDecl(Model, "work") or App == void) {
                         @panic(@typeName(Model) ++ " returned Cmd.work but has no work and " ++
                             "Message");
+                    }
+                    try p.queued_work.append(p.gpa, job);
+                },
+                .stream => |job| {
+                    if (!@hasDecl(Model, "stream") or App == void) {
+                        @panic(@typeName(Model) ++ " returned Cmd.stream but has no stream " ++
+                            "and Message");
                     }
                     try p.queued_work.append(p.gpa, job);
                 },
@@ -1196,7 +1246,7 @@ pub fn Program(comptime Model: type) type {
                     p.now = .now(io, .awake);
                     continue;
                 }
-                const busy = jobs.running.items.len > 0 or
+                const busy = jobs.busy(p) or
                     (p.posting.load(.acquire) and !p.wakeable.load(.acquire));
                 if (builtin.os.tag == .windows) {
                     // shortcut: on Windows a console handle is never asynchronous, and
@@ -1283,7 +1333,7 @@ pub fn Program(comptime Model: type) type {
                     try p.reacquire(.none);
                     continue;
                 }
-                const busy = jobs.running.items.len > 0 or p.posting.load(.acquire);
+                const busy = jobs.busy(p) or p.posting.load(.acquire);
                 const event = try session.next(.{
                     .deadline = .{ .raw = p.waitDeadline(busy), .clock = .awake },
                 });
@@ -1345,23 +1395,40 @@ pub fn Program(comptime Model: type) type {
                 result: App = undefined,
                 future: Io.Future(void) = undefined,
 
-                fn run(job: *Job, io: Io, gpa: Allocator) void {
-                    job.result = Model.work(io, gpa, job.work.id, job.work.arg);
+                fn run(job: *Job, io: Io, gpa: Allocator, p: *Self) void {
+                    if (job.work.stream) {
+                        if (@hasDecl(Model, "stream")) {
+                            Model.stream(io, gpa, job.work.id, job.work.arg, p.sink());
+                        }
+                    } else if (@hasDecl(Model, "work")) {
+                        job.result = Model.work(io, gpa, job.work.id, job.work.arg);
+                    }
                     job.done.store(true, .release);
                 }
             };
 
+            const enabled = (@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and App != void;
+
+            /// Whether to look for finished jobs often: work is running, or a stream is and
+            /// its posts cannot wake the loop.
+            fn busy(jobs: *const Jobs, p: *const Self) bool {
+                for (jobs.running.items) |job| {
+                    if (!job.work.stream or !p.wakeable.load(.acquire)) return true;
+                }
+                return false;
+            }
+
             /// Starts every queued job; runs one at once when there is no concurrency.
             fn start(jobs: *Jobs, p: *Self) Error!void {
-                if (!@hasDecl(Model, "work") or App == void) return;
+                if (!enabled) return;
                 while (p.takeWork()) |work| {
                     const job = try jobs.gpa.create(Job);
                     job.* = .{ .work = work };
-                    job.future = jobs.io.concurrent(Job.run, .{ job, jobs.io, jobs.gpa }) catch {
-                        Job.run(job, jobs.io, jobs.gpa);
+                    job.future = jobs.io.concurrent(Job.run, .{ job, jobs.io, jobs.gpa, p }) catch {
+                        Job.run(job, jobs.io, jobs.gpa, p);
                         const result = job.result;
                         jobs.gpa.destroy(job);
-                        try p.send(.{ .app = result });
+                        if (work.stream) try p.deliverPosted() else try p.send(.{ .app = result });
                         continue;
                     };
                     try jobs.running.append(jobs.gpa, job);
@@ -1370,7 +1437,7 @@ pub fn Program(comptime Model: type) type {
 
             /// Delivers the results of the jobs that finished.
             fn collect(jobs: *Jobs, p: *Self) Error!void {
-                if (!@hasDecl(Model, "work") or App == void) return;
+                if (!enabled) return;
                 var i: usize = 0;
                 while (i < jobs.running.items.len) {
                     const job = jobs.running.items[i];
@@ -1381,13 +1448,14 @@ pub fn Program(comptime Model: type) type {
                     job.future.await(jobs.io);
                     _ = jobs.running.orderedRemove(i);
                     const result = job.result;
+                    const stream = job.work.stream;
                     jobs.gpa.destroy(job);
-                    try p.send(.{ .app = result });
+                    if (!stream) try p.send(.{ .app = result });
                 }
             }
 
             fn cancelAll(jobs: *Jobs) void {
-                if (@hasDecl(Model, "work") and App != void) {
+                if (enabled) {
                     for (jobs.running.items) |job| {
                         job.future.cancel(jobs.io);
                         jobs.gpa.destroy(job);
@@ -1762,4 +1830,55 @@ test "background work runs concurrently and its result arrives as a message" {
     }
     try std.testing.expectEqual(42, p.model.value);
     try std.testing.expectEqual(0, jobs.running.items.len);
+}
+
+test "a stream's messages arrive in order while it runs, and quitting cancels it" {
+    const Msg64 = Message(u64);
+    const Model = struct {
+        sum: u64 = 0,
+        seen: u64 = 0,
+        pub const Message = u64;
+        pub fn start(_: *@This()) Cmd {
+            return .stream(7, 3);
+        }
+        pub fn update(m: *@This(), msg: Msg64) Cmd {
+            switch (msg) {
+                .app => |value| {
+                    // In order: each value is the next one.
+                    if (value == m.seen + 1) m.seen = value;
+                    m.sum += value;
+                },
+                else => {},
+            }
+            return .none;
+        }
+        pub fn stream(io: Io, _: Allocator, id: u32, arg: u64, sink: Sink(u64)) void {
+            std.debug.assert(id == 7);
+            for (1..arg + 1) |i| sink.send(i) catch return;
+            // A source with nothing more to say yet: blocks until canceled.
+            io.sleep(.fromSeconds(3600), .awake) catch return;
+        }
+        pub fn view(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.print("{d}", .{m.sum});
+        }
+    };
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var model: Model = .{};
+    var p: Program(Model) = .init(std.testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    var jobs: Program(Model).Jobs = .{ .gpa = std.testing.allocator, .io = std.testing.io };
+    try jobs.start(&p);
+    var waited: usize = 0;
+    while (p.model.sum < 6 and waited < 2000) : (waited += 1) {
+        try jobs.collect(&p);
+        try p.deliverPosted();
+        std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    try std.testing.expectEqual(6, p.model.sum);
+    try std.testing.expectEqual(3, p.model.seen);
+    // Still running, blocked; the program's end cancels it (and the test would hang if not).
+    if (jobs.running.items.len > 0) try std.testing.expect(!jobs.running.items[0].done.load(.acquire));
+    jobs.cancelAll();
 }

@@ -155,9 +155,16 @@ pub fn Driver(comptime Model: type) type {
         /// Runs background work at once, lends the terminal out while the program asks
         /// to, then syncs the screen.
         fn lend(d: *Self) Error!void {
-            if (@hasDecl(Model, "work") and Program.App != void) {
+            if ((@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and Program.App != void) {
                 while (d.program.takeWork()) |work| {
-                    try d.program.send(.{ .app = Model.work(d.io, d.gpa, work.id, work.arg) });
+                    if (work.stream) {
+                        if (@hasDecl(Model, "stream")) {
+                            Model.stream(d.io, d.gpa, work.id, work.arg, d.program.sink());
+                        }
+                        try d.program.deliverPosted();
+                    } else if (@hasDecl(Model, "work")) {
+                        try d.program.send(.{ .app = Model.work(d.io, d.gpa, work.id, work.arg) });
+                    }
                 }
             }
             while (d.program.pending != null) {
@@ -1441,4 +1448,29 @@ test writeTrimmed {
     try writeTrimmed(&w, "a  \n b \n   \n\n");
     try writeTrimmed(&w, "\n  \n");
     try testing.expectEqualStrings("a\n b\n", w.buffered());
+}
+
+test "Driver: a stream's messages arrive when it runs" {
+    const Feed = struct {
+        lines: u32 = 0,
+        pub const Message = u32;
+        pub fn update(m: *@This(), msg: program_zig.Message(u32)) Cmd {
+            switch (msg) {
+                .key => return .stream(0, 4),
+                .app => |n| m.lines += n,
+                else => {},
+            }
+            return .none;
+        }
+        pub fn stream(_: Io, _: Allocator, _: u32, arg: u64, sink: program_zig.Sink(u32)) void {
+            for (0..arg) |_| sink.send(1) catch return;
+        }
+        pub fn view(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.print("{d} lines", .{m.lines});
+        }
+    };
+    var d: Driver(Feed) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.press("s");
+    try d.expectFrame("4 lines");
 }

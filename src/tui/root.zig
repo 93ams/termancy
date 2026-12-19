@@ -6,7 +6,7 @@
 //!
 //! | name | |
 //! |---|---|
-//! | `Program(Model)`, `Msg`, `Message(App)`, `Cmd`, `Options`, `Outcome` | the runner |
+//! | `Program(Model)`, `Msg`, `Message(App)`, `Cmd`, `Sink`, `Options`, `Outcome` | the runner |
 //! | `run`, `runSession`, `RunOptions` | in one call: on the terminal (a snapshot without one), or remote |
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
@@ -87,6 +87,7 @@ pub const Program = program.Program;
 pub const Message = program.Message;
 pub const Msg = program.Msg;
 pub const Cmd = program.Cmd;
+pub const Sink = program.Sink;
 pub const Options = program.Options;
 pub const Outcome = program.Outcome;
 pub const rowsOf = program.rowsOf;
