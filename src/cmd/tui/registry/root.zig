@@ -21,6 +21,7 @@ const std = @import("std");
 pub const Prompts = @import("prompts.zig");
 pub const Form = @import("form.zig");
 pub const Tabs = @import("tabs.zig");
+pub const Split = @import("split.zig");
 pub const Table = @import("table.zig");
 pub const Spinner = @import("spinner.zig");
 pub const Progress = @import("progress.zig");
@@ -64,6 +65,7 @@ pub const files = [_]File{
     .{ .name = "select.zig", .source = @embedFile("select.zig") },
     .{ .name = "shell.zig", .source = @embedFile("shell.zig") },
     .{ .name = "spinner.zig", .source = @embedFile("spinner.zig") },
+    .{ .name = "split.zig", .source = @embedFile("split.zig") },
     .{ .name = "stopwatch.zig", .source = @embedFile("stopwatch.zig") },
     .{ .name = "table.zig", .source = @embedFile("table.zig") },
     .{ .name = "tabs.zig", .source = @embedFile("tabs.zig") },
@@ -95,6 +97,7 @@ test {
     std.testing.refAllDecls(@import("spinner.zig"));
     std.testing.refAllDecls(@import("stopwatch.zig"));
     std.testing.refAllDecls(@import("table.zig"));
+    std.testing.refAllDecls(@import("split.zig"));
     std.testing.refAllDecls(@import("tabs.zig"));
     std.testing.refAllDecls(@import("textarea.zig"));
     std.testing.refAllDecls(@import("timer.zig"));

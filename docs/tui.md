@@ -132,7 +132,7 @@ it.
 | `progress`, `multiprogress` | gradients and spring animation |
 | `table`, `tree`, `chart` | data: sparklines and bars in `chart` |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways; `pager` searches, with line numbers; `markdown` is a reader |
-| `paginator`, `tabs`, `help` | |
+| `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
 | `filepicker` | permissions and sizes; files, directories, or both to choose |
 | `form` | huh: inputs, texts, selects with filtering, multi-selects, confirms, files, notes, pages, conditions, and themes |

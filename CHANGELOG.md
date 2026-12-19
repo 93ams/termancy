@@ -207,6 +207,8 @@ git history.
   `fit = .shown` sizes columns from the rows on screen, so a frame of a million rows
   reads only those (`freeFilter` frees the filter). A tree's `query` shows the matching
   nodes and their ancestors, opened.
+- **`split` component:** panes side by side or stacked, in titled borders, one focused
+  (tab and shift+tab); with `tabs` and `help` it makes a multi-pane view with a key bar.
 - **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text; `textAlloc`
   stays as its earlier name.
 

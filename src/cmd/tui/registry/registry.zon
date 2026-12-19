@@ -65,6 +65,11 @@
             .files = .{"form.zig"},
             .requires = .{ "input", "textarea", "filepicker" },
         },
+        .split = .{
+            .summary = "Panes side by side or stacked, titled, one focused",
+            .files = .{"split.zig"},
+            .requires = .{},
+        },
         .tabs = .{
             .summary = "A row of tabs with the active tab's content",
             .files = .{"tabs.zig"},
