@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`Config.changed` takes `*Config`**, not `*const Config`: it notes when a file it
+  compared by its bytes has settled. Call it from the thread that owns the `Config`.
 - **`termancy ui` commands behave differently:**
   - `write` submits with enter; ctrl+j (or alt+enter) starts a line, and Ctrl-D
     still submits.
@@ -601,6 +603,17 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`app | head` no longer crashes on Windows when the pipe came from Git Bash or MSYS2,**
+  or an IDE console: a standard stream inherited for asynchronous I/O answered a write
+  into a full pipe with "pending", which std took for unreachable. `App.run` marks such a
+  stream nonblocking (`cli.terminal.standardStream`), so the write waits.
+- **A watch loop could miss a configuration change for good**, found under TARDIS:
+  `Config.changed` compared size, modification time and inode, and two writes of one size
+  in one clock tick (as two quick `termancy cfg set` make, by rename), the second onto
+  the inode number the first freed, left all three as they were. A file read within
+  `racy_window_ns` (two seconds) of its last write is now compared by its bytes too,
+  until a look after the window finds them the same, as git does for a racily clean
+  entry.
 - **A command tree of more than a few inline subcommands no longer needs
   `@setEvalBranchQuota` from its author:** commands nested in one `cli.command` share one
   compile-time evaluation, and the default quota of 1000 ran out after about eight

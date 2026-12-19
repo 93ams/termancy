@@ -52,6 +52,24 @@ pub fn interactive(
     return stdin_tty and stderr_tty and !term.capability.ci(environ);
 }
 
+/// `file` (a standard stream) with its `nonblocking` flag matching how the handle was
+/// opened. On Windows a process can inherit a stream opened for asynchronous I/O (the
+/// pipes of Git Bash / MSYS2, some IDE consoles): there a write into a full pipe answers
+/// "pending", which std treats as unreachable on a handle it believes synchronous, so
+/// `app | head` crashed. Marked nonblocking, std waits for such a write to complete.
+/// Elsewhere, and when the system does not say, `file` is returned unchanged.
+pub fn standardStream(file: Io.File) Io.File {
+    if (@import("builtin").os.tag != .windows) return file;
+    const windows = std.os.windows;
+    var mode: windows.FILE.MODE = undefined;
+    var iosb: windows.IO_STATUS_BLOCK = undefined;
+    const status = windows.ntdll.NtQueryInformationFile(file.handle, &iosb, &mode, @sizeOf(windows.FILE.MODE), .Mode);
+    if (status != .SUCCESS) return file;
+    var out = file;
+    out.flags.nonblocking = mode.IO == .ASYNCHRONOUS;
+    return out;
+}
+
 /// The console's code pages before `useUtf8`, to put back.
 pub const CodePages = struct { input: u32, output: u32 };
 
