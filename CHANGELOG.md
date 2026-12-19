@@ -193,6 +193,12 @@ git history.
 
 ### Added
 
+- **`cli.repl` edits lines at a terminal out of the box** (`cli.LineEditor`): left and
+  right, home and end, ctrl+a/e/b/f/w/u/k, backspace and delete, up and down through the
+  history keeping the line being typed, and tab completing the word before the cursor from
+  the command tree. Ctrl+c drops the line and ctrl+d on an empty one ends the shell. Piped
+  input is still read as plain lines. `Options.history_path` reads the history from a
+  file at the start and writes it back at the end, keeping `history_limit` lines.
 - **`term.highlight` knows Starlark,** for Bazel, Buck, and Please build files (`BUILD`,
   `BUILD.bazel`, `BUILD.plz`, `.bzl`, `.build_defs`, `WORKSPACE`, `Tiltfile`): rule calls
   as functions, `glob`/`select`/`load` and the other built-ins, and labels
