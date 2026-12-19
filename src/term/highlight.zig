@@ -68,7 +68,7 @@ pub const Language = struct {
     special: Special = .none,
 
     /// Formats with rules of their own.
-    pub const Special = enum { none, diff, markup, data_keys, ini, markdown };
+    pub const Special = enum { none, diff, markup, data_keys, ini, markdown, starlark };
 };
 
 /// Writes `source` highlighted for `language` in `theme`'s styles.
@@ -207,6 +207,13 @@ pub const Lexer = struct {
             if (rest[n] == '\n' and !spans_lines) break;
         }
         const len = @min(n, rest.len);
+        // A build label in Starlark: `"//pkg:target"`, `":target"`, `"@repo//pkg"`.
+        if (lx.language.special == .starlark and len > 1) {
+            const body = rest[1..len];
+            for ([_][]const u8{ "//", ":", "@" }) |start| {
+                if (std.mem.startsWith(u8, body, start)) return lx.take(.tag, len);
+            }
+        }
         // A key in JSON and YAML: a string followed by `:`.
         if (lx.language.special == .data_keys) {
             var after = len;
@@ -487,6 +494,34 @@ pub const languages = [_]Language{
         .builtins = &.{
             "print", "len",    "range", "open", "isinstance", "super", "self", "enumerate", "zip",
             "map",   "filter",
+        },
+        .constants = &.{ "True", "False", "None" },
+        .line_comments = &.{"#"},
+    },
+    .{
+        .name = "starlark",
+        // Bazel's and Buck's `BUILD`, `BUILD.bazel`, `.bzl`; Please's `BUILD.plz`,
+        // `.build_defs`; `WORKSPACE`, `MODULE.bazel`; Tilt's `Tiltfile`.
+        .aliases = &.{
+            "star",       "bzl",       "bazel",    "build", "buck", "plz",
+            "build_defs", "workspace", "tiltfile", "sky",
+        },
+        .special = .starlark,
+        .keywords = &.{
+            "and", "break",  "continue", "def", "elif", "else", "for",    "if",
+            "in",  "lambda", "load",     "not", "or",   "pass", "return",
+        },
+        // The Starlark language's, then BUILD files' (Bazel, Buck, Please).
+        .builtins = &.{
+            "all",       "any",    "bool",           "dict",          "dir",
+            "enumerate", "fail",   "getattr",        "hasattr",       "hash",
+            "int",       "len",    "list",           "max",           "min",
+            "print",     "range",  "repr",           "reversed",      "sorted",
+            "str",       "tuple",  "type",           "zip",           "struct",
+            "glob",      "select", "package",        "exports_files", "package_group",
+            "licenses",  "native", "rule",           "attr",          "provider",
+            "depset",    "Label",  "existing_rules", "subinclude",    "CONFIG",
+            "workspace", "module", "bazel_dep",
         },
         .constants = &.{ "True", "False", "None" },
         .line_comments = &.{"#"},
@@ -1012,6 +1047,25 @@ test "python, shell, json, yaml, diff" {
     try expectTokens("diff", "--- a\n+new\n-old\n same", &.{
         .{ .heading, "--- a\n" }, .{ .inserted, "+new\n" }, .{ .deleted, "-old\n" },
     });
+}
+
+test "starlark: rules, builtins, and labels" {
+    const build = "go_binary(name = \"x\", deps = [\"//a/b:c\", \":d\"], srcs = glob([\"*.go\"]))";
+    try expectTokens("BUILD", build, &.{
+        .{ .function, "go_binary" }, .{ .punctuation, "(" }, .{ .text, "name" },
+        .{ .operator, "=" },         .{ .string, "\"x\"" },  .{ .punctuation, "," },
+        .{ .text, "deps" },          .{ .operator, "=" },    .{ .punctuation, "[" },
+        .{ .tag, "\"//a/b:c\"" },    .{ .punctuation, "," }, .{ .tag, "\":d\"" },
+        .{ .punctuation, "]" },      .{ .punctuation, "," }, .{ .text, "srcs" },
+        .{ .operator, "=" },         .{ .builtin, "glob" },
+    });
+    try expectTokens("bzl", "load(\"@rules_go//go:def.bzl\", \"go_library\")", &.{
+        .{ .keyword, "load" }, .{ .punctuation, "(" }, .{ .tag, "\"@rules_go//go:def.bzl\"" },
+    });
+    try testing.expectEqualStrings("starlark", languageOfPath("pkg/BUILD").?.name);
+    try testing.expectEqualStrings("starlark", languageOfPath("BUILD.bazel").?.name);
+    try testing.expectEqualStrings("starlark", languageOfPath("BUILD.plz").?.name);
+    try testing.expectEqualStrings("starlark", languageOfPath("defs.build_defs").?.name);
 }
 
 test "language lookup by name and path" {
