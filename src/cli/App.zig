@@ -171,11 +171,13 @@ pub fn run(app: App, init: std.process.Init) u8 {
 
     var out_buffer: [4096]u8 = undefined;
     var err_buffer: [1024]u8 = undefined;
-    var out = Io.File.stdout().writer(init.io, &out_buffer);
-    var err_file = Io.File.stderr().writer(init.io, &err_buffer);
+    // Standard streams are streams (pipes have no position), and an inherited
+    // asynchronous handle needs the nonblocking flag (`terminal.standardStream`).
+    var out = terminal.standardStream(Io.File.stdout()).writerStreaming(init.io, &out_buffer);
+    var err_file = terminal.standardStream(Io.File.stderr()).writerStreaming(init.io, &err_buffer);
     var err: LineFlushed = .{ .inner = &err_file.interface };
     var in_buffer: [1024]u8 = undefined;
-    var in = Io.File.stdin().readerStreaming(init.io, &in_buffer);
+    var in = terminal.standardStream(Io.File.stdin()).readerStreaming(init.io, &in_buffer);
     const interactive = terminal.interactive(
         init.environ_map,
         Io.File.stdin().isTty(init.io) catch false,
