@@ -12,8 +12,15 @@
 //!
 //! Memory comes from `std.testing.allocator`, so a leak in a handler fails the test. Only
 //! call this from tests.
+//!
+//! Output goes through `ctx.out` and `ctx.err`. Under `zig build`, a test's file descriptor 1
+//! is the build runner's protocol pipe, and bytes written there directly corrupt it until the
+//! build hangs; `run` points it at a file meanwhile and fails with `error.WroteToStdout` when
+//! anything lands there.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const posix = std.posix;
 const sets = @import("sets.zig");
 const field = @import("field");
 const App = @import("App.zig");
@@ -67,6 +74,9 @@ pub fn run(app: App, args: []const []const u8, options: Options) !Run {
     defer err.deinit();
     var in: std.Io.Reader = .fixed(options.stdin orelse "");
     const io = std.testing.io;
+    var stray: Stray = .{};
+    stray.start(io);
+    defer stray.deinit(io);
     const saved = if (options.cwd) |dir| saved: {
         const here = try std.Io.Dir.cwd().openDir(io, ".", .{});
         errdefer here.close(io);
@@ -86,10 +96,74 @@ pub fn run(app: App, args: []const []const u8, options: Options) !Run {
         .in = if (options.stdin != null) &in else null,
         .interactive = options.stdin != null,
     }, args);
+    stray.stop();
+    try stray.check(io);
     const out_text = try out.toOwnedSlice();
     errdefer gpa.free(out_text);
     return .{ .status = status, .out = out_text, .err = try err.toOwnedSlice() };
 }
+
+/// File descriptor 1, swapped for a file while the application runs, so that output written
+/// around `ctx.out` is caught instead of reaching the test runner.
+const Stray = struct {
+    // shortcut: Windows and WASI run unguarded (no dup2 there), until a consumer hits it there.
+    const guarded = builtin.os.tag != .windows and builtin.os.tag != .wasi;
+
+    /// Whether `check` says on standard error what was written; off only in this file's test.
+    var report = true;
+
+    tmp: ?std.testing.TmpDir = null,
+    file: ?std.Io.File = null,
+    saved: ?posix.fd_t = null,
+
+    /// Points file descriptor 1 at a fresh file; on any failure leaves it alone.
+    fn start(s: *Stray, io: std.Io) void {
+        if (!guarded) return;
+        s.tmp = std.testing.tmpDir(.{});
+        s.file = s.tmp.?.dir.createFile(io, "stdout", .{ .read = true }) catch return;
+        const rc = posix.system.dup(1);
+        if (posix.errno(rc) != .SUCCESS) return;
+        if (posix.errno(posix.system.dup2(s.file.?.handle, 1)) != .SUCCESS) {
+            _ = posix.system.close(@intCast(rc));
+            return;
+        }
+        s.saved = @intCast(rc);
+    }
+
+    /// Gives file descriptor 1 back.
+    fn stop(s: *Stray) void {
+        if (!guarded) return;
+        const saved = s.saved orelse return;
+        if (posix.errno(posix.system.dup2(saved, 1)) != .SUCCESS) {
+            @panic("cli.testing: cannot restore standard output");
+        }
+        _ = posix.system.close(saved);
+        s.saved = null;
+    }
+
+    /// Gives file descriptor 1 back if `stop` has not, and removes the file.
+    fn deinit(s: *Stray, io: std.Io) void {
+        s.stop();
+        if (s.file) |file| file.close(io);
+        if (s.tmp) |*tmp| tmp.cleanup();
+    }
+
+    /// Fails if the application wrote to file descriptor 1.
+    fn check(s: *Stray, io: std.Io) error{WroteToStdout}!void {
+        const file = s.file orelse return;
+        const len = file.length(io) catch return;
+        if (len == 0) return;
+        if (!report) return error.WroteToStdout;
+        var buffer: [256]u8 = undefined;
+        const n = file.readPositionalAll(io, &buffer, 0) catch 0;
+        std.debug.print("cli.testing.run: the application wrote {d} bytes to file descriptor 1" ++
+            " directly; write output through ctx.out instead. It began:\n{s}\n", .{
+            len,
+            buffer[0..n],
+        });
+        return error.WroteToStdout;
+    }
+};
 
 const spec = @import("spec.zig");
 const Context = @import("Context.zig");
@@ -144,4 +218,21 @@ test "cwd runs the application in a directory" {
     try result.expect(0, "inside\n", "");
     const back = std.Io.Dir.cwd().access(std.testing.io, "here.txt", .{});
     try std.testing.expectError(error.FileNotFound, back);
+}
+
+fn bypass(_: *Context) !void {
+    _ = posix.system.write(1, "bypass\n", 7);
+}
+
+test "writing to file descriptor 1 around ctx.out fails the run" {
+    // Unguarded, this test would write into the build runner's pipe.
+    if (!Stray.guarded) return error.SkipZigTest;
+    const writer = comptime spec.command(.{ .name = "app", .run = bypass });
+    Stray.report = false;
+    defer Stray.report = true;
+    try std.testing.expectError(error.WroteToStdout, run(.{ .root = &writer }, &.{}, .{}));
+    // File descriptor 1 is back: a second, clean run passes.
+    const result = try run(.{ .root = &root }, &.{"serve"}, .{});
+    defer result.deinit();
+    try result.expect(0, "listening on 8080\n", "");
 }

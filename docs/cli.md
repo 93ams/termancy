@@ -330,4 +330,8 @@ try result.expect(status, out, err);
 
 `cli.testing.run` runs the app in memory and returns the exit status and everything written
 to stdout and stderr; `expect` compares all three. `.stdin` makes the run interactive, for
-testing prompts.
+testing prompts. Handlers write through `ctx.out` and `ctx.err`: under `zig build`, a test's
+file descriptor 1 is the build runner's protocol pipe, and bytes written there directly
+(`std.c.write(1, ...)`, `std.Io.File.stdout()`, a child process) would hang the build. `run`
+points it at a file while the app runs and fails with `error.WroteToStdout`, printing what
+was written, when anything lands there (not on Windows).
