@@ -5,7 +5,16 @@
 //! word before the cursor: one match is filled in, several fill in what they share and are
 //! listed. Enter submits; ctrl+d on an empty line ends the input; ctrl+c drops the line.
 //!
-//! `key` edits; `readLine` runs it on a terminal in raw mode.
+//! Ctrl+r searches the history backwards as readline does: typing narrows the search,
+//! ctrl+r again finds the next older match, enter submits it, esc or ctrl+g puts the line
+//! back, and any other key keeps the match and edits it. Alt+enter puts a line break in the
+//! line, as enter does when `continues` says the line is not finished; ctrl+j submits (a
+//! line typed while the terminal was not raw ends in LF, which reads as ctrl+j). `hint`
+//! suggests the rest of the line, drawn dimmed after the cursor; right or end (ctrl+f,
+//! ctrl+e) at the end of the line takes it. A line wider than the terminal wraps, and is
+//! redrawn from its first row.
+//!
+//! `key` edits; `draw` shows the line; `readLine` runs both on a terminal in raw mode.
 
 const std = @import("std");
 const term = @import("term");
@@ -27,22 +36,70 @@ browsing: ?usize = null,
 draft: std.ArrayList(u8) = .empty,
 /// Keys read but not yet applied: typed ahead of the next line, or pasted with it.
 decoder: ?term.input.Decoder = null,
+/// Whether the line typed so far goes on: enter then breaks the line instead of submitting
+/// it. Null submits every line.
+continues: ?*const fn (line: []const u8) bool = null,
+/// Written before each line after the first, where `continues` or alt+enter broke it.
+continuation: []const u8 = "... ",
+/// The rest of the line to suggest, while the cursor is at its end: drawn dimmed, taken
+/// by right or end. Null suggests nothing; `historyHint` suggests from the history.
+hint: ?*const fn (e: *const LineEditor) ?[]const u8 = null,
+/// The terminal's width, for wrapping a long line; 0 when unknown (nothing wraps).
+/// `readLine` reads it before each draw.
+columns: usize = 0,
+/// The row of the cursor after the last draw, counted from the prompt's: where the next
+/// draw goes up from.
+cursor_row: usize = 0,
+/// The last row the last draw wrote.
+end_row: usize = 0,
+/// A reverse search (ctrl+r), while one runs.
+search: ?Search = null,
+/// What a reverse search looks for.
+query: std.ArrayList(u8) = .empty,
+/// The line and cursor before the search began, put back when it is canceled.
+saved: std.ArrayList(u8) = .empty,
 
 /// What a key did.
 pub const Outcome = enum { editing, submitted, ended, canceled, complete };
 
+pub const Search = struct {
+    /// The history entry the query was found in; null before it is found.
+    found: ?usize = null,
+    /// No entry (older than the one found) holds the query.
+    failed: bool = false,
+    /// The cursor when the search began.
+    cursor: usize,
+};
+
 pub fn deinit(e: *LineEditor) void {
     e.line.deinit(e.gpa);
     e.draft.deinit(e.gpa);
+    e.query.deinit(e.gpa);
+    e.saved.deinit(e.gpa);
     if (e.decoder) |*d| d.deinit();
 }
 
 /// Applies `k`. `.complete` asks the caller for the completions of `beforeCursor` (see
 /// `complete`).
 pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
+    if (e.search != null) if (try e.searchKey(k)) |outcome| return outcome;
+    if (k.code == .enter and k.mods.alt) {
+        try e.insert('\n');
+        return .editing;
+    }
     if (k.mods.alt or k.mods.super) return .editing;
+    if (e.currentHint()) |rest| if (takesHint(k)) {
+        try e.line.appendSlice(e.gpa, rest);
+        e.cursor = e.line.items.len;
+        return .editing;
+    };
     switch (k.code) {
-        .enter => return .submitted,
+        .enter => {
+            const f = e.continues orelse return .submitted;
+            if (!f(e.line.items)) return .submitted;
+            e.cursor = e.line.items.len;
+            try e.insert('\n');
+        },
         .tab => return .complete,
         .backspace => e.deleteBack(),
         .delete => e.deleteForward(),
@@ -62,6 +119,7 @@ pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
             'k' => e.line.shrinkRetainingCapacity(e.cursor),
             'u' => e.cut(0, e.cursor),
             'w' => e.cut(e.wordStart(), e.cursor),
+            'r' => try e.startSearch(),
             'c' => return .canceled,
             // A line typed while the terminal was not raw ends in LF, which reads as ctrl+j.
             'j' => return .submitted,
@@ -71,6 +129,117 @@ pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
         else => {},
     }
     return .editing;
+}
+
+fn takesHint(k: Key) bool {
+    return switch (k.code) {
+        .right, .end => true,
+        .char => |c| k.mods.ctrl and (c == 'f' or c == 'e'),
+        else => false,
+    };
+}
+
+/// What `hint` suggests, where it suggests anything: with the cursor at the end of the
+/// line, outside a search. Only its first line, since the rest would not be shown.
+fn currentHint(e: *const LineEditor) ?[]const u8 {
+    const f = e.hint orelse return null;
+    if (e.search != null or e.cursor != e.line.items.len) return null;
+    const rest = f(e) orelse return null;
+    const line = rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len];
+    return if (line.len > 0) line else null;
+}
+
+/// A `hint` from the history: the rest of the newest entry that starts with the line.
+pub fn historyHint(e: *const LineEditor) ?[]const u8 {
+    const line = e.line.items;
+    if (line.len == 0) return null;
+    var i = e.history.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = e.history[i];
+        if (entry.len > line.len and std.mem.startsWith(u8, entry, line)) {
+            return entry[line.len..];
+        }
+    }
+    return null;
+}
+
+fn startSearch(e: *LineEditor) Allocator.Error!void {
+    e.saved.clearRetainingCapacity();
+    try e.saved.appendSlice(e.gpa, e.line.items);
+    e.query.clearRetainingCapacity();
+    e.search = .{ .cursor = e.cursor };
+}
+
+/// Applies `k` to the search running; null when `k` ends the search keeping its match,
+/// and is to be applied to the line as usual.
+fn searchKey(e: *LineEditor, k: Key) Allocator.Error!?Outcome {
+    const s = &e.search.?;
+    switch (k.code) {
+        .escape => e.stopSearch(),
+        .backspace => {
+            const query = e.query.items;
+            var i = query.len;
+            while (i > 0) {
+                i -= 1;
+                if (query[i] & 0xc0 != 0x80) break;
+            }
+            e.query.shrinkRetainingCapacity(i);
+            s.found = null;
+            s.failed = false;
+            try e.find(e.history.len);
+        },
+        .char => |c| {
+            if (k.mods.ctrl and c == 'r') {
+                try e.find(s.found orelse e.history.len);
+            } else if (k.mods.ctrl and c == 'g') {
+                e.stopSearch();
+            } else if (k.mods.ctrl or k.mods.alt or k.mods.super) {
+                e.search = null;
+                return null;
+            } else {
+                var bytes: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(c, &bytes) catch return .editing;
+                try e.query.appendSlice(e.gpa, bytes[0..n]);
+                try e.find(if (s.found) |i| i + 1 else e.history.len);
+            }
+        },
+        else => {
+            e.search = null;
+            return null;
+        },
+    }
+    return .editing;
+}
+
+/// Shows the newest history entry before `below` holding the query, the cursor at the
+/// match; marks the search failed when there is none.
+fn find(e: *LineEditor, below: usize) Allocator.Error!void {
+    const s = &e.search.?;
+    if (e.query.items.len == 0) return;
+    var i = below;
+    while (i > 0) {
+        i -= 1;
+        const entry = e.history[i];
+        const at = std.mem.indexOf(u8, entry, e.query.items) orelse continue;
+        s.found = i;
+        s.failed = false;
+        e.line.clearRetainingCapacity();
+        try e.line.appendSlice(e.gpa, entry);
+        e.cursor = at;
+        return;
+    }
+    s.failed = true;
+}
+
+/// Ends the search, putting back the line it began on.
+fn stopSearch(e: *LineEditor) void {
+    const s = e.search.?;
+    e.search = null;
+    e.line.clearRetainingCapacity();
+    // The saved line fit in `line` before.
+    e.line.appendSliceAssumeCapacity(e.saved.items);
+    e.cursor = s.cursor;
 }
 
 /// The line up to the cursor: what tab completes.
@@ -168,13 +337,119 @@ fn walk(e: *LineEditor, direction: enum { older, newer }) Allocator.Error!void {
     e.cursor = e.line.items.len;
 }
 
-/// Draws `prompt` and the line over the terminal's current line, the cursor in place.
-pub fn draw(e: *const LineEditor, w: *Io.Writer, prompt: []const u8) Io.Writer.Error!void {
-    // shortcut: a line wider than the terminal wraps and is redrawn from its last row
-    // only; track rows (as term.live does) if long lines matter.
-    try w.print("\r{s}{s}\x1b[K", .{ prompt, e.line.items });
-    const back = term.width.of(e.line.items[e.cursor..]);
-    if (back > 0) try w.print("\x1b[{d}D", .{back});
+/// A place on the screen, counted from the start of the prompt's row.
+const Spot = struct { row: usize = 0, column: usize = 0 };
+
+/// Where `draw` leaves the cursor, and the end of what it writes. `full`: the last row
+/// written is full, so `draw` starts the next one (the terminal's cursor would otherwise
+/// wait past the last column).
+const Layout = struct { cursor: Spot, end: Spot, full: bool };
+
+/// Moves `at` past `text` as the terminal moves its cursor printing it, `columns` wide:
+/// a cluster that does not fit in the row wraps whole. A full row leaves `at.column` at
+/// `columns`, where the terminal waits to wrap.
+fn advance(e: *const LineEditor, at: *Spot, text: []const u8) void {
+    var it: term.width.Iterator = .init(text);
+    while (it.next()) |cluster| {
+        if (e.columns > 0 and at.column + cluster.width > e.columns) at.* = .{ .row = at.row + 1 };
+        at.column += cluster.width;
+    }
+}
+
+fn layout(e: *const LineEditor, label: []const []const u8, hint: []const u8) Layout {
+    var at: Spot = .{};
+    for (label) |part| e.advance(&at, part);
+    var cursor: Spot = .{};
+    var start: usize = 0;
+    var lines = std.mem.splitScalar(u8, e.line.items, '\n');
+    while (lines.next()) |text| {
+        if (start > 0) {
+            at = .{ .row = at.row + 1 };
+            e.advance(&at, e.continuation);
+        }
+        const end = start + text.len;
+        if (e.cursor >= start and e.cursor <= end) {
+            cursor = at;
+            e.advance(&cursor, text[0 .. e.cursor - start]);
+            // The cursor is where the next character goes: past a full row, on the next.
+            var rest: term.width.Iterator = .init(text[e.cursor - start ..]);
+            const next: usize = if (rest.next()) |c| @max(c.width, 1) else 1;
+            if (e.columns > 0 and cursor.column + next > e.columns) {
+                if (e.cursor == end and end < e.line.items.len) {
+                    // The end of a full row before a line break: no next row to go to.
+                    cursor.column = e.columns - 1;
+                } else cursor = .{ .row = cursor.row + 1 };
+            }
+        }
+        e.advance(&at, text);
+        start = end + 1;
+    }
+    e.advance(&at, hint);
+    const full = e.columns > 0 and at.column >= e.columns;
+    if (full) at = .{ .row = at.row + 1 };
+    return .{ .cursor = cursor, .end = at, .full = full };
+}
+
+/// Draws `prompt` and the line over what the last draw wrote, the cursor in place: from
+/// its first row, however many rows a line wider than `columns` wraps onto. During a
+/// search, the search and its query stand in for `prompt`.
+pub fn draw(e: *LineEditor, w: *Io.Writer, prompt: []const u8) Io.Writer.Error!void {
+    return e.render(w, prompt, e.currentHint() orelse "");
+}
+
+// shortcut: rows are counted at the width of the last draw; a terminal narrowed between two
+// draws rewraps them and the redraw starts too low, and a line taller than the screen
+// scrolls its top away. Recount from the drawn widths (as term.live does) if that matters.
+fn render(
+    e: *LineEditor,
+    w: *Io.Writer,
+    prompt: []const u8,
+    hint: []const u8,
+) Io.Writer.Error!void {
+    var label: [3][]const u8 = .{ prompt, "", "" };
+    if (e.search) |s| label = .{
+        if (s.failed) "(failed reverse-i-search)`" else "(reverse-i-search)`",
+        e.query.items,
+        "': ",
+    };
+    if (e.cursor_row > 0) try w.print("\x1b[{d}A", .{e.cursor_row});
+    try w.writeAll("\r\x1b[J");
+    for (label) |part| try w.writeAll(part);
+    var lines = std.mem.splitScalar(u8, e.line.items, '\n');
+    try w.writeAll(lines.first());
+    while (lines.next()) |text| try w.print("\r\n{s}{s}", .{ e.continuation, text });
+    if (hint.len > 0) try w.print("\x1b[2m{s}\x1b[22m", .{hint});
+    const at = e.layout(&label, hint);
+    if (at.full) try w.writeAll("\r\n");
+    if (at.cursor.row != at.end.row or at.cursor.column != at.end.column) {
+        if (at.end.row > at.cursor.row) try w.print("\x1b[{d}A", .{at.end.row - at.cursor.row});
+        try w.writeByte('\r');
+        if (at.cursor.column > 0) try w.print("\x1b[{d}C", .{at.cursor.column});
+    }
+    e.cursor_row = at.cursor.row;
+    e.end_row = at.end.row;
+}
+
+/// Draws the line one last time, without a hint and the cursor at its end, then writes
+/// `mark` and goes to the start of the next row.
+fn leave(
+    e: *LineEditor,
+    w: *Io.Writer,
+    prompt: []const u8,
+    mark: []const u8,
+) Io.Writer.Error!void {
+    const cursor = e.cursor;
+    e.cursor = e.line.items.len;
+    try e.render(w, prompt, "");
+    e.cursor = cursor;
+    try w.print("{s}\r\n", .{mark});
+    e.cursor_row = 0;
+    e.end_row = 0;
+}
+
+/// Reads the terminal's width into `columns`, keeping the last one when it has none.
+fn measure(e: *LineEditor, terminal: *const term.Terminal) void {
+    if (terminal.size()) |size| e.columns = size.width else |_| {}
 }
 
 /// Reads one line from `terminal` in raw mode, with `prompt`. Null at ctrl+d on an empty
@@ -193,6 +468,10 @@ pub fn readLine(
     e.line.clearRetainingCapacity();
     e.cursor = 0;
     e.browsing = null;
+    e.search = null;
+    e.cursor_row = 0;
+    e.end_row = 0;
+    e.measure(terminal);
     try e.draw(w, prompt);
     try w.flush();
     var data: [256]u8 = undefined;
@@ -217,17 +496,17 @@ pub fn readLine(
             switch (try e.key(k)) {
                 .editing => {},
                 .submitted => {
-                    try w.writeAll("\r\n");
+                    try e.leave(w, prompt, "");
                     try w.flush();
                     return e.line.items;
                 },
                 .ended => {
-                    try w.writeAll("\r\n");
+                    try e.leave(w, prompt, "");
                     try w.flush();
                     return null;
                 },
                 .canceled => {
-                    try w.writeAll("^C\r\n");
+                    try e.leave(w, prompt, "^C");
                     try w.flush();
                     e.line.clearRetainingCapacity();
                     return e.line.items;
@@ -237,11 +516,12 @@ pub fn readLine(
                     defer arena.deinit();
                     const matches = try completer.complete(arena.allocator(), e.beforeCursor());
                     if (try e.complete(matches)) {
-                        for (matches) |m| try w.print("\r\n{s}", .{m});
-                        try w.writeAll("\r\n");
+                        try e.leave(w, prompt, "");
+                        for (matches) |m| try w.print("{s}\r\n", .{m});
                     }
                 },
             }
+            e.measure(terminal);
             try e.draw(w, prompt);
         }
         try w.flush();
@@ -317,5 +597,153 @@ test "draw puts the cursor back over what follows it" {
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try e.draw(&out.writer, "> ");
-    try testing.expectEqualStrings("\r> ab界\x1b[K\x1b[3D", out.written());
+    try testing.expectEqualStrings("\r\x1b[J> ab界\r\x1b[3C", out.written());
+}
+
+/// A 10-column screen, with `e` drawn on it after each key.
+const Shown = struct {
+    e: LineEditor,
+    screen: term.vt.Screen,
+    out: Io.Writer.Allocating,
+
+    fn init(e: LineEditor) !Shown {
+        var s: Shown = .{
+            .e = e,
+            .screen = try .init(testing.allocator, .{ .width = 10, .height = 6 }),
+            .out = .init(testing.allocator),
+        };
+        s.e.columns = 10;
+        return s;
+    }
+
+    fn deinit(s: *Shown) void {
+        s.e.deinit();
+        s.screen.deinit();
+        s.out.deinit();
+    }
+
+    fn keys(s: *Shown, names: []const []const u8) !void {
+        for (names) |name| {
+            _ = try typeKeys(&s.e, &.{name});
+            s.out.clearRetainingCapacity();
+            try s.e.draw(&s.out.writer, "> ");
+            s.screen.write(s.out.written());
+        }
+    }
+
+    fn expect(s: *Shown, text: []const u8, row: usize, column: usize) !void {
+        const shown = try s.screen.text(testing.allocator);
+        defer testing.allocator.free(shown);
+        try testing.expectEqualStrings(text, shown);
+        try testing.expectEqual(row, s.screen.row);
+        try testing.expectEqual(column, s.screen.column);
+    }
+};
+
+test "a line wider than the terminal is redrawn from its first row" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" });
+    try s.expect("> abcdefgh\nijkl", 1, 4);
+    try s.keys(&.{ "ctrl+a", "X" });
+    try s.expect("> Xabcdefg\nhijkl", 0, 3);
+    try s.keys(&.{"ctrl+k"});
+    try s.expect("> X", 0, 3);
+}
+
+test "a line that fills its row puts the cursor on the next" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "h" });
+    try s.expect("> abcdefgh", 1, 0);
+    try s.keys(&.{"left"});
+    try s.expect("> abcdefgh", 0, 9);
+    try s.keys(&.{ "end", "backspace" });
+    try s.expect("> abcdefg", 0, 9);
+}
+
+test "a wide character that does not fit wraps whole" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "界" });
+    try s.expect("> abcdefg\n界", 1, 2);
+    try s.keys(&.{"left"});
+    try s.expect("> abcdefg\n界", 1, 0);
+}
+
+fn endsInBackslash(line: []const u8) bool {
+    return std.mem.endsWith(u8, line, "\\");
+}
+
+test "alt+enter, and enter on a line that continues, break the line" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator, .continues = endsInBackslash });
+    defer s.deinit();
+    try s.keys(&.{ "a", "alt+enter", "b", "\\", "enter", "c" });
+    try s.expect("> a\n... b\\\n... c", 2, 5);
+    try testing.expectEqualStrings("a\nb\\\nc", s.e.line.items);
+    try s.keys(&.{ "ctrl+a", "x" });
+    try s.expect("> xa\n... b\\\n... c", 0, 3);
+    try testing.expectEqual(.submitted, try typeKeys(&s.e, &.{"enter"}));
+    try testing.expectEqual(.submitted, try typeKeys(&s.e, &.{"ctrl+j"}));
+}
+
+test "ctrl+r searches the history backwards" {
+    const history: []const []const u8 = &.{ "cfg get name", "ls", "cfg keys" };
+    var s: Shown = try .init(.{ .gpa = testing.allocator, .history = history });
+    s.screen.deinit();
+    s.screen = try .init(testing.allocator, .{ .width = 50, .height = 6 });
+    s.e.columns = 50;
+    defer s.deinit();
+    try s.keys(&.{ "x", "ctrl+r", "c", "f" });
+    try s.expect("(reverse-i-search)`cf': cfg keys", 0, 24);
+    try s.keys(&.{"ctrl+r"});
+    try s.expect("(reverse-i-search)`cf': cfg get name", 0, 24);
+    try s.keys(&.{"ctrl+r"});
+    try s.expect("(failed reverse-i-search)`cf': cfg get name", 0, 31);
+    try s.keys(&.{"esc"});
+    try s.expect("> x", 0, 3);
+    // Another key keeps the match and is applied to it.
+    try s.keys(&.{ "ctrl+r", "k", "e", "y", "right" });
+    try s.expect("> cfg keys", 0, 7);
+    try s.keys(&.{ "ctrl+r", "l", "backspace", "g", "ctrl+g" });
+    try testing.expectEqualStrings("cfg keys", s.e.line.items);
+    _ = try typeKeys(&s.e, &.{ "ctrl+r", "n", "a" });
+    try testing.expectEqual(.submitted, try typeKeys(&s.e, &.{"enter"}));
+    try testing.expectEqualStrings("cfg get name", s.e.line.items);
+    try testing.expectEqual(null, s.e.search);
+}
+
+test "a hint from the history is drawn after the cursor; right takes it" {
+    const history: []const []const u8 = &.{ "cfg get name", "cfg keys", "ls" };
+    var s: Shown = try .init(.{
+        .gpa = testing.allocator,
+        .history = history,
+        .hint = historyHint,
+    });
+    defer s.deinit();
+    try s.keys(&.{ "c", "f" });
+    try s.expect("> cfg keys", 0, 4);
+    try s.keys(&.{ "g", " ", "g" });
+    try s.expect("> cfg get\nname", 0, 7);
+    try s.keys(&.{"left"});
+    try s.expect("> cfg g", 0, 6);
+    try s.keys(&.{ "right", "end" });
+    try s.expect("> cfg get\nname", 1, 4);
+    try testing.expectEqualStrings("cfg get name", s.e.line.items);
+    // Enter submits the line as typed, not the hint.
+    s.e.line.shrinkRetainingCapacity(3);
+    s.e.cursor = 3;
+    try testing.expectEqual(.submitted, try typeKeys(&s.e, &.{"enter"}));
+    try testing.expectEqualStrings("cfg", s.e.line.items);
+}
+
+test "leaving a wrapped line goes below its last row" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "ctrl+a" });
+    s.out.clearRetainingCapacity();
+    try s.e.leave(&s.out.writer, "> ", "^C");
+    s.screen.write(s.out.written());
+    try s.expect("> abcdefgh\ni^C", 2, 0);
+    try testing.expectEqual(0, s.e.cursor_row);
 }

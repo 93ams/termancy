@@ -259,9 +259,17 @@ Two more ways to run a tree:
   REPLs and WASM hosts.
 - `cli.repl.run(app, env, .{})` runs the tree as an interactive shell. At a terminal it edits
   each line with readline's keys (`cli.LineEditor`): up and down walk the history, tab
-  completes from the command tree. `.history_path` keeps the history in a file between
-  runs. Piped input is read as plain lines. A `read_line` of your own (such as the `shell`
-  component, `termancy tui add shell`) replaces the editor.
+  completes from the command tree, ctrl+r searches the history backwards (ctrl+r again for
+  an older match, enter runs it, esc or ctrl+g puts the line back), and a line wider than
+  the terminal wraps and redraws in place. Where standard error takes color, the newest
+  history entry starting with the line is suggested after it, dimmed; right or end takes
+  it (`.hints = false` turns this off). A line with an open quote or a trailing backslash
+  goes on to the next, after `.continuation_prompt` (`"... "`); `.continues` decides that
+  instead, or null runs every line as read. Alt+enter breaks a line by hand; ctrl+j
+  submits, as enter does. `.history_path` keeps the history in a file between runs (lines
+  that went on to others are not saved). Piped input is read as plain lines, joined the
+  same way. A `read_line` of your own (such as the `shell` component, `termancy tui add
+  shell`) replaces the editor.
 
 ## Flows
 

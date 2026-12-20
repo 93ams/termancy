@@ -7,7 +7,10 @@
 //!
 //! At a terminal the default reader is a line editor (`LineEditor`): readline's editing
 //! keys, up and down through the history, and tab completing from the same command tree
-//! the shell scripts complete from. Elsewhere it takes plain lines from `env.in`, so a
+//! the shell scripts complete from; ctrl+r searches the history, and the newest entry
+//! starting with the line is suggested after it (where standard error takes color), for
+//! right or end to take. A line with an open quote or a trailing backslash goes on to the
+//! next (`continues`), at a terminal or not. Elsewhere it takes plain lines from `env.in`, so a
 //! script can be piped in. `history_path` keeps the history between runs. Another editor
 //! (such as the `tui` component `termancy tui add shell` copies into a project) can be
 //! given as `read_line`: it gets the `Repl`, whose `history` it can offer and whose
@@ -39,7 +42,28 @@ pub const Options = struct {
     /// group: with `&.{"db"}`, the line `migrate` runs `db migrate` (see
     /// `App.executeLineIn`).
     path: []const []const u8 = &.{},
+    /// Whether the line read so far goes on, read on to the next line (joined with a line
+    /// break) instead of being run. The default (`opensQuote`) goes on after an open quote
+    /// or a trailing backslash; null runs every line as read.
+    continues: ?*const fn (line: []const u8) bool = opensQuote,
+    /// Written before each line a line goes on to, where `prompt` is.
+    continuation_prompt: []const u8 = "... ",
+    /// Whether the editor suggests the rest of the line from the history
+    /// (`LineEditor.historyHint`). Suggestions show only where standard error takes color,
+    /// since without it they would look typed.
+    hints: bool = true,
 };
+
+/// Whether `line` ends inside quotes or after a backslash: words a shell would read on for.
+pub fn opensQuote(line: []const u8) bool {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    _ = shell.tokenize(arena.allocator(), line) catch |err| return switch (err) {
+        error.UnterminatedQuote, error.TrailingBackslash => true,
+        else => false,
+    };
+    return false;
+}
 
 /// The running shell, as `read_line` sees it.
 pub const Repl = struct {
@@ -54,6 +78,8 @@ pub const Repl = struct {
     editor: ?LineEditor = null,
     terminal: ?term.Terminal = null,
     terminal_buffer: [1024]u8 = undefined,
+    /// The lines the default reader joined, when one went on to the next.
+    joined: std.ArrayList(u8) = .empty,
 
     /// The completions of the last word of `line` (empty after a space), as the shell
     /// scripts would get them: each a value without description. In `arena`.
@@ -114,13 +140,19 @@ pub const Repl = struct {
         if (std.fs.path.dirname(file)) |parent| cwd.createDirPath(io, parent) catch return;
         var text: Io.Writer.Allocating = .init(repl.env.gpa);
         defer text.deinit();
-        for (repl.history.items) |line| text.writer.print("{s}\n", .{line}) catch return;
+        for (repl.history.items) |line| {
+            // shortcut: a line that went on to others is not saved, since the file keeps
+            // one per line; escape the breaks if multi-line history should last.
+            if (std.mem.indexOfScalar(u8, line, '\n') != null) continue;
+            text.writer.print("{s}\n", .{line}) catch return;
+        }
         cwd.writeFile(io, .{ .sub_path = file, .data = text.written() }) catch return;
     }
 
     fn deinit(repl: *Repl) void {
         for (repl.history.items) |line| repl.env.gpa.free(line);
         repl.history.deinit(repl.env.gpa);
+        repl.joined.deinit(repl.env.gpa);
         if (repl.editor) |*editor| editor.deinit();
         if (repl.terminal) |*terminal| terminal.close();
     }
@@ -135,7 +167,12 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
     defer if (options.history_path) |file| repl.save(file);
     if (options.read_line == null and env.interactive and env.terminal != null) open: {
         repl.terminal = term.Terminal.open(env.io, &repl.terminal_buffer) catch break :open;
-        repl.editor = .{ .gpa = env.gpa };
+        repl.editor = .{
+            .gpa = env.gpa,
+            .continues = options.continues,
+            .continuation = options.continuation_prompt,
+            .hint = if (options.hints and env.err_color != .none) LineEditor.historyHint else null,
+        };
     }
     while (true) {
         const read = options.read_line orelse readLine;
@@ -177,11 +214,23 @@ fn readLine(repl: *Repl) anyerror!?[]const u8 {
         return editor.readLine(&repl.terminal.?, repl.options.prompt, &Completer{ .repl = repl });
     }
     const in = repl.env.in orelse return null;
-    if (repl.env.interactive) {
-        try repl.env.err.writeAll(repl.options.prompt);
-        try repl.env.err.flush();
+    repl.joined.clearRetainingCapacity();
+    var first = true;
+    while (true) : (first = false) {
+        if (repl.env.interactive) {
+            const options = repl.options;
+            try repl.env.err.writeAll(if (first) options.prompt else options.continuation_prompt);
+            try repl.env.err.flush();
+        }
+        const line = try in.takeDelimiter('\n') orelse
+            return if (first) null else repl.joined.items;
+        const gpa = repl.env.gpa;
+        if (!first) try repl.joined.append(gpa, '\n');
+        try repl.joined.appendSlice(gpa, std.mem.trimEnd(u8, line, "\r"));
+        const continues = repl.options.continues orelse break;
+        if (!continues(repl.joined.items)) break;
     }
-    return in.takeDelimiter('\n');
+    return repl.joined.items;
 }
 
 const testing = std.testing;
@@ -234,6 +283,17 @@ test "a piped script runs line by line and stops at exit" {
     try testing.expectEqual(1, status);
     try testing.expectEqualStrings("hello you\nhello big world\nhello big world\n", out.written());
     try testing.expectEqualStrings("app: no\n", err.written());
+}
+
+test "a line with an open quote goes on to the next" {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var err: Io.Writer.Allocating = .init(testing.allocator);
+    defer err.deinit();
+    try testing.expectEqual(0, runScript("hello 'a\nb'\nhello c\\\n --n 2\n", &out, &err));
+    try testing.expectEqualStrings("hello a\nb\nhello c\nhello c\n", out.written());
+    try testing.expect(opensQuote("say \"hi"));
+    try testing.expect(!opensQuote("say \"hi\""));
 }
 
 test "the end of input ends the shell with the last status" {

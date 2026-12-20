@@ -38,6 +38,7 @@ fn run(ctx: *cli.Context) !void {
         .environ = ctx.environ,
         .out = ctx.out,
         .err = ctx.err,
+        .err_color = ctx.err_color,
         .in = &in.interface,
         .interactive = interactive,
         .terminal = if (interactive) stdin else null,

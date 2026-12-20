@@ -653,6 +653,24 @@ const pty_cases = [_]PtyCase{
         .stdout = "demo\n",
         .shows = "key \"nope\" is not set",
     },
+    .{
+        // Typed ahead: the second line searches the first back with ctrl+r.
+        .name = "cli repl: ctrl+r finds an earlier line",
+        .command = "\"$TERMANCY\" cli repl",
+        .keys = "cfg get name\\r\\022get n\\r\\004",
+        .wait_for = "termancy> ",
+        .stdout = "demo\ndemo\n",
+        .shows = "(reverse-i-search)`get n': cfg get name",
+    },
+    .{
+        // 26 columns on a 20-column terminal: ctrl+a goes up to the first row.
+        .name = "cli repl: a line wider than the terminal",
+        .command = "(stty cols 20; \"$TERMANCY\" cli repl)",
+        .keys = "cfg   get   name\\001\\005\\r\\004",
+        .wait_for = "termancy> ",
+        .stdout = "demo\n",
+        .shows = "\x1b[1A\r\x1b[10C",
+    },
     .{ .name = "choose: down, enter", .command = choose_abc, .keys = "j\\r", .stdout = "b\n" },
     .{ .name = "choose: esc", .command = choose_abc, .keys = "\\033", .status = 1 },
     .{ .name = "choose: Ctrl-C", .command = choose_abc, .keys = "\\003", .status = 130 },
