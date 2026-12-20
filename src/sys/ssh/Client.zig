@@ -62,6 +62,8 @@ pub const Config = struct {
     /// The host key algorithms to offer, best first (put the kinds already known for the
     /// host first, as `KnownHosts.algorithms` gives).
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
+    /// When to exchange new keys.
+    rekey: transport_layer.Rekey = .{},
 };
 
 pub const Error = error{ HostKeyRejected, AuthenticationFailed } || transport_layer.Error ||
@@ -82,6 +84,7 @@ pub fn connect(gpa: Allocator, io: Io, stream: Io.net.Stream, config: Config) Er
     c.transport = .initClient(gpa, io, &c.reader.interface, &c.writer.interface, config.version);
     c.transport.socket_err = &c.reader.err;
     c.transport.host_key_preference = config.host_key_algorithms;
+    c.transport.rekey = config.rekey;
     c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
     c.reading = null;
     errdefer c.close();

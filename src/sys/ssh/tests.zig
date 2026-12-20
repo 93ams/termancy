@@ -54,6 +54,14 @@ fn handler(_: ?*anyopaque, s: *Server.Session) anyerror!void {
         }
         return;
     }
+    if (std.mem.eql(u8, command, "echo")) {
+        // Sends the input back as it comes.
+        while (true) switch (try s.next(.none)) {
+            .data => |d| try s.write(d),
+            .eof, .closed => return,
+            else => {},
+        };
+    }
     try s.write(command);
     try s.writeStderr(s.getEnv("GREETING") orelse "none");
     s.exit(3);
@@ -201,6 +209,54 @@ test "megabytes each way, past both windows" {
         else => {},
     };
     try testing.expectEqual(sent, got);
+}
+
+test "re-keys started by the client, the server, and both at once" {
+    const small: @import("transport.zig").Rekey = .{ .bytes = 16 * 1024 };
+    for ([_][2]bool{ .{ true, false }, .{ false, true }, .{ true, true } }) |tiny| {
+        var f: Fixture = .{
+            .config = .{
+                .host_key = hostKey(),
+                .handler = handler,
+                .anyone = true,
+                .rekey = if (tiny[1]) small else .{},
+            },
+            .listener = undefined,
+        };
+        try f.start();
+        defer f.stop();
+        const client = try f.connect(.{
+            .user = "carol",
+            .verify_host_key = trust,
+            .rekey = if (tiny[0]) small else .{},
+        });
+        defer client.close();
+        const session_id = client.transport.session_id.?;
+        const s = try client.session();
+        defer s.close();
+        try s.exec("echo");
+        // A megabyte, which fits the client's window: the echo needs no reading meanwhile.
+        const total = 1024 * 1024;
+        var chunk: [8192]u8 = undefined;
+        var sent: usize = 0;
+        while (sent < total) : (sent += chunk.len) {
+            for (&chunk, sent..) |*c, i| c.* = @truncate(i *% 7 +% i / 251);
+            try s.write(&chunk);
+        }
+        s.closeInput();
+        var got: usize = 0;
+        while (true) switch (try s.read(.none)) {
+            .data => |d| for (d) |c| {
+                try testing.expectEqual(@as(u8, @truncate(got *% 7 +% got / 251)), c);
+                got += 1;
+            },
+            .closed => break,
+            else => {},
+        };
+        try testing.expectEqual(total, got);
+        try testing.expect(client.transport.exchanges > 1);
+        try testing.expectEqualSlices(u8, &session_id, &client.transport.session_id.?);
+    }
 }
 
 test "host keys: refused by the check, and known_hosts" {

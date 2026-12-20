@@ -5,6 +5,8 @@
 //!   refused, and the command's output and exit status come back. Needs only `sh`.
 //! - OpenSSH's `ssh` into `termancy serve` with a key `termancy ssh keygen` made.
 //!   Skipped without `ssh`.
+//! - OpenSSH's `ssh` re-keying every kilobyte into `termancy serve`, its data intact.
+//!   Skipped without `ssh`.
 //! - OpenSSH's `ssh -L` and `ssh -R` against `sys.ssh.Server` with forwarding
 //!   allowed, each tunnel carrying our client back to the server itself (this file's
 //!   `main`). Skipped without `ssh`.
@@ -77,6 +79,17 @@ const openssh = setup ++
     \\echo "stranger $?"
 ;
 
+/// OpenSSH re-keys after every kilobyte (`RekeyLimit`) while 300 KB goes through `cat` and
+/// back.
+const rekeying = setupServing(" -- cat") ++
+    \\head -c 300000 /dev/urandom >sent
+    \\ssh -T -i client -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    \\    -o LogLevel=ERROR -o BatchMode=yes -o IdentitiesOnly=yes -o RekeyLimit=1K \
+    \\    alice@127.0.0.1 x <sent >got 2>/dev/null
+    \\echo "status $?"
+    \\cmp -s sent got && echo same
+;
+
 const ours = setup ++
     \\run() { "$termancy" ssh run -p $port "$@"; }
     \\run -i client alice@127.0.0.1 -- hello 2>/dev/null
@@ -125,6 +138,11 @@ pub fn addCases(
     const run = shell(b, exe, sh, "e2e: ssh into termancy serve", openssh);
     run.expectStdOutEqual("hi alice: hello\nstatus 7\nstranger 255\n");
     step.dependOn(&run.step);
+
+    const rekey_name = "e2e: ssh re-keying every kilobyte into termancy serve";
+    const rekey = shell(b, exe, sh, rekey_name, rekeying);
+    rekey.expectStdOutEqual("status 0\nsame\n");
+    step.dependOn(&rekey.step);
 
     const forwarding = b.addExecutable(.{
         .name = "e2e-ssh-forward",
@@ -189,6 +207,8 @@ pub fn main(init: std.process.Init) !void {
         .anyone = true,
         .direct_tcpip = allow,
         .tcpip_forward = allow,
+        // The server re-keys too, with OpenSSH and with our client through the tunnel.
+        .rekey = .{ .bytes = 1024 },
     };
     const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
     var listener = try loopback.listen(io, .{ .reuse_address = true });
@@ -218,6 +238,7 @@ pub fn main(init: std.process.Init) !void {
                 "-o",            "UserKnownHostsFile=/dev/null",
                 "-o",            "LogLevel=ERROR",
                 "-o",            "ExitOnForwardFailure=yes",
+                "-o",            "RekeyLimit=1K",
                 flag,            spec,
                 "-p",            port_text,
                 "e2e@127.0.0.1",

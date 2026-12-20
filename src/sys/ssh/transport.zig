@@ -4,7 +4,8 @@
 //! is Ed25519, and a client checks Ed25519, ECDSA P-256, and RSA host keys; ciphers are
 //! `chacha20-poly1305@openssh.com` and `aes256-gcm@openssh.com`. Strict key exchange
 //! (`kex-strict-*-v00@openssh.com`, against the Terrapin attack) is on whenever both sides
-//! offer it, and the other side may re-key at any time.
+//! offer it. Either side may re-key at any time, and this one does after a gigabyte or an
+//! hour under one key (`Rekey`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -80,6 +81,22 @@ pub const max_packet = 256 * 1024;
 /// How much of a packet is read, and its buffer grown, at a time.
 const packet_piece = 16 * 1024;
 
+/// When this side starts a new key exchange (RFC 4253 section 9 suggests after a gigabyte
+/// or an hour, whichever comes first).
+pub const Rekey = struct {
+    /// Bytes sent, or received, under one key.
+    bytes: u64 = 1 << 30,
+    /// Seconds under one key; null for no limit. shortcut: checked only as packets come
+    /// and go, so an idle connection re-keys with its next packet; add a timer if that
+    /// matters. (Seconds, not an `Io.Duration`: its alignment would raise that of whatever
+    /// holds a transport, which `@fieldParentPtr` users rely on.)
+    seconds: ?u32 = 60 * 60,
+};
+
+/// Packets under one key before a re-key, well short of the 2^32 at which the nonce (the
+/// sequence number, or the GCM counter's low half) would repeat.
+const rekey_packets = 1 << 31;
+
 pub const Error = error{
     ProtocolError,
     KeyExchangeFailed,
@@ -122,6 +139,17 @@ pub const Transport = struct {
     host_key_preference: []const []const u8 = &host_key_algorithms,
     send_seq: u32 = 0,
     recv_seq: u32 = 0,
+    /// When to re-key.
+    rekey: Rekey = .{},
+    /// Key exchanges finished, the first included.
+    exchanges: u32 = 0,
+    /// What went each way under the current keys, and since when.
+    sent_bytes: u64 = 0,
+    received_bytes: u64 = 0,
+    send_packets: u32 = 0,
+    recv_packets: u32 = 0,
+    /// Seconds on the `.awake` clock (not an `Io.Timestamp`, as for `Rekey.seconds`).
+    keyed_at: i64 = 0,
     send_cipher: Cipher = .none,
     recv_cipher: Cipher = .none,
     session_id: ?[32]u8 = null,
@@ -132,8 +160,14 @@ pub const Transport = struct {
     packet: std.ArrayList(u8) = .empty,
     /// Sends take turns; while keys change, only the exchange sends.
     send_lock: Io.Mutex = .init,
-    kex_done: Io.Condition = .init,
+    /// From our KEXINIT until the new keys are in use both ways.
     exchanging: bool = false,
+    /// Our KEXINIT of the exchange under way, which the exchange hash covers.
+    our_kexinit: std.ArrayList(u8) = .empty,
+    /// Packets written while keys change, each after its length (4 bytes), sent once they
+    /// have: only the exchange may send in between (RFC 4253 section 7.1). Held rather than
+    /// waited on, since the task that reads the other side's half also writes.
+    held: std.ArrayList(u8) = .empty,
 
     pub fn init(
         gpa: Allocator,
@@ -176,6 +210,9 @@ pub const Transport = struct {
         // The last packets read hold plaintext: passwords, among others.
         std.crypto.secureZero(u8, t.packet.allocatedSlice());
         t.packet.deinit(t.gpa);
+        std.crypto.secureZero(u8, t.held.allocatedSlice());
+        t.held.deinit(t.gpa);
+        t.our_kexinit.deinit(t.gpa);
         t.peer_host_key.deinit(t.gpa);
         std.crypto.secureZero(u8, std.mem.asBytes(&t.send_cipher));
         std.crypto.secureZero(u8, std.mem.asBytes(&t.recv_cipher));
@@ -228,16 +265,22 @@ pub const Transport = struct {
                     try t.exchangeKeys(copy);
                     continue;
                 },
-                else => return payload,
+                else => {
+                    try t.send_lock.lock(t.io);
+                    defer t.send_lock.unlock(t.io);
+                    try t.startIfDue();
+                    return payload;
+                },
             }
         }
     }
 
     fn readPacket(t: *Transport) Error![]const u8 {
         // The sequence number is the nonce: past 2^32 packets under one key it would repeat.
-        if (t.recv_cipher != .none and t.recv_seq == std.math.maxInt(u32))
+        if (t.recv_cipher != .none and t.recv_packets == std.math.maxInt(u32))
             return error.ProtocolError;
         defer t.recv_seq +%= 1;
+        defer t.recv_packets +%= 1;
         var nonce: [8]u8 = undefined;
         std.mem.writeInt(u64, &nonce, t.recv_seq, .big);
         const first = try t.take(4);
@@ -263,6 +306,7 @@ pub const Transport = struct {
             remaining -= piece;
         }
         const whole = t.packet.items;
+        t.received_bytes += whole.len;
         const body = whole[4 .. 4 + length];
         switch (t.recv_cipher) {
             .none => if ((4 + length) % 8 != 0) return error.ProtocolError,
@@ -311,12 +355,35 @@ pub const Transport = struct {
         return err == error.Unexpected;
     }
 
-    /// Sends a packet; waits while keys are being exchanged.
+    /// Sends a packet, or holds it while keys are being exchanged.
     pub fn write(t: *Transport, payload: []const u8) Error!void {
         try t.send_lock.lock(t.io);
         defer t.send_lock.unlock(t.io);
-        while (t.exchanging) try t.kex_done.wait(t.io, &t.send_lock);
-        try t.sendLocked(payload);
+        try t.sendOrHold(payload);
+    }
+
+    fn sendOrHold(t: *Transport, payload: []const u8) Error!void {
+        try t.startIfDue();
+        if (!t.exchanging) return t.sendLocked(payload);
+        if (payload.len > max_packet) return error.PacketTooLarge;
+        try t.held.ensureUnusedCapacity(t.gpa, 4 + payload.len);
+        var length: [4]u8 = undefined;
+        std.mem.writeInt(u32, &length, @intCast(payload.len), .big);
+        t.held.appendSliceAssumeCapacity(&length);
+        t.held.appendSliceAssumeCapacity(payload);
+    }
+
+    /// Starts a re-key once the current keys have done enough (`rekey`); the send lock is
+    /// held.
+    fn startIfDue(t: *Transport) Error!void {
+        if (t.exchanging or t.session_id == null) return;
+        const tired = if (t.rekey.seconds) |limit|
+            Io.Timestamp.now(t.io, .awake).toSeconds() - t.keyed_at >= limit
+        else
+            false;
+        if (tired or t.sent_bytes >= t.rekey.bytes or t.received_bytes >= t.rekey.bytes or
+            t.send_packets >= rekey_packets or t.recv_packets >= rekey_packets)
+            try t.sendKexinit();
     }
 
     fn sendDuringKex(t: *Transport, payload: []const u8) Error!void {
@@ -326,11 +393,11 @@ pub const Transport = struct {
     }
 
     fn sendLocked(t: *Transport, payload: []const u8) Error!void {
-        // shortcut: hang up rather than re-key before the nonce (the sequence number) repeats;
-        // termancy never starts a re-key, and OpenSSH peers re-key long before this.
-        if (t.send_cipher != .none and t.send_seq == std.math.maxInt(u32))
+        // Re-keys come long before; this only stops a nonce from repeating.
+        if (t.send_cipher != .none and t.send_packets == std.math.maxInt(u32))
             return error.ProtocolError;
         defer t.send_seq +%= 1;
+        defer t.send_packets +%= 1;
         const block = t.send_cipher.block();
         const aead = t.send_cipher != .none;
         // The length field counts toward the block size only without encryption.
@@ -344,6 +411,7 @@ pub const Transport = struct {
         std.mem.writeInt(u32, packet[0..4], @intCast(length), .big);
         packet[4] = @intCast(padding);
         @memcpy(packet[5..][0..payload.len], payload);
+        t.sent_bytes += 4 + length + @as(usize, if (aead) 16 else 0);
         t.io.random(packet[5 + payload.len ..][0..padding]);
         var nonce: [8]u8 = undefined;
         std.mem.writeInt(u64, &nonce, t.send_seq, .big);
@@ -382,8 +450,7 @@ pub const Transport = struct {
     pub fn send(t: *Transport, payload: []const u8) Error!void {
         try t.send_lock.lock(t.io);
         defer t.send_lock.unlock(t.io);
-        while (t.exchanging) try t.kex_done.wait(t.io, &t.send_lock);
-        try t.sendLocked(payload);
+        try t.sendOrHold(payload);
         try t.out.flush();
     }
 
@@ -395,25 +462,15 @@ pub const Transport = struct {
         b.int(@backingInt(reason)) catch return;
         b.string(description) catch return;
         b.string("") catch return;
-        t.send(b.bytes()) catch {};
+        // Allowed mid-exchange, so not held.
+        t.sendDuringKex(b.bytes()) catch return;
+        t.flushDuringKex() catch {};
     }
 
-    /// A key exchange: the first, or one the other side started with `peer_kexinit`.
-    fn exchangeKeys(t: *Transport, peer_kexinit: ?[]const u8) Error!void {
+    /// Sends our KEXINIT, which starts an exchange; the send lock is held.
+    fn sendKexinit(t: *Transport) Error!void {
         const first = t.session_id == null;
         const server = t.role == .server;
-        {
-            try t.send_lock.lock(t.io);
-            defer t.send_lock.unlock(t.io);
-            t.exchanging = true;
-        }
-        defer {
-            t.send_lock.lockUncancelable(t.io);
-            t.exchanging = false;
-            t.kex_done.broadcast(t.io);
-            t.send_lock.unlock(t.io);
-        }
-        // Ours.
         var ours: wire.Builder = .init(t.gpa);
         defer ours.deinit();
         try ours.byte(msg.kexinit);
@@ -426,9 +483,7 @@ pub const Transport = struct {
             try ours.names(&(kex_algorithms ++ .{ strict_server, "ext-info-s" }))
         else
             try ours.names(&(kex_algorithms ++ .{ strict_client, "ext-info-c" }));
-        const host_algorithms: []const []const u8 =
-            if (server) &.{"ssh-ed25519"} else t.host_key_preference;
-        try ours.names(host_algorithms);
+        try ours.names(t.hostAlgorithms());
         try ours.names(&ciphers);
         try ours.names(&ciphers);
         // AEAD ciphers bring their own integrity; the MAC lists are not consulted.
@@ -440,8 +495,35 @@ pub const Transport = struct {
         try ours.names(&.{});
         try ours.boolean(false);
         try ours.int(0);
-        try t.sendDuringKex(ours.bytes());
-        try t.flushDuringKex();
+        t.our_kexinit.clearRetainingCapacity();
+        try t.our_kexinit.appendSlice(t.gpa, ours.bytes());
+        try t.sendLocked(ours.bytes());
+        try t.out.flush();
+        t.exchanging = true;
+    }
+
+    fn hostAlgorithms(t: *const Transport) []const []const u8 {
+        return if (t.role == .server) &.{"ssh-ed25519"} else t.host_key_preference;
+    }
+
+    /// A key exchange: the first, or a re-key once the other side's KEXINIT came
+    /// (`peer_kexinit`), whichever side started it.
+    fn exchangeKeys(t: *Transport, peer_kexinit: ?[]const u8) Error!void {
+        const first = t.session_id == null;
+        const server = t.role == .server;
+        {
+            try t.send_lock.lock(t.io);
+            defer t.send_lock.unlock(t.io);
+            if (!t.exchanging) try t.sendKexinit();
+        }
+        // A failed exchange ends the connection; what was held goes nowhere.
+        errdefer {
+            t.send_lock.lockUncancelable(t.io);
+            t.exchanging = false;
+            t.send_lock.unlock(t.io);
+        }
+        const ours = t.our_kexinit.items;
+        const host_algorithms = t.hostAlgorithms();
 
         // Theirs.
         const theirs = if (peer_kexinit) |k|
@@ -476,7 +558,7 @@ pub const Transport = struct {
         }
 
         // The exchange.
-        const kex_init: Kex = .{ .ours = ours.bytes(), .theirs = theirs, .first = first };
+        const kex_init: Kex = .{ .ours = ours, .theirs = theirs, .first = first };
         var shared: wire.Builder = .init(t.gpa);
         defer {
             std.crypto.secureZero(u8, shared.list.items);
@@ -497,10 +579,14 @@ pub const Transport = struct {
         t.send_cipher =
             deriveCipher(s, &h, id, if (server) s2c else c2s, send_letters[0], send_letters[1]);
         if (t.strict) t.send_seq = 0;
+        t.send_packets = 0;
+        t.sent_bytes = 0;
         _ = try t.expect(msg.newkeys, first);
         t.recv_cipher =
             deriveCipher(s, &h, id, if (server) c2s else s2c, recv_letters[0], recv_letters[1]);
         if (t.strict) t.recv_seq = 0;
+        t.recv_packets = 0;
+        t.received_bytes = 0;
         if (first and t.ext_info) {
             var info: wire.Builder = .init(t.gpa);
             defer info.deinit();
@@ -514,8 +600,22 @@ pub const Transport = struct {
                 "rsa-sha2-256",
             });
             try t.sendDuringKex(info.bytes());
-            try t.flushDuringKex();
         }
+        // The new keys are in use both ways: out with what was held.
+        try t.send_lock.lock(t.io);
+        defer t.send_lock.unlock(t.io);
+        var rest = t.held.items;
+        while (rest.len > 0) {
+            const length = std.mem.readInt(u32, rest[0..4], .big);
+            try t.sendLocked(rest[4..][0..length]);
+            rest = rest[4 + length ..];
+        }
+        std.crypto.secureZero(u8, t.held.items);
+        t.held.clearRetainingCapacity();
+        try t.out.flush();
+        t.exchanging = false;
+        t.exchanges += 1;
+        t.keyed_at = Io.Timestamp.now(t.io, .awake).toSeconds();
     }
 
     const Kex = struct { ours: []const u8, theirs: []const u8, first: bool };
@@ -746,7 +846,8 @@ test "packets round trip under each cipher" {
     for (states) |state| {
         out.end = 0;
         sender.send_cipher = state;
-        sender.send_seq = 7;
+        // The sequence number wraps (it is not reset without strict key exchange).
+        sender.send_seq = std.math.maxInt(u32);
         try sender.send("\x05hello");
         try sender.send("\x05again, longer than one block of sixteen bytes");
         var in: Io.Reader = .fixed(out.buffered());
@@ -760,7 +861,7 @@ test "packets round trip under each cipher" {
         );
         defer receiver.deinit();
         receiver.recv_cipher = state;
-        receiver.recv_seq = 7;
+        receiver.recv_seq = std.math.maxInt(u32);
         try testing.expectEqualStrings("\x05hello", try receiver.read());
         try testing.expectEqualStrings(
             "\x05again, longer than one block of sixteen bytes",
@@ -778,8 +879,8 @@ test "no packet is sent or read under a key once its nonce would repeat" {
     defer t.deinit();
     t.send_cipher = .{ .chacha = .{ .main = @splat(2), .header = @splat(3) } };
     t.recv_cipher = t.send_cipher;
-    t.send_seq = std.math.maxInt(u32);
-    t.recv_seq = std.math.maxInt(u32);
+    t.send_packets = std.math.maxInt(u32);
+    t.recv_packets = std.math.maxInt(u32);
     try testing.expectError(error.ProtocolError, t.send("\x05hello"));
     try testing.expectError(error.ProtocolError, t.read());
     try testing.expectEqual(0, out.end);

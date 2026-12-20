@@ -45,8 +45,8 @@ Nothing starts a thread or touches the network unless the function called says s
 | | |
 |---|---|
 | `keys` | public keys, fingerprints, `authorized_keys`; Ed25519, ECDSA, and RSA signatures checked; Ed25519 keys made and kept in OpenSSH's format, under a passphrase or not; `ssh-keygen -Y` signatures made and checked |
-| `Server` | logins by key or password, terminals, resizes, signals, exit statuses, opt-in `ssh -L` and `ssh -R` forwarding; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange |
-| `Client` | host keys checked against `known_hosts`, Ed25519 keys from files or the ssh-agent, or passwords, commands and terminals, `ssh -L` |
+| `Server` | logins by key or password, terminals, resizes, signals, exit statuses, opt-in `ssh -L` and `ssh -R` forwarding; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange; re-keys when either side asks, and itself after 1 GiB or an hour under one key (`Config.rekey`) |
+| `Client` | host keys checked against `known_hosts`, Ed25519 keys from files or the ssh-agent, or passwords, commands and terminals, `ssh -L`; re-keys as `Server` does |
 | `Agent` | ssh-agent at `$SSH_AUTH_SOCK` |
 | `known_hosts` | |
 | `mnemonic` | BIP 39 words for a secret, as melt |

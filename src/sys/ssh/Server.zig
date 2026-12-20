@@ -68,6 +68,8 @@ pub const Config = struct {
     max_connections: usize = 256,
     /// Hang up on a connection quiet this long before logging in.
     login_timeout: Io.Duration = .fromSeconds(60),
+    /// When to exchange new keys.
+    rekey: transport.Rekey = .{},
 };
 
 /// A terminal's size, in cells.
@@ -784,6 +786,7 @@ pub fn serveConnection(
         .mux = .{ .gpa = gpa, .io = io, .transport = undefined },
     };
     conn.transport.socket_err = &reader.err;
+    conn.transport.rekey = config.rekey;
     conn.mux.transport = &conn.transport;
     defer conn.transport.deinit();
     conn.run() catch |err| switch (err) {
