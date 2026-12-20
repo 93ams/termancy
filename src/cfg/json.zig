@@ -52,6 +52,9 @@ fn blankComments(text: []u8) bool {
     var in_string = false;
     // The last comma outside a string whose following text, so far, is blank.
     var pending_comma: ?usize = null;
+    // The last character outside strings and comments that is not white space, so that a
+    // comma with nothing before it (`[,]`) is left for the parser to reject.
+    var prev: u8 = 0;
     while (i < text.len) : (i += 1) {
         const c = text[i];
         if (in_string) {
@@ -67,7 +70,10 @@ fn blankComments(text: []u8) bool {
                 in_string = true;
                 pending_comma = null;
             },
-            ',' => pending_comma = i,
+            ',' => pending_comma = switch (prev) {
+                '[', '{', ',' => null,
+                else => i,
+            },
             ']', '}' => {
                 if (pending_comma) |comma| text[comma] = ' ';
                 pending_comma = null;
@@ -84,9 +90,10 @@ fn blankComments(text: []u8) bool {
             } else {
                 pending_comma = null;
             },
-            ' ', '\t', '\r', '\n' => {},
+            ' ', '\t', '\r', '\n' => continue,
             else => pending_comma = null,
         }
+        if (c != '/') prev = c;
     }
     return true;
 }
@@ -591,11 +598,53 @@ test parseWithComments {
     try testing.expectEqualStrings("\"//\"", value.lookup("nested.k").?.string);
 
     var diag: Diagnostic = .{};
+    // A comma needs something before it.
+    for ([_][]const u8{ "[,]", "{,}", "[1,,]", "{\"a\": 1,,}", "[ /* c */ ,]" }) |bad| {
+        try testing.expectError(error.SyntaxError, parseWithComments(a, bad, null));
+    }
     try testing.expectError(error.SyntaxError, parseWithComments(a, "{\n/* open", &diag));
     // A comment before the error does not move it.
     const source = "{ /* x\n */\n\"a\" 1}";
     try testing.expectError(error.SyntaxError, parseWithComments(a, source, &diag));
     try testing.expectEqual(3, diag.line);
+}
+
+test "tsconfig.json and VS Code settings read as JSON with comments" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tsconfig =
+        \\{
+        \\  "compilerOptions": {
+        \\    /* Visit https://aka.ms/tsconfig to read more about this file */
+        \\    "target": "es2022", // Set the JavaScript language version.
+        \\    "paths": { "@/*": ["./src/*"] },
+        \\    "strict": true,
+        \\  },
+        \\  "include": ["src/**/*.ts"],
+        \\}
+    ;
+    const ts = try parseWithComments(a, tsconfig, null);
+    try testing.expectEqualStrings("es2022", ts.lookup("compilerOptions.target").?.string);
+    try testing.expectEqualStrings("./src/*", ts.lookup("compilerOptions.paths.\"@/*\".0").?.string);
+    try testing.expectEqualStrings("src/**/*.ts", ts.lookup("include.0").?.string);
+    // Plain JSON stays strict.
+    try testing.expectError(error.SyntaxError, parse(a, tsconfig, null));
+
+    const settings =
+        \\// Place your settings in this file to overwrite the default settings
+        \\{
+        \\    "editor.fontSize": 14,
+        \\    "files.exclude": {
+        \\        "**/.git": true, // hidden
+        \\    },
+        \\    "[zig]": { "editor.formatOnSave": true },
+        \\}
+        \\
+    ;
+    const vs = try parseWithComments(a, settings, null);
+    try testing.expectEqual(14, vs.table.get("editor.fontSize").?.int);
+    try testing.expect(vs.table.get("files.exclude").?.table.get("**/.git").?.bool);
 }
 
 test parseReader {

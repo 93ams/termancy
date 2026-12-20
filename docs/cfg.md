@@ -28,7 +28,7 @@ All read and written, with errors at line and column:
 | | |
 |---|---|
 | JSON | full; also streamed from a reader (`json.parseReader`, `Config.loadReader`) |
-| JSON with comments | `.jsonc`, `.json5`: `//` and `/* */` comments, trailing commas; written as JSON |
+| JSON with comments | `.jsonc`, `.json5`: `//` and `/* */` comments, trailing commas; written as JSON. Only those two relaxations: JSON5's single quotes, unquoted keys, and hex numbers are syntax errors. `tsconfig.json` and VS Code's `settings.json` are this format under a `.json` name, which stays strict: read them with `Format.jsonc` or `convert --from jsonc` |
 | TOML | 1.0; date-times keep their text, decode into `cfg.DateTime` or text, and are written back bare; strings are always written quoted |
 | YAML | the configuration subset: block and flow collections, quoted, plain, and block scalars over several lines, indentation indicators, comments; anchors and aliases with `parseWith(.{ .aliases = true })`, under a node budget; tags and multiple documents are rejected rather than misread; read from a reader a top-level entry at a time (`yaml.parseReader`, `Config.loadReader`) |
 | ZON | everything `@import` of a `.zon` file accepts, parsed by the compiler's own front end; writes zig-fmt output |
