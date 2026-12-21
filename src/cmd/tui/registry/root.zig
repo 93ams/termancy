@@ -36,7 +36,7 @@ pub const help = @import("help.zig");
 pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
-pub const Palette = @import("palette.zig").Palette;
+pub const palette = @import("palette.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");

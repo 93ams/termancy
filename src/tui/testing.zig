@@ -235,14 +235,15 @@ pub fn Driver(comptime Model: type) type {
             try d.lend();
         }
 
-        /// Left-clicks the top left of part `index` of zone `zone_id` (`term.zone`) in the
-        /// frame on screen; `error.ZoneNotDrawn` when the frame has no such part.
+        /// Left-clicks the first cell of part `index` of zone `zone_id` (`term.zone`) in
+        /// the frame on screen; `error.ZoneNotDrawn` when the frame has no such part.
         pub fn click(d: *Self, zone_id: u32, index: u32) (Error || error{ZoneNotDrawn})!void {
-            const area = d.program.cells.zones.find(zone_id, index) orelse
-                return error.ZoneNotDrawn;
+            const span = for (d.program.cells.zones.spans.items) |s| {
+                if (s.id == zone_id and s.index == index and s.end > s.start) break s;
+            } else return error.ZoneNotDrawn;
             try d.send(.{ .mouse = .{
-                .x = @intCast(area.x),
-                .y = @intCast(area.y),
+                .x = @intCast(span.start),
+                .y = @intCast(span.row),
                 .button = .left,
                 .action = .press,
             } });

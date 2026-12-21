@@ -60,10 +60,10 @@ pub fn Palette(comptime Action: type) type {
                 try row.appendSlice(gpa, binding.help);
                 try row.appendNTimes(gpa, ' ', widest - tui.width.of(binding.help) + 2);
                 try row.appendSlice(gpa, label);
+                try actions.append(gpa, binding.action);
                 const text = try row.toOwnedSlice(gpa);
                 errdefer gpa.free(text);
                 try rows.append(gpa, text);
-                try actions.append(gpa, binding.action);
             }
             const owned_rows = try rows.toOwnedSlice(gpa);
             errdefer {

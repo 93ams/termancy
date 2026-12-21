@@ -119,7 +119,8 @@ fn writeLines(t: *const Toast, w: *Writer) Writer.Error!void {
 }
 
 /// Writes `screen` with the stack over it in `corner`, `size` being the screen's (the
-/// terminal's, usually).
+/// terminal's, usually). The screen's escapes, zone marks among them, are kept, so what is
+/// beside the stack stays clickable.
 pub fn over(
     t: *const Toast,
     w: *Writer,
@@ -133,20 +134,26 @@ pub fn over(
     const block = tui.layout.size(stack.written());
     const right = t.corner == .top_right or t.corner == .bottom_right;
     const bottom = t.corner == .bottom_left or t.corner == .bottom_right;
-    const canvas: tui.term.Canvas = .{
-        .layers = &.{
-            .{ .text = screen },
-            .{
-                .text = stack.written(),
-                .x = if (right) size.width -| block.width else 0,
-                .y = if (bottom) size.height -| block.height else 0,
-                .z = 1,
-            },
-        },
-        .width = size.width,
-        .height = size.height,
-    };
-    try canvas.render(t.gpa, w);
+    const x = if (right) size.width -| block.width else 0;
+    const y = if (bottom) size.height -| block.height else 0;
+    var lines = std.mem.splitScalar(u8, screen, '\n');
+    var stack_lines = std.mem.splitScalar(u8, stack.written(), '\n');
+    const rows = @max(size.height, std.mem.count(u8, screen, "\n") + 1);
+    for (0..rows) |row| {
+        if (row > 0) try w.writeByte('\n');
+        const line = lines.next() orelse "";
+        if (row < y or row >= y + block.height) {
+            try w.writeAll(line);
+            continue;
+        }
+        // The screen's columns left of the stack, the stack's row, then the rest.
+        try tui.width.cut(w, line, 0, x);
+        try w.splatByteAll(' ', x -| tui.width.of(line));
+        try w.writeAll(tui.ansi.reset);
+        try tui.layout.writePadded(w, stack_lines.next() orelse "", block.width, .start);
+        try w.writeAll(tui.ansi.reset);
+        try tui.width.cut(w, line, x + block.width, std.math.maxInt(usize));
+    }
 }
 
 const testing = std.testing;
@@ -230,4 +237,48 @@ test "over: the stack in a corner of the screen" {
     try toasts.over(&out.writer, "abcdefgh\nijklmnop", .{ .width = 8, .height = 2 });
     try tui.ansi.strip(&unstyled.writer, out.written());
     try testing.expectEqualStrings("! lowfgh\nijklmnop", unstyled.written());
+}
+
+test "over: the screen beside the stack keeps its zones" {
+    const Screen = struct {
+        const rows = tui.zone.id("rows");
+        toasts: Toast,
+        clicked: ?u32 = null,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            if (msg == .key) return m.toasts.push(.info, "hi") catch .none;
+            if (msg == .mouse) m.clicked = if (msg.mouse.inZone(rows)) |hit| hit.index else null;
+            return m.toasts.update(msg);
+        }
+
+        pub fn view(m: *const @This(), w: *Writer) Writer.Error!void {
+            var screen: Writer.Allocating = .init(testing.allocator);
+            defer screen.deinit();
+            for (0..3) |i| {
+                if (i > 0) try screen.writer.writeByte('\n');
+                try tui.zone.block(&screen.writer, rows, @intCast(i), "row of text");
+            }
+            m.toasts.over(w, screen.written(), .{ .width = 11, .height = 3 }) catch
+                return error.WriteFailed;
+        }
+
+        pub fn deinit(m: *@This()) void {
+            m.toasts.deinit();
+        }
+    };
+    var d: tui.testing.Driver(Screen) = try .init(testing.allocator, .{
+        .toasts = .{ .gpa = testing.allocator, .styles = plain() },
+    }, .{});
+    defer d.deinit();
+    try d.press("x");
+    try d.expectFrame("row of text\nrow of text\nrow of • hi");
+    try d.send(.{ .mouse = .{ .x = 2, .y = 2, .button = .left, .action = .press } });
+    try testing.expectEqual(2, d.model().clicked.?);
+    // Under the toast, the row is covered.
+    try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
+    try testing.expectEqual(null, d.model().clicked);
+    try d.send(.{ .mouse = .{ .x = 8, .y = 1, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().clicked.?);
+    // The marks are laid out, never written to the terminal.
+    try testing.expect(std.mem.indexOf(u8, d.output.written(), "\x1b]7700") == null);
 }

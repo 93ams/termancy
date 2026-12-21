@@ -1044,6 +1044,9 @@ test "downsample and strip drop zone marks" {
     const marked = osc ++ "7700;1;2" ++ st ++ "x" ++ osc ++ "7700" ++ st ++ osc ++ "2;t" ++ st;
     try downsample(&out.writer, marked, .ansi256);
     try testing.expectEqualStrings("x" ++ osc ++ "2;t" ++ st, out.written());
+    out.clearRetainingCapacity();
+    try strip(&out.writer, marked);
+    try testing.expectEqualStrings("x", out.written());
 }
 
 test "downsample: underline colors and styles" {
