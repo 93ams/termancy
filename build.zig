@@ -13,7 +13,7 @@
 //! |                            | tests for aarch64 Linux too)                                 |
 //! | `zig build fmt`            | formats the sources in place                                 |
 //! | `zig build bench`          | times `cfg` parsing, writing, merging, decoding (ReleaseFast) |
-//! | `zig build budget`         | size and startup budgets of minimal `cli`/`cfg`/`tui` apps   |
+//! | `zig build budget`         | size, startup, and frame-bytes budgets of small apps         |
 //! | `zig build coverage`       | unit-test line coverage with kcov, to `zig-out/coverage`     |
 //! | `zig build fuzz --fuzz`    | coverage-guided fuzzing of the parsers of untrusted input    |
 //! | `zig build examples`       | builds, tests, and runs the apps in `examples/`              |
@@ -636,8 +636,18 @@ pub fn build(b: *std.Build) void {
         budget_run.addPrefixedArtifactArg(name ++ "=", app);
     }
     budget_run.has_side_effects = true;
-    b.step("budget", "Check the size and startup time of the smallest applications")
-        .dependOn(&budget_run.step);
+    // The bytes a frame writes, which the code alone decides.
+    const frames_exe = b.addExecutable(.{ .name = "frames", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/frames.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "tui", .module = small.libs[library("tui")] }},
+    }) });
+    const frames_run = b.addRunArtifact(frames_exe);
+    frames_run.has_side_effects = true;
+    const budget = b.step("budget", "Check the size, startup time, and frame bytes of small apps");
+    budget.dependOn(&budget_run.step);
+    budget.dependOn(&frames_run.step);
 
     const format = b.addFmt(.{ .paths = lazyPaths(b, &format_paths) });
     b.step("fmt", "Format the sources").dependOn(&format.step);

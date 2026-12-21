@@ -44,8 +44,8 @@ jobs:
         with:
           version: 0.17.0
       - run: zig build check --summary all
-      # Size and startup budgets of the smallest cli, cfg, and tui applications; the
-      # budgets in bench/budget.zig are measured on Linux.
+      # Size and startup budgets of the smallest cli, cfg, and tui applications (measured
+      # on Linux, bench/budget.zig), and the bytes tui writes per frame (bench/frames.zig).
       - run: zig build budget --summary failures
 
   # Line coverage of the unit tests, as a browsable kcov report and a one-line summary.
