@@ -38,9 +38,11 @@ The release also carries Homebrew (`termancy.rb`) and winget (`termancy.yaml`; `
 --manifest termancy.yaml`) manifests. To build it instead: `zig build -Doptimize=ReleaseSafe`
 with Zig 0.17.0.
 
-On Windows, `termancy.exe` is not code-signed yet, so the first run of a downloaded copy may
-stop at a SmartScreen warning ("Windows protected your PC"): check it against `SHA256SUMS`,
-then choose **More info**, **Run anyway**.
+On Windows, the release Authenticode-signs `termancy.exe` once the repository has a
+code-signing certificate (the secrets `WINDOWS_CERTIFICATE` and
+`WINDOWS_CERTIFICATE_PASSWORD`, see `.github/workflows/release.yml`). Until then it is
+unsigned, and the first run of a downloaded copy may stop at a SmartScreen warning ("Windows
+protected your PC"): check it against `SHA256SUMS`, then choose **More info**, **Run anyway**.
 
 ### The libraries
 
