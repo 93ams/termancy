@@ -6,7 +6,7 @@ with Zig 0.17.0 (`zig.exe`, through anyzig), not cross-compiled:
 | Step | Result |
 |---|---|
 | `zig build unit` | passes |
-| `zig build examples e2e console` | passes (`console`: seven cases under ConPTY) |
+| `zig build examples e2e console` | passes (`console`: ten cases under ConPTY) |
 | `zig build test check` (what CI runs) | passes, `check` cross-compiling from Windows, `aarch64-windows` included |
 
 To rerun from WSL, with a cache on the Windows side:

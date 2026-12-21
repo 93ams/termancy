@@ -259,6 +259,31 @@ const console_cases = [_]ConsoleCase{
         .steps = &.{ "expect:spinning", "send:\\x03", "expect:cursor shown", "exit:130" },
     },
     .{ .args = &.{"stream"}, .steps = &.{ "expect:streamed 5, 0 late", "exit:0" } },
+    .{
+        .args = &.{"stream-keys"},
+        .steps = &.{ "expect:all three in", "send:q", "expect:quit with sum 6", "exit:0" },
+    },
+    .{
+        // Typing, up through the history, ctrl+r, and a line wider than the console.
+        .args = &.{"shell"},
+        .columns = "40",
+        .steps = &.{
+            "expect:con>",
+            "send:say alpha\\r",
+            "expect:said 1: alpha",
+            "send:say beta\\r",
+            "expect:said 2: beta",
+            "send:\\x1b[A\\x1b[A\\r",
+            "expect:said 3: alpha",
+            "send:\\x12bet\\r",
+            "expect:said 4: beta",
+            "send:say wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\\r",
+            "expect:said 5: 60 bytes",
+            "send:exit\\r",
+            "expect:shell status 0",
+            "exit:0",
+        },
+    },
     .{ .args = &.{"query"}, .steps = &.{ "expect:protocol ", "exit:0" } },
     .{
         .args = &.{"utf8"},
@@ -424,8 +449,9 @@ pub fn build(b: *std.Build) void {
         fuzz.dependOn(&b.addRunArtifact(fuzz_tests).step);
     }
 
-    // The Windows console code in `cli` (width, hidden prompts, Ctrl-C) run against a real
-    // console host: natively on Windows, through WSL's interop on Linux.
+    // The Windows console code in `cli` and `tui` (width, hidden prompts, Ctrl-C, the line
+    // editor, the program's input wait and streams) run against a real console host:
+    // natively on Windows, through WSL's interop on Linux.
     const windows = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows });
     const windows_libs = modules(b, windows, .debug, false, build_options).libs;
     const console_app = b.addExecutable(.{

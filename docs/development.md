@@ -34,7 +34,7 @@ docs/                                         these pages
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, and `--help`'s startup time |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`) |
-| `zig build console` | `cli`'s Windows console code under a pseudo console (on Windows, or WSL) |
+| `zig build console` | `cli` and `tui` console code under a pseudo console (on Windows, or WSL) |
 | `zig build bench` | times `cfg` parsing, writing, merging, and decoding |
 | `zig build fmt` | formats the sources |
 

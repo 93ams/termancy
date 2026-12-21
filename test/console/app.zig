@@ -180,6 +180,96 @@ fn streamed(ctx: *cli.Context) !void {
     try ctx.out.print("streamed {d}, {d} late\n", .{ model.received, model.late });
 }
 
+/// Sums a stream's messages, sent one at a time from a concurrent job, then quits on `q`:
+/// `Cmd.stream` must deliver while the program waits on the console.
+const KeyStreamer = struct {
+    sum: u64 = 0,
+    count: u32 = 0,
+
+    pub const Message = u64;
+
+    pub fn start(_: *KeyStreamer) tui.Cmd {
+        return .stream(0, 3);
+    }
+
+    pub fn update(model: *KeyStreamer, msg: tui.Message(u64)) tui.Cmd {
+        switch (msg) {
+            .app => |value| {
+                model.sum += value;
+                model.count += 1;
+            },
+            .key => |key| if (key.matches("q")) return .quit,
+            else => {},
+        }
+        return .none;
+    }
+
+    pub fn stream(io: std.Io, _: std.mem.Allocator, _: u32, arg: u64, sink: tui.Sink(u64)) void {
+        for (1..arg + 1) |i| {
+            io.sleep(.fromMilliseconds(20), .awake) catch return;
+            sink.send(i) catch return;
+        }
+    }
+
+    pub fn view(model: *const KeyStreamer, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        // Every cell changes at the end, so the renderer writes the whole line.
+        try w.writeAll(if (model.count < 3) "streaming\n" else "all three in\n");
+    }
+};
+
+fn streamKeys(ctx: *cli.Context) !void {
+    var buffer: [4096]u8 = undefined;
+    var terminal: tui.Terminal = try .open(ctx.io, &buffer);
+    defer terminal.close();
+    var streamer: KeyStreamer = .{};
+    var program: tui.Program(KeyStreamer) = .init(ctx.gpa, &streamer, terminal.writer(), .{});
+    defer program.deinit();
+    _ = try program.run(&terminal);
+    try ctx.out.print("quit with sum {d}\n", .{streamer.sum});
+}
+
+/// How many lines `say` has run, so that a line run again from the history shows anew.
+var said: u32 = 0;
+
+/// Echoes its argument with a count; a long one as its length, which wraps no screen.
+fn say(ctx: *cli.Context) !void {
+    said += 1;
+    const word = ctx.args[0];
+    if (word.len <= 16) {
+        try ctx.out.print("said {d}: {s}\n", .{ said, word });
+    } else try ctx.out.print("said {d}: {d} bytes\n", .{ said, word.len });
+}
+
+const shell_root = cli.command(.{
+    .name = "con",
+    .summary = "A shell to type into",
+    .subcommands = .{cli.command(.{
+        .name = "say",
+        .summary = "Echo a word",
+        .args = .{ .min = 1, .max = 1 },
+        .run = say,
+    })},
+});
+
+/// `cli.repl` on the console: the line editor's typing, history, ctrl+r, and wrapping.
+fn shell(ctx: *cli.Context) !void {
+    var buffer: [4096]u8 = undefined;
+    const stdin = std.Io.File.stdin();
+    var in = stdin.readerStreaming(ctx.io, &buffer);
+    const app: cli.App = .{ .root = &shell_root, .completion_command = false };
+    const status = cli.repl.run(app, .{
+        .io = ctx.io,
+        .gpa = ctx.gpa,
+        .environ = ctx.environ,
+        .out = ctx.out,
+        .err = ctx.err,
+        .in = &in.interface,
+        .interactive = true,
+        .terminal = stdin,
+    }, .{ .prompt = "con> " });
+    try ctx.out.print("shell status {d}\n", .{status});
+}
+
 /// Asks the console which image protocol it speaks, as `termancy image -p auto` does: the
 /// answer depends on the console host, but the question must come back within its time.
 fn query(ctx: *cli.Context) !void {
@@ -200,6 +290,12 @@ pub const root = cli.command(.{
         cli.command(.{ .name = "spin", .summary = "Spin until Ctrl-C", .run = spin }),
         cli.command(.{ .name = "ticks", .summary = "Run a program on timers", .run = ticks }),
         cli.command(.{ .name = "stream", .summary = "Run a program on a stream", .run = streamed }),
+        cli.command(.{
+            .name = "stream-keys",
+            .summary = "Sum a stream, then quit on q",
+            .run = streamKeys,
+        }),
+        cli.command(.{ .name = "shell", .summary = "Type into a shell", .run = shell }),
         cli.command(.{ .name = "query", .summary = "Ask for the image protocol", .run = query }),
         cli.command(.{ .name = "utf8", .summary = "Print text outside ASCII", .run = utf8 }),
         cli.command(.{

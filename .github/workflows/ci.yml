@@ -31,7 +31,8 @@ jobs:
       # completion scripts; install them where the runner lacks them.
       - if: runner.os == 'Linux'
         run: sudo apt-get install -y zsh fish && zig build e2e --summary all
-      # cli's console code (width, hidden prompts, Ctrl-C) under a pseudo console.
+      # cli's and tui's console code (prompts, Ctrl-C, the line editor, input, streams) under
+      # a pseudo console.
       - if: runner.os == 'Windows'
         run: zig build console --summary all
 
