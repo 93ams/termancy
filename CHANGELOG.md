@@ -195,6 +195,13 @@ git history.
 
 ### Added
 
+- **KDL and HCL configuration:**
+  - `cfg` reads and writes KDL 2.0 (`.kdl`). Nodes become keys and children blocks
+    tables; the string arguments of a node with children name nested tables, and
+    repeated nodes become arrays.
+  - It reads HCL's native syntax (`.hcl`, read-only): attributes, labelled blocks, lists,
+    objects, heredocs. `${...}` stays as text; other expressions are syntax errors.
+
 - **Nushell completion:** `completion nushell` prints a script that installs an external
   completer calling `__complete2`, handing other commands to the completer already set;
   `completion install` recognizes `nu` and says how to load it.
@@ -631,6 +638,9 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **JSON with comments rejects a comma with nothing before it** (`[,]`); the docs say how
+  to read `tsconfig.json` and VS Code settings.
 
 - **SSH sessions re-key instead of dropping:** `sys.ssh` servers and clients re-key after
   1 GiB either way or an hour under one key (`Config.rekey`), where they used to hang up
