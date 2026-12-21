@@ -379,6 +379,52 @@ test "a socket's lines until the other end closes it" {
     try expectLine("three", c.items.items[2]);
 }
 
+test "canceling a process whose output is closed, while its errors stay open, kills it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var c: Collector(Output) = .{};
+    defer c.deinit();
+    const Run = struct {
+        fn run(sink: Sink(Output)) !void {
+            return process(Output, testing.io, testing.allocator, .{
+                .argv = &.{ "/bin/sh", "-c", "exec 1>&-; echo $$ >&2; exec sleep 60" },
+                .stdin = .ignore,
+            }, sink, same(Output));
+        }
+    };
+    var future = try testing.io.concurrent(Run.run, .{c.sink()});
+    try c.wait(1);
+    const pid = try std.fmt.parseInt(std.posix.pid_t, c.items.items[0].stderr, 10);
+    try testing.expectError(error.Canceled, future.cancel(testing.io));
+    const probe: std.posix.SIG = @fromBackingInt(@intCast(0));
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, probe));
+}
+
+test "canceling a socket stream blocked on a quiet connection" {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try address.listen(testing.io, .{ .reuse_address = true });
+    defer listener.deinit(testing.io);
+    const to = try Io.net.IpAddress.parse("127.0.0.1", listener.socket.address.getPort());
+    const stream = try to.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    const peer = try listener.accept(testing.io);
+    defer peer.close(testing.io);
+    var c: Collector([]u8) = .{};
+    defer c.deinit();
+    const Run = struct {
+        fn run(s: Io.net.Stream, sink: Sink([]u8)) !void {
+            return socket([]u8, testing.io, testing.allocator, s, sink, same([]u8));
+        }
+    };
+    var future = try testing.io.concurrent(Run.run, .{ stream, c.sink() });
+    var buffer: [16]u8 = undefined;
+    var w = peer.writer(testing.io, &buffer);
+    try w.interface.writeAll("hello\n");
+    try w.interface.flush();
+    try c.wait(1);
+    try testing.expectError(error.Canceled, future.cancel(testing.io));
+    try expectLine("hello", c.items.items[0]);
+}
+
 test "a line longer than `max_line` arrives in pieces" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var c: Collector(Output) = .{};

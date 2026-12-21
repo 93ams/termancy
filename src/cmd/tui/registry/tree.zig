@@ -202,8 +202,10 @@ fn labelMatches(node: *const Node, query: []const u8) bool {
 
 /// Sets `has_match` on `nodes` and their descendants, in one walk; whether any of them
 /// matches. Done afresh by each pass, so changing `query` or the nodes needs no other call.
-// shortcut: O(nodes) a pass while filtering (a pass is a frame or a key); keep the marks
-// across passes, keyed by the query, if trees of millions of nodes are filtered.
+// shortcut: O(nodes) a pass while filtering, and a key press makes about three (moving,
+// counting, drawing); `query` is a plain field and the nodes are the caller's, so there is
+// no moment to cache the marks at. Add a `filter(query)` that marks once if trees of
+// millions of nodes are filtered.
 fn mark(nodes: []Node, query: []const u8) bool {
     var any = false;
     for (nodes) |*node| {

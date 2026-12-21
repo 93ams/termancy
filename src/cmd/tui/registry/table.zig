@@ -305,21 +305,22 @@ fn rowIndex(table: *const Table, i: usize) usize {
 /// `screen_width`.
 pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
     const n = @min(table.columns.len, max_columns);
-    for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
-        if (column.width) |fixed| {
-            width.* = fixed;
-            continue;
-        }
-        width.* = tui.width.of(column.title);
-        const from, const to = switch (table.fit) {
-            .all => .{ 0, table.count() },
-            .shown => table.window(),
-        };
-        for (from..to) |r| {
-            const row = table.rowAt(r);
-            if (i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
-        }
+    var sized = false;
+    for (table.columns[0..n], buffer[0..n]) |column, *width| {
+        width.* = column.width orelse tui.width.of(column.title);
+        if (column.width == null) sized = true;
     }
+    const from, const to = switch (table.fit) {
+        .all => .{ 0, table.count() },
+        .shown => table.window(),
+    };
+    // Each row read once, for every column it sizes.
+    if (sized) for (from..to) |r| {
+        const row = table.rowAt(r);
+        for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
+            if (column.width == null and i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
+        }
+    };
     const columns = buffer[0..n];
     const limit = table.screen_width orelse return columns;
     // Beside the cells: with a border, a space each side and a line between and around
@@ -731,9 +732,9 @@ test "rows from a source: ten million, read only as they are shown" {
     table.moveTo(table.count() - 1);
     try expectView(table, "Line          Status\n" ++
         "line 9999997  ok    \nline 9999998  ok    \nline 9999999  last  ");
-    // Each of the two columns read the three rows on screen for its width, then they
-    // were drawn: none of the other ten million.
-    try testing.expectEqual(9, virtual.reads);
+    // The three rows on screen were read to size the columns, then to draw them: none of
+    // the other ten million.
+    try testing.expectEqual(6, virtual.reads);
     try testing.expectEqualStrings("last", table.selected().?[1]);
 }
 
