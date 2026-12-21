@@ -66,6 +66,9 @@ pub fn main(init: std.process.Init) !void {
         \\them, with a <code>termancy</code> program that scaffolds, records, and inspects.</p>
         \\<ul>
         \\<li><a href="guide.html">Your first app in 10 minutes</a></li>
+        \\<li><a href="
+    ++ repository ++
+        \\/blob/master/docs/cookbook.md">Cookbook</a>: short recipes for common jobs</li>
         \\<li><a href="components/index.html">Components</a>: copy them in with
         \\<code>termancy tui add</code></li>
         \\<li><a href="commands.html">The termancy command reference</a></li>
