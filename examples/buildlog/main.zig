@@ -4,8 +4,10 @@
 //!
 //! - `Model.above`: lines printed once above the frame, which then scroll away with the
 //!   terminal's own history while the frame (the status line) stays at the bottom;
-//! - `Cmd.stream`: a command's standard output and error read concurrently with the
-//!   program, each line arriving as a message through a `tui.Sink`, canceled on Ctrl-C;
+//! - `Cmd.stream` with `tui.sources.process`: a command's standard output and error read
+//!   concurrently with the program, each line arriving as a message through a `tui.Sink`;
+//!   Ctrl-C cancels the stream, which kills the command;
+//! - `Model.dropped`: lines that arrive after the program quit are freed there;
 //! - `Cmd.every`: the elapsed time and the spinner, in step with the clock;
 //! - the command's exit status as the program's.
 //!
@@ -49,6 +51,14 @@ pub const Build = struct {
         exit: u8,
         failed: []const u8,
     };
+
+    /// Frees a message the program never delivered: lines sent after it quit.
+    pub fn dropped(gpa: Allocator, msg: Message) void {
+        switch (msg) {
+            .line => |line| gpa.free(line),
+            .exit, .failed => {},
+        }
+    }
 
     pub fn deinit(b: *Build) void {
         for (b.pending.items) |line| b.gpa.free(line);
@@ -155,41 +165,19 @@ fn demo(io: Io, gpa: Allocator, sink: tui.Sink(Build.Message)) void {
 }
 
 fn runCommand(io: Io, gpa: Allocator, sink: tui.Sink(Build.Message)) !void {
-    var child = try std.process.spawn(io, .{
-        .argv = command_argv,
-        .stdin = .ignore,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    });
-    errdefer child.kill(io);
-    // Standard error concurrently, so neither pipe fills while the other is read.
-    var errors = io.concurrent(pump, .{ io, gpa, child.stderr.?, sink }) catch null;
-    defer if (errors) |*f| f.cancel(io) catch {};
-    try pump(io, gpa, child.stdout.?, sink);
-    if (errors) |*f| {
-        try f.await(io);
-        errors = null;
-    } else try pump(io, gpa, child.stderr.?, sink);
-    const term = try child.wait(io);
-    const status: u8 = switch (term) {
-        .exited => |code| code,
-        else => 128,
-    };
-    try sink.send(.{ .exit = status });
+    const options: std.process.SpawnOptions = .{ .argv = command_argv, .stdin = .ignore };
+    try tui.sources.process(Build.Message, io, gpa, options, sink, fromOutput);
 }
 
-fn pump(io: Io, gpa: Allocator, file: Io.File, sink: tui.Sink(Build.Message)) !void {
-    var buffer: [4096]u8 = undefined;
-    var reader = file.readerStreaming(io, &buffer);
-    while (true) {
-        const line = reader.interface.takeDelimiter('\n') catch |err| switch (err) {
-            error.ReadFailed => return reader.err.?,
-            // shortcut: a line longer than the buffer is cut; a bigger buffer if that matters.
-            error.StreamTooLong => reader.interface.take(buffer.len) catch return,
-        } orelse return;
-        const text = std.mem.trimEnd(u8, line, "\r");
-        try sink.send(.{ .line = try gpa.dupe(u8, text) });
-    }
+/// Both pipes' lines as lines, and the exit as its status (128 for a signal).
+fn fromOutput(output: tui.sources.Output) Build.Message {
+    return switch (output) {
+        .stdout, .stderr => |line| .{ .line = line },
+        .exit => |term| .{ .exit = switch (term) {
+            .exited => |code| code,
+            else => 128,
+        } },
+    };
 }
 
 const Flags = struct {

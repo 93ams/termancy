@@ -52,6 +52,9 @@ fn deinitError(comptime Model: type, comptime F: type) []const u8 {
 /// with `Model.deinit` when declared: `fn (*Model) void` or `fn (*Model, Allocator) void`,
 /// given the driver's allocator; any other `deinit` is a compile error) and keeps it and the
 /// program on the heap, so a `Driver` may be moved and the model's address stays put.
+/// Background work and streams run at once, on the test's thread, to their end: a stream
+/// that never ends (a followed file, a socket left open) would hang the test, so test
+/// those with real threads.
 pub fn Driver(comptime Model: type) type {
     return struct {
         gpa: Allocator,

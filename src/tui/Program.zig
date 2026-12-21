@@ -39,6 +39,13 @@
 //! | `pub fn above(*Model, *Writer) !void` | lines to print above the frame, once; drain a queue here |
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
 //! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
+//! | `pub fn dropped(Allocator, Message) void` | frees an `.app` message that is never delivered |
+//!
+//! Who frees a message's payload: the model, once `update` receives it (or `filter`
+//! returns null for it). A message posted from another thread (`post`, a stream's sink) or
+//! returned by `Model.work` that the model never receives, because the program quit first
+//! or `deinit` found it still queued, goes to `Model.dropped` with the program's
+//! allocator; without `dropped` it is forgotten.
 //!
 //! The program core is free of I/O and clocks: `start`, `send`, `feed`, `advance`, and
 //! `resize` drive it and write frames to a `*std.Io.Writer`. `run` connects it to a
@@ -228,9 +235,13 @@ pub const Cmd = struct {
     /// `.app` message, in order; payloads that point at memory must outlive their
     /// delivery (the model frees them). The stream ends when the function returns, and is
     /// canceled when the program quits: blocking `Io` calls in it then fail with
-    /// `error.Canceled`, and it should return. Like `work`, it cannot see the model, and
-    /// allocates with the program's allocator. Without concurrency it runs at once, to its
-    /// end. A model that returns this must declare `stream` and `Message`.
+    /// `error.Canceled`, and it should return. Messages it sent that were not delivered go
+    /// to `Model.dropped`. Like `work`, it cannot see the model, and allocates with the
+    /// program's allocator. `tui.sources` has streams for a child process, a followed file,
+    /// and a socket. Streams need concurrency: without it (a single-threaded `Io`), `run`
+    /// fails with `error.ConcurrencyUnavailable` rather than hang on a source that never
+    /// ends; `testing.Driver` runs one at once, to its end. A model that returns this must
+    /// declare `stream` and `Message`.
     pub fn stream(id: u32, arg: u64) Cmd {
         return one(.{ .stream = .{ .id = id, .arg = arg, .stream = true } });
     }
@@ -523,6 +534,7 @@ pub fn Program(comptime Model: type) type {
             p.queued_work.deinit(p.gpa);
             p.above.deinit(p.gpa);
             p.title_shown.deinit(p.gpa);
+            for (p.inbox.items) |msg| p.drop(msg);
             p.inbox.deinit(p.gpa);
             p.* = undefined;
         }
@@ -619,7 +631,10 @@ pub fn Program(comptime Model: type) type {
             };
             defer posted.deinit(p.gpa);
             if (posted.items.len == 0) return;
-            for (posted.items) |msg| try p.apply(msg);
+            for (posted.items, 1..) |msg, after| {
+                errdefer for (posted.items[after..]) |rest| p.drop(rest);
+                try p.apply(msg);
+            }
             try p.settle();
         }
 
@@ -844,7 +859,7 @@ pub fn Program(comptime Model: type) type {
         }
 
         fn apply(p: *Self, msg: Self.Msg) Allocator.Error!void {
-            if (p.state != .running) return;
+            if (p.state != .running) return p.drop(msg);
             var event = msg;
             // A click is mapped against the frame on screen: its zones, as last laid out.
             if (event == .mouse and event.mouse.zones == null) event.mouse.zones = &p.cells.zones;
@@ -853,6 +868,15 @@ pub fn Program(comptime Model: type) type {
             else
                 event;
             try p.execute(p.model.update(delivered));
+        }
+
+        /// Hands a message the model will never receive to `Model.dropped`, to free.
+        fn drop(p: *Self, msg: Self.Msg) void {
+            if (App == void or !@hasDecl(Model, "dropped")) return;
+            switch (msg) {
+                .app => |app| Model.dropped(p.gpa, app),
+                else => {},
+            }
         }
 
         fn suspendProcess(p: *Self) void {
@@ -1182,7 +1206,7 @@ pub fn Program(comptime Model: type) type {
 
         /// What `run` can fail with: a step, the terminal, or reading input.
         pub const RunError = Error || Terminal.RawError ||
-            Io.Operation.FileReadStreaming.UnendingError || Io.Cancelable;
+            Io.Operation.FileReadStreaming.UnendingError || Io.Cancelable || Io.ConcurrentError;
 
         /// Runs the program on `terminal` until it quits: raw mode, the event loop, and
         /// restoring the terminal however the loop ends. Reads input with a timeout so
@@ -1230,7 +1254,7 @@ pub fn Program(comptime Model: type) type {
             var signal_data = [1][]u8{&signal_buffer};
             var signal_armed = false;
             var jobs: Jobs = .{ .gpa = p.gpa, .io = io };
-            defer jobs.cancelAll();
+            defer jobs.cancelAll(p);
             while (!p.done()) {
                 // `Cmd.altScreen` and `Cmd.mouse` change them; an error or a panic restores
                 // what was last recorded.
@@ -1326,11 +1350,15 @@ pub fn Program(comptime Model: type) type {
         /// program writes to the writer it was made with (the session's); set
         /// `Options.size` to the session's terminal. Handing the terminal to another
         /// program and suspending are not possible remotely: those commands do nothing.
-        pub fn runSession(p: *Self, io: Io, session: anytype) (Error || Io.Cancelable)!Outcome {
+        pub fn runSession(
+            p: *Self,
+            io: Io,
+            session: anytype,
+        ) (Error || Io.Cancelable || Io.ConcurrentError)!Outcome {
             p.now = .now(io, .awake);
             try p.start();
             var jobs: Jobs = .{ .gpa = p.gpa, .io = io };
-            defer jobs.cancelAll();
+            defer jobs.cancelAll(p);
             while (!p.done()) {
                 try jobs.start(p);
                 try jobs.collect(p);
@@ -1425,17 +1453,19 @@ pub fn Program(comptime Model: type) type {
                 return false;
             }
 
-            /// Starts every queued job; runs one at once when there is no concurrency.
-            fn start(jobs: *Jobs, p: *Self) Error!void {
+            /// Starts every queued job. Without concurrency, runs work at once, and fails
+            /// on a stream, which may never end.
+            fn start(jobs: *Jobs, p: *Self) (Error || Io.ConcurrentError)!void {
                 if (!enabled) return;
                 while (p.takeWork()) |work| {
                     const job = try jobs.gpa.create(Job);
                     job.* = .{ .work = work };
-                    job.future = jobs.io.concurrent(Job.run, .{ job, jobs.io, jobs.gpa, p }) catch {
+                    const args = .{ job, jobs.io, jobs.gpa, p };
+                    job.future = jobs.io.concurrent(Job.run, args) catch |err| {
+                        defer jobs.gpa.destroy(job);
+                        if (work.stream) return err;
                         Job.run(job, jobs.io, jobs.gpa, p);
-                        const result = job.result;
-                        jobs.gpa.destroy(job);
-                        if (work.stream) try p.deliverPosted() else try p.send(.{ .app = result });
+                        try p.send(.{ .app = job.result });
                         continue;
                     };
                     try jobs.running.append(jobs.gpa, job);
@@ -1461,10 +1491,14 @@ pub fn Program(comptime Model: type) type {
                 }
             }
 
-            fn cancelAll(jobs: *Jobs) void {
+            /// Cancels the jobs, waiting for each to return; a result of work that finished
+            /// goes to `Model.dropped`.
+            fn cancelAll(jobs: *Jobs, p: *Self) void {
                 if (enabled) {
                     for (jobs.running.items) |job| {
                         job.future.cancel(jobs.io);
+                        const finished = job.done.load(.acquire);
+                        if (!job.work.stream and finished) p.drop(.{ .app = job.result });
                         jobs.gpa.destroy(job);
                     }
                 }
@@ -1684,6 +1718,79 @@ test "winch: the next listener does not see a stop the last one left unread" {
     try std.testing.expect(byte[0] != winch.stop_byte);
 }
 
+/// A model whose messages own memory, for the tests of `Model.dropped`: it quits on the
+/// first, and counts what it frees.
+const OwningMsg = Message([]u8);
+const Owning = struct {
+    gpa: Allocator,
+    received: usize = 0,
+    pub const Message = []u8;
+    pub fn start(_: *@This()) Cmd {
+        return .stream(0, 3);
+    }
+    pub fn update(m: *@This(), msg: OwningMsg) Cmd {
+        switch (msg) {
+            .app => |bytes| {
+                m.gpa.free(bytes);
+                m.received += 1;
+                return .quit;
+            },
+            else => return .none,
+        }
+    }
+    pub fn stream(_: Io, gpa: Allocator, _: u32, arg: u64, sink: Sink(Owning.Message)) void {
+        for (0..arg) |_| {
+            const bytes = gpa.dupe(u8, "payload") catch return;
+            sink.send(bytes) catch gpa.free(bytes);
+        }
+    }
+    var dropped_count: usize = 0;
+    pub fn dropped(gpa: Allocator, msg: Owning.Message) void {
+        gpa.free(msg);
+        dropped_count += 1;
+    }
+    pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+};
+
+test "messages posted after the model quits go to Model.dropped" {
+    Owning.dropped_count = 0;
+    var d: @import("testing.zig").Driver(Owning) = try .init(std.testing.allocator, .{
+        .gpa = std.testing.allocator,
+    }, .{});
+    defer d.deinit();
+    try std.testing.expect(d.done());
+    try std.testing.expectEqual(1, d.model().received);
+    try std.testing.expectEqual(2, Owning.dropped_count);
+}
+
+test "messages still queued at deinit go to Model.dropped" {
+    Owning.dropped_count = 0;
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var model: Owning = .{ .gpa = std.testing.allocator };
+    var p: Program(Owning) = .init(std.testing.allocator, &model, &out.writer, .{});
+    try p.post(.{ .app = try std.testing.allocator.dupe(u8, "a") });
+    try p.post(.{ .key = .{ .code = .{ .char = 'x' } } });
+    try p.post(.{ .app = try std.testing.allocator.dupe(u8, "b") });
+    p.deinit();
+    try std.testing.expectEqual(2, Owning.dropped_count);
+    try std.testing.expectEqual(0, model.received);
+}
+
+test "without concurrency, a stream fails rather than running inline" {
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    var model: Owning = .{ .gpa = std.testing.allocator };
+    var p: Program(Owning) = .init(std.testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    const single = std.Io.Threaded.global_single_threaded.io();
+    var jobs: Program(Owning).Jobs = .{ .gpa = std.testing.allocator, .io = single };
+    defer jobs.cancelAll(&p);
+    try std.testing.expectError(error.ConcurrencyUnavailable, jobs.start(&p));
+    try std.testing.expectEqual(0, model.received);
+}
+
 test "post wakes a program listening on the signal pipe, rather than its polling" {
     if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const Empty = struct {
@@ -1828,7 +1935,7 @@ test "background work runs concurrently and its result arrives as a message" {
     try p.start();
     try p.feed("x");
     var jobs: Program(Model).Jobs = .{ .gpa = std.testing.allocator, .io = std.testing.io };
-    defer jobs.cancelAll();
+    defer jobs.cancelAll(&p);
     try jobs.start(&p);
     var waited: usize = 0;
     while (p.model.value == 0 and waited < 2000) : (waited += 1) {
@@ -1887,5 +1994,5 @@ test "a stream's messages arrive in order while it runs, and quitting cancels it
     try std.testing.expectEqual(3, p.model.seen);
     // Still running, blocked; the program's end cancels it (and the test would hang if not).
     if (jobs.running.items.len > 0) try std.testing.expect(!jobs.running.items[0].done.load(.acquire));
-    jobs.cancelAll();
+    jobs.cancelAll(&p);
 }

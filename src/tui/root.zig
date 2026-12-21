@@ -12,6 +12,7 @@
 //! | `focus` | focus rings and grids for moving between components |
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
+//! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
 //! | `zone` | clickable regions: mark parts of a view, ask which one a mouse event hit |
 //! | `term`, and its `Terminal`, `Style`, `Color`, `layout`, `width`, `input`, ... | see `term` |
@@ -73,9 +74,10 @@
 //! your own.
 //!
 //! Conventions: everything writes to a `*std.Io.Writer`; nothing allocates except where an
-//! `Allocator` is passed (`Program`, `input.Decoder`, `testing`); no threads or timers run
-//! inside the module: `Program.run` waits on input with a deadline through `std.Io`, and
-//! the core it drives is plain function calls. Views write colors at full fidelity;
+//! `Allocator` is passed (`Program`, `input.Decoder`, `testing`, `sources`); no threads or
+//! timers run inside the module except the background work and streams a model asks for
+//! (`Cmd.work`, `Cmd.stream`), through `std.Io`: `Program.run` waits on input with a
+//! deadline, and the core it drives is plain function calls. Views write colors at full fidelity;
 //! `Program` lowers them to the terminal's capability. The one global is
 //! `Terminal.restoreOnPanic`'s record of the raw-mode terminal.
 //!
@@ -119,6 +121,7 @@ pub const plain = @import("plain.zig");
 pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
+pub const sources = @import("sources.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -131,6 +134,7 @@ test {
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);
     std.testing.refAllDecls(testing);
+    std.testing.refAllDecls(sources);
 }
 
 test "the example component in the header" {
