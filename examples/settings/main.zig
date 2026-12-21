@@ -148,7 +148,7 @@ fn show(ctx: *cli.Context, flags: ShowFlags) !void {
     }
     try config.useProfile(flags.profile);
     config.useEnv(ctx.environ);
-    try config.automaticEnv("SHOP"); // SHOP_SERVER_PORT=9000
+    try config.useEnvPrefix("SHOP"); // SHOP_SERVER_PORT=9000
 
     // Decoding checks every value; the settings themselves are what an app would use.
     var problems: std.ArrayList(cfg.Diagnostic) = .empty;
@@ -231,7 +231,7 @@ fn set(ctx: *cli.Context, args: SetArgs) !void {
     const format = try formatOf(ctx, global.file);
     const source = try readFile(ctx, global.file);
     const value = cfg.infer(args.value);
-    const change: cfg.edit.Change = .{ .set = .{ .key = args.key, .value = value } };
+    const change: cfg.edit.Edit = .{ .set = .{ .key = args.key, .value = value } };
     const edited = try cfg.edit.apply(ctx.arena, format, source, change) orelse
         return ctx.fail("{s}: cannot set {s} in place", .{ global.file, args.key });
     // Refuse what the application would refuse to start with.
@@ -337,7 +337,7 @@ fn seal(ctx: *cli.Context, flags: SealFlags, args: SealArgs) !void {
     const plain = try readFile(ctx, args.plain);
     const params: cfg.encrypted.Params = .{ .m = flags.memory };
     const envelope =
-        try cfg.encrypted.encrypt(ctx.arena, ctx.io, plain, flags.passphrase, format, params);
+        try cfg.encrypted.encrypt(ctx.io, ctx.arena, plain, flags.passphrase, format, params);
     try ctx.out.writeAll(envelope);
 }
 
@@ -500,7 +500,7 @@ test "seal makes an envelope show can open" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const envelope = try cfg.encrypted.encrypt(a, testing.io, "x = 1\n", "pw", .toml, .{ .m = 8 });
-    const opened = try cfg.encrypted.decrypt(a, testing.io, envelope, "pw");
+    const envelope = try cfg.encrypted.encrypt(testing.io, a, "x = 1\n", "pw", .toml, .{ .m = 8 });
+    const opened = try cfg.encrypted.decrypt(testing.io, a, envelope, "pw");
     try testing.expectEqualStrings("x = 1\n", opened.plaintext);
 }

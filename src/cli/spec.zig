@@ -277,7 +277,7 @@ fn handler(
             @compileError(where ++ "a handler's flags parameter needs a concrete type");
         }
     }
-    const Args = if (Positionals) |P| P.Value else void;
+    const Args = if (Positionals) |P| P.Type else void;
     return switch (info.param_types.len) {
         1 => &struct {
             fn call(ctx: *Context) anyerror!void {
@@ -317,7 +317,7 @@ fn decodeFlags(
     comptime load: anytype,
 ) !Param {
     var flags = try ctx.flags(Param);
-    if (settings) |name| if (Flags) |F| if (F.Value == Param) {
+    if (settings) |name| if (Flags) |F| if (F.Type == Param) {
         @field(flags, name) = try load(ctx);
     };
     return flags;
@@ -342,7 +342,7 @@ fn checker(
                 const value = try ctx.positionals(A.Value);
                 const report: Report = .{ .ctx = ctx, .arg_names = comptime argNames(A) };
                 failures += try field_.validateExcept(
-                    A.Value,
+                    A.Type,
                     A.Specs,
                     .every,
                     value,
@@ -364,7 +364,7 @@ fn argNames(comptime A: type) []const [2][]const u8 {
 }
 
 fn checkFlags(comptime F: type, ctx: *Context, comptime skip: []const []const u8) !usize {
-    const T = F.Value;
+    const T = F.Type;
     @setEvalBranchQuota(10_000 + 20_000 * F.list.len);
     const value = try ctx.flags(T);
     var failures: usize = 0;

@@ -48,8 +48,11 @@ pub const render = check.render;
 pub const writeArg = check.writeArg;
 pub const isString = check.isString;
 pub const max_args = check.max_args;
-/// Whether `text` matches a `glob` pattern: `*` any run of bytes, `?` one byte.
-pub const matches = check.matches;
+/// Whether `text` matches a glob pattern, as `Check.glob` does: `*` any run of bytes, `?`
+/// one byte. The same as `cfg.glob`.
+pub const glob = check.matches;
+/// Deprecated: use `glob`.
+pub const matches = glob;
 
 pub const Field = spec.Field;
 pub const Fields = spec.Fields;
@@ -86,8 +89,18 @@ pub const join = name.join;
 pub const max_name_len = name.max_name_len;
 
 /// Whether `S` is a `Set` of specs.
-pub fn isSet(comptime S: type) bool {
+pub fn isSpecSet(comptime S: type) bool {
     return @typeInfo(S) == .@"struct" and @hasDecl(S, "is_spec_set");
+}
+
+/// Deprecated: use `isSpecSet`.
+pub const isSet = isSpecSet;
+
+test "deprecated names are the new ones" {
+    try std.testing.expectEqual(&glob, &matches);
+    try std.testing.expectEqual(&isSpecSet, &isSet);
+    try std.testing.expect(isSpecSet(none));
+    try std.testing.expect(!isSpecSet(u8));
 }
 
 test {

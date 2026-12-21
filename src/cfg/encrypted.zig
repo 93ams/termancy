@@ -84,8 +84,8 @@ pub fn isEncrypted(text: []const u8) bool {
 
 /// Encrypts `plaintext`, configuration in `format`, into a new envelope in `arena`.
 pub fn encrypt(
-    arena: Allocator,
     io: Io,
+    arena: Allocator,
     plaintext: []const u8,
     passphrase: []const u8,
     format: Format,
@@ -135,8 +135,8 @@ pub const Decrypted = struct {
 /// Decrypts an envelope made by `encrypt`, into `arena`. Wipe the plaintext when done with
 /// it.
 pub fn decrypt(
-    arena: Allocator,
     io: Io,
+    arena: Allocator,
     envelope: []const u8,
     passphrase: []const u8,
 ) Error!Decrypted {
@@ -235,33 +235,33 @@ test "encrypt then decrypt" {
     defer arena.deinit();
     const a = arena.allocator();
     const plaintext = "token = \"s3cret\"\n";
-    const envelope = try encrypt(a, testing.io, plaintext, "correct horse", .toml, test_params);
+    const envelope = try encrypt(testing.io, a, plaintext, "correct horse", .toml, test_params);
     try testing.expect(isEncrypted(envelope));
     const header = "termancy-encrypted v1 argon2id t=1 m=64 p=1 format=toml\n";
     try testing.expect(std.mem.startsWith(u8, envelope, header));
     try testing.expect(std.mem.indexOf(u8, envelope, "s3cret") == null);
-    const back = try decrypt(a, testing.io, envelope, "correct horse");
+    const back = try decrypt(testing.io, a, envelope, "correct horse");
     try testing.expectEqualStrings(plaintext, back.plaintext);
     try testing.expectEqual(Format.toml, back.format);
 
-    try testing.expectError(error.WrongPassphrase, decrypt(a, testing.io, envelope, "wrong"));
+    try testing.expectError(error.WrongPassphrase, decrypt(testing.io, a, envelope, "wrong"));
     // The header is authenticated: a changed format fails, it does not misread.
     const edited = try std.mem.replaceOwned(u8, a, envelope, "format=toml", "format=json");
-    try testing.expectError(error.WrongPassphrase, decrypt(a, testing.io, edited, "correct horse"));
-    try testing.expectError(error.NotEncrypted, decrypt(a, testing.io, plaintext, "x"));
+    try testing.expectError(error.WrongPassphrase, decrypt(testing.io, a, edited, "correct horse"));
+    try testing.expectError(error.NotEncrypted, decrypt(testing.io, a, plaintext, "x"));
     const garbled = "termancy-encrypted v1 argon2id format=toml\n!!";
-    try testing.expectError(error.Corrupt, decrypt(a, testing.io, garbled, "x"));
+    try testing.expectError(error.Corrupt, decrypt(testing.io, a, garbled, "x"));
     // Valid base64, but shorter than a salt, a nonce, and a tag.
     const short = "termancy-encrypted v1 argon2id format=toml\nAAAAAAAAAAAAAAAAAAAAAAAA\n";
-    try testing.expectError(error.Corrupt, decrypt(a, testing.io, short, "x"));
+    try testing.expectError(error.Corrupt, decrypt(testing.io, a, short, "x"));
 }
 
 test "each encryption is different" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const one = try encrypt(a, testing.io, "a = 1", "p", .toml, test_params);
-    const two = try encrypt(a, testing.io, "a = 1", "p", .toml, test_params);
+    const one = try encrypt(testing.io, a, "a = 1", "p", .toml, test_params);
+    const two = try encrypt(testing.io, a, "a = 1", "p", .toml, test_params);
     try testing.expect(!std.mem.eql(u8, one, two));
 }
 
@@ -280,17 +280,17 @@ test "costs past the ceiling are refused before they are paid" {
     }) |costs| {
         const parts = &.{ magic, " v1 argon2id ", costs, " format=toml\n", body };
         const envelope = try std.mem.concat(a, u8, parts);
-        try testing.expectError(error.WeakParameters, decrypt(a, testing.io, envelope, "x"));
+        try testing.expectError(error.WeakParameters, decrypt(testing.io, a, envelope, "x"));
     }
     const greedy: Params = .{ .t = 1, .m = 2 * Params.max_m };
-    const sealed = encrypt(a, testing.io, "a = 1", "p", .toml, greedy);
+    const sealed = encrypt(testing.io, a, "a = 1", "p", .toml, greedy);
     try testing.expectError(error.WeakParameters, sealed);
 }
 
 test "an empty passphrase is refused" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const sealed = encrypt(arena.allocator(), testing.io, "a = 1", "", .toml, test_params);
+    const sealed = encrypt(testing.io, arena.allocator(), "a = 1", "", .toml, test_params);
     try testing.expectError(error.EmptyPassphrase, sealed);
 }
 
@@ -298,9 +298,9 @@ test "Argon2's working memory is not left in the arena" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const params: Params = .{ .t = 1, .m = 1024, .p = 1 };
-    const envelope = try encrypt(arena.allocator(), testing.io, "a = 1", "p", .toml, params);
+    const envelope = try encrypt(testing.io, arena.allocator(), "a = 1", "p", .toml, params);
     var opening: std.heap.ArenaAllocator = .init(testing.allocator);
     defer opening.deinit();
-    _ = try decrypt(opening.allocator(), testing.io, envelope, "p");
+    _ = try decrypt(testing.io, opening.allocator(), envelope, "p");
     try testing.expect(opening.queryCapacity() < params.m * 1024);
 }

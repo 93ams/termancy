@@ -10,7 +10,7 @@
 //! const file = try remote.get(io, gpa, http.fetcher(), cache_dir, url, 1 << 20);
 //! defer gpa.free(file.bytes);
 //! if (file.stale) log.warn("using the cached copy of {s}", .{url});
-//! try config.loadSource(url, file.bytes, format, &diag); // `cfg`, in the program
+//! try config.loadText(url, file.bytes, format, &diag); // `cfg`, in the program
 //! ```
 //!
 //! The cache holds two files per URL, named by a hash of it: `<hash>.body` and

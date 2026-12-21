@@ -356,8 +356,8 @@ pub fn warn(ctx: *Context, comptime fmt: []const u8, args: anytype) void {
 /// it. Any struct whose flags are visible from the running command may be decoded, so a
 /// subcommand can read its parent's persistent flags. Checks run before the handlers
 /// (`Command.validate`), not here.
-pub fn flags(ctx: *Context, comptime X: type) FlagsError!sets.FlagSet(X).Value {
-    const T = sets.FlagSet(X).Value;
+pub fn flags(ctx: *Context, comptime X: type) FlagsError!sets.FlagSet(X).Type {
+    const T = sets.FlagSet(X).Type;
     @setEvalBranchQuota(10_000 + 20_000 * comptime flagPaths(T, "").len);
     var result: T = comptime field.initDefaults(T);
     const owner = @typeName(T);
@@ -433,8 +433,8 @@ fn lastOccurrence(ctx: *const Context, owner: []const u8, path: []const u8) ?par
 pub fn positionals(
     ctx: *Context,
     comptime X: type,
-) (UsageFailure || Allocator.Error)!sets.ArgSet(X).Value {
-    const T = sets.ArgSet(X).Value;
+) (UsageFailure || Allocator.Error)!sets.ArgSet(X).Type {
+    const T = sets.ArgSet(X).Type;
     var result: T = undefined;
     const info = @typeInfo(T).@"struct";
     const fields = .{ info.field_names, info.field_types, info.field_attrs };

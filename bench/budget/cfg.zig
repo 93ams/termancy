@@ -15,9 +15,9 @@ pub fn main(init: std.process.Init) !void {
     var args = init.minimal.args.iterate();
     _ = args.skip();
     var diag: cfg.Diagnostic = .{};
-    if (args.next()) |toml| try config.loadSource("argument", toml, .toml, &diag);
+    if (args.next()) |toml| try config.loadText("argument", toml, .toml, &diag);
     config.useEnv(init.environ_map);
-    try config.automaticEnv("APP");
+    try config.useEnvPrefix("APP");
     const settings = try config.decode(Settings, .{}, &diag);
     var buffer: [256]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(init.io, &buffer);

@@ -9,6 +9,12 @@ git history.
 
 ### Breaking
 
+- **`cfg.ini.write` and `cfg.kdl.write` take a third argument, `WriteOptions`** (empty for
+  now), as the other formats' `write` do: `ini.write(writer, value, .{})`.
+- **`cfg.encrypted.encrypt` and `decrypt` take `io` first:** `encrypt(io, arena, ...)`,
+  `decrypt(io, arena, ...)`, as the rest of `cfg` does.
+- **`cfg.http.Http` is `cfg.http.Remote`.**
+
 - **`cli.Flag.check` is `accepts`, `Command.Positional.check` is `accepts`, and
   `Command.check` is `validate`,** as `field` names a type test and a check across fields.
   `cli.command`, `cli.flags`, and `cli.args` build all three; only a `Flag` or `Command`
@@ -212,6 +218,18 @@ git history.
 
 ### Added
 
+- **`cfg.DecodeOptions.unknown`:** `.ignore` (the default), `.warn`, or `.reject`, for keys
+  no field claims, in one option.
+- **`Config.useIni(options)`** says how INI is read, as the other `use*` methods do; the
+  `ini_options` field is internal. `cfg.ini.Repeated` names the `.repeated` choice.
+- **`cfg.Place`** is exported, as `cli.GroupPlace` is: one key place shared by every
+  struct a type occurs in.
+- **The wrapped type has one name, `Type`:** `cli.flags(...).Type`, `cli.args(...).Type`,
+  `cfg.settings(...).Type`, `field.Spec(T).Type`, and `cfg.Watch(X).Type`.
+- **`cfg.Merge`** is the enum itself; `Config.Merge` is the same type, beside `setMerge`.
+- **`cfg.Config.BindOptions.naming`** (`.snake_case` or `.preserve`) says how a flag's name
+  becomes a key.
+
 - **`cli.flags`' `.env_prefix` takes `"APP"`,** as `cfg.sourcesOf` and `Config.useEnvPrefix`
   do, and adds the `_`; `"APP_"` keeps working.
 - **A bool flag is negated by `--no_x` as well as `--no-x`,** under any `naming`; `--no_x`
@@ -230,7 +248,7 @@ git history.
 - **`cfg.Watch`** reloads and decodes again when sources change, reporting the new value
   with what changed, or a failure once while the last good value stays: `poll` for a
   loop of one's own, `run(io, interval, sink)` for plain programs and `tui` streams.
-- **`cfg.http.Http`:** configuration from a URL as a `Config.Source`, its format from an
+- **`cfg.http.Remote`:** configuration from a URL as a `Config.Source`, its format from an
   option, the Content-Type, or the URL; a timeout, a size limit, and ETag and
   Last-Modified re-checks. `Config.Source` gains an optional `changed`.
 
@@ -300,10 +318,10 @@ git history.
 - **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text.
 
 - **INI keys given more than once can be lists,** as git, systemd, and Please's
-  `.plzconfig` read them: `config.ini_options = .{ .repeated = .list }` (or
+  `.plzconfig` read them: `config.useIni(.{ .repeated = .list })` (or
   `cfg.ini.parseWith(..., .{ .repeated = .list })`) keeps every value in order, and a
   list field decodes them (a field that is not a list must then be given once). With
-  `ignoreKeyCase`, called before loading, the INI reader also folds section and key
+  `useCaseInsensitiveKeys`, called before loading, the INI reader also folds section and key
   names, so `[Build]` and `[build]` add to one list instead of the later replacing the
   earlier.
 - **`cli.repl` edits lines at a terminal out of the box** (`cli.LineEditor`): left and
@@ -420,8 +438,8 @@ git history.
 - `cli` messages for a failed check (`must match`, a check's own words, the check pass's)
   in every language.
 
-- **`cfg`:** `DecodeOptions.warn_unknown` reports keys no field claims as warnings, at the
-  file and line that set them, with "did you mean" for a close field; strict-mode and schema
+- **`cfg`:** `DecodeOptions.unknown = .warn` reports keys no field claims as warnings, at
+  the file and line that set them, with "did you mean" for a close field; `.reject` and schema
   `additionalProperties: false` errors suggest the key too, and `snek cfg validate --schema`
   warns about an undeclared key close to a declared one.
 - **`tui.testing.Driver`:** a model's `deinit(*M, std.mem.Allocator)` gets the driver's
@@ -690,6 +708,20 @@ Each keeps working until the next major version (see [docs/stability.md](docs/st
 - `cli.Messages.allocRender`: use `Messages.text`.
 - `cli.docs.manPage`: use `docs.writeManPage`.
 - `term.vt.Screen.textAlloc`: use `Screen.text`.
+- `cfg.Config.loadSource`: use `loadText`.
+- `cfg.Config.automaticEnv`: use `useEnvPrefix`.
+- `cfg.Config.ignoreKeyCase`: use `useCaseInsensitiveKeys`.
+- `cfg.Config.GetError`: use `cfg.DecodeError`, which it is.
+- `cfg.DecodeOptions.strict` and `warn_unknown`: use `.unknown = .reject` and
+  `.unknown = .warn` (both still read).
+- `cfg.ini.ParseOptions.ignore_case`: use `ignore_key_case` (still read).
+- `cfg.Config.BindOptions.snake_case`: use `.naming = .preserve` for `false` (still read).
+- `cfg.edit.Change`: use `cfg.edit.Edit` (`cfg.Change` is what `cfg.diff` reports).
+- `cli.flags(...).Value` and `cli.args(...).Value`, `field.Spec(T).Target`, and
+  `cfg.Watch(X).T`: use `Type`.
+- `field.isSet`: use `field.isSpecSet` (`Config.isSet` and `Context.isSet` ask whether a
+  value is set).
+- `field.matches`: use `field.glob`, as `cfg.glob` and `Check.glob` are named.
 
 ### Security
 

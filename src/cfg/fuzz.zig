@@ -247,8 +247,8 @@ fn writeVariant(gpa: Allocator, format: Format, value: Value, variant: u8) ![]u8
         .dotenv => try dotenv.write(w, value, .{ .@"export" = true }),
         .zon => try zon.write(w, value, .{ .indent = if (variant % 2 == 0) 0 else 2 }),
         .jsonc => try json.write(w, value, .{ .indent = 1 }),
-        .ini => try ini.write(w, value),
-        .kdl => try kdl.write(w, value),
+        .ini => try ini.write(w, value, .{}),
+        .kdl => try kdl.write(w, value, .{}),
         .hcl => unreachable, // Read-only: not round-tripped.
     }
     return out.toOwnedSlice();
@@ -713,7 +713,7 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
     else
         pick(random, [_][]const u8{ "new", "a.b", "x.\"y z\"", "0", "n.0.k" });
     var gen: Gen = .{ .random = random, .arena = arena, .rules = .of(.toml) };
-    const change: edit.Change = if (random.uintLessThan(u8, 3) == 0)
+    const change: edit.Edit = if (random.uintLessThan(u8, 3) == 0)
         .{ .unset = key }
     else
         .{ .set = .{ .key = key, .value = try gen.scalar() } };
@@ -789,7 +789,7 @@ test "changing a scalar of a written TOML document is done in place" {
             if (old == .array and old.array.items.len > 0 and old.array.items[0] == .table) {
                 continue;
             }
-            const change: edit.Change = .{ .set = .{ .key = key, .value = .{ .int = 7 } } };
+            const change: edit.Edit = .{ .set = .{ .key = key, .value = .{ .int = 7 } } };
             if (try edit.apply(arena, .toml, doc, change) == null) {
                 report(.toml, seed, key, doc);
                 return error.TestExpectedEdit;
@@ -1183,7 +1183,7 @@ fn expectDecode(arena: Allocator, format: Format, doc: []const u8, strict: bool,
     var errors: std.ArrayList(Diagnostic) = .empty;
     var diag: Diagnostic = .{};
     const options: decoding.Options = .{
-        .strict = strict,
+        .unknown = if (strict) .reject else .ignore,
         .errors = if (seed & 1 == 0) &errors else null,
     };
     const decoded = decoding.decode(
@@ -1211,7 +1211,7 @@ fn expectDecode(arena: Allocator, format: Format, doc: []const u8, strict: bool,
         sample_settings,
         arena,
         encoded,
-        .{ .strict = true },
+        .{ .unknown = .reject },
         &diag,
     ) catch |err| {
         report(format, seed, "an encoded value does not decode", doc);
@@ -1254,7 +1254,7 @@ test "the decode corpus decodes" {
             const a = arena_state.allocator();
             var diag: Diagnostic = .{};
             const tree = try format.parse(a, doc, &diag);
-            _ = decoding.decode(sample_settings, a, tree, .{ .strict = true }, &diag) catch |err| {
+            _ = decoding.decode(sample_settings, a, tree, .{ .unknown = .reject }, &diag) catch |err| {
                 std.debug.print("{t}: {s}: {s}\n", .{ format, diag.key, diag.message });
                 return err;
             };
@@ -1478,7 +1478,7 @@ const envelope_passphrase = "correct horse";
 fn sealedEnvelope(arena: Allocator) ![]const u8 {
     const cheap: encrypted.Params = .{ .t = 1, .m = 64, .p = 1 };
     const plaintext = envelope_plaintext;
-    return encrypted.encrypt(arena, testing.io, plaintext, envelope_passphrase, .toml, cheap);
+    return encrypted.encrypt(testing.io, arena, plaintext, envelope_passphrase, .toml, cheap);
 }
 
 /// Fails unless `text` opens to what was sealed or fails with an error: a changed envelope
@@ -1493,7 +1493,7 @@ fn expectEnvelope(text: []const u8) !bool {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const opened = encrypted.decrypt(a, testing.io, text, envelope_passphrase) catch |err| {
+    const opened = encrypted.decrypt(testing.io, a, text, envelope_passphrase) catch |err| {
         return if (err == error.OutOfMemory) err else false;
     };
     try testing.expectEqualStrings(envelope_plaintext, opened.plaintext);

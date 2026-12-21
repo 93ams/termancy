@@ -46,6 +46,9 @@ pub fn Fields(comptime T: type) type {
 /// The rules of a struct, or of a choice's variants.
 pub fn Spec(comptime T: type) type {
     return struct {
+        /// The struct or choice the spec is for.
+        pub const Type = T;
+        /// Deprecated: use `Type`.
         pub const Target = T;
         fields: Fields(T) = .{},
         /// Checks on the whole value, across its fields.
@@ -59,10 +62,10 @@ pub fn Set(comptime specs: anytype) type {
         @setEvalBranchQuota(100_000);
         const types = @typeInfo(@TypeOf(specs)).@"struct".field_types;
         for (types, 0..) |A, i| for (types[i + 1 ..]) |B| {
-            if (A.Target == B.Target) @compileError("two specs for " ++ @typeName(A.Target));
+            if (A.Type == B.Type) @compileError("two specs for " ++ @typeName(A.Type));
         };
         for (specs) |s| {
-            const T = @TypeOf(s).Target;
+            const T = @TypeOf(s).Type;
             for (path.fieldNames(T), path.fieldTypes(T)) |name, F| {
                 if (@field(s.fields, name).each.len > 0 and !path.isList(path.Unwrap(F))) {
                     @compileError(@typeName(T) ++ "." ++ name ++
@@ -76,7 +79,7 @@ pub fn Set(comptime specs: anytype) type {
 
         /// The spec for `V`, or an empty one.
         pub fn of(comptime V: type) Spec(V) {
-            inline for (specs) |s| if (@TypeOf(s).Target == V) return s;
+            inline for (specs) |s| if (@TypeOf(s).Type == V) return s;
             return .{};
         }
     };
@@ -316,6 +319,11 @@ const Collect = struct {
         try r.out.print(" {s}\n", .{reason.text()});
     }
 };
+
+test "Target is Type" {
+    const S = Spec(struct { a: u8 });
+    try testing.expect(S.Target == S.Type);
+}
 
 test "every failure, wherever the type occurs, then the checks across fields" {
     var buffer: [512]u8 = undefined;

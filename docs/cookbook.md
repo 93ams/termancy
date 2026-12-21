@@ -42,7 +42,7 @@ into a struct:
 
 ```zig
 config.useEnv(environ);
-try config.automaticEnv("APP"); // APP_SERVER_PORT=9000 sets server.port
+try config.useEnvPrefix("APP"); // APP_SERVER_PORT=9000 sets server.port
 const settings = try config.decode(app, .{}, &diag);
 ```
 
@@ -53,15 +53,16 @@ origin), [`conf-d`](../examples/conf-d) (a directory merged across formats),
 
 ## INI with repeated keys, in any case
 
-INI has no lists, so tools such as git and systemd repeat a key. `Config.ini_options`
+INI has no lists, so tools such as git and systemd repeat a key. `Config.useIni`
 says how a load reads INI: `.repeated = .list` keeps every value of a repeated key, in
-order, as a list (the default keeps the last). `Config.ignoreKeyCase()` makes keys
-compare without regard to ASCII case, as viper does; INI files loaded after it fold their
-section and key names, so `[Build]` and `[build]` add to one list:
+order, as a list (the default keeps the last). `Config.useCaseInsensitiveKeys()` makes keys
+compare without regard to ASCII case, as viper does, for every source loaded before or
+after it. INI is the exception: its names are folded as it is read, so `[Build]` and
+`[build]` add to one list only in INI loaded after the call. Call it first:
 
 ```zig
-config.ini_options.repeated = .list;
-config.ignoreKeyCase(); // before loading the INI files
+config.useIni(.{ .repeated = .list });
+config.useCaseInsensitiveKeys(); // before loading the INI files
 ```
 
 A key given once stays a string, which a list field still decodes by splitting it on
@@ -81,8 +82,8 @@ HCL, a block is the table at its type and labels (`resource "aws_s3_bucket" "log
 ## snake_case flags and aliases
 
 Flags are kebab case by default (`dry_run` is `--dry-run`); `.naming = .preserve` in the
-options of `cli.flags` keeps the field names (`--dry_run`). A flag's `.aliases` adds other
-names, for renames that keep scripts working:
+options of `cli.flags` keeps the field names (`--dry_run`, negated as `--no_dry_run`; `--no-`
+works too). A flag's `.aliases` adds other names, for renames that keep scripts working:
 
 ```zig
 const flags = cli.flags(Flags, field.none, .{ .naming = .preserve, .fields = .{

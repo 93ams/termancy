@@ -734,8 +734,12 @@ fn number(text: []const u8) ?Value {
 /// What writing can fail with: the writer, or a value KDL cannot hold (see the top).
 pub const WriteError = std.Io.Writer.Error || error{Unrepresentable};
 
+/// How `write` writes a document. None yet: the same shape as the other formats'.
+pub const WriteOptions = struct {};
+
 /// Writes `value`, a table, as KDL nodes.
-pub fn write(writer: *std.Io.Writer, value: Value) WriteError!void {
+pub fn write(writer: *std.Io.Writer, value: Value, options: WriteOptions) WriteError!void {
+    _ = options;
     if (value != .table) return error.Unrepresentable;
     try writeNodes(writer, value.table, 0);
 }
@@ -1030,7 +1034,7 @@ test "write reads back" {
     const tree = try @import("json.zig").parse(a, source, null);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try write(&out.writer, tree);
+    try write(&out.writer, tree, .{});
     try testing.expectEqualStrings(
         \\name "demo"
         \\port 8080
@@ -1063,6 +1067,6 @@ test "write reads back" {
     for ([_][]const u8{ "[]", "{\"a\": []}", "{\"a\": [1]}", "{\"a\": [[1], [2]]}" }) |bad| {
         out.clearRetainingCapacity();
         const v = try @import("json.zig").parse(a, bad, null);
-        try testing.expectError(error.Unrepresentable, write(&out.writer, v));
+        try testing.expectError(error.Unrepresentable, write(&out.writer, v, .{}));
     }
 }

@@ -33,7 +33,7 @@ All read, with errors at line and column, and all but HCL written:
 | YAML | the configuration subset: block and flow collections, quoted, plain, and block scalars over several lines, indentation indicators, comments; anchors and aliases with `parseWith(.{ .aliases = true })`, under a node budget; tags and multiple documents are rejected rather than misread; read from a reader a top-level entry at a time (`yaml.parseReader`, `Config.loadReader`) |
 | ZON | everything `@import` of a `.zon` file accepts, parsed by the compiler's own front end; writes zig-fmt output |
 | dotenv | `export`, quotes, escapes, `$VAR` / `${VAR}` / `${VAR:-default}`; `A__B` nests as `a.b` |
-| INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text. A repeated key keeps its last value, or every value as a list with `config.ini_options = .{ .repeated = .list }`; `ignoreKeyCase` makes `[Build]` and `[build]` one section |
+| INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text. A repeated key keeps its last value, or every value as a list with `config.useIni(.{ .repeated = .list })`; `useCaseInsensitiveKeys`, called before the INI is loaded, makes `[Build]` and `[build]` one section |
 | KDL | 2.0.0, `.kdl`: every string, number, keyword, and comment form; type annotations are dropped. A node without properties or children is its arguments (one: that value; several: an array; none: `true`); a node with them is a table of properties then children, and its arguments, which must be strings, name nested tables (`bind "Ctrl a" { quit }` is `bind."Ctrl a".quit`); a name repeated in one table is an array of the nodes. Written back as nodes and children blocks; an array needs two or more elements, and one inside an array two or more scalars, or it cannot be written |
 | HCL | `.hcl`, read-only: HCL 2's native syntax without expressions. Attributes, blocks with labels (`resource "aws_s3_bucket" "logs" { ... }` is the table `resource.aws_s3_bucket.logs`; blocks repeated at one type and labels are an array), `#`, `//`, `/* */` comments; numbers, `true`, `false`, `null`, quoted strings with escapes, heredocs (`<<EOT`, `<<-EOT`), lists, objects. `${...}` and `%{...}` inside strings stay as text; any other expression (`var.x`, `f(x)`, `1 + 2`) is a syntax error. An attribute set twice is an error. `.tf` is not registered: Terraform files are mostly expressions |
 
@@ -45,7 +45,7 @@ Highest first:
 |---|---|
 | override | `set` |
 | flag | `bindFlags` (skips flags that are not settings) |
-| env | `automaticEnv`, `bindEnv` |
+| env | `useEnvPrefix("APP")` (`APP_SERVER_PORT`), `bindEnv` |
 | profile | `useProfile`: the `profiles.<name>` table |
 | file | `loadFile` and the other [sources](#sources), merged in order |
 | default | the struct's own defaults; `setDefault`, `setDefaults` |
@@ -76,9 +76,9 @@ try config.setDefaults(Settings, defaults);
 | `loadFile` | one file |
 | `loadVariants` | a file, then each of its variants that exists over it: `app.production.toml` and `app.local.toml`, or `.env.local` |
 | `loadDir` | a `conf.d` directory in name order |
-| `loadSource`, `loadReader` | text already in hand, or a reader |
+| `loadText`, `loadReader` | text already in hand, or a reader |
 | `loadFrom` | a `cfg.Config.Source` (a small vtable, so remote stores live in their own modules) |
-| `cfg.http.Http` | a document at a URL, as a `Source`: `loadFrom(io, remote.source(), &diag)` |
+| `cfg.http.Remote` | a document at a URL, as a `Source`: `loadFrom(io, remote.source(), &diag)` |
 | `loadAppFile(io, "app", .{ .path, .env }, &diag)` | the `--config` path, the file a variable names, or `config.toml` in the user's configuration directory; a missing file is not an error |
 
 Finding files:
@@ -87,7 +87,7 @@ Finding files:
   `<name>.{toml,yaml,yml,json,zon,env}`; `findFile(.{ .upward = true })` searches the working
   directory and its parents, as git and cosmiconfig do.
 - `sys.remote.get` fetches a file over HTTP with an ETag cache that serves the last copy
-  offline; `loadSource` it, as `termancy cfg -c https://...` does.
+  offline; `loadText` it, as `termancy cfg -c https://...` does.
 
 Opt-ins:
 
@@ -96,7 +96,9 @@ Opt-ins:
 - `addResolver("name", ...)`: `${name:arg}` in a file calls your function (`${env:HOME}`,
   `${git:branch}`).
 - `usePassphrase`: encrypted `.enc` files, from `cfg.encrypted`.
-- `ignoreKeyCase`.
+- `useCaseInsensitiveKeys`: `Server.Port` and `server.port` are one key, from every source
+  loaded before or after; INI folds its names as it reads, so call it before loading INI.
+- `useIni(.{ .repeated = .list })`: how INI is read from the next load on.
 
 Reloading:
 
@@ -152,7 +154,7 @@ pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) v
 
 ### Over HTTP
 
-`cfg.http.Http` loads a document from an `http://` or `https://` URL with `std.http.Client`
+`cfg.http.Remote` loads a document from an `http://` or `https://` URL with `std.http.Client`
 (the caller's, and its CA bundle). Its format is the one given, else the one `Content-Type`
 names (`application/json`, `application/toml`, `text/yaml`, `application/vnd.app+json`),
 else the URL path's extension. Each request after the first carries `If-None-Match` (or
@@ -168,7 +170,7 @@ fails keeps what was loaded before.
 ```zig
 var client: std.http.Client = .{ .allocator = gpa, .io = io };
 defer client.deinit();
-var remote: cfg.http.Http = .init(gpa, &client, "https://config.example/app.toml", .{
+var remote: cfg.http.Remote = .init(gpa, &client, "https://config.example/app.toml", .{
     .headers = &.{.{ .name = "authorization", .value = token }},
 });
 defer remote.deinit();
@@ -181,8 +183,8 @@ try config.loadFrom(io, remote.source(), &diag);
 
 - `get`, typed getters (`getInt`, `getDuration`, `getStringList`, ...), and `keys`.
 - `decode(T)` into a struct, with coercion from text, range checks, and required fields.
-  Unknown keys are rejected (`.strict`) or reported as warnings at their file and line with a
-  "did you mean" (`.warn_unknown`).
+  Unknown keys are rejected (`.unknown = .reject`) or reported as warnings at their file and
+  line with a "did you mean" (`.unknown = .warn`).
 - `view("db")` hands a component its own section: `getString("host")` reads `db.host`, and
   `decode` decodes just that part.
 - `Duration` (`1h30m`) and `ByteSize` (`10MiB`) work as config fields and as flag types;
@@ -226,7 +228,10 @@ const s = try config.decode(settings, .{}, &diag);
 | `.key` | the key to read, when not the field name |
 | `.renamed_from` | the old key still reads, with a warning |
 | `.env` | read from this variable (`Config` binds it) |
-| `.merge` | how lists combine across sources |
+| `.merge` | how lists combine across sources (`cfg.Merge`: `.replace` or `.append`) |
+
+A place (`cfg.Place(T)`, for a value of type `T`) does not depend on the struct it is in,
+so one can be declared once and shared.
 
 A tagged union decodes as a choice between its variants: a string naming one, which takes
 its defaults (`storage = "memory"`), or a table with one key naming it and holding its fields
@@ -256,14 +261,14 @@ checks an untyped tree against one.
 
 - `write(writer, format, .{ .layer, .redact })` writes any layer, with secrets redacted by
   default.
-- `cfg.edit.apply(arena, format, source, change)` sets or removes one key by changing only the
-  bytes it must, so comments and layout survive (every format; YAML in block style).
+- `cfg.edit.apply(arena, format, source, edit)` sets or removes one key (a `cfg.edit.Edit`:
+  `.{ .set = .{ .key, .value } }` or `.{ .unset = key }`) by changing only the bytes it must, so comments and layout survive (every format; YAML in block style).
   `edit.applyAll` applies several.
 - `cfg.edit.reformat` formats a file canonically while keeping its comments (TOML, ZON,
   dotenv, YAML).
 - Both check that the result reads back as intended, and return null rather than a wrong
   document.
-- `cfg.diff(arena, old, new)` lists the leaves that differ.
+- `cfg.diff(arena, old, new)` lists the leaves that differ (`cfg.Change`).
 
 ## Secrets
 

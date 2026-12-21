@@ -116,7 +116,7 @@ pub const Document = struct {
 
     /// Writes the document with `change`, which `tree` already has, applied: in place when
     /// possible, else the whole tree.
-    pub fn save(document: Document, ctx: *cli.Context, change: cfg.edit.Change) !void {
+    pub fn save(document: Document, ctx: *cli.Context, change: cfg.edit.Edit) !void {
         if (document.source.len > 0) {
             if (try cfg.edit.apply(ctx.arena, document.format, document.source, change)) |edited| {
                 return load.writeFileAtomic(ctx, document.file, edited);

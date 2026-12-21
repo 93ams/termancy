@@ -6,9 +6,9 @@
 //! | layer      | filled by                                     |
 //! |------------|-----------------------------------------------|
 //! | `default`  | `setDefault`, `setDefaults`                   |
-//! | `file`     | `loadFile`, `loadSource` (merged in order)    |
+//! | `file`     | `loadFile`, `loadText` (merged in order)    |
 //! | `profile`  | `useProfile`: the `profiles.<name>` table     |
-//! | `env`      | `useEnv` + `automaticEnv` / `bindEnv`         |
+//! | `env`      | `useEnv` + `useEnvPrefix` / `bindEnv`         |
 //! | `flag`     | `bindFlags`, `setFlag`                        |
 //! | `override` | `set`                                         |
 //!
@@ -95,9 +95,7 @@ layers: [Layer.count]Value = @splat(.empty_table),
 sources: [Layer.count]std.StringArrayHashMapUnmanaged([]const u8) = @splat(.empty),
 
 environ: ?*const std.process.Environ.Map = null,
-/// How INI files and sources are read from the next load on: `.{ .repeated = .list }`
-/// keeps every value of a key given more than once, for list fields; a field that is not
-/// a list, given twice, then fails to decode, naming the key.
+/// Internal: set it with `useIni`.
 ini_options: ini.ParseOptions = .{},
 automatic_env: bool = false,
 env_prefix: []const u8 = "",
@@ -125,7 +123,7 @@ renamed: std.ArrayList([2][]const u8) = .empty,
 registered: std.StringArrayHashMapUnmanaged(void) = .empty,
 /// Key paths of choices (`setDefaults`): a table naming another variant replaces the lower.
 choices: std.StringArrayHashMapUnmanaged(void) = .empty,
-/// Keys compare without regard to ASCII case (`ignoreKeyCase`).
+/// Keys compare without regard to ASCII case (`useCaseInsensitiveKeys`).
 case_insensitive: bool = false,
 /// `set`s patched into the effective tree since it was last rebuilt. Each allocates in the
 /// cache arena, which only a rebuild resets, so after `max_patches` the next one rebuilds.
@@ -198,7 +196,7 @@ const FileSource = struct {
     };
 
     const From = union(enum) {
-        /// `loadSource`: the text given, which a reload keeps.
+        /// `loadText`: the text given, which a reload keeps.
         text,
         /// `loadFile`: `name` in this directory.
         file: Io.Dir,
@@ -724,7 +722,7 @@ fn readFile(
     defer if (plaintext) |text| std.crypto.secureZero(u8, text);
     if (encrypted.isEncrypted(source)) {
         const passphrase = config.passphrase orelse return error.PassphraseRequired;
-        const opened = encrypted.decrypt(a, io, source, passphrase) catch |err| {
+        const opened = encrypted.decrypt(io, a, source, passphrase) catch |err| {
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Canceled => error.Canceled,
@@ -790,7 +788,7 @@ fn racy(mtime: i96, now: i96) bool {
 /// `stat` per file, nothing read; a file modified within `racy_window_ns` of being read
 /// is also read and its bytes compared, until a look after the window finds them the
 /// same. For a watch loop without threads, call it on a timer and `reload` when it says
-/// so, or use `cfg.watch`. Text from `loadSource` and `loadReader` never changes; a
+/// so, or use `cfg.watch`. Text from `loadText` and `loadReader` never changes; a
 /// `Source` changed when its `changed` says so (all of them are asked).
 pub fn changed(config: *Config, io: Io) bool {
     var any = false;
@@ -935,9 +933,16 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
     };
 }
 
+/// How INI files and sources are read from the next load on: `.{ .repeated = .list }`
+/// keeps every value of a key given more than once, for list fields; a field that is not
+/// a list, given twice, then fails to decode, naming the key.
+pub fn useIni(config: *Config, options: ini.ParseOptions) void {
+    config.ini_options = options;
+}
+
 /// Parses `source` and merges it into the `file` layer, attributing its keys to `name`.
 /// A dotenv source may expand variables from the environment given to `useEnv`.
-pub fn loadSource(
+pub fn loadText(
     config: *Config,
     name: []const u8,
     source: []const u8,
@@ -961,6 +966,9 @@ pub fn loadSource(
     try config.rebuildFiles();
 }
 
+/// Deprecated: use `loadText`.
+pub const loadSource = loadText;
+
 fn parseSource(
     config: *Config,
     a: Allocator,
@@ -972,7 +980,8 @@ fn parseSource(
         .dotenv => dotenv.parseWith(a, source, diag, .{ .environ = config.environ }),
         .ini => ini.parseWith(a, source, diag, options: {
             var options = config.ini_options;
-            options.ignore_case = options.ignore_case or config.case_insensitive;
+            options.ignore_key_case = options.ignore_key_case or options.ignore_case or
+                config.case_insensitive;
             break :options options;
         }),
         else => format.parse(a, source, diag),
@@ -1033,7 +1042,7 @@ pub fn loadDir(
 
 /// Reads every file `loadFile` and `loadDir` loaded again, following their includes as
 /// they are now, and returns what changed in the effective configuration, sorted by key, in
-/// `arena`. Sources given to `loadSource` keep their contents. If any file fails to read or
+/// `arena`. Sources given to `loadText` keep their contents. If any file fails to read or
 /// parse, nothing changes and the error is returned. Watching for changes stays the
 /// caller's: call this from a timer, a signal handler's flag, or a file-change
 /// notification.
@@ -1265,11 +1274,14 @@ pub fn useEnv(config: *Config, environ: *const std.process.Environ.Map) void {
 
 /// Looks up every key as `<PREFIX>_<KEY>` (see `path.toEnvName`): with prefix `APP`, the
 /// key `server.port` is read from `APP_SERVER_PORT`. An empty prefix reads `SERVER_PORT`.
-pub fn automaticEnv(config: *Config, prefix: []const u8) Allocator.Error!void {
+pub fn useEnvPrefix(config: *Config, prefix: []const u8) Allocator.Error!void {
     config.automatic_env = true;
     config.env_prefix = try config.arena.allocator().dupe(u8, prefix);
     config.invalidate();
 }
+
+/// Deprecated: use `useEnvPrefix`.
+pub const automaticEnv = useEnvPrefix;
 
 /// Reads `key_path` from the environment variable `env_name`. Takes precedence over the
 /// automatic name.
@@ -1306,8 +1318,13 @@ pub fn registerKeys(config: *Config, key_paths: []const []const u8) Allocator.Er
 pub const BindOptions = struct {
     /// Prepended to every flag name, with a `.`.
     prefix: []const u8 = "",
-    /// Map `dry-run` to the key `dry_run`.
+    /// How a flag's name becomes a key: `.snake_case` maps `dry-run` to `dry_run`,
+    /// `.preserve` keeps it, as `cli`'s `.naming = .preserve` keeps a field's name.
+    naming: Naming = .snake_case,
+    /// Deprecated: use `.naming = .preserve` for false. False wins over `naming`.
     snake_case: bool = true,
+
+    pub const Naming = enum { snake_case, preserve };
 };
 
 /// Loads command-line flags into the `flag` layer. `records` is any slice whose elements
@@ -1402,7 +1419,7 @@ pub fn setFlag(config: *Config, key_path: []const u8, text: []const u8) SetError
     const Record = struct { name: []const u8, value: []const u8, key: ?[]const u8 };
     const record = [_]Record{.{ .name = key_path, .value = text, .key = key_path }};
     // It names its key, so it binds whether or not the key is known.
-    try config.bindRecords(&record, .{ .snake_case = false }, false);
+    try config.bindRecords(&record, .{ .naming = .preserve }, false);
 }
 
 /// Whether `key` is a registered key or the table above some.
@@ -1413,18 +1430,15 @@ fn isKnown(config: *const Config, key: []const u8) bool {
 
 fn flagKey(a: Allocator, options: BindOptions, name: []const u8) Allocator.Error![]const u8 {
     const key = try a.dupe(u8, name);
-    if (options.snake_case) std.mem.replaceScalar(u8, key, '-', '_');
+    if (options.naming == .snake_case and options.snake_case) {
+        std.mem.replaceScalar(u8, key, '-', '_');
+    }
     if (options.prefix.len == 0) return key;
     return std.mem.concat(a, u8, &.{ options.prefix, ".", key });
 }
 
-/// How a list at a key combines with a list from a higher source.
-pub const Merge = enum {
-    /// The higher source's list replaces the lower one, as any value does.
-    replace,
-    /// The lists are concatenated, lower first: plugins from every file, say.
-    append,
-};
+/// `cfg.Merge`, beside `setMerge`, which takes it.
+pub const Merge = settings_.Merge;
 
 /// Sets how the lists at `key_path` combine across files and layers. A settings type's keys
 /// can say the same (`.plugins = .{ .merge = .append }`), applied by `setDefaults`.
@@ -1479,14 +1493,20 @@ fn sameVariant(lower: Value, higher: Value) bool {
 /// Makes keys compare without regard to ASCII case, as viper does: `Server.Port` in a file,
 /// `server.port` in a call, and `SERVER_PORT` from the environment are one key. The
 /// effective tree's keys are all lower-cased, so they no longer round-trip as written; for
-/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`,
-/// except INI files loaded after this call: their names are folded as they are read, so
-/// `[Build]` and `[build]` add to one list under `ini_options.repeated = .list`. Call it
-/// before loading them.
-pub fn ignoreKeyCase(config: *Config) void {
+/// that reason it is off by default. Sources keep their case in `write(.{ .layer })`.
+///
+/// It applies to every source, loaded before or after, with one exception: INI files and
+/// texts are folded as they are read (so `[Build]` and `[build]` add to one list under
+/// `useIni(.{ .repeated = .list })`), and those loaded before this call were read with
+/// their case, so their repeated keys in sections that differ only in case do not
+/// combine. Call it before loading INI.
+pub fn useCaseInsensitiveKeys(config: *Config) void {
     config.case_insensitive = true;
     config.invalidate();
 }
+
+/// Deprecated: use `useCaseInsensitiveKeys`.
+pub const ignoreKeyCase = useCaseInsensitiveKeys;
 
 /// `key_path` as the effective tree spells it: lower-cased when keys ignore case. In the
 /// cache arena, so call it after `resolve`.
@@ -2073,7 +2093,7 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// What the typed getters can fail with.
+/// Deprecated: use `cfg.DecodeError`, which this is.
 pub const GetError = decoding.Error;
 
 /// The part of the configuration below `prefix`, read with keys relative to it, so a
@@ -2106,22 +2126,27 @@ pub const View = struct {
     }
 
     /// `Config.getAs` of the key below the view's prefix.
-    pub fn getAs(v: View, comptime T: type, key_path: []const u8, diag: ?*Diagnostic) GetError!?T {
+    pub fn getAs(
+        v: View,
+        comptime T: type,
+        key_path: []const u8,
+        diag: ?*Diagnostic,
+    ) decoding.Error!?T {
         return v.config.getAs(T, try v.key(key_path), diag);
     }
 
     /// `Config.getString` of the key below the view's prefix.
-    pub fn getString(v: View, key_path: []const u8) GetError!?[]const u8 {
+    pub fn getString(v: View, key_path: []const u8) decoding.Error!?[]const u8 {
         return v.config.getString(try v.key(key_path));
     }
 
     /// `Config.getBool` of the key below the view's prefix.
-    pub fn getBool(v: View, key_path: []const u8) GetError!?bool {
+    pub fn getBool(v: View, key_path: []const u8) decoding.Error!?bool {
         return v.config.getBool(try v.key(key_path));
     }
 
     /// `Config.getInt` of the key below the view's prefix.
-    pub fn getInt(v: View, comptime T: type, key_path: []const u8) GetError!?T {
+    pub fn getInt(v: View, comptime T: type, key_path: []const u8) decoding.Error!?T {
         return v.config.getInt(T, try v.key(key_path));
     }
 
@@ -2133,7 +2158,7 @@ pub const View = struct {
         comptime X: type,
         options: decoding.Options,
         diag: ?*Diagnostic,
-    ) GetError!settings_.Of(X).Type {
+    ) decoding.Error!settings_.Of(X).Type {
         const T = X;
         const a = v.config.arena.allocator();
         const section = try v.config.get(v.prefix) orelse Value{ .table = .empty };
@@ -2159,7 +2184,7 @@ pub fn getAs(
     comptime T: type,
     key_path: []const u8,
     diag: ?*Diagnostic,
-) GetError!?T {
+) decoding.Error!?T {
     const value = try config.get(key_path) orelse return null;
     return decoding.decode(T, config.cache.allocator(), value, .{}, diag) catch |err| {
         if (diag) |d| d.key = key_path;
@@ -2168,37 +2193,37 @@ pub fn getAs(
 }
 
 /// The value at `key_path` as text; numbers and booleans are formatted.
-pub fn getString(config: *Config, key_path: []const u8) GetError!?[]const u8 {
+pub fn getString(config: *Config, key_path: []const u8) decoding.Error!?[]const u8 {
     return config.getAs([]const u8, key_path, null);
 }
 
 /// The value at `key_path` as a boolean; accepts `true/false/yes/no/on/off/1/0` text.
-pub fn getBool(config: *Config, key_path: []const u8) GetError!?bool {
+pub fn getBool(config: *Config, key_path: []const u8) decoding.Error!?bool {
     return config.getAs(bool, key_path, null);
 }
 
 /// The value at `key_path` as the integer type `T`, range-checked.
-pub fn getInt(config: *Config, comptime T: type, key_path: []const u8) GetError!?T {
+pub fn getInt(config: *Config, comptime T: type, key_path: []const u8) decoding.Error!?T {
     return config.getAs(T, key_path, null);
 }
 
 /// The value at `key_path` as a float.
-pub fn getFloat(config: *Config, key_path: []const u8) GetError!?f64 {
+pub fn getFloat(config: *Config, key_path: []const u8) decoding.Error!?f64 {
     return config.getAs(f64, key_path, null);
 }
 
 /// The value at `key_path` parsed as a `Duration`, such as `1h30m`.
-pub fn getDuration(config: *Config, key_path: []const u8) GetError!?scalar.Duration {
+pub fn getDuration(config: *Config, key_path: []const u8) decoding.Error!?scalar.Duration {
     return config.getAs(scalar.Duration, key_path, null);
 }
 
 /// The value at `key_path` parsed as a `ByteSize`, such as `10MiB`.
-pub fn getByteSize(config: *Config, key_path: []const u8) GetError!?scalar.ByteSize {
+pub fn getByteSize(config: *Config, key_path: []const u8) decoding.Error!?scalar.ByteSize {
     return config.getAs(scalar.ByteSize, key_path, null);
 }
 
 /// The value at `key_path` as a list of strings; text is split on commas.
-pub fn getStringList(config: *Config, key_path: []const u8) GetError!?[]const []const u8 {
+pub fn getStringList(config: *Config, key_path: []const u8) decoding.Error!?[]const []const u8 {
     return config.getAs([]const []const u8, key_path, null);
 }
 
@@ -2243,7 +2268,7 @@ pub fn decode(
     comptime X: type,
     options: decoding.Options,
     diag: ?*Diagnostic,
-) GetError!settings_.Of(X).Type {
+) decoding.Error!settings_.Of(X).Type {
     const T = X;
     try config.register(T);
     const a = config.arena.allocator();
@@ -2255,7 +2280,7 @@ pub fn decode(
         var probe: Diagnostic = .{};
         var problems: std.ArrayList(Diagnostic) = .empty;
         const copy = try (try config.resolve()).clone(a);
-        const tried: decoding.Options = .{ .strict = options.strict, .errors = &problems };
+        const tried: decoding.Options = .{ .unknown = options.unknownKeys(), .errors = &problems };
         if (decoding.decode(T, a, copy, tried, &probe)) |_| break else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
@@ -2421,7 +2446,7 @@ pub fn locateDiagnostic(config: *Config, d: *Diagnostic) void {
     }
 }
 
-/// The text a file or `loadSource` source named `name` was parsed from, or null when it is
+/// The text a file or `loadText` source named `name` was parsed from, or null when it is
 /// not kept (see `locateDiagnostic`).
 pub fn sourceText(config: *const Config, name: []const u8) ?[]const u8 {
     const file = config.fileNamed(name) orelse return null;
@@ -2508,8 +2533,8 @@ test "precedence across layers" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.setDefaults(App, .{});
-    try config.loadSource("a.json", "{\"server\": {\"port\": 1, \"host\": \"file\"}}", .json, null);
-    try config.loadSource("b.json", "{\"server\": {\"port\": 2}}", .json, null);
+    try config.loadText("a.json", "{\"server\": {\"port\": 1, \"host\": \"file\"}}", .json, null);
+    try config.loadText("b.json", "{\"server\": {\"port\": 2}}", .json, null);
     try testing.expectEqual(2, (try config.get("server.port")).?.int);
     try testing.expectEqualStrings("file", (try config.get("server.host")).?.string);
 
@@ -2517,7 +2542,7 @@ test "precedence across layers" {
     defer environ.deinit();
     try environ.put("APP_SERVER_PORT", "3");
     config.useEnv(&environ);
-    try config.automaticEnv("app");
+    try config.useEnvPrefix("app");
     try testing.expectEqual(3, (try config.getInt(u16, "server.port")).?);
 
     try config.setFlag("server.port", "4");
@@ -2533,7 +2558,7 @@ test "explain reports the origin" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.setDefault("a", 1);
-    try config.loadSource("conf.toml", "{\"b\": 2, \"t\": {\"x\": 1}}", .json, null);
+    try config.loadText("conf.toml", "{\"b\": 2, \"t\": {\"x\": 1}}", .json, null);
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("SECRET_C", "3");
@@ -2559,7 +2584,7 @@ test "explain reports the origin" {
 test "profiles overlay the files" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.json",
+    try config.loadText("c.json",
         \\{"port": 1, "profiles": {"staging": {"port": 2}, "prod": {"port": 3}}}
     , .json, null);
     try testing.expectEqual(2, config.profileNames().len);
@@ -2580,7 +2605,7 @@ test "decode reads the environment for declared keys" {
     try environ.put("SVC_SERVER_HOST", "example.com");
     try environ.put("SVC_TOKEN", "hunter2");
     config.useEnv(&environ);
-    try config.automaticEnv("svc");
+    try config.useEnvPrefix("svc");
     const app = try config.decode(App, .{}, null);
     try testing.expectEqualStrings("example.com", app.server.host);
     try testing.expectEqual(8080, app.server.port);
@@ -2632,7 +2657,7 @@ test "repeated flags become arrays" {
 test flagText {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("app.toml",
+    try config.loadText("app.toml",
         \\name = "web"
         \\port = 8080
         \\ratio = 0.5
@@ -2674,7 +2699,7 @@ test "a non-table document is rejected" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     var diag: Diagnostic = .{};
-    try testing.expectError(error.SyntaxError, config.loadSource("x.json", "[1]", .json, &diag));
+    try testing.expectError(error.SyntaxError, config.loadText("x.json", "[1]", .json, &diag));
     try testing.expectEqualStrings(
         "a configuration file must hold a table at the top level",
         diag.message,
@@ -2851,7 +2876,7 @@ test "write one layer" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.setDefault("a", 1);
-    try config.loadSource("f.json", "{\"b\": 2, \"profiles\": {\"p\": {\"b\": 3}}}", .json, null);
+    try config.loadText("f.json", "{\"b\": 2, \"profiles\": {\"p\": {\"b\": 3}}}", .json, null);
     try config.set("c", 3);
     try config.setDefault("token", "hunter2");
     try config.markSecret("token");
@@ -2880,7 +2905,7 @@ test "a dotenv source expands variables from the environment given to useEnv" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     const source = "URL=http://${HOST:-localhost}:$PORT/\n";
-    try config.loadSource("a.env", source, .dotenv, null);
+    try config.loadText("a.env", source, .dotenv, null);
     try testing.expectEqualStrings("http://localhost:/", (try config.getString("url")).?);
 
     var environ: std.process.Environ.Map = .init(testing.allocator);
@@ -2888,7 +2913,7 @@ test "a dotenv source expands variables from the environment given to useEnv" {
     try environ.put("HOST", "example.com");
     try environ.put("PORT", "80");
     config.useEnv(&environ);
-    try config.loadSource("b.env", source, .dotenv, null);
+    try config.loadText("b.env", source, .dotenv, null);
     try testing.expectEqualStrings("http://example.com:80/", (try config.getString("url")).?);
     try testing.expectEqualStrings("b.env", (try config.explain("url")).?.source);
 }
@@ -2902,7 +2927,7 @@ test "bindEnv wins over the automatic name" {
     try environ.put("APP_SERVER_PORT", "2");
     try environ.put("PORT", "3");
     config.useEnv(&environ);
-    try config.automaticEnv("app");
+    try config.useEnvPrefix("app");
     try testing.expectEqual(2, (try config.getInt(u16, "server.port")).?);
     try config.bindEnv("server.port", "PORT");
     try testing.expectEqual(3, (try config.getInt(u16, "server.port")).?);
@@ -2928,7 +2953,7 @@ test "an environment variable that crosses a lower layer's scalar is ignored" {
     try environ.put("A_B", "y");
     config.useEnv(&environ);
     try config.bindEnv("a.b", "AB");
-    try config.automaticEnv("");
+    try config.useEnvPrefix("");
     try config.registerKeys(&.{"a.b"});
     try testing.expectEqual(1, (try config.get("a")).?.int);
     try testing.expectEqual(null, try config.get("a.b"));
@@ -2940,7 +2965,7 @@ test "useProfile(null) clears the profile, and profileNames lists them" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try testing.expectEqual(0, config.profileNames().len);
-    try config.loadSource("c.yaml",
+    try config.loadText("c.yaml",
         \\port: 1
         \\profiles:
         \\  staging: {port: 2}
@@ -2970,7 +2995,7 @@ test "useProfile(null) clears the profile, and profileNames lists them" {
 test "profileNames is empty when profiles is not a table" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.json", "{\"profiles\": [1]}", .json, null);
+    try config.loadText("c.json", "{\"profiles\": [1]}", .json, null);
     try testing.expectEqual(0, config.profileNames().len);
     try config.useProfile("x");
     try testing.expectEqual(0, (try config.keys()).len);
@@ -2981,7 +3006,7 @@ test "explain on a table key, a quoted spelling, and a replaced table" {
     defer config.deinit();
     try config.setDefault("server.host", "h");
     try config.setDefault("server.port", 1);
-    try config.loadSource("f.toml", "[server]\nport = 2\n", .toml, null);
+    try config.loadText("f.toml", "[server]\nport = 2\n", .toml, null);
     // A table reports its last-recorded leaf.
     const table = (try config.explain("server")).?;
     try testing.expectEqual(Layer.file, table.layer);
@@ -3005,17 +3030,17 @@ test "Origin.format" {
     try testing.expectEqualStrings("env (APP_PORT); default", writer.buffered());
 }
 
-test "setDefaults then strict decode" {
+test "setDefaults then decode rejecting unknown keys" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.setDefaults(App, .{ .token = "t" });
-    const app = try config.decode(App, .{ .strict = true }, null);
+    const app = try config.decode(App, .{ .unknown = .reject }, null);
     try testing.expectEqual(8080, app.server.port);
     try testing.expectEqualStrings("t", app.token.?);
     try testing.expect(config.isSecret("token"));
-    try config.loadSource("x.json", "{\"server\": {\"prot\": 1}}", .json, null);
+    try config.loadText("x.json", "{\"server\": {\"prot\": 1}}", .json, null);
     var diag: Diagnostic = .{};
-    try testing.expectError(error.UnknownField, config.decode(App, .{ .strict = true }, &diag));
+    try testing.expectError(error.UnknownField, config.decode(App, .{ .unknown = .reject }, &diag));
     try testing.expectEqualStrings("server.prot", diag.key);
     _ = try config.decode(App, .{}, null);
 }
@@ -3071,7 +3096,7 @@ test "compile-time defaults from a .zon file" {
     try testing.expectEqual(9000, (try config.getInt(u16, "server.port")).?);
     try testing.expectEqualStrings("debug", (try config.getString("level")).?);
     try testing.expect(config.isSecret("token"));
-    const settings = try config.decode(Keyed, .{ .strict = true }, null);
+    const settings = try config.decode(Keyed, .{ .unknown = .reject }, null);
     try testing.expectEqualStrings("api", settings.tags[1]);
     try testing.expectEqual(0.75, settings.ratio);
     try testing.expectEqual(false, settings.debug);
@@ -3087,18 +3112,18 @@ test "compile-time defaults from a .zon file" {
 test "a .zon file loads like any other" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.zon", ".{ .server = .{ .port = 1 }, .debug = true }", .zon, null);
-    const app = try config.decode(App, .{ .strict = true }, null);
+    try config.loadText("c.zon", ".{ .server = .{ .port = 1 }, .debug = true }", .zon, null);
+    const app = try config.decode(App, .{ .unknown = .reject }, null);
     try testing.expectEqual(1, app.server.port);
     try testing.expectEqual(true, app.debug);
     var diag: Diagnostic = .{};
     try testing.expectError(
         error.SyntaxError,
-        config.loadSource("bad.zon", ".{\n    .a = 1,\n    .a = 2,\n}", .zon, &diag),
+        config.loadText("bad.zon", ".{\n    .a = 1,\n    .a = 2,\n}", .zon, &diag),
     );
     try testing.expectEqual(2, diag.line);
     try testing.expectEqualStrings("duplicate struct field name", diag.message);
-    try testing.expectError(error.SyntaxError, config.loadSource("s.zon", "1", .zon, &diag));
+    try testing.expectError(error.SyntaxError, config.loadText("s.zon", "1", .zon, &diag));
     try testing.expectEqualStrings(
         "a configuration file must hold a table at the top level",
         diag.message,
@@ -3125,7 +3150,7 @@ test "decode reports a bad environment value by key" {
     defer environ.deinit();
     try environ.put("APP_SERVER_PORT", "eighty");
     config.useEnv(&environ);
-    try config.automaticEnv("APP");
+    try config.useEnvPrefix("APP");
     var diag: Diagnostic = .{};
     try testing.expectError(error.InvalidValue, config.decode(App, .{}, &diag));
     try testing.expectEqualStrings("server.port", diag.key);
@@ -3139,7 +3164,7 @@ test "repeated mutation rebuilds without leaking or growing the cache" {
     defer environ.deinit();
     try environ.put("APP_DEBUG", "true");
     config.useEnv(&environ);
-    try config.automaticEnv("app");
+    try config.useEnvPrefix("app");
     var settled: usize = 0;
     for (0..2000) |i| {
         try config.set("server.port", @as(u16, @intCast(i)));
@@ -3156,7 +3181,7 @@ test "repeated mutation rebuilds without leaking or growing the cache" {
 test "typed getters coerce and report" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.yaml",
+    try config.loadText("c.yaml",
         \\port: 8080
         \\ratio: 0.5
         \\on: "yes"
@@ -3194,8 +3219,11 @@ test "bindFlags with a prefix, without snake case, and with typed text" {
         .{ .name = "name", .value = "x y" },
         .{ .name = "level", .value = "four" },
     };
-    try config.bindFlags(&records, .{ .prefix = "cmd", .snake_case = false });
+    try config.bindFlags(&records, .{ .prefix = "cmd", .naming = .preserve });
     try testing.expectEqual(true, (try config.get("cmd.dry-run")).?.bool);
+    // The deprecated boolean still keeps the name.
+    try config.bindFlags(records[0..1], .{ .prefix = "old", .snake_case = false });
+    try testing.expectEqual(true, (try config.get("old.dry-run")).?.bool);
     try testing.expectEqual(0.25, (try config.get("cmd.ratio")).?.float);
     const level = (try config.get("cmd.level")).?.array.items;
     try testing.expectEqual(3, level[0].int);
@@ -3240,7 +3268,7 @@ test "bindFlags sets the key a record names, and leaves out flags that are not s
 test "secrets nested and in arrays are redacted" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.json",
+    try config.loadText("c.json",
         \\{"db": {"url": "postgres://u:p@h"}, "keys": ["k1", "k2"]}
     , .json, null);
     try config.markSecret("db.url");
@@ -3261,7 +3289,7 @@ test "a reference to a secret is redacted where it expands" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     config.useReferences();
-    try config.loadSource("a.toml",
+    try config.loadText("a.toml",
         \\[db]
         \\password = "hunter2"
         \\url = "pg://u:${db.password}@h"
@@ -3288,7 +3316,7 @@ test "marking a secret after a get redacts the references that expanded it" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     config.useReferences();
-    try config.loadSource("a.toml",
+    try config.loadText("a.toml",
         \\password = "hunter2"
         \\url = "pg://u:${password}@h"
     , .toml, null);
@@ -3304,7 +3332,7 @@ test "a date-time expands to its text in a reference, and is redacted as a secre
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     config.useReferences();
-    try config.loadSource("a.toml",
+    try config.loadText("a.toml",
         \\born = 1979-05-27
         \\file = "backup-${born}.tar"
     , .toml, null);
@@ -3321,18 +3349,18 @@ test "a scalar or empty document is handled per format" {
     defer config.deinit();
     try testing.expectError(
         error.SyntaxError,
-        config.loadSource("x.yaml", "just text", .yaml, null),
+        config.loadText("x.yaml", "just text", .yaml, null),
     );
-    try config.loadSource("e.yaml", "", .yaml, null);
-    try config.loadSource("e.toml", "", .toml, null);
-    try config.loadSource("e.env", "", .dotenv, null);
+    try config.loadText("e.yaml", "", .yaml, null);
+    try config.loadText("e.toml", "", .toml, null);
+    try config.loadText("e.env", "", .dotenv, null);
     try testing.expectEqual(0, (try config.keys()).len);
 }
 
 test "write shows the derived profile and env layers" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("c.json",
+    try config.loadText("c.json",
         \\{"port": 1, "name": "n", "profiles": {"prod": {"port": 2}}}
     , .json, null);
     try config.useProfile("prod");
@@ -3340,7 +3368,7 @@ test "write shows the derived profile and env layers" {
     defer environ.deinit();
     try environ.put("APP_NAME", "from-env");
     config.useEnv(&environ);
-    try config.automaticEnv("APP");
+    try config.useEnvPrefix("APP");
 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
@@ -3359,8 +3387,8 @@ test "lists at an append key accumulate across files and layers" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.setDefaults(Settings, .{});
-    try config.loadSource("a.json", "{\"plugins\": [\"a\"], \"tags\": [\"a\"]}", .json, null);
-    try config.loadSource("b.json", "{\"plugins\": [\"b\"], \"tags\": [\"b\"]}", .json, null);
+    try config.loadText("a.json", "{\"plugins\": [\"a\"], \"tags\": [\"a\"]}", .json, null);
+    try config.loadText("b.json", "{\"plugins\": [\"b\"], \"tags\": [\"b\"]}", .json, null);
     const plugins = (try config.get("plugins")).?.array.items;
     try testing.expectEqual(3, plugins.len);
     try testing.expectEqualStrings("core", plugins[0].string);
@@ -3406,7 +3434,7 @@ test "reload re-reads files and reports what changed" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.loadFile(io, tmp.dir, "app.toml", null, null);
-    try config.loadSource("inline", "{\"extra\": true}", .json, null);
+    try config.loadText("inline", "{\"extra\": true}", .json, null);
     try config.set("forced", 1);
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -3432,17 +3460,25 @@ test "reload re-reads files and reports what changed" {
     try testing.expectEqual(2, (try config.get("port")).?.int);
 }
 
-test "ignoreKeyCase makes keys from every source one key" {
+test "deprecated names are the new ones" {
+    try testing.expectEqual(&loadText, &loadSource);
+    try testing.expectEqual(&useEnvPrefix, &automaticEnv);
+    try testing.expectEqual(&useCaseInsensitiveKeys, &ignoreKeyCase);
+    try testing.expect(GetError == decoding.Error);
+    try testing.expect(Merge == settings_.Merge);
+}
+
+test "useCaseInsensitiveKeys makes keys from every source one key" {
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("APP_SERVER_HOST", "from-env");
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    config.ignoreKeyCase();
+    config.useCaseInsensitiveKeys();
     config.useEnv(&environ);
-    try config.automaticEnv("APP");
+    try config.useEnvPrefix("APP");
     try config.setDefault("Server.Port", 1);
-    try config.loadSource("a.yaml", "server:\n  PORT: 2\n  Host: file\nToken: s\n", .yaml, null);
+    try config.loadText("a.yaml", "server:\n  PORT: 2\n  Host: file\nToken: s\n", .yaml, null);
     try config.markSecret("TOKEN");
     try testing.expectEqual(2, (try config.get("SERVER.port")).?.int);
     try testing.expectEqualStrings("from-env", (try config.get("server.host")).?.string);
@@ -3460,9 +3496,9 @@ test "ignoreKeyCase makes keys from every source one key" {
 test "an INI file with sections in any case and keys given more than once" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    config.ignoreKeyCase();
-    config.ini_options = .{ .repeated = .list };
-    try config.loadSource(".plzconfig",
+    config.useCaseInsensitiveKeys();
+    config.useIni(.{ .repeated = .list });
+    try config.loadText(".plzconfig",
         \\[Build]
         \\Path = /usr/local/bin
         \\path = /usr/bin
@@ -3483,7 +3519,7 @@ test "an INI file with sections in any case and keys given more than once" {
     try testing.expectEqual(600, got.build.timeout);
     try testing.expectEqualStrings(".plz-cache", got.cache.dir);
     // A key that is not a list, given twice, is an error naming it.
-    try config.loadSource("twice.ini", "[build]\ntimeout = 1\ntimeout = 2\n", .ini, null);
+    try config.loadText("twice.ini", "[build]\ntimeout = 1\ntimeout = 2\n", .ini, null);
     var diag: Diagnostic = .{};
     try testing.expectError(error.InvalidValue, config.decode(Settings, .{}, &diag));
     try testing.expectEqualStrings("build.timeout", diag.key);
@@ -3493,7 +3529,7 @@ test "references expand across layers, and cycles and missing keys are reported"
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     config.useReferences();
-    try config.loadSource("a.toml",
+    try config.loadText("a.toml",
         \\host = "example.com"
         \\port = 8080
         \\url = "http://${host}:${port}/${path}"
@@ -3531,7 +3567,7 @@ test "references stop adding text at max_expanded_len" {
     try source.writer.splatByteAll('x', 64);
     try source.writer.writeAll("\"\n");
     for (1..24) |i| try source.writer.print("k{d} = \"${{k{d}}}${{k{d}}}\"\n", .{ i, i - 1, i - 1 });
-    try config.loadSource("a.toml", source.written(), .toml, null);
+    try config.loadText("a.toml", source.written(), .toml, null);
     var diag: Diagnostic = .{};
     try testing.expectError(error.BadReference, config.checkReferences(&diag));
     try testing.expectEqualStrings("expanded value is too long", diag.message);
@@ -3672,7 +3708,7 @@ test "includes load first, relative to the including file, and cycles are errors
     try testing.expectEqual(null, try config.get("from_d"));
 }
 
-test "decode with warn_unknown points at an unknown key and suggests a field" {
+test "decode with .unknown = .warn points at an unknown key and suggests a field" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = testing.io;
@@ -3681,7 +3717,7 @@ test "decode with warn_unknown points at an unknown key and suggests a field" {
     defer config.deinit();
     try config.loadFile(io, tmp.dir, "app.toml", null, null);
     var warnings: std.ArrayList(Diagnostic) = .empty;
-    const options: decoding.Options = .{ .warnings = &warnings, .warn_unknown = true };
+    const options: decoding.Options = .{ .warnings = &warnings, .unknown = .warn };
     _ = try config.decode(struct { port: u16 }, options, null);
     try testing.expectEqual(1, warnings.items.len);
     var buffer: [128]u8 = undefined;
@@ -3754,7 +3790,7 @@ test "a check across a table's fields points at the table in its file" {
     const Settings = cfg_settings.settings(struct { admin: ?Listener = null }, field.Set(.{
         field.Spec(Listener){ .checks = &.{.from(local)} },
     }), .{});
-    try config.loadSource("app.toml", "name = 1\n\n[admin]\nhost = \"0.0.0.0\"\n", .toml, null);
+    try config.loadText("app.toml", "name = 1\n\n[admin]\nhost = \"0.0.0.0\"\n", .toml, null);
     var diag: Diagnostic = .{};
     try testing.expectError(error.InvalidValue, config.decode(Settings, .{}, &diag));
     var buffer: [128]u8 = undefined;
@@ -3790,7 +3826,7 @@ test "decode registers the struct's defaults, and keys and filters flags bound b
     try testing.expectError(error.MissingField, config.decode(Settings, .{}, &diag));
     try testing.expectEqualStrings("name", diag.key);
     try config.setFlag("name", "x");
-    const s = try config.decode(Settings, .{ .strict = true }, null);
+    const s = try config.decode(Settings, .{ .unknown = .reject }, null);
     try testing.expectEqualStrings("c.pem", s.tls_cert);
     try testing.expectEqual(Layer.flag, (try config.explain("certificate")).?.layer);
     try testing.expectEqual(Layer.default, (try config.explain("port")).?.layer);
@@ -3814,7 +3850,7 @@ test "a later layer naming another variant of a choice replaces it; the same one
         var config: Config = .init(testing.allocator);
         defer config.deinit();
         try config.setDefaults(Settings, .{});
-        try config.loadSource("app.toml", case[0], .toml, null);
+        try config.loadText("app.toml", case[0], .toml, null);
         try config.setFlag("storage.s3.bucket", "b");
         const s = try config.decode(Settings, .{}, null);
         try testing.expectEqualStrings("b", s.storage.s3.bucket);
@@ -3825,8 +3861,8 @@ test "a later layer naming another variant of a choice replaces it; the same one
 test "keys set twice in a file are warned about, at the one that wins" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("a.json", "{\"port\": 1,\n \"port\": 2}", .json, null);
-    try config.loadSource(".env", "HOST=a\nPORT=3\nHOST=b\n", .dotenv, null);
+    try config.loadText("a.json", "{\"port\": 1,\n \"port\": 2}", .json, null);
+    try config.loadText(".env", "HOST=a\nPORT=3\nHOST=b\n", .dotenv, null);
     var warnings: std.ArrayList(Diagnostic) = .empty;
     const settings = try config.decode(struct { port: u16 = 0, host: []const u8 = "" }, .{
         .warnings = &warnings,
@@ -3900,7 +3936,7 @@ test "changed sees a file or an included file change, and reload settles it" {
     defer config.deinit();
     try config.useIncludes("include");
     try config.loadFile(io, tmp.dir, "app.toml", null, null);
-    try config.loadSource("given", "given = true\n", .toml, null);
+    try config.loadText("given", "given = true\n", .toml, null);
     try testing.expect(!config.changed(io));
 
     // Sizes differ, so the check does not lean on the file system's clock resolution.
@@ -3999,7 +4035,7 @@ test "reload follows includes as they are now" {
     defer config.deinit();
     try config.useIncludes("include");
     try config.loadFile(io, tmp.dir, "app.toml", null, null);
-    try config.loadSource("given", "given = true\n", .toml, null);
+    try config.loadText("given", "given = true\n", .toml, null);
     try testing.expectEqual(1, (try config.get("from_a")).?.int);
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -4077,8 +4113,8 @@ test "an encrypted file loads with the passphrase, and its keys are secret" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const envelope = try encrypted.encrypt(
-        arena.allocator(),
         io,
+        arena.allocator(),
         "[db]\npassword = \"hunter2\"\n[profiles.prod.db]\nuser = \"admin\"\n",
         "pass",
         .toml,
@@ -4113,8 +4149,8 @@ test "set patches the effective tree exactly as a rebuild would" {
     const source =
         \\{"a": {"b": 1, "c": [1, 2]}, "d": "x", "list": [{"k": 1}]}
     ;
-    try incremental.loadSource("s.json", source, .json, null);
-    try rebuilt.loadSource("s.json", source, .json, null);
+    try incremental.loadText("s.json", source, .json, null);
+    try rebuilt.loadText("s.json", source, .json, null);
     var prng: std.Random.DefaultPrng = .init(0x1ce);
     const random = prng.random();
     const candidates = [_][]const u8{ "a", "a.b", "a.c", "a.e.f", "d", "d.x", "list.0.k", "new" };
@@ -4152,7 +4188,7 @@ test "with references, set patches exactly as a rebuild would" {
     ;
     for ([_]*Config{ &incremental, &rebuilt }) |config| {
         config.useReferences();
-        try config.loadSource("s.json", source, .json, null);
+        try config.loadText("s.json", source, .json, null);
     }
     var prng: std.Random.DefaultPrng = .init(0x2ef);
     const random = prng.random();
@@ -4200,7 +4236,7 @@ test "loadReader streams JSON and YAML and reads other formats whole" {
 test "views read a section with relative keys, and decode it" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource(
+    try config.loadText(
         "app.toml",
         "[db]\nhost = \"h\"\nport = 70000\n[db.pool]\nsize = 4\n",
         .toml,

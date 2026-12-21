@@ -71,8 +71,9 @@ pub const Args = struct {
     /// prompts.
     positionals: []const Positional = &.{},
 
-    /// Internal: for the parser, not covered by docs/stability.md. Whether every required positional from index `given` on
-    /// has a `.prompt`, so an interactive run can ask for them instead of failing.
+    /// Internal: for the parser, not covered by docs/stability.md. Whether every required
+    /// positional from index `given` on has a `.prompt`, so an interactive run can ask for
+    /// them instead of failing.
     pub fn promptsFrom(args: Args, given: usize) bool {
         if (given >= args.min or args.min > args.positionals.len) return false;
         for (args.positionals[given..args.min]) |positional| {

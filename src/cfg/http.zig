@@ -3,7 +3,7 @@
 //! ```zig
 //! var client: std.http.Client = .{ .allocator = gpa, .io = io };
 //! defer client.deinit();
-//! var remote: cfg.http.Http = .init(gpa, &client, "https://config.example/app.toml", .{});
+//! var remote: cfg.http.Remote = .init(gpa, &client, "https://config.example/app.toml", .{});
 //! defer remote.deinit();
 //! try config.loadFrom(io, remote.source(), &diag);
 //! ```
@@ -52,12 +52,12 @@ pub const Error = error{
     /// It took longer than `Options.timeout`.
     Timeout,
     InvalidUrl,
-    /// The connection or the response failed; `Http.problem` names the client's error.
+    /// The connection or the response failed; `Remote.problem` names the client's error.
     RequestFailed,
 };
 
 /// One URL, the last document it served, and how to ask whether it has changed.
-pub const Http = struct {
+pub const Remote = struct {
     gpa: Allocator,
     client: *std.http.Client,
     /// Borrowed: keep it alive as long as the source.
@@ -78,22 +78,27 @@ pub const Http = struct {
     problem_buffer: [160]u8 = undefined,
     problem: []const u8 = "",
 
-    pub fn init(gpa: Allocator, client: *std.http.Client, url: []const u8, options: Options) Http {
+    pub fn init(
+        gpa: Allocator,
+        client: *std.http.Client,
+        url: []const u8,
+        options: Options,
+    ) Remote {
         return .{ .gpa = gpa, .client = client, .url = url, .options = options };
     }
 
-    pub fn deinit(h: *Http) void {
+    pub fn deinit(h: *Remote) void {
         for ([_]?[]u8{ h.body, h.etag, h.last_modified }) |owned| if (owned) |o| h.gpa.free(o);
         h.* = undefined;
     }
 
     /// The source for `Config.loadFrom`, named by the URL. `h` must stay where it is.
-    pub fn source(h: *Http) Config.Source {
+    pub fn source(h: *Remote) Config.Source {
         return .{ .context = h, .name = h.url, .load = load, .changed = changed };
     }
 
     fn load(context: ?*anyopaque, io: Io, arena: Allocator, diag: ?*Diagnostic) anyerror!Value {
-        const h: *Http = @ptrCast(@alignCast(context.?));
+        const h: *Remote = @ptrCast(@alignCast(context.?));
         if (h.failure) |err| return h.reportFailure(err, arena, diag);
         if (!h.fresh) _ = h.refresh(io) catch |err| {
             // `Config.loadFrom` reports every error as its own; the next wait sees the cancel.
@@ -112,7 +117,7 @@ pub const Http = struct {
 
     /// One conditional request: whether the document differs from the last one served.
     fn changed(context: ?*anyopaque, io: Io) bool {
-        const h: *Http = @ptrCast(@alignCast(context.?));
+        const h: *Remote = @ptrCast(@alignCast(context.?));
         // Back after a failure counts as changed, so that a watch reports it.
         const was_down = h.down;
         h.fresh = (h.refresh(io) catch |err| {
@@ -124,21 +129,21 @@ pub const Http = struct {
         return h.fresh;
     }
 
-    fn reportFailure(h: *Http, err: anyerror, arena: Allocator, diag: ?*Diagnostic) anyerror {
+    fn reportFailure(h: *Remote, err: anyerror, arena: Allocator, diag: ?*Diagnostic) anyerror {
         h.failure = null;
         if (err == error.OutOfMemory) return err;
         if (diag) |d| d.message = arena.dupe(u8, h.problem) catch return error.OutOfMemory;
         return err;
     }
 
-    fn setProblem(h: *Http, comptime format: []const u8, args: anytype) void {
+    fn setProblem(h: *Remote, comptime format: []const u8, args: anytype) void {
         h.problem = std.fmt.bufPrint(&h.problem_buffer, format, args) catch
             h.problem_buffer[0..h.problem_buffer.len];
     }
 
     /// Asks for the document, conditionally once there is one; whether a new one came. A
     /// failure is also kept in `failure` for `load` to report.
-    fn refresh(h: *Http, io: Io) (Error || Allocator.Error || Io.Cancelable)!bool {
+    fn refresh(h: *Remote, io: Io) (Error || Allocator.Error || Io.Cancelable)!bool {
         h.failure = null;
         h.problem = "";
         const response = h.fetchWithin(io) catch |err| {
@@ -193,7 +198,7 @@ pub const Http = struct {
     const Race = union(enum) { fetched: Result, timed_out: Io.Cancelable!void };
 
     /// `fetch`, given up after `options.timeout` when the `Io` can run it concurrently.
-    fn fetchWithin(h: *Http, io: Io) Result {
+    fn fetchWithin(h: *Remote, io: Io) Result {
         const timeout = h.options.timeout orelse return h.fetch();
         var buffer: [2]Race = undefined;
         var select: Io.Select(Race) = .init(io, &buffer);
@@ -223,7 +228,7 @@ pub const Http = struct {
         };
     }
 
-    fn fetch(h: *Http) Result {
+    fn fetch(h: *Remote) Result {
         const uri = std.Uri.parse(h.url) catch {
             h.setProblem("not a URL: {s}", .{h.url});
             return error.InvalidUrl;
@@ -282,14 +287,14 @@ pub const Http = struct {
         return .{ .document = document };
     }
 
-    fn failed(h: *Http, err: anyerror) (Error || Allocator.Error || Io.Cancelable) {
+    fn failed(h: *Remote, err: anyerror) (Error || Allocator.Error || Io.Cancelable) {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (err == error.Canceled) return error.Canceled;
         h.setProblem("{s}", .{@errorName(err)});
         return error.RequestFailed;
     }
 
-    fn tooLarge(h: *Http) Error {
+    fn tooLarge(h: *Remote) Error {
         h.setProblem("larger than {d} bytes", .{h.options.max_size});
         return error.TooLarge;
     }
@@ -399,7 +404,7 @@ test "a document from a URL, re-checked with its ETag, through a watch" {
     defer client.deinit();
     var url_buffer: [64]u8 = undefined;
     // No extension: the format comes from Content-Type.
-    var remote: Http = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{});
+    var remote: Remote = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{});
     defer remote.deinit();
     var config: Config = .init(gpa);
     defer config.deinit();
@@ -466,7 +471,7 @@ test "a watch canceled during a request returns without reporting a failure" {
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer client.deinit();
     var url_buffer: [64]u8 = undefined;
-    var remote: Http = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{
+    var remote: Remote = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{
         .timeout = .fromSeconds(30),
     });
     defer remote.deinit();
@@ -523,24 +528,25 @@ test "a document too large, too slow, or of no known format fails clearly" {
     var url_buffer: [64]u8 = undefined;
     var diag: Diagnostic = .{};
 
-    var unknown: Http = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{});
+    var unknown: Remote = .init(gpa, &client, try testUrl(&url_buffer, &server, "/config"), .{});
     defer unknown.deinit();
     try std.testing.expectError(error.SourceFailed, config.loadFrom(io, unknown.source(), &diag));
     try std.testing.expect(std.mem.startsWith(u8, diag.message, "UnknownFormat: no format"));
 
     // text/plain, so the URL's extension names the format.
-    var named: Http = .init(gpa, &client, try testUrl(&url_buffer, &server, "/app.toml?v=1"), .{});
+    const named_url = try testUrl(&url_buffer, &server, "/app.toml?v=1");
+    var named: Remote = .init(gpa, &client, named_url, .{});
     defer named.deinit();
     try config.loadFrom(io, named.source(), null);
     try std.testing.expectEqual(1, try config.getInt(i64, "port"));
 
-    var small: Http = .init(gpa, &client, named.url, .{ .max_size = 4 });
+    var small: Remote = .init(gpa, &client, named.url, .{ .max_size = 4 });
     defer small.deinit();
     try std.testing.expectError(error.SourceFailed, config.loadFrom(io, small.source(), &diag));
     try std.testing.expectEqualStrings("TooLarge: larger than 4 bytes", diag.message);
 
     server.delay = .fromMilliseconds(500);
-    var slow: Http = .init(gpa, &client, named.url, .{ .timeout = .fromMilliseconds(50) });
+    var slow: Remote = .init(gpa, &client, named.url, .{ .timeout = .fromMilliseconds(50) });
     defer slow.deinit();
     try std.testing.expectError(error.SourceFailed, config.loadFrom(io, slow.source(), &diag));
     try std.testing.expectEqualStrings("Timeout: no response within 50ms", diag.message);

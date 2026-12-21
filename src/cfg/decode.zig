@@ -42,13 +42,23 @@ pub const missing_message = "required key is missing";
 /// What decoding can fail with; the diagnostic names the key.
 pub const Error = error{ InvalidValue, MissingField, UnknownField } || Allocator.Error;
 
+/// What `decode` does with a table key no struct field claims.
+pub const Unknown = enum {
+    /// Nothing: a tree may hold keys meant for others, such as `Config`'s `profiles`.
+    ignore,
+    /// Note it in `Options.warnings` (when given), with "did you mean" for a close field.
+    warn,
+    /// Fail: "unknown key", with "did you mean" for a close field.
+    reject,
+};
+
 /// How `decode` treats unknown keys, bounds, and warnings.
 pub const Options = struct {
-    /// Reject table keys that no struct field claims: "unknown key", with "did you mean"
-    /// for a close field.
+    /// What a table key no struct field claims does.
+    unknown: Unknown = .ignore,
+    /// Deprecated: use `.unknown = .reject`. When true, it wins over `unknown`.
     strict: bool = false,
-    /// Without `strict`, note each such key in `warnings` instead (when given). Off by
-    /// default: a tree may hold keys meant for others, such as `Config`'s `profiles`.
+    /// Deprecated: use `.unknown = .warn`. Read when `unknown` is `.ignore`.
     warn_unknown: bool = false,
     /// Collect every problem here, in the decode arena, instead of stopping at the first.
     /// Decoding still fails, with the first problem's error and in `diag`.
@@ -56,8 +66,15 @@ pub const Options = struct {
     /// Notes on keys read under a name their place marks `.renamed_from`, in the decode
     /// arena: `key` is the old name, `message` says which to use instead. Also keys a spec
     /// marks `.deprecated` that are set: `message` is "deprecated: " and the reason. Also
-    /// keys no field claims, with `warn_unknown`.
+    /// keys no field claims, with `.unknown = .warn`.
     warnings: ?*std.ArrayList(Diagnostic) = null,
+
+    /// What `unknown` comes to with the deprecated `strict` and `warn_unknown`.
+    pub fn unknownKeys(options: Options) Unknown {
+        if (options.strict) return .reject;
+        if (options.unknown == .ignore and options.warn_unknown) return .warn;
+        return options.unknown;
+    }
 };
 
 /// Decodes `value` as `X`: a settings type (`cfg.settings`) or a plain type. Slices and
@@ -337,8 +354,9 @@ const Decoder = struct {
                 @field(result, name) = undefined;
             }
         }
-        const warn = d.options.warn_unknown and d.options.warnings != null;
-        if (d.options.strict or warn) d.unknownKeys(T, place, value.table, key) catch |err| {
+        const unknown = d.options.unknownKeys();
+        const warn = unknown == .warn and d.options.warnings != null;
+        if (unknown == .reject or warn) d.unknownKeys(T, place, value.table, key) catch |err| {
             if (!d.recover(err)) return err;
         };
         // Checks across fields need every field decoded.
@@ -519,8 +537,8 @@ const Decoder = struct {
         return .{ .value = found, .key = old_key };
     }
 
-    /// Fails on the first table key no field of `T` claims, when strict; else adds a
-    /// warning for each (`warn_unknown`).
+    /// Fails on the first table key no field of `T` claims, under `.reject`; else adds a
+    /// warning for each (`.warn`).
     fn unknownKeys(
         d: *Decoder,
         comptime T: type,
@@ -552,7 +570,7 @@ const Decoder = struct {
                 try std.fmt.allocPrint(d.arena, "unknown key; did you mean '{s}'?", .{near})
             else
                 "unknown key";
-            if (!d.options.strict) {
+            if (d.options.unknownKeys() != .reject) {
                 const warning: Diagnostic = .{ .key = unknown_key, .message = message };
                 try d.options.warnings.?.append(d.arena, warning);
                 continue;
@@ -798,7 +816,7 @@ fn encodeChoice(comptime place: anytype, arena: Allocator, value: anytype) Encod
 }
 
 /// Whether `text` matches `pattern`, where `*` matches any run of bytes and `?` one byte.
-pub const glob = field.matches;
+pub const glob = field.glob;
 
 /// Whether `T` follows the `parse` convention; see `field.hasParse`.
 pub const hasParse = field.hasParse;
@@ -923,7 +941,7 @@ test "decode errors name the key" {
     }
 }
 
-test "strict decoding rejects unknown keys" {
+test "decoding rejects unknown keys under .reject" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -931,12 +949,15 @@ test "strict decoding rejects unknown keys" {
     var diag: Diagnostic = .{};
     try testing.expectError(
         error.UnknownField,
-        decode(Server, a, tree, .{ .strict = true }, &diag),
+        decode(Server, a, tree, .{ .unknown = .reject }, &diag),
     );
     try testing.expectEqualStrings("prot", diag.key);
     try testing.expectEqualStrings("unknown key; did you mean 'port'?", diag.message);
     _ = try decode(Server, a, tree, .{}, null);
-    // With warn_unknown: a warning per unknown key, and none for a `Value` field's contents.
+    // The deprecated booleans still work.
+    try testing.expectError(error.UnknownField, decode(Server, a, tree, .{ .strict = true }, null));
+    try testing.expectEqual(Unknown.warn, (Options{ .warn_unknown = true }).unknownKeys());
+    // With `.warn`: a warning per unknown key, and none for a `Value` field's contents.
     const T = struct { server: Server, extra: Value = .null };
     const nested = try json.parse(a,
         \\{"server": {"port": 1, "prot": 2, "zzz": 3}, "extra": {"anything": 1}, "srever": 0}
@@ -944,7 +965,7 @@ test "strict decoding rejects unknown keys" {
     var warnings: std.ArrayList(Diagnostic) = .empty;
     _ = try decode(T, a, nested, .{ .warnings = &warnings }, null);
     try testing.expectEqual(0, warnings.items.len);
-    _ = try decode(T, a, nested, .{ .warnings = &warnings, .warn_unknown = true }, null);
+    _ = try decode(T, a, nested, .{ .warnings = &warnings, .unknown = .warn }, null);
     try testing.expectEqual(3, warnings.items.len);
     try testing.expectEqualStrings("server.prot", warnings.items[0].key);
     try testing.expectEqualStrings("unknown key; did you mean 'port'?", warnings.items[0].message);
@@ -1003,7 +1024,7 @@ test "encode round-trips through decode" {
     const tree = try encode(a, original);
     try testing.expectEqualStrings("1m30s", tree.lookup("timeout").?.string);
     try testing.expectEqual(null, tree.lookup("password"));
-    const back = try decode(Server, a, tree, .{ .strict = true }, null);
+    const back = try decode(Server, a, tree, .{ .unknown = .reject }, null);
     try testing.expectEqual(443, back.port);
     try testing.expectEqualStrings("k", back.tls.?.key);
     try testing.expectEqual(original.timeout, back.timeout);
@@ -1268,13 +1289,13 @@ test "structs: required, optional, defaults, nesting, strictness" {
         field.none,
         .{ .fields = .{ .renamed = .{ .key = "is-renamed" } } },
     );
-    const empty = try decode(outer, a, .empty_table, .{ .strict = true }, null);
+    const empty = try decode(outer, a, .empty_table, .{ .unknown = .reject }, null);
     try testing.expectEqual(1, empty.inner.x);
     try testing.expectEqual(null, empty.maybe);
     try testing.expectEqual(0, empty.list.len);
     const full = try decode(outer, a, try json.parse(a,
         \\{"inner": {"y": 3}, "maybe": {"x": 9}, "list": [{}, {"x": 2}], "IS_RENAMED": "on"}
-    , null), .{ .strict = true }, null);
+    , null), .{ .unknown = .reject }, null);
     try testing.expectEqual(3, full.inner.y.?);
     try testing.expectEqual(9, full.maybe.?.x);
     try testing.expectEqual(2, full.list[1].x);
@@ -1287,14 +1308,14 @@ test "structs: required, optional, defaults, nesting, strictness" {
     const unknown = try json.parse(a, "{\"inner\": {\"z\": 1}}", null);
     try testing.expectError(
         error.UnknownField,
-        decode(outer, a, unknown, .{ .strict = true }, &diag),
+        decode(outer, a, unknown, .{ .unknown = .reject }, &diag),
     );
     try testing.expectEqualStrings("inner.z", diag.key);
     // The field's own name is unknown once its key renames it.
     const old_name = try json.parse(a, "{\"renamed\": true}", null);
     try testing.expectError(
         error.UnknownField,
-        decode(outer, a, old_name, .{ .strict = true }, &diag),
+        decode(outer, a, old_name, .{ .unknown = .reject }, &diag),
     );
     try testing.expectError(error.InvalidValue, decode(outer, a, .{ .string = "x" }, .{}, &diag));
     try testing.expectEqualStrings("(root)", diag.key);
@@ -1504,7 +1525,7 @@ test "every error, not the first" {
     const source = "{\"port\": \"x\", \"debug\": 3, \"inner\": {\"n\": 300}, \"extra\": 1}";
     try testing.expectError(error.InvalidValue, decodeWith(Settings, a, source, .{
         .errors = &problems,
-        .strict = true,
+        .unknown = .reject,
     }, &diag));
     try testing.expectEqual(5, problems.items.len);
     try testing.expectEqualStrings("port", problems.items[0].key);
@@ -1584,11 +1605,11 @@ test "renamed_from reads the old key with a warning" {
     const both = "{\"timeout\": 7, \"request\": {\"timeout\": 5}}";
     try testing.expectEqual(7, (try decodeWith(Settings, a, both, .{}, &diag)).timeout);
     // Strict decoding knows the old keys.
-    const strict = try decodeWith(Settings, a, old, .{ .strict = true }, &diag);
+    const strict = try decodeWith(Settings, a, old, .{ .unknown = .reject }, &diag);
     try testing.expectEqual(5, strict.timeout);
     try testing.expectError(
         error.UnknownField,
-        decodeWith(Settings, a, "{\"requests\": 1}", .{ .strict = true }, &diag),
+        decodeWith(Settings, a, "{\"requests\": 1}", .{ .unknown = .reject }, &diag),
     );
 }
 
@@ -1684,7 +1705,7 @@ test "a choice encodes as its name, or a table naming it" {
     );
     const s3 = try encode(a, T{ .storage = .{ .s3 = .{ .bucket = "b" } } });
     try testing.expectEqualStrings("b", s3.lookup("storage.s3.bucket").?.string);
-    const back = try decode(T, a, s3, .{ .strict = true }, null);
+    const back = try decode(T, a, s3, .{ .unknown = .reject }, null);
     try testing.expectEqualStrings("b", back.storage.s3.bucket);
 }
 

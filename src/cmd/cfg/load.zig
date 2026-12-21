@@ -59,7 +59,7 @@ pub fn load(ctx: *cli.Context, global: Global) !cfg.Config {
     errdefer config.deinit();
     config.useEnv(ctx.environ);
     if (ctx.environ.get("TERMANCY_PASSPHRASE")) |passphrase| config.usePassphrase(passphrase);
-    if (global.env_prefix) |prefix| try config.automaticEnv(prefix);
+    if (global.env_prefix) |prefix| try config.useEnvPrefix(prefix);
 
     const files = if (global.config.len > 0) global.config else discovered: {
         const found = try config.findFile(ctx.io, .{ .name = "termancy", .dirs = &search_dirs });
@@ -172,7 +172,7 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
     defer ctx.gpa.free(file.bytes);
     if (file.stale) ctx.warn("{s}: cannot be fetched; using the copy cached earlier", .{url});
     var diag: cfg.Diagnostic = .{};
-    config.loadSource(url, file.bytes, format, &diag) catch |err| switch (err) {
+    config.loadText(url, file.bytes, format, &diag) catch |err| switch (err) {
         error.SyntaxError => return ctx.fail("{s}:{f}", .{ url, diag }),
         error.OutOfMemory => return error.OutOfMemory,
     };

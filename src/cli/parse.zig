@@ -507,7 +507,9 @@ const Parser = struct {
     /// mean" hint hints at what was typed.
     fn checkOne(p: *Parser, occurrence: Occurrence, value: []const u8) Error!void {
         const flag = occurrence.flag;
-        if (flag.accepts(value) and inChoices(flag, value)) return p.checkValidate(occurrence, value);
+        if (flag.accepts(value) and inChoices(flag, value)) {
+            return p.checkValidate(occurrence, value);
+        }
         const label = try p.flagLabel(occurrence);
         const shown = flag.shownValue(value);
         if (flag.choices.len > 0) {

@@ -22,7 +22,7 @@
 //!     try config.loadFile(io, .cwd(), file, null, &diag);
 //! }
 //! config.useEnv(environ);
-//! try config.automaticEnv("APP");               // APP_SERVER_PORT=9000
+//! try config.useEnvPrefix("APP");               // APP_SERVER_PORT=9000
 //! const settings = try config.decode(app, .{}, &diag);
 //! ```
 //!
@@ -75,6 +75,9 @@ pub const settings = settings_.settings;
 pub const Keys = settings_.Keys;
 /// How a list combines across layers.
 pub const Merge = settings_.Merge;
+/// The options of one place a value of a settings type is at (its key, old key, variable,
+/// and merging), the same type wherever that type occurs, so one can be shared.
+pub const Place = settings_.Place;
 /// Where else each value of a settings type can be set, for a command's help.
 pub const sourcesOf = settings_.sourcesOf;
 /// How `decode` treats unknown keys, bounds, and warnings.

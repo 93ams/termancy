@@ -110,7 +110,7 @@ fn load(ctx: *cli.Context) !Loaded {
             error.NoConfigDir => return ctx.fail("no configuration directory; pass --config", .{}),
             else => return ctx.fail("{s}: {t}", .{ global.config orelse "configuration", err }),
         };
-    try config.automaticEnv("REPOS");
+    try config.useEnvPrefix("REPOS");
     try config.bindFlags(try ctx.changedFlags(), .{});
     const settings = config.decode(repo_settings, .{}, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -246,7 +246,7 @@ fn save(ctx: *cli.Context, state: *Setup) !void {
             else => return ctx.fail("{s}: {t}", .{ path, err }),
         };
     const roots = try cfg.encode(ctx.arena, try state.rootList(ctx.arena));
-    const changes = [_]cfg.edit.Change{
+    const changes = [_]cfg.edit.Edit{
         .{ .set = .{ .key = "roots", .value = roots } },
         .{ .set = .{ .key = "fetch.concurrency", .value = .{ .int = state.concurrency } } },
     };

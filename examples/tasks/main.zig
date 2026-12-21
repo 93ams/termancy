@@ -164,7 +164,7 @@ test "output, confirmation, aliases, and translations" {
 test "flag defaults from the configuration file" {
     var config: cfg.Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("tasks.toml", "[clear]\nolder-than = 7\n", .toml, null);
+    try config.loadText("tasks.toml", "[clear]\nolder-than = 7\n", .toml, null);
     const app: cli.App = .{ .root = &root, .defaults = .from(&config, .{}) };
     const r = try cli.testing.run(app, &.{ "clear", "--dry-run", "-y" }, .{});
     defer r.deinit();

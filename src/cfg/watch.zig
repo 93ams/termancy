@@ -32,7 +32,9 @@ pub fn Watch(comptime X: type) type {
     return struct {
         const W = @This();
         /// What `X` decodes to.
-        pub const T = settings.Of(X).Type;
+        pub const Type = settings.Of(X).Type;
+        /// Deprecated: use `Type`.
+        pub const T = Type;
 
         /// What a poll found.
         pub const Update = union(enum) {
@@ -129,6 +131,11 @@ const testing = std.testing;
 
 const Settings = struct { port: u16 = 80, name: []const u8 = "app" };
 
+test "Watch.T is Type" {
+    const W = Watch(struct { port: u16 = 0 });
+    try std.testing.expect(W.T == W.Type);
+}
+
 test "a watch reports the first value, a change, a failure once, and the fix" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -173,7 +180,7 @@ test "run hands updates to the sink and stops when it fails" {
     const io = testing.io;
     var config: Config = .init(testing.allocator);
     defer config.deinit();
-    try config.loadSource("given", "name = \"x\"\n", .toml, null);
+    try config.loadText("given", "name = \"x\"\n", .toml, null);
     var watch: Watch(Settings) = .init(testing.allocator, &config, .{});
     defer watch.deinit();
     const Sink = struct {

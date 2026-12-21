@@ -104,7 +104,7 @@ fn load(ctx: *cli.Context) !Settings {
     var config: cfg.Config = try .initFor(settings, ctx.arena);
     if (flags.config) |file| try config.loadFile(ctx.io, .cwd(), file, null, null);
     config.useEnv(ctx.environ);
-    try config.automaticEnv("APP"); // APP_PORT=9000
+    try config.useEnvPrefix("APP"); // APP_PORT=9000
     try config.bindFlags(try ctx.changedFlags(), .{}); // --port 9001
     var diag: cfg.Diagnostic = .{};
     return config.decode(settings, .{}, &diag) catch |err| switch (err) {

@@ -3,7 +3,7 @@
 //!
 //! ```zig
 //! const port: cfg.Value = .{ .int = 9090 };
-//! const change: cfg.edit.Change = .{ .set = .{ .key = "server.port", .value = port } };
+//! const change: cfg.edit.Edit = .{ .set = .{ .key = "server.port", .value = port } };
 //! if (try cfg.edit.apply(arena, .toml, source, change)) |edited| {
 //!     // Write `edited`.
 //! } else {
@@ -30,12 +30,19 @@ const ini = @import("ini.zig");
 const json = @import("json.zig");
 
 /// One edit of a document.
-pub const Change = union(enum) {
+pub const Edit = union(enum) {
     /// Set the value at `key`, adding it when missing.
     set: struct { key: []const u8, value: Value },
     /// Remove the value or table at the key.
     unset: []const u8,
 };
+
+/// Deprecated: use `Edit` (`cfg.Change` is what `cfg.diff` reports).
+pub const Change = Edit;
+
+test "Change is Edit" {
+    try std.testing.expect(Change == Edit);
+}
 
 /// `source` with `change` applied in place, or null when that is not possible: the format
 /// has no in-place editor, `source` does not parse, the key cannot be set or is not there
@@ -45,7 +52,7 @@ pub fn apply(
     arena: Allocator,
     format: Format,
     source: []const u8,
-    change: Change,
+    change: Edit,
 ) Allocator.Error!?[]const u8 {
     var expected = format.parse(arena, source, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -76,7 +83,7 @@ pub fn applyAll(
     arena: Allocator,
     format: Format,
     source: []const u8,
-    changes: []const Change,
+    changes: []const Edit,
 ) Allocator.Error!?[]const u8 {
     var text = source;
     for (changes) |change| text = try apply(arena, format, text, change) orelse return null;
@@ -119,7 +126,7 @@ fn readBack(arena: Allocator, format: Format, value: Value) Allocator.Error!?Val
 
 const EditError = error{Unsupported} || Allocator.Error;
 
-fn edit(arena: Allocator, format: Format, source: []const u8, change: Change) EditError![]const u8 {
+fn edit(arena: Allocator, format: Format, source: []const u8, change: Edit) EditError![]const u8 {
     return switch (format) {
         .toml => editToml(arena, source, change),
         .dotenv => editDotenv(arena, source, change),
@@ -754,7 +761,7 @@ const Section = struct {
     insert_at: usize,
 };
 
-fn editToml(arena: Allocator, source: []const u8, change: Change) EditError![]const u8 {
+fn editToml(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
     const all = toml.spans(arena, source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Unsupported,
@@ -934,7 +941,7 @@ fn removeToml(
 fn editJson(
     arena: Allocator,
     source: []const u8,
-    change: Change,
+    change: Edit,
     comments: bool,
 ) EditError![]const u8 {
     const all = json.spans(arena, source, comments) catch |err| switch (err) {
@@ -1123,7 +1130,7 @@ fn removeJson(
 
 // -- INI -------------------------------------------------------------------------------
 
-fn editIni(arena: Allocator, source: []const u8, change: Change) EditError![]const u8 {
+fn editIni(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
     const all = ini.spans(arena, source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Unsupported,
@@ -1190,7 +1197,7 @@ fn editIni(arena: Allocator, source: []const u8, change: Change) EditError![]con
 
 // -- YAML ------------------------------------------------------------------------------
 
-fn editYaml(arena: Allocator, source: []const u8, change: Change) EditError![]const u8 {
+fn editYaml(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
     const all = yaml.spans(arena, source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Unsupported,
@@ -1281,7 +1288,7 @@ fn insertYaml(
 
 // -- ZON -------------------------------------------------------------------------------
 
-fn editZon(arena: Allocator, source: []const u8, change: Change) EditError![]const u8 {
+fn editZon(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
     const all = zon.spans(arena, source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Unsupported,
@@ -1403,7 +1410,7 @@ fn wholeLines(source: []const u8, start: usize, end: usize) [2]usize {
 
 // -- dotenv ----------------------------------------------------------------------------
 
-fn editDotenv(arena: Allocator, source: []const u8, change: Change) EditError![]const u8 {
+fn editDotenv(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
     const all = dotenv.spans(arena, source) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return error.Unsupported,
@@ -1626,7 +1633,7 @@ fn cut(arena: Allocator, source: []const u8, ranges: []const [2]usize) Allocator
 
 const testing = std.testing;
 
-fn expectEdit(format: Format, source: []const u8, change: Change, expected: ?[]const u8) !void {
+fn expectEdit(format: Format, source: []const u8, change: Edit, expected: ?[]const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const edited = try apply(arena.allocator(), format, source, change);
@@ -1657,7 +1664,7 @@ test "edits keep a byte order mark" {
     }
 }
 
-fn setTo(key: []const u8, value: Value) Change {
+fn setTo(key: []const u8, value: Value) Edit {
     return .{ .set = .{ .key = key, .value = value } };
 }
 
@@ -1756,7 +1763,7 @@ test "TOML: a nested key nothing starts yet gets its own section, at the end" {
     try expectEdit(.toml, dotted, setTo("fetch.concurrency", .{ .int = 8 }), joined);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const changes = [_]Change{
+    const changes = [_]Edit{
         setTo("roots", .{ .string = "/src" }),
         setTo("fetch.concurrency", .{ .int = 8 }),
         setTo("depth", .{ .int = 2 }),
@@ -1770,7 +1777,7 @@ test "TOML: a nested key nothing starts yet gets its own section, at the end" {
         \\concurrency = 8
         \\
     , written);
-    const bad = [_]Change{ changes[0], .{ .unset = "missing" } };
+    const bad = [_]Edit{ changes[0], .{ .unset = "missing" } };
     try testing.expectEqual(null, try applyAll(arena.allocator(), .toml, "", &bad));
 }
 

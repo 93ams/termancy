@@ -108,8 +108,8 @@ pub const Format = enum {
             .dotenv => dotenv.write(writer, value, .{}),
             .zon => zon.write(writer, value, .{}),
             .jsonc => json.write(writer, value, .{}),
-            .ini => ini.write(writer, value),
-            .kdl => kdl.write(writer, value),
+            .ini => ini.write(writer, value, .{}),
+            .kdl => kdl.write(writer, value, .{}),
             .hcl => error.Unrepresentable,
         };
     }

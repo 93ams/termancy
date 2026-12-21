@@ -20,8 +20,13 @@ const field = @import("field");
 const Value = @import("value.zig").Value;
 const Config = @import("Config.zig");
 
-/// How layers combine a list: the later one replaces it, or adds to it.
-pub const Merge = Config.Merge;
+/// How a list at a key combines with a list from a higher source.
+pub const Merge = enum {
+    /// The higher source's list replaces the lower one, as any value does.
+    replace,
+    /// The lists are concatenated, lower first: plugins from every file, say.
+    append,
+};
 
 /// The spellings of a settings type `T`: `.fields` names each field's place.
 pub fn Keys(comptime T: type) type {
@@ -80,7 +85,7 @@ pub fn PlaceFields(comptime T: type) type {
 /// A settings type: `T`, what its fields mean (`S`, a `field.Set`), and how they are
 /// spelled (`keys`). Pass it wherever `cfg` takes a type to decode, encode, or describe.
 pub fn settings(comptime T: type, comptime S: type, comptime keys: Keys(T)) type {
-    if (comptime !field.isSet(S)) {
+    if (comptime !field.isSpecSet(S)) {
         @compileError("cfg.settings: " ++ @typeName(S) ++ " is not a field.Set");
     }
     return struct {
@@ -251,7 +256,7 @@ fn collectPaths(
 
 /// Where else each value of `X` can be set, for a command's help (`cli`'s `.settings`
 /// `.sources`): its field path, and `port in app.toml, $APP_PORT`. `file` names the file
-/// read; `env_prefix`, the prefix of `Config.automaticEnv`, when it is used.
+/// read; `env_prefix`, the prefix of `Config.useEnvPrefix`, when it is used.
 pub fn sourcesOf(
     comptime X: type,
     comptime options: struct { file: ?[]const u8 = null, env_prefix: ?[]const u8 = null },

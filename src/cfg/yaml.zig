@@ -1326,7 +1326,6 @@ fn writeEntryValue(
     try writeBlock(writer, value, options, column, false);
 }
 
-/// Writes `value` on one line: a scalar, or a flow collection.
 /// Writes `value` on one line, as it appears after `key: `: a scalar, or a flow
 /// collection.
 pub fn writeValue(writer: *std.Io.Writer, value: Value) WriteError!void {

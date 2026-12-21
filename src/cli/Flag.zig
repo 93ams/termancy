@@ -66,7 +66,8 @@ about: []const field_.About = &.{},
 /// Runs the field's checks on one value as typed (one element, for a list): writes why it
 /// is invalid to `w`, sets `about` when a built-in check failed, and returns
 /// `error.Invalid`. Null when the field has no checks. Run on each value given, and on an
-/// answer to a prompt; checks across fields wait for `Command.validate`.
+/// answer to a prompt; checks across fields wait for `Command.validate`. Internal: built
+/// by `cli.flags`.
 validate: ?*const fn (
     text: []const u8,
     w: *std.Io.Writer,

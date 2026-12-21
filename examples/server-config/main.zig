@@ -60,7 +60,7 @@ fn open(ctx: *cli.Context) !*cfg.Config {
         };
     }
     config.useEnv(ctx.environ);
-    try config.automaticEnv("APP");
+    try config.useEnvPrefix("APP");
     try config.bindFlags(try ctx.changedFlags(), .{});
     // A missing setting's message names its flag; at a terminal, it is asked for.
     try config.nameFlags(try ctx.flagKeys(), .{});

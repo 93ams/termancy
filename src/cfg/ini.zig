@@ -25,14 +25,18 @@ const bomLength = @import("format.zig").bomLength;
 /// What parsing can fail with; the diagnostic says where.
 pub const Error = error{SyntaxError} || Allocator.Error;
 
+/// What a key given more than once in a section becomes: `.last` keeps the last value;
+/// `.list` keeps every value, in order, as an array of strings. A key given once stays a
+/// string, which a list field still decodes by splitting it on commas.
+pub const Repeated = enum { last, list };
+
 /// How `parseWith` reads a document.
 pub const ParseOptions = struct {
-    /// A key given more than once in a section: `.last` keeps the last value; `.list`
-    /// keeps every value, in order, as an array of strings. A key given once stays a
-    /// string, which a list field still decodes by splitting it on commas.
-    repeated: enum { last, list } = .last,
+    repeated: Repeated = .last,
     /// Section and key names are lower-cased, so `[Build]` and `[build]` are one section
-    /// and their keys repeat each other (`Config.ignoreKeyCase` sets this).
+    /// and their keys repeat each other (`Config.useCaseInsensitiveKeys` sets this).
+    ignore_key_case: bool = false,
+    /// Deprecated: use `ignore_key_case`. Either one being true folds the names.
     ignore_case: bool = false,
 };
 
@@ -105,7 +109,7 @@ fn parseInto(
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidPath => return fail(diag, source, at, "invalid section name"),
             };
-            if (options.ignore_case) section = try lower(arena, section);
+            if (options.ignore_key_case or options.ignore_case) section = try lower(arena, section);
             put(arena, &root, section, null, .empty_table, .last) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.NotATable => return fail(diag, source, at, "section crosses a value"),
@@ -122,7 +126,7 @@ fn parseInto(
             return fail(diag, source, at, "expected '=' after a key");
         const written_key = std.mem.trim(u8, line[0..separator], " \t");
         if (written_key.len == 0) return fail(diag, source, at, "expected a key");
-        const key = if (options.ignore_case)
+        const key = if (options.ignore_key_case or options.ignore_case)
             try std.ascii.allocLowerString(arena, written_key)
         else
             written_key;
@@ -234,7 +238,7 @@ fn put(
     section: []const []const u8,
     key: ?[]const u8,
     new: Value,
-    repeated: @FieldType(ParseOptions, "repeated"),
+    repeated: Repeated,
 ) (Allocator.Error || error{NotATable})!void {
     var current = root;
     for (section) |segment| {
@@ -266,8 +270,12 @@ fn put(
 /// What writing can fail with: the writer, or a value INI cannot hold.
 pub const WriteError = std.Io.Writer.Error || error{Unrepresentable};
 
+/// How `write` writes a document. None yet: the same shape as the other formats'.
+pub const WriteOptions = struct {};
+
 /// Writes `value`, which must be a table, as an INI document.
-pub fn write(writer: *std.Io.Writer, value_to_write: Value) WriteError!void {
+pub fn write(writer: *std.Io.Writer, value_to_write: Value, options: WriteOptions) WriteError!void {
+    _ = options;
     if (value_to_write != .table) return error.Unrepresentable;
     var section: std.ArrayList(u8) = .empty;
     var buffer: [1024]u8 = undefined;
@@ -414,9 +422,12 @@ test "a repeated key: the last value, or every value" {
     try testing.expectEqualStrings("/bin", paths[1].string);
     try testing.expectEqualStrings("zig", all.lookup("build.lang").?.string);
     try testing.expectEqualStrings("/opt/bin", all.lookup("Build.path").?.string);
-    const folded = try parseWith(a, source, null, .{ .repeated = .list, .ignore_case = true });
+    const folded = try parseWith(a, source, null, .{ .repeated = .list, .ignore_key_case = true });
     try testing.expectEqual(3, folded.lookup("build.path").?.array.items.len);
     try testing.expectEqual(null, folded.lookup("Build"));
+    // The deprecated `ignore_case` still folds.
+    const old = try parseWith(a, source, null, .{ .repeated = .list, .ignore_case = true });
+    try testing.expectEqual(3, old.lookup("build.path").?.array.items.len);
 }
 
 test "parse errors have a line" {
@@ -454,7 +465,7 @@ test "write reads back" {
     try root.put(a, "tags", .{ .array = tags });
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try write(&out.writer, root);
+    try write(&out.writer, root, .{});
     try testing.expectEqualStrings(
         \\name = " padded "
         \\port = 8080
@@ -482,8 +493,8 @@ test "what INI cannot write" {
     const a = arena.allocator();
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try testing.expectError(error.Unrepresentable, write(&out.writer, .{ .int = 1 }));
+    try testing.expectError(error.Unrepresentable, write(&out.writer, .{ .int = 1 }, .{}));
     var root: Value = .empty_table;
     try root.put(a, "a=b", .{ .int = 1 });
-    try testing.expectError(error.Unrepresentable, write(&out.writer, root));
+    try testing.expectError(error.Unrepresentable, write(&out.writer, root, .{}));
 }

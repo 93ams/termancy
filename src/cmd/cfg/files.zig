@@ -445,7 +445,7 @@ fn runRedact(ctx: *cli.Context, flags: RedactFlags) !void {
     for (keys.items) |key| {
         try tree.put(ctx.arena, key, hidden);
         const in_place = text orelse continue;
-        const change: cfg.edit.Change = .{ .set = .{ .key = key, .value = hidden } };
+        const change: cfg.edit.Edit = .{ .set = .{ .key = key, .value = hidden } };
         text = try cfg.edit.apply(ctx.arena, format, in_place, change);
     }
     if (text == null and edit.hasComments(source, format)) {
@@ -625,7 +625,7 @@ fn runEncrypt(ctx: *cli.Context, flags: SecretFlags) !void {
     // It must parse, so that what is sealed can be read back.
     _ = try load.parseText(ctx, file, plaintext, format);
     const passphrase = flags.passphrase;
-    const sealed = cfg.encrypted.encrypt(ctx.arena, ctx.io, plaintext, passphrase, format, .{});
+    const sealed = cfg.encrypted.encrypt(ctx.io, ctx.arena, plaintext, passphrase, format, .{});
     const envelope = sealed catch |err| {
         return ctx.fail("{s}: cannot encrypt: {s}", .{ file, @errorName(err) });
     };
@@ -652,7 +652,7 @@ pub const decrypt = cli.command(.{
 fn runDecrypt(ctx: *cli.Context, flags: SecretFlags) !void {
     const file = ctx.args[0];
     const envelope = try load.readSource(ctx, file);
-    const result = cfg.encrypted.decrypt(ctx.arena, ctx.io, envelope, flags.passphrase);
+    const result = cfg.encrypted.decrypt(ctx.io, ctx.arena, envelope, flags.passphrase);
     const opened = result catch |err| {
         return ctx.fail("{s}: {s}", .{ file, switch (err) {
             error.WrongPassphrase => "wrong passphrase, or the file was changed",
