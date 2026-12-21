@@ -81,8 +81,8 @@ jobs:
 
   # A bounded run of the coverage-guided fuzzer over the parsers of untrusted input (cfg,
   # term, sys, and the tape parser), 30K runs per target (about ten minutes). A crash
-  # fails the job and uploads the fuzzer's last inputs (`fuzz-inputs`); docs/development.md
-  # says how to turn the crashing one into a regression test.
+  # fails the job and uploads the input that crashed (`fuzz-crash`); docs/development.md
+  # says how to turn it into a regression test.
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -91,13 +91,22 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.0
-      - run: zig build fuzz --fuzz=30K --summary failures
-      # Each fuzzer process keeps the input it is running in `f/in<N>` of the local cache
-      # (setup-zig may move it with ZIG_LOCAL_CACHE_DIR), so after a crash that file holds
-      # the input that crashed.
+      # Zig 0.17 saves an input that crashes a fuzz test to `f/crash` in the local cache
+      # and says so ("input saved to '...'"), but `zig build` still exits 0; so the log
+      # decides. A crash in the seeds, before fuzzing starts, fails the build itself.
+      - name: Fuzz
+        shell: bash
+        run: |
+          zig build fuzz --fuzz=30K --summary failures 2>&1 | tee fuzz.log
+          saved=$(sed -n "s/.*input saved to '\(.*\)'.*/\1/p" fuzz.log | tail -n 1)
+          if [ -n "$saved" ]; then
+            mkdir -p fuzz-crash && cp "$saved" fuzz-crash/crash
+            echo "::error::the fuzzer found a crash; the input is in the fuzz-crash artifact"
+            exit 1
+          fi
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: fuzz-inputs
-          path: ${{ env.ZIG_LOCAL_CACHE_DIR || '.zig-cache' }}/f/in*
-          if-no-files-found: ignore
+          name: fuzz-crash
+          path: fuzz-crash
+          if-no-files-found: warn

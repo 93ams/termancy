@@ -97,8 +97,9 @@ Commands take `.aliases` too (`.{ .name = "remove", .aliases = &.{"rm"} }`). Exa
 
 A command tree is built at compile time. `cli.command` raises the compile-time branch quota
 itself (to a million for the whole tree), so a tree of many commands builds without an
-`@setEvalBranchQuota` of yours. Declaring big subtrees as their own `const`s, as
-[`git-style`](../examples/git-style/main.zig) does, keeps the tree readable.
+`@setEvalBranchQuota` of yours. Subtrees can be nested inline, as in
+[`git-style`](../examples/git-style/main.zig), or declared as their own `const`s and listed
+in `.subcommands`, which keeps a big tree readable.
 
 ## Testing a CLI
 

@@ -65,26 +65,27 @@ everything in `src/term/fuzz.zig` and `src/sys/fuzz.zig`.
 
 Each parser is also a target for Zig's coverage-guided fuzzer; its seed corpus, and every
 input that once broke a parser, run with the unit tests. CI's `fuzz` job runs
-`zig build fuzz --fuzz=30K` (30 thousand runs per target, then it stops) on every push and
-pull request.
+`zig build fuzz --fuzz=30K` (30 thousand runs per target, then it stops) on pushes to
+`master` and on pull requests.
 
-When it finds a crash, the job fails, its log names the test, and the artifact
-`fuzz-inputs` holds the fuzzer's last inputs: `in0`, `in1`, ..., one per fuzzer process
-(locally, the same files are in `.zig-cache/f/`, or `f/` under `--cache-dir`). Each is a 20-byte
-header (its input's length is the `u32` at offset 16), then what the test drew from its
-`std.testing.Smith`; every target draws its document first, as a `u32` length and the
-bytes. To get the document:
+When the fuzzer crashes a test, Zig saves the input to `f/crash` in the local cache
+(`.zig-cache/f/crash`, or under `--cache-dir`) and prints `test '...' terminated with
+signal ABRT; input saved to '...'` with the panic, but `zig build` still exits 0; the CI job
+fails on that line and uploads the file as the artifact `fuzz-crash`. The file is what the
+test drew from its `std.testing.Smith`; every target draws its document first, as a
+little-endian `u32` length and the bytes. This prints the document as a Zig string literal:
 
 ```sh
-python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read()
-n = struct.unpack_from("<I", d, 20)[0]; sys.stdout.buffer.write(d[24:24 + n])' in0 > crash
+python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); n = int.from_bytes(d[:4], "little")
+print("\"" + "".join(chr(c) if 32 <= c < 127 and c not in b"\"\\" else "\\x%02x" % c
+                      for c in d[4:4 + n]) + "\"")' crash
 ```
 
-Add it, as a string literal, to the `*_regressions` of the target in its `fuzz.zig`; a plain
-`zig build fuzz` (or `zig build unit`) then replays it, and fails until the parser is fixed.
-A target that draws more after the document (a seed, in some of `src/cfg/fuzz.zig`) replays
-a regression with nothing after it; if the document alone does not crash, write the test by
-hand from what the log shows.
+Add it to the `*_regressions` of the target in its `fuzz.zig` (the
+log names the test); a plain `zig build fuzz` (or `zig build unit`) then replays it, and
+fails until the parser is fixed. A target that draws more after the document (a seed, in
+some of `src/cfg/fuzz.zig`) replays a regression with nothing after it; if the document
+alone does not crash, write the test by hand from what the log shows.
 
 ## Continuous integration
 
