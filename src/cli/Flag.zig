@@ -98,7 +98,7 @@ also: []const u8 = "",
 /// the key `cfg.settings` gives it) and `App.defaults` reads its default from.
 key: ?[]const u8 = null,
 /// Whether `text` is a valid value by its type (for `value` flags, one element of it).
-/// Internal: built by `cli.flags`.
+/// `cli.flags` builds it; a `Flag` written by hand must give one.
 accepts: *const fn (text: []const u8) bool,
 /// Writes the default value for help, or nothing when there is no interesting default.
 write_default: ?*const fn (writer: *std.Io.Writer) std.Io.Writer.Error!void = null,

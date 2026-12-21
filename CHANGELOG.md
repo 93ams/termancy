@@ -9,16 +9,14 @@ git history.
 
 ### Breaking
 
-- **`cfg.ini.write` and `cfg.kdl.write` take a third argument, `WriteOptions`** (empty for
-  now), as the other formats' `write` do: `ini.write(writer, value, .{})`.
+- **`cfg.ini.write` takes a third argument, `WriteOptions`** (empty for now), as the other
+  formats' `write` do: `ini.write(writer, value, .{})`. `kdl.write` has the same shape.
 - **`cfg.encrypted.encrypt` and `decrypt` take `io` first:** `encrypt(io, arena, ...)`,
   `decrypt(io, arena, ...)`, as the rest of `cfg` does.
-- **`cfg.http.Http` is `cfg.http.Remote`.**
 
-- **`cli.Flag.check` is `accepts`, `Command.Positional.check` is `accepts`, and
-  `Command.check` is `validate`,** as `field` names a type test and a check across fields.
-  `cli.command`, `cli.flags`, and `cli.args` build all three; only a `Flag` or `Command`
-  written by hand needs the new names.
+- **`cli.Flag.check` is `Flag.accepts`,** as `Command.Positional.accepts` and
+  `Command.validate` are now named (`field`'s names for a type test and a check across
+  fields). `cli.flags` builds it; only a `Flag` written by hand needs the new name.
 
 - **A `Cmd.stream` without concurrency fails `run` with `error.ConcurrencyUnavailable`**
   instead of running inline, where an endless stream hung in raw mode.
@@ -100,7 +98,7 @@ git history.
   (`components.Input`, not `components.input.Input`), and `Spinner.frames`, the frame sets,
   is `Spinner.frame_sets`. Likewise `sys.Version` replaces `sys.version.Version`, and
   `sys.version.parse` is `sys.Version.parse`.
-- A command's checks across its flags' fields run before its hooks (`Command.check`), and
+- A command's checks across its flags' fields run before its hooks (`Command.validate`), and
   report every failure; a single value's checks run as it is parsed. Checks only run on
   values given: a default that fails its own checks is no longer an error.
 - A nested struct in a settings type without a default decodes from its fields' defaults
@@ -706,6 +704,8 @@ Each keeps working until the next major version (see [docs/stability.md](docs/st
 - `cli.App.plugins`: use `plugin_prefix` (the same).
 - `cli.App.Environment.width`: use `columns` (the old field wins when set).
 - `cli.Messages.allocRender`: use `Messages.text`.
+- `cli.Command.check` and `Command.Positional.check`: use `validate` and `accepts` (the old
+  fields are read when the new ones are null).
 - `cli.docs.manPage`: use `docs.writeManPage`.
 - `term.vt.Screen.textAlloc`: use `Screen.text`.
 - `cfg.Config.loadSource`: use `loadText`.

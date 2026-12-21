@@ -1744,6 +1744,14 @@ fn plzRun(ctx: *Context, flags: PlzFlags) !void {
 
 const plz_root = spec.command(.{ .name = "plz", .flags = plz_flags, .run = plzRun });
 
+const RealFlags = struct { rerun: bool = false, no_rerun: bool = false };
+const real_flags = sets.flags(RealFlags, field.none, .{ .naming = .preserve });
+const real_root = spec.command(.{ .name = "plz", .flags = real_flags, .run = realRun });
+
+fn realRun(ctx: *Context, flags: RealFlags) !void {
+    try ctx.out.print("{} {}\n", .{ flags.rerun, flags.no_rerun });
+}
+
 test "snake_case flags and an alias set the same field" {
     const app: App = .{ .root = &plz_root };
     const spellings = [_][]const []const u8{
@@ -1760,6 +1768,10 @@ test "snake_case flags and an alias set the same field" {
         defer negated.deinit();
         try negated.expect(0, "false 1 \n", "");
     }
+    // A flag really named `no_rerun` wins over negating `rerun`.
+    const real = try cli_testing.run(.{ .root = &real_root }, &.{ "--rerun", "--no_rerun" }, .{});
+    defer real.deinit();
+    try real.expect(0, "true true\n", "");
     // The kebab spelling is not accepted under `.preserve`.
     const kebab = try cli_testing.run(app, &.{"--num-runs=3"}, .{});
     defer kebab.deinit();

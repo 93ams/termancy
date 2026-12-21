@@ -41,15 +41,16 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   shape as the components and the operating-system support grow. Their breaking changes
   are listed in the CHANGELOG under **Breaking**.
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
-  `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their files can share them.
-  What they hold that is stable is re-exported above (`cli.command`, `cfg.Format`,
-  `cfg.Duration`, ...); reach for it there.
+  `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their
+  files can share them. What they hold that is stable is re-exported above (`cli.command`,
+  `cfg.Format`, `cfg.Duration`, ...); reach for it there.
 - `Config`'s fields: they are its state, read and changed through its methods
   (`ini_options` through `useIni`).
 - Parts of stable types that the library builds for itself: `Context.occurrences` (read it
   through `flags`, `isSet`, and `changedFlags`), `Command.Args.promptsFrom`, and the
-  functions `cli.command`, `cli.flags`, and `cli.args` fill in (`Flag.accepts`,
-  `Flag.validate`, `Positional.accepts`, `Command.validate`).
+  functions `cli.command`, `cli.flags`, and `cli.args` fill in (`Flag.validate`,
+  `Positional.accepts`, `Command.validate`). `Flag.accepts` is required and so stays
+  covered.
 - The formats' helpers beside `parse` and `write`, which `edit`, `locate`, and the other
   formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,

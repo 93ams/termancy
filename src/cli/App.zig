@@ -454,7 +454,7 @@ fn executeIn(
                 .value_name = positional.value_name,
                 .choices = positional.choices,
                 .prompt = positional.prompt,
-                .accepts = positional.accepts orelse anyText,
+                .accepts = positional.accepts orelse positional.check orelse anyText,
             };
             const value = try app.ask(arena, env, &stand_in, positional) orelse {
                 const m = app.messages;
@@ -788,7 +788,7 @@ fn runHandlers(ctx: *Context) anyerror!void {
     const path = ctx.path;
     const leaf = path[path.len - 1];
     // Checks across each command's flags and positionals, every problem at once.
-    for (path) |cmd| if (cmd.validate) |validate| try validate(ctx);
+    for (path) |cmd| if (cmd.validate orelse cmd.check) |validate| try validate(ctx);
     for (path) |cmd| if (cmd.persistent_pre_run) |hook| try hook(ctx);
     if (leaf.pre_run) |hook| try hook(ctx);
     try leaf.run.?(ctx);
@@ -1198,6 +1198,20 @@ test "error_status maps errors" {
     const r = try cli_testing.run(app, &.{"raw"}, .{});
     defer r.deinit();
     try testing.expectEqual(74, r.status);
+}
+
+fn refuse(ctx: *Context) anyerror!void {
+    return ctx.fail("refused", .{});
+}
+
+fn doNothing(_: *Context) anyerror!void {}
+
+test "the deprecated Command.check still runs" {
+    const root: Command = .{ .name = "app", .run = doNothing, .check = refuse };
+    const r = try cli_testing.run(.{ .root = &root }, &.{}, .{});
+    defer r.deinit();
+    try testing.expectEqual(exit_failure, r.status);
+    try testing.expectEqualStrings("app: refused\n", r.err);
 }
 
 test "the deprecated exit_status, plugins, and Environment.width still work" {

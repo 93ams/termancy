@@ -104,6 +104,8 @@ pub const Positional = struct {
     /// Whether `text` is a valid value by its type (one element, for a list); null accepts
     /// any text. Internal: built by `cli.args`.
     accepts: ?*const fn (text: []const u8) bool = null,
+    /// Deprecated: use `accepts`. Read when `accepts` is null.
+    check: ?*const fn (text: []const u8) bool = null,
 };
 
 /// Relationships between a command's flags, by long name.
@@ -168,6 +170,8 @@ persistent_post_run: ?Handler = null,
 /// own. Reports every problem, then fails with `error.UsageFailed`. Internal: built by
 /// `cli.command`.
 validate: ?Handler = null,
+/// Deprecated: use `validate`. Run when `validate` is null.
+check: ?Handler = null,
 /// Runs after this command or any descendant ends, leaf first, however it ended: after
 /// success, a failure, `ctx.exit`, or an interrupt (`App.cancel_on_interrupt`). For
 /// releasing what a `persistent_pre_run` acquired. Its error is reported only when the

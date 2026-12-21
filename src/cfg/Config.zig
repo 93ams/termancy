@@ -6,7 +6,7 @@
 //! | layer      | filled by                                     |
 //! |------------|-----------------------------------------------|
 //! | `default`  | `setDefault`, `setDefaults`                   |
-//! | `file`     | `loadFile`, `loadText` (merged in order)    |
+//! | `file`     | `loadFile`, `loadText` (merged in order)      |
 //! | `profile`  | `useProfile`: the `profiles.<name>` table     |
 //! | `env`      | `useEnv` + `useEnvPrefix` / `bindEnv`         |
 //! | `flag`     | `bindFlags`, `setFlag`                        |

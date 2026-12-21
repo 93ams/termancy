@@ -262,7 +262,8 @@ checks an untyped tree against one.
 - `write(writer, format, .{ .layer, .redact })` writes any layer, with secrets redacted by
   default.
 - `cfg.edit.apply(arena, format, source, edit)` sets or removes one key (a `cfg.edit.Edit`:
-  `.{ .set = .{ .key, .value } }` or `.{ .unset = key }`) by changing only the bytes it must, so comments and layout survive (every format; YAML in block style).
+  `.{ .set = .{ .key, .value } }` or `.{ .unset = key }`) by changing only the bytes it
+  must, so comments and layout survive (every format; YAML in block style).
   `edit.applyAll` applies several.
 - `cfg.edit.reformat` formats a file canonically while keeping its comments (TOML, ZON,
   dotenv, YAML).

@@ -1254,7 +1254,8 @@ test "the decode corpus decodes" {
             const a = arena_state.allocator();
             var diag: Diagnostic = .{};
             const tree = try format.parse(a, doc, &diag);
-            _ = decoding.decode(sample_settings, a, tree, .{ .unknown = .reject }, &diag) catch |err| {
+            const reject: decoding.Options = .{ .unknown = .reject };
+            _ = decoding.decode(sample_settings, a, tree, reject, &diag) catch |err| {
                 std.debug.print("{t}: {s}: {s}\n", .{ format, diag.key, diag.message });
                 return err;
             };
