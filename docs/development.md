@@ -12,7 +12,7 @@ src/cmd/<group>/main.zig                      one directory per termancy command
 src/cmd/tui/registry/                         the tui components termancy copies into projects
 test/                                         end-to-end and compile-error cases, fixtures
 examples/                                     small runnable apps, run by zig build test
-tools/                                        the documentation site generator, Unicode tables
+tools/                                        the documentation site generator, Unicode tables, public suffixes
 docs/                                         these pages
 ```
 
@@ -41,6 +41,19 @@ docs/                                         these pages
 On WSL with the repository on a Windows drive (`/mnt/c/...`), Zig cannot rename files in its
 local cache there (`AccessDenied`). Keep the cache on the Linux filesystem:
 `zig build test --cache-dir ~/.cache/zig-termancy` (or set `ZIG_LOCAL_CACHE_DIR`).
+
+## Third-party data
+
+Two data files are generated from upstream sources by a tool in `tools/`, and the output is
+committed with its source's version and licence in its header; regenerate them as each tool's
+doc comment says.
+
+| file | from | licence | tool |
+|---|---|---|---|
+| `src/term/unicode_tables.zig` | the Unicode Character Database | Unicode License v3 | `tools/unicode.zig` |
+| `src/sys/security/public_suffix.txt` | the [Public Suffix List](https://publicsuffix.org/) | MPL 2.0 | `tools/public_suffix.zig` |
+
+The public suffix file is embedded whole, header included, so the binary carries the notice.
 
 ## Fuzzing
 

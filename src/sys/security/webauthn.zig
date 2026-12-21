@@ -296,9 +296,9 @@ fn writeCcdString(writer: *Io.Writer, text: []const u8) Io.Writer.Error!void {
 /// The RP ID a client may ask for on behalf of `origin` (WebAuthn §5.1.4.1): `rp_id` when it
 /// is the origin's host or a domain the host is under, the host when `rp_id` is null, else
 /// null, as for an `https://evil.example` that asks for `bank.example`. Hosts compare
-/// without case; an IP address (IPv6 in brackets) is only its own RP ID.
-// shortcut: no public suffix list, so a suffix with a dot in it (`co.uk`) passes for its
-// origins (single labels such as `com` are refused); upgrade if a caller needs it refused.
+/// without case; an IP address (IPv6 in brackets) is only its own RP ID. A parent domain
+/// must be registrable, longer than the host's public suffix (`publicSuffixLen`): `co.uk`
+/// and `github.io` are refused for `https://shop.co.uk` and `https://me.github.io`.
 pub fn rpIdFor(rp_id: ?[]const u8, origin: []const u8) ?[]const u8 {
     const scheme_end = std.mem.indexOf(u8, origin, "://") orelse return null;
     const rest = origin[scheme_end + 3 ..];
@@ -317,11 +317,91 @@ pub fn rpIdFor(rp_id: ?[]const u8, origin: []const u8) ?[]const u8 {
     const ipv4 = last.len > 0 and for (last) |c| {
         if (!std.ascii.isDigit(c)) break false;
     } else true;
-    if (ipv6 or ipv4 or std.mem.indexOfScalar(u8, id, '.') == null or host.len <= id.len) {
-        return null;
-    }
+    if (ipv6 or ipv4 or host.len <= id.len) return null;
     const dot = host.len - id.len - 1;
-    return if (host[dot] == '.' and std.ascii.eqlIgnoreCase(host[dot + 1 ..], id)) id else null;
+    if (host[dot] != '.' or !std.ascii.eqlIgnoreCase(host[dot + 1 ..], id)) return null;
+    return if (id.len > publicSuffixLen(host)) id else null;
+}
+
+/// The Public Suffix List, ICANN and private sections, as `tools/public_suffix.zig` writes it:
+/// rules with their labels reversed, as A-labels, sorted and front-coded.
+const public_suffix_list = @embedFile("public_suffix.txt");
+
+/// How many bytes at the end of `host` are its public suffix, by the Public Suffix List: the
+/// labels of the longest rule that matches, one fewer for an exception rule (which wins), and
+/// the last label when none matches. Labels compare without case; IDNs match as A-labels. A
+/// host that is no domain name (too long, an empty label, a byte that is not ASCII, as a
+/// U-label has) is all public suffix. A trailing dot counts with the suffix.
+pub fn publicSuffixLen(host_or_fqdn: []const u8) usize {
+    const dot = @intFromBool(std.mem.endsWith(u8, host_or_fqdn, "."));
+    const host = host_or_fqdn[0 .. host_or_fqdn.len - dot];
+    return dot + publicSuffixLenOf(host);
+}
+
+// shortcut: a linear scan of the ~10,600 rules (78 KB) per call, fine for a ceremony;
+// upgrade to an index of the front-coded blocks if a caller checks many hosts.
+fn publicSuffixLenOf(host: []const u8) usize {
+    var reversed_buffer: [253]u8 = undefined;
+    if (host.len > reversed_buffer.len) return host.len;
+    for (host) |c| if (c >= 0x80) return host.len;
+    if (host.len > 0 and (host[0] == '.' or std.mem.indexOf(u8, host, "..") != null or
+        host[host.len - 1] == '.')) return host.len;
+    // The host's labels in reverse order, lowercase, the way the list stores its rules.
+    var reversed: []u8 = reversed_buffer[0..0];
+    var labels = std.mem.splitBackwardsScalar(u8, host, '.');
+    while (labels.next()) |label| {
+        if (reversed.len > 0) {
+            reversed.len += 1;
+            reversed[reversed.len - 1] = '.';
+        }
+        const start = reversed.len;
+        reversed.len += label.len;
+        _ = std.ascii.lowerString(reversed[start..], label);
+    }
+    var longest: usize = 1;
+    var rule_buffer: [256]u8 = undefined;
+    var rule_len: usize = 0;
+    var lines = std.mem.splitScalar(u8, public_suffix_list, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        rule_len = line[0] - '0';
+        @memcpy(rule_buffer[rule_len..][0 .. line.len - 1], line[1..]);
+        rule_len += line.len - 1;
+        const rule = rule_buffer[0..rule_len];
+        if (rule[0] == '!') {
+            if (labelPrefix(rule[1..], reversed)) return suffixBytes(host, labelCount(rule) - 1);
+        } else if (std.mem.endsWith(u8, rule, ".*")) {
+            const parent = rule[0 .. rule.len - 2];
+            if (labelPrefix(parent, reversed) and reversed.len > parent.len) {
+                longest = @max(longest, labelCount(rule));
+            }
+        } else if (labelPrefix(rule, reversed)) {
+            longest = @max(longest, labelCount(rule));
+        }
+    }
+    return suffixBytes(host, longest);
+}
+
+/// Whether `reversed` starts with the labels of `rule`.
+fn labelPrefix(rule: []const u8, reversed: []const u8) bool {
+    return std.mem.startsWith(u8, reversed, rule) and
+        (reversed.len == rule.len or reversed[rule.len] == '.');
+}
+
+fn labelCount(name: []const u8) usize {
+    return std.mem.count(u8, name, ".") + 1;
+}
+
+/// The bytes the last `count` labels of `host` take.
+fn suffixBytes(host: []const u8, count: usize) usize {
+    var end = host.len;
+    var left = count;
+    while (std.mem.lastIndexOfScalar(u8, host[0..end], '.')) |dot| {
+        left -= 1;
+        if (left == 0) return host.len - dot - 1;
+        end = dot;
+    }
+    return host.len;
 }
 
 /// What the relying party expects of an assertion.
@@ -1001,6 +1081,48 @@ test rpIdFor {
     try std.testing.expectEqual(null, rpIdFor(null, "https://[::1"));
     try std.testing.expectEqual(null, rpIdFor(null, "https://[::1]x"));
     try std.testing.expectEqual(null, rpIdFor(null, "https://[]"));
+    // A public suffix is no RP ID, even with a dot in it, a private one included.
+    try std.testing.expectEqual(null, rpIdFor("co.uk", "https://shop.co.uk"));
+    try eq("example.co.uk", rpIdFor("example.co.uk", "https://login.example.co.uk").?);
+    try std.testing.expectEqual(null, rpIdFor("github.io", "https://me.github.io"));
+    try eq("me.github.io", rpIdFor("me.github.io", "https://a.me.github.io").?);
+    // `*.ck` makes every second-level name a suffix; `!www.ck` takes `www.ck` back out.
+    try std.testing.expectEqual(null, rpIdFor("shop.ck", "https://a.shop.ck"));
+    try eq("a.shop.ck", rpIdFor("a.shop.ck", "https://b.a.shop.ck").?);
+    try eq("www.ck", rpIdFor("www.ck", "https://a.www.ck").?);
+    // IDNs as A-labels: `公司.cn` is a suffix.
+    try std.testing.expectEqual(null, rpIdFor("xn--55qx5d.cn", "https://a.xn--55qx5d.cn"));
+    try eq("a.xn--55qx5d.cn", rpIdFor("a.xn--55qx5d.cn", "https://b.a.xn--55qx5d.cn").?);
+    // The host itself may still be its own RP ID.
+    try eq("co.uk", rpIdFor(null, "https://co.uk").?);
+    // A trailing dot names the same domain, and the same suffix.
+    try std.testing.expectEqual(null, rpIdFor("co.uk.", "https://shop.co.uk."));
+    try eq("shop.co.uk.", rpIdFor("shop.co.uk.", "https://a.shop.co.uk.").?);
+    // No domain name, no parent to claim: an empty label, a U-label.
+    try std.testing.expectEqual(null, rpIdFor("co.uk..", "https://shop.co.uk.."));
+    try std.testing.expectEqual(null, rpIdFor("公司.cn", "https://a.公司.cn"));
+}
+
+test publicSuffixLen {
+    const eq = std.testing.expectEqual;
+    try eq("com".len, publicSuffixLen("www.example.com"));
+    try eq("co.uk".len, publicSuffixLen("Example.CO.UK"));
+    try eq("example".len, publicSuffixLen("a.example"));
+    try eq("localhost".len, publicSuffixLen("localhost"));
+    try eq("shop.ck".len, publicSuffixLen("a.shop.ck"));
+    try eq("ck".len, publicSuffixLen("www.ck"));
+    try eq("ck".len, publicSuffixLen("a.www.ck"));
+    try eq("jp".len, publicSuffixLen("kawasaki.jp"));
+    try eq("x.kawasaki.jp".len, publicSuffixLen("a.x.kawasaki.jp"));
+    try eq("kawasaki.jp".len, publicSuffixLen("city.kawasaki.jp"));
+    try eq("xn--55qx5d.cn".len, publicSuffixLen("a.xn--55qx5d.cn"));
+    try eq("github.io".len, publicSuffixLen("me.github.io"));
+    try eq("co.uk.".len, publicSuffixLen("shop.co.uk."));
+    try eq(0, publicSuffixLen(""));
+    try eq("a..co.uk".len, publicSuffixLen("a..co.uk"));
+    try eq("a.公司.cn".len, publicSuffixLen("a.公司.cn"));
+    const long: [300]u8 = @splat('a');
+    try eq(300, publicSuffixLen(&long));
 }
 
 test "AuthenticatorData.parse" {
