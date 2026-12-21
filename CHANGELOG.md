@@ -195,6 +195,14 @@ git history.
 
 ### Added
 
+- **`cli.LineEditor` and `cli.repl` editing:**
+  - Lines wider than the terminal redraw from their first row (`columns`).
+  - ctrl+r searches the history, readline style.
+  - `continues` and alt+enter take a line over several rows. The repl goes on after an
+    open quote or a trailing backslash (`repl.opensQuote`), in piped scripts too.
+  - `hint` (`historyHint`) shows a dimmed suggestion that right or end accepts. The repl
+    shows history hints where stderr has color.
+
 - **`tui` event streams:** `Cmd.stream(id, arg)` runs `Model.stream(io, gpa, id, arg,
   sink)` alongside the program for a source that keeps going (a socket, a child's output,
   a followed file); each `sink.send(msg)` arrives as an `.app` message, in order, and the
