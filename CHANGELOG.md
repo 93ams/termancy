@@ -9,6 +9,10 @@ git history.
 
 ### Breaking
 
+- **The `progress` component animates through `motion.Animation`:** its `spring`,
+  `frame_interval`, `frame_id`, `shown`, `velocity`, and `moving` fields became one
+  `motion` field. Copies made with `termancy tui add` keep working until updated.
+
 - **`Config.changed` takes `*Config`**, not `*const Config`: it notes when a file it
   compared by its bytes has settled. Call it from the thread that owns the `Config`.
 - **`termancy ui` commands behave differently:**
@@ -194,6 +198,16 @@ git history.
   registration against.
 
 ### Added
+
+- **Accessible prompts:** `tui.plain` asks line by line for screen readers (numbered
+  choices, y/n, typed answers, a refused answer asked again), shared with `termancy ui`'s
+  `ACCESSIBLE` mode. `form.askPlainly` asks every field kind that way, and `prompts` does
+  under `accessible` or `ACCESSIBLE=1`, `cli.Flow` forms included.
+- **`term.Terminal.echoOff` and `echoRestore`** (from `cli.prompt`), so `tui` prompts hide
+  secrets too.
+- **`tui.motion.Animation`:** a value moved to a target a frame per tick, eased or on a
+  spring, landing exactly; `reduce_motion` and `motion.reduced` (`TERMANCY_REDUCED_MOTION`)
+  jump instead. The `viewport` component scrolls smoothly with `smooth`.
 
 - **KDL and HCL configuration:**
   - `cfg` reads and writes KDL 2.0 (`.kdl`). Nodes become keys and children blocks
