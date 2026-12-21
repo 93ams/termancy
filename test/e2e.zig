@@ -80,7 +80,7 @@ const cfg_subcommands =
     "init\tWrite a starter config file\n" ++
     "schema\tInfer a JSON Schema, or check files against one\n";
 
-const unknown_format = "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, or .ini)";
+const unknown_format = "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, or .kdl)";
 
 const get_usage = "Usage:\n  termancy cfg get [flags] <key>\n";
 
@@ -1027,7 +1027,7 @@ const cases = [_]Case{
         .name = "convert to an unknown format",
         .args = &.{ "cfg", "convert", "data.json", "--to", "xml" },
         .stderr = "termancy: invalid value \"xml\" for flag --to: expected one of " ++
-            "json, yaml, toml, zon, env, jsonc, ini\n" ++
+            "json, yaml, toml, zon, env, jsonc, ini, kdl\n" ++
             "Run 'termancy cfg convert --help' for usage.\n",
         .status = 2,
     },
@@ -1073,7 +1073,7 @@ const cases = [_]Case{
         .stderr =
         \\termancy: bad.toml:2:5: expected a value
         \\termancy: bad.yaml:3:2: inconsistent indentation
-        \\termancy: notes.txt: unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, or .ini)
+        \\termancy: notes.txt: unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, or .kdl)
         \\termancy: bad.json:1:9: invalid JSON
         \\termancy: missing.toml: no such file
         \\
@@ -1665,7 +1665,7 @@ const cases = [_]Case{
     .{
         .name = "completion of convert formats",
         .args = &.{ "__complete", "cfg", "convert", "--to", "" },
-        .stdout = "json\nyaml\ntoml\nzon\nenv\njsonc\nini\n",
+        .stdout = "json\nyaml\ntoml\nzon\nenv\njsonc\nini\nkdl\n",
     },
     .{
         .name = "completion of shells",
@@ -2537,7 +2537,7 @@ const zsh_cases = [_]ShellCase{
     .{ .words = &.{ "cfg", "get", "k" }, .stdout = "<files>\n" },
     .{
         .words = &.{ "cfg", "validate", "s" },
-        .stdout = "<files -g *.(toml|yaml|yml|json|zon|env|jsonc|ini)>\n",
+        .stdout = "<files -g *.(toml|yaml|yml|json|zon|env|jsonc|ini|kdl)>\n",
     },
     .{ .words = &.{ "cli", "docs", "--dir", "" }, .stdout = "<files -/>\n" },
     .{ .words = &.{ "cli", "docs", "--dir=y" }, .stdout = "<files -/ after --dir=>\n" },

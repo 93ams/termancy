@@ -21,6 +21,7 @@ const FileFormat = enum {
     env,
     jsonc,
     ini,
+    kdl,
 
     fn toCfg(format: FileFormat) cfg.Format {
         return switch (format) {
@@ -31,6 +32,7 @@ const FileFormat = enum {
             .env => .dotenv,
             .jsonc => .jsonc,
             .ini => .ini,
+            .kdl => .kdl,
         };
     }
 };

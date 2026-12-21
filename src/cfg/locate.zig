@@ -14,6 +14,7 @@ const yaml = @import("yaml.zig");
 const json = @import("json.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
+const kdl = @import("kdl.zig");
 const dotenv = @import("dotenv.zig");
 
 /// A place in the text.
@@ -139,6 +140,9 @@ fn placesOf(arena: Allocator, format: Format, source: []const u8) ![]const Place
             const at = pointAt(s.start, s.value_start, s.value_end);
             try out.append(arena, .{ .segments = segments, .offset = at });
         },
+        .kdl => for (try kdl.spans(arena, source)) |s| {
+            try out.append(arena, .{ .segments = s.path, .offset = s.offset });
+        },
     }
     return out.items;
 }
@@ -172,6 +176,9 @@ test "every format: a value, a nested value, and a missing key's table" {
     try expectAt(.zon, ".{\n    .server = .{ .port = 70000 },\n}", "server.port", 2, 26);
     try expectAt(.ini, "[server]\nport = 70000\n", "server.port", 2, 8);
     try expectAt(.ini, "[server]\nport = 70000\n", "server.host", 1, 1);
+    try expectAt(.kdl, "server {\n    port 70000\n}\n", "server.port", 2, 10);
+    try expectAt(.kdl, "server tls=#true\n", "server.tls", 1, 8);
+    try expectAt(.kdl, "bind \"x\" { a 1; }\n", "bind.x.a", 1, 14);
     try expectAt(.dotenv, "A=1\nSERVER__PORT=70000\n", "server.port", 2, 14);
 }
 

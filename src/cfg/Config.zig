@@ -2336,7 +2336,8 @@ fn duplicateKeys(
                     );
                 }
             },
-            .toml, .yaml, .zon => continue,
+            // A repeated KDL node makes an array, as meant.
+            .toml, .yaml, .zon, .kdl => continue,
         }
         for (written.items) |key| {
             const gop = try seen.getOrPut(a, key.path);

@@ -10,6 +10,7 @@ const yaml = @import("yaml.zig");
 const dotenv = @import("dotenv.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
+const kdl = @import("kdl.zig");
 
 /// The length of the UTF-8 byte order mark `source` starts with, 0 or 3. Every parser
 /// starts after it, as editors on Windows often write one; spans keep counting from the
@@ -33,6 +34,8 @@ pub const Format = enum {
     /// JSON with `//` and `/* */` comments and trailing commas; written as plain JSON.
     jsonc,
     ini,
+    /// KDL 2.0.
+    kdl,
 
     /// Extensions tried, in order, when searching for a file of this format.
     pub fn extensions(format: Format) []const []const u8 {
@@ -44,6 +47,7 @@ pub const Format = enum {
             .zon => &.{".zon"},
             .jsonc => &.{ ".jsonc", ".json5" },
             .ini => &.{ ".ini", ".cfg", ".conf" },
+            .kdl => &.{".kdl"},
         };
     }
 
@@ -85,6 +89,7 @@ pub const Format = enum {
             .zon => zon.parse(arena, source, diag),
             .jsonc => json.parseWithComments(arena, source, diag),
             .ini => ini.parse(arena, source, diag),
+            .kdl => kdl.parse(arena, source, diag),
         };
     }
 
@@ -98,6 +103,7 @@ pub const Format = enum {
             .zon => zon.write(writer, value, .{}),
             .jsonc => json.write(writer, value, .{}),
             .ini => ini.write(writer, value),
+            .kdl => kdl.write(writer, value),
         };
     }
 };
@@ -123,6 +129,7 @@ test "Format.fromName" {
     try testing.expectEqual(null, Format.fromName("xml"));
     try testing.expectEqual(Format.jsonc, Format.fromPath("settings.jsonc").?);
     try testing.expectEqual(Format.ini, Format.fromPath("app.conf").?);
+    try testing.expectEqual(Format.kdl, Format.fromPath("config.kdl").?);
 }
 
 test "every format reads what it writes" {
@@ -157,6 +164,7 @@ test "a date-like string stays a string in TOML, and a TOML date-time stays a da
         .{ from_toml, .yaml, "d: 2024-01-01\n" },
         .{ from_toml, .dotenv, "D=2024-01-01\n" },
         .{ from_toml, .ini, "d = 2024-01-01\n" },
+        .{ from_toml, .kdl, "d \"2024-01-01\"\n" },
     };
     for (cases) |case| {
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -253,6 +261,7 @@ test "parse dispatch reports syntax errors with a position" {
         .{ .yaml, "a: 1\nb: [\n" },
         .{ .dotenv, "A=1\nB='x\n" },
         .{ .zon, ".{\n    .a = ,\n}" },
+        .{ .kdl, "a 1\nb =\n" },
     };
     for (bad) |case| {
         var diag: Diagnostic = .{};
@@ -293,6 +302,7 @@ test "every format reads past a byte order mark" {
         .{ .dotenv, "A=1\n" },
         .{ .ini, "a=1\n" },
         .{ .zon, ".{ .a = 1 }" },
+        .{ .kdl, "a 1\n" },
     };
     for (cases) |case| {
         const source = try std.mem.concat(a, u8, &.{ "\xEF\xBB\xBF", case[1] });

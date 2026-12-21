@@ -128,6 +128,8 @@ fn edit(arena: Allocator, format: Format, source: []const u8, change: Change) Ed
         .ini => editIni(arena, source, change),
         .json => editJson(arena, source, change, false),
         .jsonc => editJson(arena, source, change, true),
+        // shortcut: no in-place edits for KDL, so it is rewritten; add spans to keep comments.
+        .kdl => error.Unsupported,
     };
 }
 
@@ -146,7 +148,7 @@ pub fn reformat(arena: Allocator, format: Format, source: []const u8) Allocator.
         .toml => reformatToml(arena, source, before),
         .dotenv => reformatDotenv(arena, source),
         .yaml => reformatYaml(arena, source, before),
-        .json, .jsonc, .ini => error.Unsupported,
+        .json, .jsonc, .ini, .kdl => error.Unsupported,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unsupported => return null,

@@ -35,6 +35,7 @@ const yaml = @import("yaml.zig");
 const dotenv = @import("dotenv.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
+const kdl = @import("kdl.zig");
 const edit = @import("edit.zig");
 const locate = @import("locate.zig");
 const path = @import("path.zig");
@@ -60,6 +61,9 @@ const Rules = struct {
     empty_array: bool = true,
     /// Keys that are empty or contain a zero byte, which ZON cannot spell.
     any_key: bool = true,
+    /// Arrays of fewer than two elements, and arrays in arrays: KDL spells an array as a
+    /// node's arguments or as a repeated node.
+    short_array: bool = true,
     max_depth: usize = 4,
     max_width: usize = 4,
 
@@ -75,6 +79,7 @@ const Rules = struct {
                 .empty_array = false,
                 .any_key = false,
             },
+            .kdl => .{ .null = true, .infinity = true, .table_root = true, .short_array = false },
             .dotenv, .ini => unreachable, // Strings only: not round-tripped as typed trees.
         };
     }
@@ -154,12 +159,16 @@ const Gen = struct {
 
     fn array(g: *Gen, depth: usize) Allocator.Error!Value {
         var a: Array = .empty;
-        const min_width: usize = if (g.rules.empty_array) 0 else 1;
+        const min_width: usize = if (!g.rules.short_array) 2 else if (g.rules.empty_array) 0 else 1;
         const width = g.random.intRangeAtMost(usize, min_width, g.rules.max_width);
         // Arrays of tables are their own TOML syntax; make them likely.
         const tables = g.random.uintLessThan(u8, 3) == 0;
         for (0..width) |_| {
-            try a.append(g.arena, if (tables) try g.table(depth) else try g.value(depth));
+            try a.append(g.arena, if (tables)
+                try g.table(depth)
+            else if (g.rules.short_array)
+                try g.value(depth)
+            else if (g.random.boolean()) try g.table(depth) else try g.scalar());
         }
         return .{ .array = a };
     }
@@ -238,6 +247,7 @@ fn writeVariant(gpa: Allocator, format: Format, value: Value, variant: u8) ![]u8
         .zon => try zon.write(w, value, .{ .indent = if (variant % 2 == 0) 0 else 2 }),
         .jsonc => try json.write(w, value, .{ .indent = 1 }),
         .ini => try ini.write(w, value),
+        .kdl => try kdl.write(w, value),
     }
     return out.toOwnedSlice();
 }
@@ -592,6 +602,23 @@ fn corpus(format: Format) []const []const u8 {
             \\[server.tls]
             \\cert = c.pem
             \\["a.b"]
+            \\
+            ,
+        },
+        .kdl => &.{
+            \\/- kdl-version 2
+            \\// comment
+            \\name "demo" /* x */
+            \\server host=h port=8080 {
+            \\    tls on=#true ratio=1.5e3 none=#null
+            \\}
+            \\bind "Ctrl a" { quit; }
+            \\tags a "b c" #"raw"# 0x1f
+            \\tags d
+            \\text """
+            \\    two
+            \\    lines
+            \\    """
             \\
             ,
         },
@@ -1089,6 +1116,10 @@ test "fuzz: ini" {
     try testing.fuzz(Format.ini, fuzzParser, .{ .corpus = fuzzInputs(.ini) });
 }
 
+test "fuzz: kdl" {
+    try testing.fuzz(Format.kdl, fuzzParser, .{ .corpus = fuzzInputs(.kdl) });
+}
+
 /// A struct with a field of every kind `decode` handles, for the decode property.
 const Sample = struct {
     name: []const u8 = "",
@@ -1260,6 +1291,16 @@ fn decodeCorpus(format: Format) []const []const u8 {
             \\port = 8081
             \\[inner]
             \\a = 4
+            ,
+        },
+        .kdl => &.{
+            \\service-name api
+            \\port 8081
+            \\small -3
+            \\tags a b
+            \\counts 1 2
+            \\timeout "1m30s"
+            \\inner a=3 b=x { any 1 2; }
             ,
         },
     };

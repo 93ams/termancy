@@ -1,6 +1,6 @@
 # `cfg`
 
-Layered configuration: TOML, YAML, JSON, ZON, dotenv; defaults, files, profiles, environment,
+Layered configuration: TOML, YAML, JSON, ZON, dotenv, INI, KDL; defaults, files, profiles, environment,
 flags, overrides; decoding into structs; provenance. The role [viper] plays in Go.
 
 [viper]: https://github.com/spf13/viper
@@ -34,6 +34,7 @@ All read and written, with errors at line and column:
 | ZON | everything `@import` of a `.zon` file accepts, parsed by the compiler's own front end; writes zig-fmt output |
 | dotenv | `export`, quotes, escapes, `$VAR` / `${VAR}` / `${VAR:-default}`; `A__B` nests as `a.b` |
 | INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text. A repeated key keeps its last value, or every value as a list with `config.ini_options = .{ .repeated = .list }`; `ignoreKeyCase` makes `[Build]` and `[build]` one section |
+| KDL | 2.0.0, `.kdl`: every string, number, keyword, and comment form; type annotations are dropped. A node without properties or children is its arguments (one: that value; several: an array; none: `true`); a node with them is a table of properties then children, and its arguments, which must be strings, name nested tables (`bind "Ctrl a" { quit }` is `bind."Ctrl a".quit`); a name repeated in one table is an array of the nodes. Written back as nodes and children blocks; an array needs two or more elements, and one inside an array two or more scalars, or it cannot be written |
 
 ## Layers
 

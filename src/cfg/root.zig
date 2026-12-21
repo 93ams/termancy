@@ -107,6 +107,8 @@ pub const dotenv = @import("dotenv.zig");
 pub const zon = @import("zon.zig");
 /// INI files.
 pub const ini = @import("ini.zig");
+/// KDL 2.0 documents.
+pub const kdl = @import("kdl.zig");
 /// JSON Schema for a settings struct, and checking a tree against one.
 pub const schema = @import("schema.zig");
 /// Changing a document in place, keeping its comments and layout.
@@ -126,6 +128,7 @@ const settings_ = @import("settings.zig");
 pub const internal = struct {
     pub const format = @import("format.zig");
     pub const scalar = @import("scalar.zig");
+    pub const blocks = @import("blocks.zig");
 };
 
 test {
@@ -149,6 +152,8 @@ test {
     std.testing.refAllDecls(dotenv);
     std.testing.refAllDecls(zon);
     std.testing.refAllDecls(ini);
+    std.testing.refAllDecls(kdl);
+    std.testing.refAllDecls(internal.blocks);
     std.testing.refAllDecls(internal.scalar);
     std.testing.refAllDecls(schema);
     std.testing.refAllDecls(decoding);

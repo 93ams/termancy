@@ -134,7 +134,7 @@ pub const Document = struct {
 pub fn hasComments(source: []const u8, format: cfg.Format) bool {
     const markers: []const []const u8 = switch (format) {
         .json => return false,
-        .zon, .jsonc => &.{ "//", "/*" },
+        .zon, .jsonc, .kdl => &.{ "//", "/*" },
         .ini => &.{ ";", "#" },
         .toml, .yaml, .dotenv => &.{"#"},
     };
