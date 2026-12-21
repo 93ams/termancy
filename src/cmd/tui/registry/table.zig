@@ -33,6 +33,8 @@
 //! `Column.width`, or `fit = .shown` to size them from the rows on screen. `filterRows(gpa,
 //! query)` narrows the rows to those with a cell containing `query` (ignoring ASCII case),
 //! keeping the highlighted row when it still matches; `freeFilter` frees what it keeps.
+//! Rows needn't be in memory at all: set `source` to read each from a callback (a log of
+//! ten million lines, formatted as drawn).
 
 const std = @import("std");
 const tui = @import("tui");
@@ -46,7 +48,9 @@ pub const max_columns = 64;
 const Table = @This();
 
 columns: []const Column,
-rows: []const []const []const u8,
+rows: []const []const []const u8 = &.{},
+/// Where the rows come from instead of `rows`, when set.
+source: ?Source = null,
 /// The highlighted row.
 cursor: usize = 0,
 /// The first row shown.
@@ -76,6 +80,17 @@ pub const Fit = enum {
     all,
     /// The rows on screen: widths change as the table scrolls, at any size.
     shown,
+};
+
+/// Rows from callbacks: `count` of them, row `i` from `row`. The table reads one row at a
+/// time, so the row returned (and its cells) need only stay valid until the next call; that
+/// includes `selected()`'s. `count` is called several times a frame, so it should be cheap.
+/// `fit = .all` reads every row each frame, and `filterRows` every row once; after the
+/// rows change, call `filterRows` again, as its matches are indexes into them.
+pub const Source = struct {
+    context: *anyopaque,
+    count: *const fn (context: *anyopaque) usize,
+    row: *const fn (context: *anyopaque, index: usize) []const []const u8,
 };
 
 pub const Column = struct {
@@ -223,29 +238,41 @@ pub fn shown(table: *const Table) ?usize {
 
 /// The highlighted (or chosen) row; null when there are none.
 pub fn selected(table: *const Table) ?[]const []const u8 {
-    if (table.count() == 0) return null;
+    if (table.cursor >= table.count()) return null;
     return table.rowAt(table.cursor);
 }
 
 /// The number of rows shown, after `filterRows`.
 pub fn count(table: *const Table) usize {
-    return if (table.matches) |m| m.len else table.rows.len;
+    return if (table.matches) |m| m.len else table.allRows();
+}
+
+/// The number of rows, before `filterRows`.
+fn allRows(table: *const Table) usize {
+    const from = table.source orelse return table.rows.len;
+    return from.count(from.context);
+}
+
+/// Row `index` of `rows` or `source`.
+fn rowOf(table: *const Table, index: usize) []const []const u8 {
+    const from = table.source orelse return table.rows[index];
+    return from.row(from.context, index);
 }
 
 /// Row `i` among those shown, after `filterRows`.
 pub fn rowAt(table: *const Table, i: usize) []const []const u8 {
-    return table.rows[table.source(i)];
+    return table.rowOf(table.rowIndex(i));
 }
 
 /// Shows only the rows with a cell containing `query`, ignoring ASCII case; an empty
 /// query shows them all. The highlight stays on its row when that still matches.
 pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.mem.Allocator.Error!void {
-    const was: ?usize = if (table.count() > 0) table.source(table.cursor) else null;
+    const was: ?usize = if (table.count() > 0) table.rowIndex(table.cursor) else null;
     var kept: std.ArrayList(usize) = .empty;
     errdefer kept.deinit(gpa);
     if (query.len > 0) {
-        for (table.rows, 0..) |row, i| {
-            for (row) |cell| {
+        for (0..table.allRows()) |i| {
+            for (table.rowOf(i)) |cell| {
                 if (std.ascii.findIgnoreCase(cell, query) != null) {
                     try kept.append(gpa, i);
                     break;
@@ -258,7 +285,7 @@ pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.
     table.offset = 0;
     var cursor: usize = 0;
     if (was) |row| for (0..table.count()) |i| {
-        if (table.source(i) == row) cursor = i;
+        if (table.rowIndex(i) == row) cursor = i;
     };
     table.moveTo(cursor);
 }
@@ -270,7 +297,7 @@ pub fn freeFilter(table: *Table, gpa: std.mem.Allocator) void {
 }
 
 /// The index into `rows` of shown row `i`.
-fn source(table: *const Table, i: usize) usize {
+fn rowIndex(table: *const Table, i: usize) usize {
     return if (table.matches) |m| m[i] else i;
 }
 
@@ -669,6 +696,70 @@ test "filter narrows the rows, keeps the highlighted one, and an empty query sho
     try testing.expectEqual(null, table.selected());
     try table.filterRows(testing.allocator, "");
     try testing.expectEqual(people.len, table.count());
+}
+
+/// Ten million rows that exist only as they are read, counting the reads.
+const Virtual = struct {
+    reads: usize = 0,
+    text: [24]u8 = undefined,
+    cells: [2][]const u8 = undefined,
+
+    fn source(v: *Virtual) Source {
+        return .{ .context = v, .count = lines, .row = line };
+    }
+    fn lines(_: *anyopaque) usize {
+        return 10_000_000;
+    }
+    fn line(context: *anyopaque, index: usize) []const []const u8 {
+        const v: *Virtual = @ptrCast(@alignCast(context));
+        v.reads += 1;
+        v.cells = .{ std.fmt.bufPrint(&v.text, "line {d}", .{index}) catch unreachable, "ok" };
+        if (index == 9_999_999) v.cells[1] = "last";
+        return &v.cells;
+    }
+};
+
+test "rows from a source: ten million, read only as they are shown" {
+    var virtual: Virtual = .{};
+    var table: Table = .{
+        .columns = &.{ .{ .title = "Line" }, .{ .title = "Status" } },
+        .source = virtual.source(),
+        .height = 3,
+        .fit = .shown,
+        .border = null,
+    };
+    table.moveTo(table.count() - 1);
+    try expectView(table, "Line          Status\n" ++
+        "line 9999997  ok    \nline 9999998  ok    \nline 9999999  last  ");
+    // Each of the two columns read the three rows on screen for its width, then they
+    // were drawn: none of the other ten million.
+    try testing.expectEqual(9, virtual.reads);
+    try testing.expectEqualStrings("last", table.selected().?[1]);
+}
+
+test "filterRows reads a source's rows once each" {
+    const Small = struct {
+        var cells: [1][]const u8 = undefined;
+        const names = [_][]const u8{ "alpha", "beta", "gamma", "alphabet" };
+        fn len(_: *anyopaque) usize {
+            return names.len;
+        }
+        fn at(_: *anyopaque, index: usize) []const []const u8 {
+            cells = .{names[index]};
+            return &cells;
+        }
+    };
+    var table: Table = .{
+        .columns = &.{.{ .title = "Name" }},
+        .source = .{ .context = @ptrCast(&Small.cells), .count = Small.len, .row = Small.at },
+    };
+    defer table.freeFilter(testing.allocator);
+    table.moveTo(3);
+    try table.filterRows(testing.allocator, "ALPHA");
+    try testing.expectEqual(2, table.count());
+    try testing.expectEqualStrings("alphabet", table.selected().?[0]);
+    try expectView(table, "╭──────────╮\n│ Name     │\n├──────────┤\n│ alpha    │\n" ++
+        "│ alphabet │\n╰──────────╯");
 }
 
 test "a million rows: a frame reads only the rows on screen with fit = .shown" {

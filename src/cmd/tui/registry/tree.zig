@@ -48,6 +48,8 @@ pub const Node = struct {
     expanded: bool = false,
     /// For the caller: what the node stands for.
     data: usize = 0,
+    /// Written by the tree as it filters: a descendant's label contains the query.
+    has_match: bool = false,
 
     pub fn isLeaf(node: *const Node) bool {
         return node.children.len == 0;
@@ -158,6 +160,7 @@ pub fn visible(tree: *const Tree) Rows {
     rows.stack[0] = .{ .nodes = tree.roots, .parent = null };
     rows.depth = 1;
     rows.query = tree.query;
+    if (tree.query.len > 0) _ = mark(tree.roots, tree.query);
     return rows;
 }
 
@@ -178,7 +181,7 @@ pub const Rows = struct {
             }
             const node = &frame.nodes[frame.next];
             frame.next += 1;
-            const opened = if (rows.query.len == 0) node.expanded else descendantMatches(node, rows.query);
+            const opened = if (rows.query.len == 0) node.expanded else node.has_match;
             if (rows.query.len > 0 and !opened and !labelMatches(node, rows.query)) continue;
             const row: Row = .{ .node = node, .depth = rows.depth - 1, .parent = frame.parent };
             const index = rows.index;
@@ -197,13 +200,17 @@ fn labelMatches(node: *const Node, query: []const u8) bool {
     return std.ascii.findIgnoreCase(node.label, query) != null;
 }
 
-// shortcut: walks each shown node's subtree, O(nodes x depth) per pass; cache per query
-// if trees of hundreds of thousands of nodes are filtered.
-fn descendantMatches(node: *const Node, query: []const u8) bool {
-    for (node.children) |*child| {
-        if (labelMatches(child, query) or descendantMatches(child, query)) return true;
+/// Sets `has_match` on `nodes` and their descendants, in one walk; whether any of them
+/// matches. Done afresh by each pass, so changing `query` or the nodes needs no other call.
+// shortcut: O(nodes) a pass while filtering (a pass is a frame or a key); keep the marks
+// across passes, keyed by the query, if trees of millions of nodes are filtered.
+fn mark(nodes: []Node, query: []const u8) bool {
+    var any = false;
+    for (nodes) |*node| {
+        node.has_match = mark(node.children, query);
+        if (node.has_match or labelMatches(node, query)) any = true;
     }
-    return false;
+    return any;
 }
 
 /// One row per visible node on screen, indented two columns a level, with ▸ before a
@@ -328,4 +335,21 @@ test "a query shows the matching nodes and their ancestors, opened" {
     try testing.expect(!nodes[0].expanded);
     tree.query = "";
     try testing.expectEqual(3, tree.visibleCount());
+}
+
+test "changing the query re-marks the tree: another, back, and none" {
+    var nodes = sample();
+    var tree: Tree = .{ .roots = &nodes, .styles = plain, .query = "a.zig" };
+    try testing.expectEqual(3, tree.visibleCount()); // src, lib, and a.zig
+    tree.query = "main";
+    try testing.expectEqual(2, tree.visibleCount());
+    tree.query = "a.zig";
+    try testing.expectEqual(3, tree.visibleCount());
+    tree.query = "";
+    try testing.expectEqual(3, tree.visibleCount());
+    // A node added under a collapsed one is found by the next pass.
+    var added = [_]Tree.Node{.{ .label = "found" }};
+    nodes[2].children = &added;
+    tree.query = "found";
+    try testing.expectEqual(2, tree.visibleCount());
 }
