@@ -47,6 +47,8 @@ modes: Modes = .{},
 /// Input read but not used by the last program, for the next one (`unread`).
 pending: [256]u8 = undefined,
 pending_len: usize = 0,
+/// Windows only: an event `waitInput` also returns on (see `Wake`).
+wake: ?Wake = null,
 
 /// A size in cells.
 pub const Size = struct {
@@ -214,6 +216,21 @@ const kernel32 = struct {
         handle: windows.HANDLE,
         milliseconds: windows.DWORD,
     ) callconv(.winapi) windows.DWORD;
+    extern "kernel32" fn WaitForMultipleObjects(
+        count: windows.DWORD,
+        handles: [*]const windows.HANDLE,
+        all: windows.BOOL,
+        milliseconds: windows.DWORD,
+    ) callconv(.winapi) windows.DWORD;
+    extern "kernel32" fn CreateEventW(
+        security: ?*anyopaque,
+        manual_reset: windows.BOOL,
+        initial: windows.BOOL,
+        name: ?[*:0]const u16,
+    ) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn SetEvent(event: windows.HANDLE) callconv(.winapi) windows.BOOL;
+
+    const wait_object_0: windows.DWORD = 0;
 
     const wait_failed: windows.DWORD = 0xFFFFFFFF;
     const key_event: u16 = 0x1;
@@ -447,9 +464,43 @@ pub fn takePending(t: *Terminal) []const u8 {
     return t.pending[0..t.pending_len];
 }
 
-/// Windows only: waits until reading the input returns at once, or until `deadline`;
-/// false then. A console handle cannot be read asynchronously, so `Io.Batch` cannot wait
-/// on it and a clock together; this waits on the handle instead. Console events that read
+/// Windows only: an event another thread sets (`set`) to make `waitInput` return early,
+/// as a message posted to a program does; it resets once a wait sees it. Put it in
+/// `Terminal.wake`.
+pub const Wake = struct {
+    handle: windows.HANDLE,
+
+    /// A new event; null when it cannot be made, and on other systems.
+    pub fn init() ?Wake {
+        if (native_os != .windows) return null;
+        const handle = kernel32.CreateEventW(null, .FALSE, .FALSE, null) orelse return null;
+        return .{ .handle = handle };
+    }
+
+    pub fn deinit(w: Wake) void {
+        if (native_os == .windows) windows.CloseHandle(w.handle);
+    }
+
+    /// Wakes the wait, or the next one. Safe from any thread.
+    pub fn set(w: Wake) void {
+        if (native_os == .windows) _ = kernel32.SetEvent(w.handle);
+    }
+
+    /// Waits up to `milliseconds` for `set`, and for `input` too when given; whether it
+    /// was `set` that came.
+    fn waitFor(w: Wake, input: ?windows.HANDLE, milliseconds: windows.DWORD) bool {
+        const h = input orelse
+            return kernel32.WaitForSingleObject(w.handle, milliseconds) == kernel32.wait_object_0;
+        const handles = [2]windows.HANDLE{ h, w.handle };
+        const got = kernel32.WaitForMultipleObjects(2, &handles, .FALSE, milliseconds);
+        return got == kernel32.wait_object_0 + 1;
+    }
+};
+
+/// Windows only: waits until reading the input returns at once, until `wake` is set, or
+/// until `deadline`; false for the last two. A console handle cannot be read
+/// asynchronously, so `Io.Batch` cannot wait on it and a clock together; this waits on the
+/// handle instead. Console events that read
 /// as no bytes (key releases, focus, resizes) are taken out of the queue here, or the read
 /// that follows would block on them. A pipe (mintty) is polled. Elsewhere, true at once.
 pub fn waitInput(t: *Terminal, deadline: Io.Timestamp) Io.Cancelable!bool {
@@ -480,8 +531,15 @@ pub fn waitInput(t: *Terminal, deadline: Io.Timestamp) Io.Cancelable!bool {
         const left = Io.Timestamp.now(t.io, .awake).durationTo(deadline).toMilliseconds();
         if (left <= 0) return false;
         if (is_console) {
-            const waited = kernel32.WaitForSingleObject(handle, @intCast(@min(left, 100)));
-            if (waited == kernel32.wait_failed) return true;
+            const ms: windows.DWORD = @intCast(@min(left, 100));
+            if (t.wake) |w| {
+                if (w.waitFor(handle, ms)) return false;
+            } else {
+                const waited = kernel32.WaitForSingleObject(handle, ms);
+                if (waited == kernel32.wait_failed) return true;
+            }
+        } else if (t.wake) |w| {
+            if (w.waitFor(null, @intCast(@min(left, 10)))) return false;
         } else {
             try t.io.sleep(.fromMilliseconds(@min(left, 10)), .awake);
         }

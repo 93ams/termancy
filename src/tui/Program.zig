@@ -452,8 +452,11 @@ pub fn Program(comptime Model: type) type {
         inbox_lock: std.atomic.Mutex = .unlocked,
         /// Some thread has posted: `run` checks the inbox, often when `post` cannot wake it.
         posting: std.atomic.Value(bool) = .init(false),
-        /// `run` listens on the signal pipe, so `post` wakes it there (see `winch.wake`).
+        /// `run` listens on the signal pipe, so `post` wakes it there (see `winch.wake`), or
+        /// on Windows waits on `wake_event` too.
         wakeable: std.atomic.Value(bool) = .init(false),
+        /// Windows: the event `post` sets to wake `run`; guarded by `inbox_lock`.
+        wake_event: ?Terminal.Wake = null,
         /// What commands asked for, written with the next frame.
         suspended: bool = false,
         mouse_changed: bool = false,
@@ -606,7 +609,15 @@ pub fn Program(comptime Model: type) type {
             defer p.inbox_lock.unlock();
             try p.inbox.append(p.gpa, msg);
             p.posting.store(true, .release);
-            if (builtin.os.tag != .windows and p.wakeable.load(.acquire)) winch.wake();
+            if (!p.wakeable.load(.acquire)) return;
+            if (builtin.os.tag != .windows) return winch.wake();
+            if (p.wake_event) |event| event.set();
+        }
+
+        fn setWakeEvent(p: *Self, event: ?Terminal.Wake) void {
+            while (!p.inbox_lock.tryLock()) std.atomic.spinLoopHint();
+            defer p.inbox_lock.unlock();
+            p.wake_event = event;
         }
 
         /// A sink that posts to this program, for `Model.stream`.
@@ -1245,8 +1256,15 @@ pub fn Program(comptime Model: type) type {
             else
                 null;
             defer if (resizes != null) winch.stop();
-            // A post wakes the loop through the pipe; without one, the loop polls for posts.
-            p.wakeable.store(resizes != null, .release);
+            // A post wakes the loop through the pipe, or on Windows an event the wait for
+            // input also waits on; without either, the loop polls for posts.
+            const wake_event = Terminal.Wake.init();
+            defer if (wake_event) |event| event.deinit();
+            terminal.wake = wake_event;
+            defer terminal.wake = null;
+            p.setWakeEvent(wake_event);
+            defer p.setWakeEvent(null);
+            p.wakeable.store(resizes != null or wake_event != null, .release);
             defer p.wakeable.store(false, .release);
             // What was posted before the pipe could say so.
             try p.deliverPosted();
@@ -1282,7 +1300,8 @@ pub fn Program(comptime Model: type) type {
                 if (builtin.os.tag == .windows) {
                     // shortcut: on Windows a console handle is never asynchronous, and
                     // `Io.Batch.awaitConcurrent` leaves the batch broken when it says
-                    // `ConcurrencyUnavailable` (Zig 0.17), so wait on the handle here.
+                    // `ConcurrencyUnavailable` (Zig 0.17), so wait on the handle here (and
+                    // on `wake_event`, for posts).
                     const ready = try terminal.waitInput(p.waitDeadline(busy));
                     p.now = .now(io, .awake);
                     try p.deliverPosted();

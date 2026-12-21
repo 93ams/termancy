@@ -129,6 +129,57 @@ fn ticks(ctx: *cli.Context) !void {
     try ctx.out.print("quit after {d} ticks\n", .{ticker.ticks});
 }
 
+/// Receives five messages a stream posts 50 ms apart, then says whether each arrived
+/// within 60 ms of being sent: a post must wake the program's wait on the console, which
+/// otherwise looks for posts only every 200 ms.
+const Streamer = struct {
+    received: u32 = 0,
+    late: u32 = 0,
+    io: std.Io,
+
+    pub const Message = std.Io.Timestamp;
+
+    pub fn start(_: *Streamer) tui.Cmd {
+        return .stream(0, 5);
+    }
+
+    pub fn update(model: *Streamer, msg: tui.Message(Message)) tui.Cmd {
+        switch (msg) {
+            .app => |sent| {
+                model.received += 1;
+                const ms = sent.durationTo(.now(model.io, .awake)).toMilliseconds();
+                if (ms > 60) model.late += 1;
+                if (model.received == 5) return .quit;
+            },
+            else => {},
+        }
+        return .none;
+    }
+
+    pub fn stream(io: std.Io, _: std.mem.Allocator, _: u32, n: u64, sink: tui.Sink(Message)) void {
+        for (0..n) |_| {
+            io.sleep(.fromMilliseconds(50), .awake) catch return;
+            sink.send(.now(io, .awake)) catch return;
+        }
+        io.sleep(.fromSeconds(30), .awake) catch return;
+    }
+
+    pub fn view(model: *const Streamer, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("received {d}\n", .{model.received});
+    }
+};
+
+fn streamed(ctx: *cli.Context) !void {
+    var buffer: [4096]u8 = undefined;
+    var terminal: tui.Terminal = try .open(ctx.io, &buffer);
+    defer terminal.close();
+    var model: Streamer = .{ .io = ctx.io };
+    var program: tui.Program(Streamer) = .init(ctx.gpa, &model, terminal.writer(), .{});
+    defer program.deinit();
+    _ = try program.run(&terminal);
+    try ctx.out.print("streamed {d}, {d} late\n", .{ model.received, model.late });
+}
+
 /// Asks the console which image protocol it speaks, as `termancy image -p auto` does: the
 /// answer depends on the console host, but the question must come back within its time.
 fn query(ctx: *cli.Context) !void {
@@ -148,6 +199,7 @@ pub const root = cli.command(.{
         cli.command(.{ .name = "wait", .summary = "Wait for Ctrl-C", .run = wait }),
         cli.command(.{ .name = "spin", .summary = "Spin until Ctrl-C", .run = spin }),
         cli.command(.{ .name = "ticks", .summary = "Run a program on timers", .run = ticks }),
+        cli.command(.{ .name = "stream", .summary = "Run a program on a stream", .run = streamed }),
         cli.command(.{ .name = "query", .summary = "Ask for the image protocol", .run = query }),
         cli.command(.{ .name = "utf8", .summary = "Print text outside ASCII", .run = utf8 }),
         cli.command(.{

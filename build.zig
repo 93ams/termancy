@@ -258,6 +258,7 @@ const console_cases = [_]ConsoleCase{
         .args = &.{"spin"},
         .steps = &.{ "expect:spinning", "send:\\x03", "expect:cursor shown", "exit:130" },
     },
+    .{ .args = &.{"stream"}, .steps = &.{ "expect:streamed 5, 0 late", "exit:0" } },
     .{ .args = &.{"query"}, .steps = &.{ "expect:protocol ", "exit:0" } },
     .{
         .args = &.{"utf8"},
