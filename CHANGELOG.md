@@ -207,6 +207,16 @@ git history.
 
 ### Added
 
+- **[docs/cookbook.md](docs/cookbook.md):** short recipes for build-tool progress, REPLs,
+  layered and watched configuration, large command trees, testing, SSH-served programs,
+  big tables, panes, and accessible prompts.
+- **More checks:**
+  - `zig build console` types into `cli.repl` (history, ctrl+r, a line wider than the
+    console) and runs a `tui.Program` that gets `Cmd.stream` messages, under a Windows
+    pseudo console (`shell`, `stream-keys`).
+  - `zig build budget` also gates the bytes `tui` writes for a spinner tick, a table
+    scroll, and a keystroke (`bench/frames.zig`).
+
 - **`cfg.Watch`** reloads and decodes again when sources change, reporting the new value
   with what changed, or a failure once while the last good value stays: `poll` for a
   loop of one's own, `run(io, interval, sink)` for plain programs and `tui` streams.
@@ -687,6 +697,10 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **CI's fuzz job fails when the fuzzer saves a crash** (Zig 0.17's `--fuzz=N` exits 0 on
+  one) and uploads the input as `fuzz-crash`; docs/development.md says how to make it a
+  regression test.
 
 - **WebAuthn refuses relying-party IDs that are public suffixes,** checked against the
   whole Public Suffix List (ICANN and private sections), so `co.uk` and `github.io` are
