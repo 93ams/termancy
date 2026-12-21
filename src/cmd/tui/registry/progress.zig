@@ -53,16 +53,14 @@ gradient: []const tui.Color = &.{},
 scale_gradient: bool = false,
 /// Fill in eighths of a cell with the partial blocks (`▏` to `▉`).
 smooth: bool = false,
-/// Move toward each new value on a spring, a frame every `frame_interval`.
+/// Move toward each new value on a spring, a frame every `motion.frame`.
 animate: bool = false,
-spring: tui.motion.Spring = .init(60, 18, 1),
-frame_interval: Io.Duration = .fromMilliseconds(16),
-frame_id: u32 = 0x5052_4f47, // "PROG"
-/// The fraction drawn, while animating.
-shown: f64 = 0,
-velocity: f64 = 0,
-/// A frame is due (an animation is under way).
-moving: bool = false,
+/// The fraction drawn while animating; set `motion.reduce_motion` (from
+/// `tui.motion.reduced`) to jump to each value instead.
+motion: tui.motion.Animation = .{
+    .easing = .{ .spring = .{ .frequency = 18, .damping = 1 } },
+    .id = 0x5052_4f47, // "PROG"
+},
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -104,24 +102,24 @@ pub fn eta(bar: *const Progress) ?Io.Duration {
 /// one is under way, or the bar does not animate).
 pub fn setAnimated(bar: *Progress, current: u64, at: Io.Timestamp) tui.Cmd {
     bar.set(current, at);
-    if (!bar.animate or bar.moving) return .none;
-    bar.moving = true;
-    return .tick(bar.frame_interval, bar.frame_id);
+    if (!bar.animate) return .none;
+    return bar.motion.animateTo(bar.fraction());
 }
 
 /// The fraction the bar draws: where the spring is, or where the work is.
 pub fn drawn(bar: *const Progress) f64 {
-    return if (bar.animate) std.math.clamp(bar.shown, 0, 1) else bar.fraction();
+    return if (bar.animate) std.math.clamp(bar.motion.value, 0, 1) else bar.fraction();
 }
 
 pub fn update(bar: *Progress, msg: tui.Message(Sample)) tui.Cmd {
     switch (msg) {
         .app => |sample| {
             const frame = bar.setAnimated(sample.current, sample.at);
-            if (bar.quit_when_done and bar.current >= bar.total and !bar.animate) return .quit;
+            const still = !bar.animate or bar.motion.done();
+            if (bar.quit_when_done and bar.current >= bar.total and still) return .quit;
             return frame;
         },
-        .tick => |id| if (id == bar.frame_id) return bar.step(),
+        .tick => |id| if (id == bar.motion.id) return bar.step(),
         else => {},
     }
     return .none;
@@ -129,17 +127,9 @@ pub fn update(bar: *Progress, msg: tui.Message(Sample)) tui.Cmd {
 
 /// One animation frame: the spring moves toward the work done.
 pub fn step(bar: *Progress) tui.Cmd {
-    const target = bar.fraction();
-    bar.spring.update(&bar.shown, &bar.velocity, target);
-    const settled = @abs(bar.shown - target) < 0.001 and @abs(bar.velocity) < 0.01;
-    if (settled) {
-        bar.shown = target;
-        bar.velocity = 0;
-        bar.moving = false;
-        if (bar.quit_when_done and bar.current >= bar.total) return .quit;
-        return .none;
-    }
-    return .tick(bar.frame_interval, bar.frame_id);
+    const frame = bar.motion.step();
+    if (bar.motion.done() and bar.quit_when_done and bar.current >= bar.total) return .quit;
+    return frame;
 }
 
 pub fn view(bar: *const Progress, w: *Writer) Writer.Error!void {
@@ -268,7 +258,7 @@ test "gradients, smooth fills, and a spring" {
     try testing.expect(std.mem.indexOfScalar(u8, halfway, '.') != null);
     try d.advance(.fromSeconds(2));
     try d.expectFrame("##########");
-    try testing.expect(!d.model().moving);
+    try testing.expect(d.model().motion.done());
 }
 
 test "a total of zero is complete" {

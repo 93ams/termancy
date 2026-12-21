@@ -12,6 +12,11 @@
 //! so scrolling is by screen row. With `wrap` off, each line is one row cut at the width,
 //! and left/right (h/l) scroll sideways (`x_offset`). Nothing is allocated: rows are found
 //! by walking the content, which suits text up to a few thousand lines.
+//!
+//! With `smooth`, a scroll glides to its new row over a few frames (`scroll`, a
+//! `tui.motion.Animation`) instead of jumping; `offset` is the row it is going to. Forward
+//! `.tick` messages to `update`, and set `scroll.reduce_motion` (`tui.motion.reduced`) to
+//! jump again.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -37,9 +42,15 @@ wrap: bool = true,
 x_offset: usize = 0,
 /// Columns a sideways scroll moves.
 x_step: usize = 4,
+/// Glide to each new offset instead of jumping.
+smooth: bool = false,
+/// The row drawn first while gliding.
+scroll: tui.motion.Animation = .{ .id = 0x5649_4557 }, // "VIEW"
 
-/// Scrolls on navigation keys and the wheel; records the terminal width. Never quits.
+/// Scrolls on navigation keys and the wheel (gliding there when `smooth`); records the
+/// terminal width. Never quits.
 pub fn update(viewport: *Viewport, msg: tui.Msg) tui.Cmd {
+    const before = viewport.offset;
     switch (msg) {
         .key => |key| if (viewport.keys) {
             _ = viewport.handleKey(key);
@@ -53,9 +64,19 @@ pub fn update(viewport: *Viewport, msg: tui.Msg) tui.Cmd {
             viewport.terminal_width = size.width;
             viewport.scrollBy(0);
         },
+        .tick => |id| if (id == viewport.scroll.id) return viewport.scroll.step(),
         else => {},
     }
-    return .none;
+    if (!viewport.smooth or viewport.offset == before) return .none;
+    // At rest it may be behind an offset set directly (`setContent`, `gotoBottom`).
+    if (viewport.scroll.done()) viewport.scroll.value = @floatFromInt(before);
+    return viewport.scroll.animateTo(@floatFromInt(viewport.offset));
+}
+
+/// The first row drawn: where a glide is, or `offset`.
+pub fn top(viewport: *const Viewport) usize {
+    if (!viewport.smooth or viewport.scroll.done()) return viewport.offset;
+    return viewport.scroll.rounded(usize);
 }
 
 /// Applies a navigation key; returns whether the key was one.
@@ -140,7 +161,7 @@ fn columns(viewport: *const Viewport) usize {
 /// Exactly `height` rows: the content from `offset`, then blank rows.
 pub fn view(viewport: *const Viewport, w: *Writer) Writer.Error!void {
     var it = viewport.rows();
-    for (0..viewport.offset) |_| _ = it.next();
+    for (0..viewport.top()) |_| _ = it.next();
     for (0..viewport.height) |i| {
         if (i > 0) try w.writeByte('\n');
         const row = it.next() orelse continue;
@@ -291,4 +312,30 @@ test "an empty viewport is blank rows" {
     try viewport.view(&w);
     try testing.expectEqualStrings("\n", w.buffered());
     try testing.expectEqual(0, viewport.rowCount());
+}
+
+test "smooth scrolling glides over frames; reduced motion jumps" {
+    var d: tui.testing.Driver(Viewport) = try .init(testing.allocator, .{
+        .content = ten,
+        .height = 3,
+        .smooth = true,
+        .scroll = .{ .id = 1, .easing = .linear, .duration = .fromMilliseconds(64) },
+    }, .{});
+    defer d.deinit();
+    try d.press("G");
+    try testing.expectEqual(7, d.model().offset); // where it is going
+    try d.expectFrame("1\n2\n3");
+    try d.advance(.fromMilliseconds(16)); // a quarter of the way: row 1.75
+    try d.expectFrame("3\n4\n5");
+    try d.advance(.fromMilliseconds(16));
+    try d.expectFrame("5\n6\n7");
+    // Another component's tick does not restart the glide.
+    try d.send(.{ .tick = 2 });
+    try d.advance(.fromMilliseconds(32));
+    try d.expectFrame("8\n9\n10");
+    try testing.expect(d.model().scroll.done());
+
+    d.model().scroll.reduce_motion = true;
+    try d.press("g");
+    try d.expectFrame("1\n2\n3");
 }

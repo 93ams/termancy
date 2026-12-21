@@ -84,7 +84,8 @@ A model may also have:
   `FORCE_COLOR`, `TERM`, `COLORTERM`).
 - `Style` has curly, dotted, dashed, and double underlines, and underline colors.
 - `layout.split` divides rows or columns by lengths, percentages, and fills.
-- `tui.motion` has springs and projectiles (harmonica) for animation.
+- `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
+  eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.
 - `ansi.notify` and `ansi.setProgress` reach the desktop and the taskbar.
 
 ## Input and the terminal
@@ -135,7 +136,7 @@ it.
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
 | `table`, `tree`, `chart` | data: sparklines and bars in `chart` |
-| `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways; `pager` searches, with line numbers; `markdown` is a reader |
+| `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader |
 | `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
 | `filepicker` | permissions and sizes; files, directories, or both to choose |

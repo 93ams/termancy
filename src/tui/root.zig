@@ -10,7 +10,7 @@
 //! | `run`, `runSession`, `RunOptions` | in one call: on the terminal (a snapshot without one), or remote |
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
-//! | `motion` | `Spring` and `Projectile`: physics for animations, as harmonica |
+//! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
 //! | `term`, and its `Terminal`, `Style`, `Color`, `layout`, `width`, `input`, ... | see `term` |
