@@ -207,10 +207,10 @@ const FileSource = struct {
     };
 };
 
-/// Somewhere configuration comes from besides files: an HTTP endpoint, Consul, Vault, a
-/// cloud parameter store. Implementations live outside `cfg`, so that a program pays for
-/// network code only when it uses it; `loadFrom` merges what `load` returns into the
-/// `file` layer, and `reload` calls it again.
+/// Somewhere configuration comes from besides files: an HTTP endpoint (`cfg.http`), Consul,
+/// Vault, a cloud parameter store. Implementations live outside `Config`, so that a program
+/// pays for network code only when it uses it; `loadFrom` merges what `load` returns into
+/// the `file` layer, `reload` calls it again, and `changed` asks `changed`.
 pub const Source = struct {
     context: ?*anyopaque = null,
     /// For `explain` and messages, such as `consul:app/config`.
@@ -223,6 +223,9 @@ pub const Source = struct {
         arena: Allocator,
         diag: ?*Diagnostic,
     ) anyerror!Value,
+    /// Whether `load` would now return something else, cheaply if it can (a conditional
+    /// request); true when it cannot tell, so that `reload` reports why. Null: never.
+    changed: ?*const fn (context: ?*anyopaque, io: Io) bool = null,
 };
 
 /// An empty configuration. All memory comes from `gpa` and is freed by `deinit`.
@@ -787,9 +790,20 @@ fn racy(mtime: i96, now: i96) bool {
 /// `stat` per file, nothing read; a file modified within `racy_window_ns` of being read
 /// is also read and its bytes compared, until a look after the window finds them the
 /// same. For a watch loop without threads, call it on a timer and `reload` when it says
-/// so. Text from `loadSource` and `loadReader` never changes, and a `Source` cannot be
-/// checked this way, so neither counts.
+/// so, or use `cfg.watch`. Text from `loadSource` and `loadReader` never changes; a
+/// `Source` changed when its `changed` says so (all of them are asked).
 pub fn changed(config: *Config, io: Io) bool {
+    var any = false;
+    for (config.files.items) |file| switch (file.from) {
+        .source => |source| if (source.changed) |f| {
+            any = f(source.context, io) or any;
+        },
+        .text, .file => {},
+    };
+    return any or config.filesChanged(io);
+}
+
+fn filesChanged(config: *Config, io: Io) bool {
     for (config.files.items) |*file| switch (file.from) {
         .file => |dir| {
             const now = stampOf(io, dir, file.name) orelse return true;

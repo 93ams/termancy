@@ -121,6 +121,12 @@ pub const locate = @import("locate.zig");
 pub const encrypted = @import("encrypted.zig");
 /// Upgrading documents between schema versions.
 pub const migrate = @import("migrate.zig");
+/// Configuration from a URL, as a `Config.Source`.
+pub const http = @import("http.zig");
+/// Reloading and decoding again as sources change. See `watch.zig`.
+pub const watch = @import("watch.zig");
+/// A watch over a `Config` for a settings type.
+pub const Watch = watch.Watch;
 const decoding = @import("decode.zig");
 const differ = @import("diff.zig");
 const settings_ = @import("settings.zig");
@@ -144,6 +150,8 @@ test {
     std.testing.refAllDecls(locate);
     std.testing.refAllDecls(encrypted);
     std.testing.refAllDecls(migrate);
+    std.testing.refAllDecls(http);
+    std.testing.refAllDecls(watch);
     std.testing.refAllDecls(Diagnostic);
     std.testing.refAllDecls(value);
     std.testing.refAllDecls(path);

@@ -78,6 +78,7 @@ try config.setDefaults(Settings, defaults);
 | `loadDir` | a `conf.d` directory in name order |
 | `loadSource`, `loadReader` | text already in hand, or a reader |
 | `loadFrom` | a `cfg.Config.Source` (a small vtable, so remote stores live in their own modules) |
+| `cfg.http.Http` | a document at a URL, as a `Source`: `loadFrom(io, remote.source(), &diag)` |
 | `loadAppFile(io, "app", .{ .path, .env }, &diag)` | the `--config` path, the file a variable names, or `config.toml` in the user's configuration directory; a missing file is not an error |
 
 Finding files:
@@ -104,7 +105,77 @@ Reloading:
   `stat` each, for a watch loop that calls `reload`. A file read within
   `Config.racy_window_ns` (two seconds) of its last write is compared by its bytes too,
   until a look after that finds them the same: a second write of the same size in one
-  clock tick can leave size, time and inode as they were.
+  clock tick can leave size, time and inode as they were. A `Source` with a `changed`
+  function is asked too.
+- `cfg.Watch(Settings)` does both and decodes again: `poll(io)` returns the first value,
+  then a new one with what changed, or a failure (the error, its diagnostic, and the last
+  good value, which stays in force), or null when nothing changed. A failure is reported
+  once, not on every poll while the file stays broken. `run(io, interval, sink)` polls
+  until its `Io` cancels it, handing each update to `sink.send(update)`.
+
+```zig
+var watch: cfg.Watch(app) = .init(gpa, &config, .{});
+defer watch.deinit();
+try watch.run(io, .fromSeconds(2), struct {
+    pub fn send(_: @This(), update: cfg.Watch(app).Update) !void {
+        switch (update) {
+            .value => |v| apply(v.value),
+            .failed => |f| std.log.err("{f}", .{f.diag}),
+        }
+    }
+}{});
+```
+
+In a `tui` program the watch runs in `Model.stream`, which owns the `Config` (nothing else
+may use it meanwhile), and its sink wraps each update in the model's message; decoded
+values live as long as the `Config`, so the model may keep them, but `changes` lives only
+until the next poll, so copy it in `send` if the model needs it:
+
+```zig
+const Message = union(enum) { config: cfg.Watch(app).Update, ... };
+
+pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) void {
+    var config: cfg.Config = cfg.Config.initFor(app, gpa) catch return;
+    defer config.deinit();
+    config.loadFile(io, .cwd(), "app.toml", null, null) catch {};
+    var watch: cfg.Watch(app) = .init(gpa, &config, .{});
+    defer watch.deinit();
+    const Forward = struct {
+        sink: tui.Sink(Message),
+        pub fn send(f: @This(), update: cfg.Watch(app).Update) !void {
+            try f.sink.send(.{ .config = update });
+        }
+    };
+    watch.run(io, .fromSeconds(1), Forward{ .sink = sink }) catch {};
+}
+```
+
+### Over HTTP
+
+`cfg.http.Http` loads a document from an `http://` or `https://` URL with `std.http.Client`
+(the caller's, and its CA bundle). Its format is the one given, else the one `Content-Type`
+names (`application/json`, `application/toml`, `text/yaml`, `application/vnd.app+json`),
+else the URL path's extension. Each request after the first carries `If-None-Match` (or
+`If-Modified-Since`), so `changed`, and a watch, cost a `304` while nothing changed; a
+document fetched by that check is what the reload parses, with no second request. Options:
+`timeout` (10 s; for the whole request, when the `Io` has concurrency), `max_size` (16 MiB),
+`max_redirects`, and `headers` such as `Authorization`, which are not sent on to another
+host a redirect leads to. A failure fails the load with `error.SourceFailed` and a
+diagnostic such as `HttpStatus: HTTP 503 Service Unavailable`,
+`TooLarge: larger than 4096 bytes`, or `Timeout: no response within 10s`; a reload that
+fails keeps what was loaded before.
+
+```zig
+var client: std.http.Client = .{ .allocator = gpa, .io = io };
+defer client.deinit();
+var remote: cfg.http.Http = .init(gpa, &client, "https://config.example/app.toml", .{
+    .headers = &.{.{ .name = "authorization", .value = token }},
+});
+defer remote.deinit();
+try config.loadFrom(io, remote.source(), &diag);
+```
+
+`sys.remote.get` is the other way: an ETag cache on disk that serves the last copy offline.
 
 ## Reading
 
