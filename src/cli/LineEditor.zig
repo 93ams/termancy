@@ -478,6 +478,8 @@ pub fn readLine(
     // Keys left from the last line come first; then read for more.
     var first = true;
     while (true) : (first = false) {
+        // A lone escape read by itself is the escape key, not the start of a sequence.
+        var escape: ?term.input.Event = null;
         if (!first) {
             const n = terminal.input.readStreaming(terminal.io, &.{&data}) catch |err|
                 switch (err) {
@@ -485,10 +487,9 @@ pub fn readLine(
                     else => |other| return other,
                 };
             try decoder.feed(data[0..n]);
-            // A lone escape read by itself is the escape key, which edits nothing.
-            if (n == 1 and data[0] == 0x1b) _ = decoder.flush();
+            if (n == 1 and data[0] == 0x1b) escape = decoder.flush();
         }
-        while (decoder.next()) |event| {
+        while (escape orelse decoder.next()) |event| : (escape = null) {
             const k = switch (event) {
                 .key => |k| k,
                 else => continue,
