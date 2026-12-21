@@ -142,7 +142,14 @@ fn contentOf(contents: []const []const u8, i: usize) []const u8 {
 }
 
 /// `writeRow`, as part `i` of the zone.
-fn writeMarkedRow(split: *const Split, w: *Writer, i: usize, box: tui.layout.Size, content: []const u8, row: usize) Writer.Error!void {
+fn writeMarkedRow(
+    split: *const Split,
+    w: *Writer,
+    i: usize,
+    box: tui.layout.Size,
+    content: []const u8,
+    row: usize,
+) Writer.Error!void {
     try tui.zone.begin(w, split.zone, @intCast(i));
     try split.writeRow(w, i, box, content, row);
     try tui.zone.end(w);

@@ -130,5 +130,15 @@
             .files = .{"filepicker.zig"},
             .requires = .{"list"},
         },
+        .toast = .{
+            .summary = "Notifications that stack in a corner and expire, each with a level",
+            .files = .{"toast.zig"},
+            .requires = .{},
+        },
+        .palette = .{
+            .summary = "A command palette: fuzzy-find a keymap's actions, see their keys",
+            .files = .{"palette.zig"},
+            .requires = .{ "filter", "input", "list" },
+        },
     },
 }

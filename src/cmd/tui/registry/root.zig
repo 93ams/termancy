@@ -35,6 +35,8 @@ pub const Timer = @import("timer.zig");
 pub const help = @import("help.zig");
 pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
+pub const Toast = @import("toast.zig");
+pub const Palette = @import("palette.zig").Palette;
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -59,6 +61,7 @@ pub const files = [_]File{
     .{ .name = "multiprogress.zig", .source = @embedFile("multiprogress.zig") },
     .{ .name = "multiselect.zig", .source = @embedFile("multiselect.zig") },
     .{ .name = "pager.zig", .source = @embedFile("pager.zig") },
+    .{ .name = "palette.zig", .source = @embedFile("palette.zig") },
     .{ .name = "paginator.zig", .source = @embedFile("paginator.zig") },
     .{ .name = "progress.zig", .source = @embedFile("progress.zig") },
     .{ .name = "prompts.zig", .source = @embedFile("prompts.zig") },
@@ -71,6 +74,7 @@ pub const files = [_]File{
     .{ .name = "tabs.zig", .source = @embedFile("tabs.zig") },
     .{ .name = "textarea.zig", .source = @embedFile("textarea.zig") },
     .{ .name = "timer.zig", .source = @embedFile("timer.zig") },
+    .{ .name = "toast.zig", .source = @embedFile("toast.zig") },
     .{ .name = "tree.zig", .source = @embedFile("tree.zig") },
     .{ .name = "viewport.zig", .source = @embedFile("viewport.zig") },
 };
@@ -89,6 +93,7 @@ test {
     std.testing.refAllDecls(@import("multiprogress.zig"));
     std.testing.refAllDecls(@import("multiselect.zig"));
     std.testing.refAllDecls(@import("pager.zig"));
+    std.testing.refAllDecls(@import("palette.zig"));
     std.testing.refAllDecls(@import("paginator.zig"));
     std.testing.refAllDecls(@import("progress.zig"));
     std.testing.refAllDecls(@import("prompts.zig"));
@@ -101,6 +106,7 @@ test {
     std.testing.refAllDecls(@import("tabs.zig"));
     std.testing.refAllDecls(@import("textarea.zig"));
     std.testing.refAllDecls(@import("timer.zig"));
+    std.testing.refAllDecls(@import("toast.zig"));
     std.testing.refAllDecls(@import("tree.zig"));
     std.testing.refAllDecls(@import("viewport.zig"));
 }

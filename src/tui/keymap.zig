@@ -179,7 +179,7 @@ pub const HelpOptions = struct {
 
 /// The keys' names joined by `/`, arrows for the arrow keys. A label that does not fit
 /// in `buffer` is cut short.
-fn labelOf(buffer: []u8, keys: []const []const u8) []const u8 {
+pub fn labelOf(buffer: []u8, keys: []const []const u8) []const u8 {
     var w: Writer = .fixed(buffer);
     for (keys, 0..) |name, i| {
         if (i > 0) w.writeByte('/') catch break;

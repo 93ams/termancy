@@ -150,3 +150,5 @@ it.
 | `form` | huh: inputs, texts, selects with filtering, multi-selects, confirms, files, notes, pages, conditions, and themes; `askPlainly` asks line by line for screen readers |
 | `prompts` | questions for a `cli.Flow`, asked with the components, or as plain lines with `ACCESSIBLE=1` |
 | `shell` | a line editor with history and tab completion, for `cli.repl` |
+| `toast` | notifications with a level, stacked in a corner, each expiring on its own tick |
+| `palette` | a command palette over a `tui.Keymap`: fuzzy-find an action, see its keys, enter picks it |
