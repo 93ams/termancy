@@ -63,7 +63,6 @@ const Monitor = struct {
             .{ .title = "Version" },
         },
         .rows = &services,
-        .top = 3,
     },
     spinner: Spinner = .{ .tick_id = 3 },
     bar: Progress = .{ .total = 100, .width = 20, .show_eta = false },

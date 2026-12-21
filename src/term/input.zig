@@ -17,6 +17,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const ansi = @import("ansi.zig");
+const zone = @import("zone.zig");
 
 /// Modifier keys held with a key or mouse event.
 pub const Mods = packed struct(u4) {
@@ -169,6 +170,17 @@ pub const Mouse = struct {
     button: Button,
     action: Action,
     mods: Mods = .{},
+    /// The zones of the frame on screen, which `tui.Program` attaches; the decoder does not.
+    zones: ?*const zone.Map = null,
+
+    /// Where the event fell in zone `zone_id` (`zone`); null outside it or without zones.
+    pub fn inZone(mouse: Mouse, zone_id: u32) ?zone.Hit {
+        // shortcut: zones are frame rows and `y` a screen row, so they agree full-screen
+        // (and when an inline frame starts at the top); learn the frame's screen row when
+        // inline programs need zones.
+        const zones = mouse.zones orelse return null;
+        return zones.hit(zone_id, mouse.x, mouse.y);
+    }
 
     /// Which button, or wheel direction, the event is about.
     pub const Button = enum {

@@ -291,8 +291,8 @@ pub fn Framed(comptime Inner: type) type {
             return if (@hasDecl(Inner, "start")) model.inner.start() else .none;
         }
 
-        // shortcut: mouse rows are not shifted by the padding; offset them when a
-        // command runs a framed component with the mouse on.
+        // A click needs no shifting by the header or the padding: components map it by
+        // their zones (`tui.zone`), wherever the frame puts them.
         pub fn update(model: *Self, msg: tui.Message(Message)) tui.Cmd {
             if (msg != .resize) return model.inner.update(msg);
             var size = msg.resize;
@@ -432,4 +432,35 @@ test "Framed: the header above, and the inner cursor and handoff go through" {
     try testing.expectEqual(6, d.screen.column);
     try d.press("e");
     try testing.expectEqual(1, d.model().inner.edits);
+}
+
+test "Framed: a click reaches the inner component's zones below the header and padding" {
+    const Rows = struct {
+        const zone = tui.zone.id("rows");
+        clicked: ?u32 = null,
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            if (msg == .mouse) {
+                if (msg.mouse.inZone(zone)) |hit| m.clicked = hit.index;
+            }
+            return .none;
+        }
+        pub fn view(_: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try tui.zone.block(w, zone, 0, "first");
+            try w.writeByte('\n');
+            try tui.zone.block(w, zone, 1, "second");
+        }
+    };
+    var d: tui.testing.Driver(Framed(Rows)) = try .init(testing.allocator, .{
+        .inner = .{},
+        .gpa = testing.allocator,
+        .header = "Pick",
+        .padding = .{ .top = 1, .left = 2 },
+    }, .{});
+    defer d.deinit();
+    try d.expectFrame("        \n  Pick  \n  first \n  second");
+    try d.send(.{ .mouse = .{ .x = 3, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().inner.clicked.?);
+    d.model().inner.clicked = null;
+    try d.send(.{ .mouse = .{ .x = 0, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(null, d.model().inner.clicked);
 }

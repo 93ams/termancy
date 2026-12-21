@@ -15,7 +15,8 @@
 //! wider than the terminal are cut with an ellipsis, so one item is always one row.
 //!
 //! The mouse (with `Options.mouse` in a full-screen program): the wheel moves the cursor,
-//! and a click puts it on the item clicked. `top` is the screen row of the first item.
+//! and a click puts it on the item clicked: each row is part of the zone `zone`
+//! (`tui.zone`), so the list need not know where on screen it is drawn.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -37,8 +38,8 @@ width: ?usize = null,
 cursor_prefix: []const u8 = "> ",
 /// Written before every other item; as wide as `cursor_prefix`.
 item_prefix: []const u8 = "  ",
-/// The screen row the first item is drawn on, for mouse clicks.
-top: usize = 0,
+/// The zone the rows are marked in, for mouse clicks; give two lists in one view two.
+zone: u32 = tui.zone.id("list"),
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -56,7 +57,7 @@ pub const Window = struct { start: usize, end: usize };
 pub fn update(list: *List, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = list.handleKey(key),
-        .mouse => |mouse| _ = list.handleMouse(mouse, list.top),
+        .mouse => |mouse| _ = list.handleMouse(mouse),
         .resize => |size| list.width = size.width,
         else => {},
     }
@@ -85,17 +86,17 @@ pub fn handleKey(list: *List, key: tui.input.Key) bool {
     return true;
 }
 
-/// Applies a mouse event, the first item being on screen row `top`: the wheel moves the
-/// cursor; a left click puts it on the item clicked and returns that item's index.
-pub fn handleMouse(list: *List, mouse: tui.input.Mouse, top: usize) ?usize {
+/// Applies a mouse event: the wheel moves the cursor; a left click on a row puts the
+/// cursor on its item and returns that item's index.
+pub fn handleMouse(list: *List, mouse: tui.input.Mouse) ?usize {
     switch (mouse.button) {
         .wheel_up => list.moveBy(-1),
         .wheel_down => list.moveBy(1),
-        .left => if (mouse.action == .press and mouse.y >= top) {
-            const index = list.window().start + (mouse.y - top);
-            if (index < list.window().end) {
-                list.moveTo(index);
-                return index;
+        .left => if (mouse.action == .press) {
+            const hit = mouse.inZone(list.zone) orelse return null;
+            if (hit.index < list.items.len) {
+                list.moveTo(hit.index);
+                return hit.index;
             }
         },
         else => {},
@@ -179,6 +180,7 @@ pub fn writeRow(
     index: usize,
     text: []const u8,
 ) std.Io.Writer.Error!void {
+    try tui.zone.begin(w, list.zone, @intCast(index));
     const is_cursor = index == list.cursor;
     const prefix = if (is_cursor) list.cursor_prefix else list.item_prefix;
     try (if (is_cursor) list.styles.cursor else list.styles.item).paint(w, prefix);
@@ -191,10 +193,21 @@ pub fn writeRow(
         try w.writeAll(text);
     }
     if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
+    try tui.zone.end(w);
 }
 
 const testing = std.testing;
 const fruits = [_][]const u8{ "apple", "banana", "cherry", "damson", "elder", "fig", "grape" };
+
+/// What `view` shows, without its zone marks.
+fn viewText(list: *const List, buffer: []u8) ![]const u8 {
+    var marked: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer marked.deinit();
+    try list.view(&marked.writer);
+    var w: std.Io.Writer = .fixed(buffer);
+    try tui.ansi.downsample(&w, marked.written(), .truecolor);
+    return w.buffered();
+}
 
 fn startList(driver: *tui.testing.Driver(List), list: List) !void {
     driver.* = try .init(testing.allocator, list, .{});
@@ -299,22 +312,56 @@ test "setItems keeps the cursor in range" {
 
 test "the cursor's prefix and text styled apart" {
     var buffer: [64]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
     const list: List = .{
         .items = &.{"a"},
         .styles = .{ .cursor = .{ .bold = true }, .cursor_text = .{} },
     };
-    try list.view(&w);
-    try testing.expectEqualStrings("\x1b[1m> \x1b[0ma", w.buffered());
+    try testing.expectEqualStrings("\x1b[1m> \x1b[0ma", try viewText(&list, &buffer));
 }
 
 test "the cursor row is styled" {
     var buffer: [128]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
     const list: List = .{ .items = &.{ "a", "b" } };
-    try list.view(&w);
     try testing.expectEqualStrings(
         "\x1b[38;5;212m> \x1b[0m\x1b[38;5;212ma\x1b[0m\n  b",
-        w.buffered(),
+        try viewText(&list, &buffer),
     );
+}
+
+test "the mouse: a click on a row, wherever the list is drawn, moves the cursor there" {
+    // The list below a title and indented in a border, as a larger view would draw it.
+    const Boxed = struct {
+        list: List,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            return m.list.update(msg);
+        }
+
+        pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            var body: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer body.deinit();
+            try m.list.view(&body.writer);
+            try w.writeAll("Fruit\n");
+            const box: tui.Style = .{ .border = .rounded, .padding = .symmetric(0, 2) };
+            try box.render(w, body.written());
+        }
+    };
+    var d: tui.testing.Driver(Boxed) = try .init(testing.allocator, .{
+        .list = .{ .items = &fruits, .height = 3 },
+    }, .{});
+    defer d.deinit();
+    try d.press("down");
+    try d.press("down");
+    try d.press("down");
+    try d.click(tui.zone.id("list"), 2);
+    try testing.expectEqual(2, d.model().list.cursor);
+    // Below the title and the top border, the rows show banana, cherry, and damson.
+    try d.send(.{ .mouse = .{ .x = 5, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(2, d.model().list.cursor);
+    try d.send(.{ .mouse = .{ .x = 5, .y = 2, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().list.cursor);
+    // The border and the padding are not rows.
+    try d.send(.{ .mouse = .{ .x = 0, .y = 2, .button = .left, .action = .press } });
+    try d.send(.{ .mouse = .{ .x = 5, .y = 1, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().list.cursor);
 }

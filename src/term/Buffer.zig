@@ -12,7 +12,8 @@
 //!
 //! Text is read as a terminal reads it: grapheme clusters and wide characters (`width`),
 //! SGR colors and attributes (`Pen`), OSC 8 hyperlinks, `\n` to start a row, and tabs to
-//! the next multiple of 8. Other escape sequences take no cells and are dropped.
+//! the next multiple of 8. Zone marks (`zone`) take no cells and are recorded in `zones`.
+//! Other escape sequences take no cells and are dropped.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -24,6 +25,7 @@ const display = @import("width.zig");
 const Parser = @import("Parser.zig");
 const Pen = @import("Pen.zig");
 const vt = @import("vt.zig");
+const zone = @import("zone.zig");
 
 const Buffer = @This();
 
@@ -37,6 +39,8 @@ rows: usize = 0,
 cells: std.ArrayList(Cell) = .empty,
 /// The URLs of hyperlinks, as cells number them (`Cell.link` minus one).
 links: std.ArrayList([]u8) = .empty,
+/// Where the text's zone marks put their parts, by row and column.
+zones: zone.Map = .{},
 
 /// An empty buffer.
 pub fn init(gpa: Allocator) Buffer {
@@ -48,6 +52,7 @@ pub fn deinit(b: *Buffer) void {
     b.clearLinks();
     b.links.deinit(b.gpa);
     b.cells.deinit(b.gpa);
+    b.zones.deinit(b.gpa);
     b.* = undefined;
 }
 
@@ -62,6 +67,7 @@ pub fn reset(b: *Buffer, width: usize, rows: usize) Allocator.Error!void {
     b.width = width;
     b.rows = 0;
     b.cells.clearRetainingCapacity();
+    b.zones.spans.clearRetainingCapacity();
     try b.addRows(rows);
 }
 
@@ -81,6 +87,18 @@ pub fn window(b: *Buffer, first: usize, count: usize) void {
     }
     b.rows = kept;
     b.cells.shrinkRetainingCapacity(kept * b.width);
+    var spans = b.zones.spans.items.len;
+    var i: usize = 0;
+    while (i < spans) {
+        const span = &b.zones.spans.items[i];
+        if (span.row < start or span.row - start >= kept) {
+            _ = b.zones.spans.orderedRemove(i);
+            spans -= 1;
+        } else {
+            span.row -= start;
+            i += 1;
+        }
+    }
 }
 
 /// The cells of `row`.
@@ -147,6 +165,11 @@ const TextWriter = struct {
     c: usize = 0,
     pen: Pen = .{},
     link: u16 = 0,
+    /// The zone parts open on this row, innermost last (indexes in `zones.spans`).
+    open: [max_open]usize = undefined,
+    open_len: usize = 0,
+
+    const max_open = 8;
 
     fn write(tw: *TextWriter, text: []const u8) Allocator.Error!void {
         var it: display.Iterator = .init(text);
@@ -154,6 +177,7 @@ const TextWriter = struct {
             if (cluster.escape) {
                 try tw.escape(cluster.bytes);
             } else if (cluster.bytes[0] == '\n') {
+                tw.closeParts();
                 try tw.newline();
             } else if (cluster.bytes[0] == '\t') {
                 const next_stop = (tw.c - tw.left) / 8 * 8 + 8 + tw.left;
@@ -162,6 +186,7 @@ const TextWriter = struct {
                 try tw.put(cluster.bytes, cluster.width);
             }
         }
+        tw.closeParts();
     }
 
     fn newline(tw: *TextWriter) Allocator.Error!void {
@@ -175,6 +200,7 @@ const TextWriter = struct {
             if (!tw.wrap) return;
             if (cluster_width > tw.right - tw.left) return;
             try tw.newline();
+            try tw.carryParts();
         }
         const b = tw.buffer;
         if (tw.r >= b.rows) return;
@@ -195,6 +221,53 @@ const TextWriter = struct {
         tw.c += cluster_width;
     }
 
+    /// Ends the open parts where the row's text ends.
+    fn closeParts(tw: *TextWriter) void {
+        const spans = tw.buffer.zones.spans.items;
+        for (tw.open[0..tw.open_len]) |i| spans[i].end = tw.c;
+        tw.open_len = 0;
+    }
+
+    /// Continues the open parts on the row a wrap starts.
+    fn carryParts(tw: *TextWriter) Allocator.Error!void {
+        const zones = &tw.buffer.zones;
+        for (tw.open[0..tw.open_len]) |*i| {
+            const span = zones.spans.items[i.*];
+            zones.spans.items[i.*].end = tw.right;
+            try zones.spans.append(tw.buffer.gpa, .{
+                .id = span.id,
+                .index = span.index,
+                .row = tw.r,
+                .start = tw.c,
+                .end = tw.c,
+            });
+            i.* = zones.spans.items.len - 1;
+        }
+    }
+
+    fn mark(tw: *TextWriter, m: zone.Mark) Allocator.Error!void {
+        const zones = &tw.buffer.zones;
+        switch (m) {
+            .begin => |part| {
+                if (tw.open_len == max_open) return;
+                try zones.spans.append(tw.buffer.gpa, .{
+                    .id = part.id,
+                    .index = part.index,
+                    .row = tw.r,
+                    .start = tw.c,
+                    .end = tw.c,
+                });
+                tw.open[tw.open_len] = zones.spans.items.len - 1;
+                tw.open_len += 1;
+            },
+            .end => {
+                if (tw.open_len == 0) return;
+                tw.open_len -= 1;
+                zones.spans.items[tw.open[tw.open_len]].end = tw.c;
+            },
+        }
+    }
+
     fn escape(tw: *TextWriter, bytes: []const u8) Allocator.Error!void {
         var parser: Parser = .{};
         var sink: Sink = .{ .tw = tw };
@@ -213,6 +286,12 @@ const TextWriter = struct {
         }
 
         pub fn osc(s: *Sink, data: []const u8) void {
+            if (zone.Mark.parse(data)) |m| {
+                s.tw.mark(m) catch {
+                    s.failed = true;
+                };
+                return;
+            }
             if (!std.mem.startsWith(u8, data, "8;")) return;
             const rest = data[2..];
             const semicolon = std.mem.indexOfScalar(u8, rest, ';') orelse return;
@@ -414,6 +493,41 @@ test window {
     try expectRows(&b, &.{ "2", "3" });
     b.window(1, 9);
     try expectRows(&b, &.{"3"});
+}
+
+test "zones: marked parts recorded per row, beside other text, wrapped, windowed" {
+    var b: Buffer = .init(testing.allocator);
+    defer b.deinit();
+    var text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer text.deinit();
+    const w = &text.writer;
+    // Two rows of a block beside another one, as `layout.joinHorizontal` lays them out.
+    try w.writeAll("ab ");
+    try zone.begin(w, 1, 0);
+    try w.writeAll("\x1b[1mcd\x1b[0m");
+    try zone.end(w);
+    try w.writeAll("\nef ");
+    try zone.begin(w, 1, 1);
+    try w.writeAll("ghij");
+    try zone.end(w);
+    // Wraps at width 6; and one left open, which the end of the text closes.
+    try w.writeAll("\n");
+    try zone.begin(w, 2, 0);
+    try w.writeAll("12345678");
+    try b.layout(text.written(), .{ .width = 6 });
+    try expectRows(&b, &.{ "ab cd", "ef ghi", "j", "123456", "78" });
+    const zones = &b.zones;
+    try testing.expectEqual(zone.Hit{ .index = 0, .x = 1, .y = 0 }, zones.hit(1, 4, 0).?);
+    try testing.expectEqual(null, zones.hit(1, 2, 0));
+    try testing.expectEqual(zone.Hit{ .index = 1, .x = 0, .y = 1 }, zones.hit(1, 0, 2).?);
+    try testing.expectEqual(
+        zone.Rect{ .x = 0, .y = 1, .width = 6, .height = 2 },
+        zones.find(1, 1).?,
+    );
+    try testing.expectEqual(zone.Hit{ .index = 0, .x = 1, .y = 1 }, zones.hit(2, 1, 4).?);
+    b.window(3, 2);
+    try testing.expectEqual(zone.Hit{ .index = 0, .x = 1, .y = 1 }, zones.hit(2, 1, 1).?);
+    try testing.expectEqual(null, zones.find(1, 0));
 }
 
 test sameCell {

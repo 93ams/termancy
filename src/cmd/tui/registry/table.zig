@@ -66,8 +66,8 @@ fit: Fit = .all,
 /// After `filterRows`: the rows shown, by index into `rows`, in order; null for all of them.
 matches: ?[]usize = null,
 border: ?Border = .rounded,
-/// The screen row this is drawn from, for mouse clicks.
-top: usize = 0,
+/// The zone the rows are marked in when `selectable`, for mouse clicks (`tui.zone`).
+zone: u32 = tui.zone.id("table"),
 status: Status = .active,
 styles: Styles = .{},
 
@@ -308,21 +308,16 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
     return columns;
 }
 
-/// The wheel moves the cursor; a left click on a row chooses it. The table starts on
-/// screen row `top`.
+/// The wheel moves the cursor; a left click on a row chooses it.
 fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
     if (!table.selectable) return .none;
     switch (mouse.button) {
         .wheel_up => table.moveBy(-1),
         .wheel_down => table.moveBy(1),
         .left => if (mouse.action == .press) {
-            // Above the rows: a top rule, the header, and a rule under it with a border.
-            const above: usize = if (table.border != null) 3 else 1;
-            if (mouse.y < table.top + above) return .none;
-            const index = table.offset + (mouse.y - table.top - above);
-            const end = if (table.shown()) |height| table.offset + height else table.count();
-            if (index >= @min(end, table.count())) return .none;
-            table.moveTo(index);
+            const hit = mouse.inZone(table.zone) orelse return .none;
+            if (hit.index >= table.count()) return .none;
+            table.moveTo(hit.index);
             table.status = .submitted;
             return .quit;
         },
@@ -350,7 +345,9 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         try w.writeByte('\n');
         const highlighted = table.selectable and i == table.cursor;
         const style = if (highlighted) table.styles.selected else table.styles.cell;
+        if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
         try table.writeRow(w, columns, row, style);
+        if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
         try w.writeByte('\n');
@@ -514,7 +511,10 @@ test "the highlighted row is styled" {
         .styles = .{ .header = .{}, .selected = .{ .reverse = true } },
     };
     try table.view(&out.writer);
-    try testing.expectEqualStrings("A\n1\n\x1b[7m2\x1b[0m", out.written());
+    var unmarked: Writer.Allocating = .init(testing.allocator);
+    defer unmarked.deinit();
+    try tui.ansi.downsample(&unmarked.writer, out.written(), .truecolor);
+    try testing.expectEqualStrings("A\n1\n\x1b[7m2\x1b[0m", unmarked.written());
 }
 
 test "keys move the highlight and choose a row" {
@@ -623,6 +623,37 @@ test "the mouse: the wheel moves, a click chooses a row" {
     try d.send(.{ .mouse = .{ .x = 0, .y = 3, .button = .left, .action = .press } });
     try testing.expect(d.done());
     try testing.expectEqualStrings("Linus", d.model().selected().?[0]);
+}
+
+test "the mouse: a click maps to a row beside other panes and below a scrolled window" {
+    const Side = struct {
+        table: Table,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            return m.table.update(msg);
+        }
+
+        pub fn view(m: *const @This(), w: *Writer) Writer.Error!void {
+            var body: Writer.Allocating = .init(testing.allocator);
+            defer body.deinit();
+            try m.table.view(&body.writer);
+            try w.writeAll("title\n");
+            try tui.layout.joinHorizontal(w, .start, &.{ "left\npane", body.written() });
+        }
+    };
+    var d: tui.testing.Driver(Side) = try .init(testing.allocator, .{ .table = .{
+        .columns = &person_columns,
+        .rows = &people,
+        .height = 2,
+    } }, .{});
+    defer d.deinit();
+    try d.press("down");
+    try d.press("down");
+    // Scrolled to rows 1 and 2; the border, header, and rule put row 2 on screen row 5.
+    try d.send(.{ .mouse = .{ .x = 6, .y = 5, .button = .left, .action = .press } });
+    try testing.expect(d.done());
+    try testing.expectEqual(2, d.model().table.cursor);
+    try testing.expectEqualDeep(people[2], d.model().table.selected().?);
 }
 
 test "filter narrows the rows, keeps the highlighted one, and an empty query shows all" {

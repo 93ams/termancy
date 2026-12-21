@@ -235,6 +235,19 @@ pub fn Driver(comptime Model: type) type {
             try d.lend();
         }
 
+        /// Left-clicks the top left of part `index` of zone `zone_id` (`term.zone`) in the
+        /// frame on screen; `error.ZoneNotDrawn` when the frame has no such part.
+        pub fn click(d: *Self, zone_id: u32, index: u32) (Error || error{ZoneNotDrawn})!void {
+            const area = d.program.cells.zones.find(zone_id, index) orelse
+                return error.ZoneNotDrawn;
+            try d.send(.{ .mouse = .{
+                .x = @intCast(area.x),
+                .y = @intCast(area.y),
+                .button = .left,
+                .action = .press,
+            } });
+        }
+
         /// Moves the virtual clock forward by `duration`, firing everything due on the way
         /// at the time it is due, so a repeating tick fires once per period. The escape
         /// timeout is a deadline like any other: after a lone ESC, advancing by

@@ -11,8 +11,7 @@
 //!
 //! Keys: everything `List` moves with (up/down, j/k, pgup/pgdown, home/end, g/G); enter
 //! (or ctrl+q) chooses the highlighted item; esc cancels. Enter on an empty list does nothing. In a
-//! full-screen program with the mouse on, the wheel moves and a click chooses; `top` is
-//! the screen row the select starts on.
+//! full-screen program with the mouse on, the wheel moves and a click chooses.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -26,8 +25,6 @@ list: List,
 /// A line above the items; none when empty.
 header: []const u8 = "",
 status: Status = .active,
-/// The screen row the header (or the first item) is drawn on, for mouse clicks.
-top: usize = 0,
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -36,8 +33,7 @@ pub const Styles = struct {
 
 pub fn update(model: *Select, msg: tui.Msg) tui.Cmd {
     if (msg == .mouse) {
-        const items_top = model.top + @intFromBool(model.header.len > 0);
-        if (model.list.handleMouse(msg.mouse, items_top) != null) {
+        if (model.list.handleMouse(msg.mouse) != null) {
             model.status = .submitted;
             return .quit;
         }

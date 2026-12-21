@@ -13,6 +13,7 @@
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
+//! | `zone` | clickable regions: mark parts of a view, ask which one a mouse event hit |
 //! | `term`, and its `Terminal`, `Style`, `Color`, `layout`, `width`, `input`, ... | see `term` |
 //!
 //! A component is a model: a struct with `update` and `view`, usable on its own as a
@@ -109,6 +110,7 @@ pub const capability = term.capability;
 pub const input = term.input;
 pub const layout = term.layout;
 pub const width = term.width;
+pub const zone = term.zone;
 
 pub const keymap = @import("keymap.zig");
 pub const focus = @import("focus.zig");

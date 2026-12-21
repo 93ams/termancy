@@ -17,6 +17,7 @@
 //! | `explain` | escape sequences in words (`describe`), and output split into text and sequences |
 //! | `Pty` | a program on a pseudo-terminal (ConPTY on Windows): its output, input, size |
 //! | `Buffer` | a grid of cells: styled text laid out, blocks drawn over it, rows written out |
+//! | `zone` | clickable regions: marks in text that layout records, for mouse hit tests |
 //! | `Renderer` | frames to a terminal, writing only the cells that changed |
 //! | `Canvas`, `Layer` | blocks at positions, stacked by depth: dialogs, toasts, popups |
 //! | `Table` | a table drawn as text: header, rows, borders, cell styles, a width to fit |
@@ -60,6 +61,7 @@ pub const graphics = @import("graphics.zig");
 pub const golden = @import("golden.zig");
 pub const diff = @import("diff.zig");
 pub const Buffer = @import("Buffer.zig");
+pub const zone = @import("zone.zig");
 pub const Renderer = @import("Renderer.zig");
 pub const Canvas = @import("Canvas.zig");
 pub const Layer = Canvas.Layer;
@@ -94,6 +96,7 @@ test {
     std.testing.refAllDecls(explain);
     std.testing.refAllDecls(Pty);
     std.testing.refAllDecls(Buffer);
+    std.testing.refAllDecls(zone);
     std.testing.refAllDecls(Renderer);
     std.testing.refAllDecls(Canvas);
     std.testing.refAllDecls(Table);

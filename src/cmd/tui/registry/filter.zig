@@ -231,12 +231,15 @@ pub fn update(filter: *Filter, msg: tui.Msg) tui.Cmd {
             }
         },
         .mouse => |mouse| {
-            // shortcut: the mouse does nothing in reverse; map the reversed rows to items
-            // when a reversed filter needs the mouse.
-            if (filter.reverse) return .none;
-            // The items start below the header and the query line.
-            const items_top = filter.list.top + filter.headerRows() + 1;
-            _ = filter.list.handleMouse(mouse, items_top);
+            // The rows are the list's zone parts, so clicks map the same in reverse; the
+            // wheel follows the screen.
+            var event = mouse;
+            if (filter.reverse) event.button = switch (mouse.button) {
+                .wheel_up => .wheel_down,
+                .wheel_down => .wheel_up,
+                else => mouse.button,
+            };
+            _ = filter.list.handleMouse(event);
         },
         else => {},
     }
@@ -698,6 +701,21 @@ test "reverse: from the bottom up, up moves to the next match" {
     try d.typeText("zig");
     try d.expectFrame("\n\n  src/tui/root.zig\n  src/main.zig\n> build.zig\n3/4\nPick\n> zig ");
     try d.press("up");
+    try d.press("enter");
+    try testing.expect(d.model().isChosen(2));
+}
+
+test "reverse: a click chooses the row clicked" {
+    var filter: Filter = try .init(testing.allocator, &files);
+    filter.reverse = true;
+    filter.list.height = 5;
+    filter.query.placeholder = "";
+    var d: Driver = try .init(testing.allocator, filter, .{});
+    defer finish(&d);
+    try d.typeText("zig");
+    // Rows 2 to 4 show the matches from the bottom up: src/main.zig is on row 3.
+    try d.send(.{ .mouse = .{ .x = 4, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().list.cursor);
     try d.press("enter");
     try testing.expect(d.model().isChosen(2));
 }

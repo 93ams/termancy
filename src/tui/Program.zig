@@ -55,6 +55,10 @@
 //! inline mode leaves the final frame and moves below it, or erases it with
 //! `clear_on_quit`; full-screen mode returns to the main screen.
 //!
+//! Mouse messages carry the zones of the frame on screen (`term.zone`): a view marks the
+//! parts a click may hit, and `mouse.inZone(id)` says which one it did, wherever the view
+//! was placed. The marks never reach the terminal.
+//!
 //! Ctrl-C quits without reaching the model and sets `interrupted`, which a command maps to
 //! exit status 130; set `Options.interrupt = false` to receive it as a key instead.
 //! `Options.timeout` ends the program the same way once it passes, setting `timed_out`.
@@ -841,10 +845,13 @@ pub fn Program(comptime Model: type) type {
 
         fn apply(p: *Self, msg: Self.Msg) Allocator.Error!void {
             if (p.state != .running) return;
+            var event = msg;
+            // A click is mapped against the frame on screen: its zones, as last laid out.
+            if (event == .mouse and event.mouse.zones == null) event.mouse.zones = &p.cells.zones;
             const delivered = if (@hasDecl(Model, "filter"))
-                p.model.filter(msg) orelse return
+                p.model.filter(event) orelse return
             else
-                msg;
+                event;
             try p.execute(p.model.update(delivered));
         }
 

@@ -108,8 +108,7 @@ pub fn toggleAll(model: *MultiSelect) void {
 pub fn update(model: *MultiSelect, msg: tui.Msg) tui.Cmd {
     if (msg == .mouse) {
         // A click toggles the item clicked; the wheel moves.
-        const items_top = model.list.top + @intFromBool(model.header.len > 0);
-        if (model.list.handleMouse(msg.mouse, items_top)) |index| model.toggle(index);
+        if (model.list.handleMouse(msg.mouse)) |index| model.toggle(index);
         return .none;
     }
     if (msg != .key) return model.list.update(msg);

@@ -9,6 +9,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Writer = std.Io.Writer;
 const capability = @import("capability.zig");
+const zone = @import("zone.zig");
 
 /// Control Sequence Introducer.
 pub const csi = "\x1b[";
@@ -720,7 +721,8 @@ pub fn strip(w: *Writer, text: []const u8) Writer.Error!void {
 
 /// Writes `text` with its SGR colors lowered to what `level` can show: RGB to the nearest
 /// palette entry, palette entries to the nearest ANSI color, and, at `.none`, colors
-/// dropped while bold, underline, and the other attributes stay. Other escapes pass through.
+/// dropped while bold, underline, and the other attributes stay. Zone marks (`zone`) are
+/// dropped; other escapes pass through.
 pub fn downsample(w: *Writer, text: []const u8, level: capability.Color) Writer.Error!void {
     var i: usize = 0;
     while (i < text.len) {
@@ -729,7 +731,9 @@ pub fn downsample(w: *Writer, text: []const u8, level: capability.Color) Writer.
         if (next == text.len) break;
         const len = sequenceLen(text[next..]);
         const sequence = text[next..][0..len];
-        if (level == .truecolor or !isSgr(sequence)) {
+        if (zone.isMark(sequence)) {
+            // Not for the terminal.
+        } else if (level == .truecolor or !isSgr(sequence)) {
             try w.writeAll(sequence);
         } else {
             try downsampleSgr(w, sequence[2 .. len - 1], level);
@@ -1032,6 +1036,14 @@ test "Color.writeParams" {
     try expectWritten("58;5;1", writeColor, .{ Color.red, .underline });
     try expectWritten("58;2;1;2;3", writeColor, .{ Color.hex(0x010203), .underline });
     try expectWritten("59", writeColor, .{ Color.default, .underline });
+}
+
+test "downsample and strip drop zone marks" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const marked = osc ++ "7700;1;2" ++ st ++ "x" ++ osc ++ "7700" ++ st ++ osc ++ "2;t" ++ st;
+    try downsample(&out.writer, marked, .ansi256);
+    try testing.expectEqualStrings("x" ++ osc ++ "2;t" ++ st, out.written());
 }
 
 test "downsample: underline colors and styles" {

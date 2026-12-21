@@ -27,8 +27,8 @@ contents: []const []const u8 = &.{},
 active: usize = 0,
 /// Written between titles.
 separator: []const u8 = " │ ",
-/// The screen row this is drawn from, for mouse clicks.
-top: usize = 0,
+/// The zone the titles are marked in, for mouse clicks (`tui.zone`).
+zone: u32 = tui.zone.id("tabs"),
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -64,26 +64,20 @@ pub fn update(tabs: *Tabs, msg: tui.Msg) tui.Cmd {
     return .none;
 }
 
-/// A left click on a title, on screen row `top`, makes its tab active.
+/// A left click on a title makes its tab active.
 fn click(tabs: *Tabs, mouse: tui.input.Mouse) void {
-    if (mouse.button != .left or mouse.action != .press or mouse.y != tabs.top) return;
-    var x: usize = 0;
-    for (tabs.titles, 0..) |title, i| {
-        if (i > 0) x += tui.width.of(tabs.separator);
-        const width = tui.width.of(title);
-        if (mouse.x >= x and mouse.x < x + width) {
-            tabs.active = i;
-            return;
-        }
-        x += width;
-    }
+    if (mouse.button != .left or mouse.action != .press) return;
+    const hit = mouse.inZone(tabs.zone) orelse return;
+    if (hit.index < tabs.titles.len) tabs.active = hit.index;
 }
 
 pub fn view(tabs: *const Tabs, w: *Writer) Writer.Error!void {
     for (tabs.titles, 0..) |title, i| {
         if (i > 0) try tabs.styles.separator.paint(w, tabs.separator);
         const style = if (i == tabs.active) tabs.styles.active else tabs.styles.inactive;
+        try tui.zone.begin(w, tabs.zone, @intCast(i));
         try style.paint(w, title);
+        try tui.zone.end(w);
     }
     if (tabs.active < tabs.contents.len) {
         try w.writeByte('\n');
@@ -127,7 +121,10 @@ test "titles only, and the active one styled" {
         .separator = "|",
         .styles = .{ .active = .{ .reverse = true }, .inactive = .{}, .separator = .{} },
     };
-    try tabs.view(&w);
+    var marked: Writer.Allocating = .init(testing.allocator);
+    defer marked.deinit();
+    try tabs.view(&marked.writer);
+    try tui.ansi.downsample(&w, marked.written(), .truecolor);
     try testing.expectEqualStrings("a|\x1b[7mb\x1b[0m", w.buffered());
 }
 
@@ -147,4 +144,9 @@ test "the mouse: a click on a title switches to its tab" {
     try testing.expectEqual(1, d.model().active);
     try d.send(.{ .mouse = .{ .x = 0, .y = 1, .button = .left, .action = .press } });
     try testing.expectEqual(1, d.model().active);
+    try d.click(tui.zone.id("tabs"), 2);
+    try testing.expectEqual(2, d.model().active);
+    // The separator is no title.
+    try d.send(.{ .mouse = .{ .x = 3, .y = 0, .button = .left, .action = .press } });
+    try testing.expectEqual(2, d.model().active);
 }

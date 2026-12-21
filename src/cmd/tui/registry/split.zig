@@ -16,7 +16,8 @@
 //! and the whole terminal less `reserved` rows (left for a tab row or a help line) across.
 //! Content longer or wider than its pane is cut, so a pane never pushes the others out of
 //! place; scroll it with a `viewport`. Keys: tab and shift+tab move the focus, wrapping;
-//! the split never quits. Nest splits by drawing one into another's pane at `inner`'s size.
+//! a click in a pane focuses it (each pane is a part of the zone `zone`); the split never
+//! quits. Nest splits by drawing one into another's pane at `inner`'s size.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -32,6 +33,8 @@ focused: usize = 0,
 size: tui.layout.Size = .{ .width = 80, .height = 24 },
 /// Rows of the terminal the rest of the view takes.
 reserved: usize = 0,
+/// The zone the panes are marked in, for mouse clicks (`tui.zone`).
+zone: u32 = tui.zone.id("split"),
 styles: Styles = .{},
 
 pub const Direction = enum {
@@ -55,10 +58,12 @@ pub const Styles = struct {
 /// The most panes one split lays out.
 pub const max_panes = 16;
 
-/// Moves the focus on tab and shift+tab, and fits the terminal on a resize. Never quits.
+/// Moves the focus on tab and shift+tab or a click, and fits the terminal on a resize.
+/// Never quits.
 pub fn update(split: *Split, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = split.handleKey(key),
+        .mouse => |mouse| _ = split.handleMouse(mouse),
         .resize => |size| split.size = .{ .width = size.width, .height = @as(usize, size.height) -| split.reserved },
         else => {},
     }
@@ -74,6 +79,15 @@ pub fn handleKey(split: *Split, key: tui.input.Key) bool {
     } else if (key.matches("shift+tab")) {
         split.focused = (split.focused + n - 1) % n;
     } else return false;
+    return true;
+}
+
+/// Focuses the pane a left click is in; whether it was in one.
+pub fn handleMouse(split: *Split, mouse: tui.input.Mouse) bool {
+    if (mouse.button != .left or mouse.action != .press) return false;
+    const hit = mouse.inZone(split.zone) orelse return false;
+    if (hit.index >= split.panes.len) return false;
+    split.focused = hit.index;
     return true;
 }
 
@@ -110,14 +124,14 @@ pub fn view(split: *const Split, w: *Writer, contents: []const []const u8) Write
             for (0..height) |row| {
                 if (row > 0) try w.writeByte('\n');
                 for (boxes, 0..) |box, i| {
-                    try split.writeRow(w, i, box, contentOf(contents, i), row);
+                    try split.writeMarkedRow(w, i, box, contentOf(contents, i), row);
                 }
             }
         },
         .vertical => for (boxes, 0..) |box, i| {
             for (0..box.height) |row| {
                 if (i > 0 or row > 0) try w.writeByte('\n');
-                try split.writeRow(w, i, box, contentOf(contents, i), row);
+                try split.writeMarkedRow(w, i, box, contentOf(contents, i), row);
             }
         },
     }
@@ -125,6 +139,13 @@ pub fn view(split: *const Split, w: *Writer, contents: []const []const u8) Write
 
 fn contentOf(contents: []const []const u8, i: usize) []const u8 {
     return if (i < contents.len) contents[i] else "";
+}
+
+/// `writeRow`, as part `i` of the zone.
+fn writeMarkedRow(split: *const Split, w: *Writer, i: usize, box: tui.layout.Size, content: []const u8, row: usize) Writer.Error!void {
+    try tui.zone.begin(w, split.zone, @intCast(i));
+    try split.writeRow(w, i, box, content, row);
+    try tui.zone.end(w);
 }
 
 /// Row `row` of pane `i`'s box: its top border with the title, a line of content between
@@ -180,7 +201,10 @@ fn expectView(split: Split, contents: []const []const u8, expected: []const u8) 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try split.view(&out.writer, contents);
-    try testing.expectEqualStrings(expected, out.written());
+    var unmarked: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer unmarked.deinit();
+    try tui.ansi.downsample(&unmarked.writer, out.written(), .truecolor);
+    try testing.expectEqualStrings(expected, unmarked.written());
 }
 
 test "side by side: titled borders, content cut to fit, sizes from constraints" {
@@ -216,4 +240,58 @@ test "stacked, and tab moves the focus round" {
     try testing.expectEqual(1, split.focused);
     _ = split.update(.{ .key = .{ .code = .tab } });
     try testing.expectEqual(0, split.focused);
+}
+
+test "the mouse: a click in a pane focuses it, and reaches zones inside it" {
+    const Panes = struct {
+        const rows = tui.zone.id("rows");
+        split: Split,
+        clicked: ?u32 = null,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            _ = m.split.update(msg);
+            if (msg == .mouse) {
+                if (msg.mouse.inZone(rows)) |hit| m.clicked = hit.index;
+            }
+            return .none;
+        }
+
+        pub fn view(m: *const @This(), w: *Writer) Writer.Error!void {
+            var items: Writer.Allocating = .init(testing.allocator);
+            defer items.deinit();
+            for ([_][]const u8{ "one", "two", "three" }, 0..) |item, i| {
+                if (i > 0) try items.writer.writeByte('\n');
+                try tui.zone.block(&items.writer, rows, @intCast(i), item);
+            }
+            try w.writeAll("tabs here\n");
+            try m.split.view(w, &.{ "notes", items.written() });
+        }
+    };
+    var d: tui.testing.Driver(Panes) = try .init(testing.allocator, .{
+        .split = .{
+            .panes = &.{ .{ .title = "Notes", .size = .{ .length = 10 } }, .{ .title = "Items" } },
+            .reserved = 1,
+            .styles = plain,
+        },
+    }, .{ .program = .{ .size = .{ .width = 30, .height = 6 } } });
+    defer d.deinit();
+    try d.expectFrame(
+        \\tabs here
+        \\╭─Notes──╮╭─Items────────────╮
+        \\│notes   ││one               │
+        \\│        ││two               │
+        \\│        ││three             │
+        \\╰────────╯╰──────────────────╯
+    );
+    // Row 3 of the screen is the second item, inside the second pane.
+    try d.send(.{ .mouse = .{ .x = 12, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().split.focused);
+    try testing.expectEqual(1, d.model().clicked.?);
+    // Past the item's text the pane takes the click, the item does not.
+    d.model().clicked = null;
+    try d.click(tui.zone.id("split"), 0);
+    try testing.expectEqual(0, d.model().split.focused);
+    try d.send(.{ .mouse = .{ .x = 20, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(1, d.model().split.focused);
+    try testing.expectEqual(null, d.model().clicked);
 }

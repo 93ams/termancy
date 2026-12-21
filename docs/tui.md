@@ -92,6 +92,12 @@ A model may also have:
 
 - `tui.Keymap` declares key bindings once, for matching keys and for the help line.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
+- `tui.zone` maps mouse clicks, as bubblezone does: a view marks parts of its text
+  (`zone.begin(w, id, index)` ... `zone.end(w)`, or `zone.block` for each line of a block),
+  and on a `.mouse` message `mouse.inZone(id)` says which part was hit and where in it,
+  however the view was joined, padded, or boxed. The marks take no room and never reach the
+  terminal. `list`, `table`, `tabs`, and `split` mark their rows, titles, and panes. Zones
+  are in frame rows, so they match the mouse in full-screen programs.
 - `Options.queries` asks the terminal for its colors (dark or light, `Rgb.isDark`), whether it
   knows a mode, and the kitty keyboard protocol; replies arrive as `.report` messages.
 - `Program.Options.kitty_keyboard` asks the terminal for the kitty keyboard protocol, for
@@ -117,6 +123,7 @@ it owns its model.
 
 - It compares screens and output with golden files, and moves the clock until something
   shows (`advanceUntil`), as teatest does.
+- `click(zone_id, index)` clicks a zone's part wherever the frame put it.
 - `testing.Screen.writeSvg` draws what a test's terminal shows as an SVG image.
 
 ## Components
