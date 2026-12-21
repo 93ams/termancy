@@ -195,6 +195,10 @@ git history.
 
 ### Added
 
+- **Nushell completion:** `completion nushell` prints a script that installs an external
+  completer calling `__complete2`, handing other commands to the completer already set;
+  `completion install` recognizes `nu` and says how to load it.
+
 - **`cli.LineEditor` and `cli.repl` editing:**
   - Lines wider than the terminal redraw from their first row (`columns`).
   - ctrl+r searches the history, readline style.
@@ -627,6 +631,11 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **`cli.testing.run` fails when a handler writes to file descriptor 1** instead of
+  through `ctx.out`, with `error.WroteToStdout` and what it wrote. Under `zig build test`
+  such a write corrupted the build runner's pipe and the build hung silently. Windows and
+  WASI are not guarded.
 
 - **`app | head` no longer crashes on Windows when the pipe came from Git Bash or MSYS2,**
   or an IDE console: a standard stream inherited for asynchronous I/O answered a write
