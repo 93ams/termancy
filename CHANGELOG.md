@@ -9,6 +9,11 @@ git history.
 
 ### Breaking
 
+- **`list`, `table`, `tabs`, and `select` map clicks by zone:** their `top` fields are
+  gone (a `zone` id replaces them) and `List.handleMouse` takes only the mouse. A click
+  needs a `Program` or `testing.Driver`, which attach the frame's zones; two components
+  of one kind in a view need distinct `zone` ids.
+
 - **The `progress` component animates through `motion.Animation`:** its `spring`,
   `frame_interval`, `frame_id`, `shown`, `velocity`, and `moving` fields became one
   `motion` field. Copies made with `termancy tui add` keep working until updated.
@@ -198,6 +203,16 @@ git history.
   registration against.
 
 ### Added
+
+- **Clickable zones** (`tui.zone`, as bubblezone): a view marks parts of its text, and
+  `mouse.inZone(id)` says which part a click hit and where, through joins, padding, and
+  borders; the marks never reach the terminal. `testing.Driver.click(id, index)` clicks
+  one. `filter` takes clicks in reverse mode, `split` focuses the pane clicked, and
+  `termancy ui` components take clicks under `--header` and `--padding`.
+- **`toast` and `palette` components:** notifications with a level that stack in a corner
+  and expire on their own timeouts; a command palette over a `tui.Keymap` that
+  fuzzy-finds an action, shows its keys, and returns it on enter. `keymap.labelOf` is
+  public.
 
 - **Accessible prompts:** `tui.plain` asks line by line for screen readers (numbered
   choices, y/n, typed answers, a refused answer asked again), shared with `termancy ui`'s
