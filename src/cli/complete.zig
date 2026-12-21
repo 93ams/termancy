@@ -34,9 +34,11 @@ pub const Shell = enum {
     zsh,
     fish,
     powershell,
+    nushell,
 
-    /// The shell named `name` (`bash`), or null.
+    /// The shell named `name` (`bash`, or `nu` for nushell), or null.
     pub fn fromName(name: []const u8) ?Shell {
+        if (std.mem.eql(u8, name, "nu")) return .nushell;
         for (std.enums.values(Shell)) |shell| {
             if (std.mem.eql(u8, name, @tagName(shell))) return shell;
         }
@@ -339,6 +341,7 @@ pub fn script(
         .zsh => zsh_script,
         .fish => fish_script,
         .powershell => powershell_script,
+        .nushell => nushell_script,
     };
     // `@NAME@`, `@IDENT@`, and `@GENERATOR@` stand for the program, a shell identifier
     // made from it, and the command that prints the script.
@@ -560,6 +563,50 @@ const powershell_script =
     \\
 ;
 
+const nushell_script =
+    \\# nushell completion for @NAME@. Load with (nushell sources no pipe; it loads this file):
+    \\#   @GENERATOR@ | save --force ($nu.user-autoload-dirs | first | path join '@NAME@.nu')
+    \\def __@IDENT@_paths [prefix: string, value: string, pattern: string, dirs: bool] {
+    \\    # A word that globs nothing, or names no directory, offers nothing.
+    \\    let found = try { ls --all ($"($value)($pattern)" | into glob) } catch { [] }
+    \\    $found | where {|it| not $dirs or $it.type == dir } | each {|it|
+    \\        let slash = if $it.type == dir { '/' } else { '' }
+    \\        {value: $"($prefix)($it.name)($slash)"}
+    \\    }
+    \\}
+    \\def __@IDENT@_complete [words: list<string>] {
+    \\    let current = $words | last
+    \\    let lines = do { ^'@NAME@' __complete2 ...$words } | complete | get stdout | lines
+    \\    # Nothing to offer: null lets nushell complete file names.
+    \\    if ($lines | is-empty) { return null }
+    \\    let prefix = $lines | where ($it | str starts-with ':prefix ')
+    \\        | each { str substring 8.. } | append '' | first
+    \\    let value = $current | str substring ($prefix | str length)..
+    \\    $lines | where not ($it | str starts-with ':prefix ') | each {|line|
+    \\        if $line == ':dirs' {
+    \\            __@IDENT@_paths $prefix $value '*' true
+    \\        } else if $line == ':files' {
+    \\            __@IDENT@_paths $prefix $value '*' false
+    \\        } else if ($line | str starts-with ':file ') {
+    \\            __@IDENT@_paths $prefix $value $"*.($line | str substring 6..)" false
+    \\        } else {
+    \\            let parts = $line | split row -n 2 "\t"
+    \\            [{value: $parts.0, description: ($parts | get 1? | default '')}]
+    \\        }
+    \\    } | flatten
+    \\}
+    \\let __@IDENT@_previous = $env.config.completions.external.completer?
+    \\$env.config.completions.external.enable = true
+    \\$env.config.completions.external.completer = {|spans|
+    \\    if ($spans.0 | path basename) == '@NAME@' {
+    \\        __@IDENT@_complete ($spans | skip 1)
+    \\    } else if $__@IDENT@_previous != null {
+    \\        do $__@IDENT@_previous $spans
+    \\    }
+    \\}
+    \\
+;
+
 /// A `completion` command with one subcommand per shell, which print the script. Mount it
 /// wherever it belongs in a tree; `App` mounts it on the root unless told not to. Scripts
 /// always call `<app> __complete2`, which `App` answers at the root.
@@ -576,6 +623,7 @@ pub const command = spec.command(.{
         shellCommand(.zsh, "source <(<this command>)"),
         shellCommand(.fish, "<this command> | source"),
         shellCommand(.powershell, "<this command> | Out-String | Invoke-Expression"),
+        shellCommand(.nushell, nushell_load),
         install_command,
     },
 });
@@ -598,7 +646,8 @@ const install_command = spec.command(.{
     \\  fish  $XDG_CONFIG_HOME/fish/completions/<app>.fish
     \\
     \\Without a shell, uses the one $SHELL names. PowerShell has no such place; the
-    \\command says what to add to $PROFILE instead. Run it again after an update.
+    \\command says what to add to $PROFILE instead. Nor has nushell one this program can
+    \\tell from outside; the command says what to run in it. Run it again after an update.
     ,
     .args = install_args,
     .dry_run = true,
@@ -617,6 +666,13 @@ fn runInstall(ctx: *Context, args: InstallArgs) !void {
     if (shell == .powershell) {
         return ctx.fail("PowerShell loads completions from $PROFILE; add this line to it:\n" ++
             "  {s} | Out-String | Invoke-Expression", .{generator.written()});
+    }
+    if (shell == .nushell) {
+        return ctx.fail("nushell loads completions from its autoload directory; run this in it:" ++
+            "\n  {s} | save --force ($nu.user-autoload-dirs | first | path join '{s}.nu')", .{
+            generator.written(),
+            ctx.app_name,
+        });
     }
     const target = try installPath(ctx.arena, ctx.environ, shell, ctx.app_name) orelse
         return ctx.fail("$HOME is not set; cannot tell where the script goes", .{});
@@ -658,9 +714,13 @@ fn installPath(
             "completions",
             try std.mem.concat(arena, u8, &.{ app_name, ".fish" }),
         }),
-        .powershell => null,
+        .powershell, .nushell => null,
     };
 }
+
+// The autoload directories are nushell's own (0.101 and later); a script cannot tell them.
+const nushell_load = "<this command> | save --force " ++
+    "($nu.user-autoload-dirs | first | path join '<app>.nu')";
 
 fn shellCommand(comptime shell: Shell, comptime how: []const u8) Command {
     return spec.command(.{
@@ -771,7 +831,18 @@ test "scripts name the program" {
         try testing.expect(std.mem.indexOf(u8, out.written(), "my-app") != null);
     }
     try testing.expectEqual(Shell.zsh, Shell.fromName("zsh").?);
+    try testing.expectEqual(Shell.nushell, Shell.fromName("nu").?);
     try testing.expectEqual(null, Shell.fromName("tcsh"));
+}
+
+test "the nushell script keeps the completer it finds for other commands" {
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try script(&out.writer, .nushell, "my-app", "my-app completion nushell");
+    const text = out.written();
+    try testing.expect(std.mem.indexOf(u8, text, "^'my-app' __complete2 ...$words") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "do $__my_app_previous $spans") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "path join 'my-app.nu'") != null);
 }
 
 test "after --, nothing but files" {
@@ -1060,6 +1131,13 @@ test "install writes each shell's script where it loads it, named after the app"
     const fish = sep ++ ".config" ++ sep ++ "fish" ++ sep ++ "completions" ++ sep ++ "app.fish\n";
     try testing.expect(std.mem.endsWith(u8, dry.out, fish));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, ".config", .{}));
+
+    // nushell's autoload directory is its own to tell: the command says what to run in it.
+    const nu_env: []const [2][]const u8 = &.{ .{ "HOME", home }, .{ "SHELL", "/usr/bin/nu" } };
+    const nu = try cli_testing.run(app, &.{ "tools", "completion", "install" }, .{ .env = nu_env });
+    defer nu.deinit();
+    try testing.expectEqual(1, nu.status);
+    try testing.expect(std.mem.indexOf(u8, nu.err, "app tools completion nushell | save") != null);
 
     const no_shell: []const [2][]const u8 = &.{.{ "HOME", home }};
     const unknown = try cli_testing.run(app, &.{ "tools", "completion", "install" }, .{

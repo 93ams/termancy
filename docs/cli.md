@@ -201,13 +201,13 @@ and `ctx.configError` reports a configuration that cannot be used with exit stat
 - **Quiet:** `-q/--quiet` everywhere.
 - **Version:** `-V/--version` when the app has a version. `cli.version.string(.{ .version,
   .commit, .date })` formats it from `build.zig` options.
-- **Completion:** `completion <bash|zsh|fish|powershell>` (`cli.complete.command`, mountable
-  anywhere; set `App.completion_command = false` to move it), and `completion install [shell]`
-  writes the script where the shell loads it by itself. Scripts call back into the binary, so
-  they never drift from the tree. A completer, `fn (*cli.Context, prefix: []const u8)
-  ![]const cli.Candidate` in `.complete`, offers values computed at run time; it receives the
-  flags and arguments typed so far, so `termancy cfg -c prod.toml get <TAB>` completes the keys
-  of `prod.toml`.
+- **Completion:** `completion <bash|zsh|fish|powershell|nushell>` (`cli.complete.command`,
+  mountable anywhere; set `App.completion_command = false` to move it), and `completion install
+  [shell]` writes the script where the shell loads it by itself (for PowerShell and nushell it
+  says what to run instead). Scripts call back into the binary, so they never drift from the
+  tree. A completer, `fn (*cli.Context, prefix: []const u8) ![]const cli.Candidate` in
+  `.complete`, offers values computed at run time; it receives the flags and arguments typed so
+  far, so `termancy cfg -c prod.toml get <TAB>` completes the keys of `prod.toml`.
 - **Docs:** `cli.docs.write` renders Markdown, a man page, HTML, or JSON (the whole tree, shaped
   for tool schemas). `cli.docs.writeManTree` writes one man page per command, with an
   ENVIRONMENT section for the variables its flags read and an EXIT STATUS section

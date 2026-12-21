@@ -6,7 +6,7 @@
 //! checked-in fixtures never change (see `addEditChains`); so do the generators, whose
 //! generated project is then built and run by `zig build` (see `addProjectChains`). The
 //! generated completion scripts are also run by each shell the host has: bash, zsh, fish,
-//! and PowerShell (`pwsh`).
+//! PowerShell (`pwsh`), and nushell (`nu`).
 
 /// What `termancy --version` prints: the version in `build.zig.zon`.
 const version = @import("../build.zig.zon").version;
@@ -1674,6 +1674,7 @@ const cases = [_]Case{
             "zsh\tPrint the zsh completion script\n" ++
             "fish\tPrint the fish completion script\n" ++
             "powershell\tPrint the powershell completion script\n" ++
+            "nushell\tPrint the nushell completion script\n" ++
             "install\tInstall the completion script for your shell\n",
     },
 };
@@ -2520,7 +2521,7 @@ const bash_cases = [_]ShellCase{
     .{ .words = &.{ "cli", "docs", "--dir=y" }, .stdout = "--dir=yaml/\n" },
     .{
         .words = &.{ "cli", "completion", "" },
-        .stdout = "bash\nzsh\nfish\npowershell\ninstall\n",
+        .stdout = "bash\nzsh\nfish\npowershell\nnushell\ninstall\n",
     },
 };
 
@@ -2585,8 +2586,41 @@ const powershell_cases = [_]ShellCase{
             "zsh\tPrint the zsh completion script\n" ++
             "fish\tPrint the fish completion script\n" ++
             "powershell\tPrint the powershell completion script\n" ++
+            "nushell\tPrint the nushell completion script\n" ++
             "install\tInstall the completion script for your shell\n",
     },
+};
+
+const nushell_cases = [_]ShellCase{
+    .{
+        .words = &.{ "cfg", "ex" },
+        .stdout = "explain\tShow where each value comes from\n",
+    },
+    .{ .words = &.{ "cfg", "get", "--o" }, .stdout = "--output\tOutput format\n" },
+    .{
+        .words = &.{ "ui", "choose", "--cursor.f" },
+        .stdout = "--cursor.foreground\t" ++ color_help,
+    },
+    .{ .words = &.{ "cfg", "-c", "se" }, .stdout = "seeds.toml\t\nservers.toml\t\n" },
+    .{ .words = &.{ "cfg", "-c", "glob" }, .stdout = "glob[1].toml\t\n" },
+    .{ .words = &.{ "cli", "docs", "--dir", "y" }, .stdout = "yaml/\t\n" },
+    .{
+        .words = &.{ "cfg", "--config=se" },
+        .stdout = "--config=seeds.toml\t\n--config=servers.toml\t\n",
+    },
+    .{ .words = &.{ "cli", "docs", "--dir=y" }, .stdout = "--dir=yaml/\t\n" },
+    // The word after a space, which nushell would drop as an argument.
+    .{
+        .words = &.{ "cli", "completion", "" },
+        .stdout = "bash\tPrint the bash completion script\n" ++
+            "zsh\tPrint the zsh completion script\n" ++
+            "fish\tPrint the fish completion script\n" ++
+            "powershell\tPrint the powershell completion script\n" ++
+            "nushell\tPrint the nushell completion script\n" ++
+            "install\tInstall the completion script for your shell\n",
+    },
+    // Nothing to offer: the script leaves it to nushell's file completion.
+    .{ .words = &.{ "cfg", "get", "k" }, .stdout = "<files>\n" },
 };
 
 /// A shell that runs one of the `test/complete.*` scripts.
@@ -2598,6 +2632,9 @@ const Shell = struct {
     script: []const u8,
     /// PowerShell needs its environment (on Windows, `SystemRoot` and the like).
     clear_environment: bool = true,
+    /// The words go on standard input, one per line, instead of as arguments: nushell drops
+    /// an empty argument.
+    words_on_stdin: bool = false,
 };
 
 /// Each shell is optional except bash on POSIX hosts; look for them while configuring.
@@ -2628,6 +2665,15 @@ fn addShellCompletion(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Bu
         };
         addShellCases(b, exe, step, shell, &powershell_cases);
     }
+    if (findShell(b, "nu")) |nu| {
+        const shell: Shell = .{
+            .program = nu,
+            .args = &.{ "--no-config-file", "--stdin" },
+            .script = "test/complete.nu",
+            .words_on_stdin = true,
+        };
+        addShellCases(b, exe, step, shell, &nushell_cases);
+    }
 }
 
 fn findShell(b: *std.Build, name: []const u8) ?[]const u8 {
@@ -2650,7 +2696,12 @@ fn addShellCases(
         run.addArgs(shell.args);
         run.addFileArg(b.path(shell.script));
         run.addArtifactArg(exe);
-        run.addArgs(case.words);
+        if (shell.words_on_stdin) {
+            const words = std.mem.join(b.allocator, "\n", case.words) catch @panic("OOM");
+            run.setStdIn(.{ .bytes = words });
+        } else {
+            run.addArgs(case.words);
+        }
         run.setCwd(b.path("test/fixtures"));
         if (shell.clear_environment) run.clearEnvironment();
         run.expectStdOutEqual(case.stdout);

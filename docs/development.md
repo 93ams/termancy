@@ -25,7 +25,7 @@ docs/                                         these pages
 | `zig build` | builds `zig-out/bin/termancy` |
 | `zig build test` | everything below except `check` |
 | `zig build unit` | unit tests of every library and of `termancy`, leak-checked |
-| `zig build e2e` | runs the `termancy` binary and compares its output, including live bash, zsh, fish, and PowerShell completion, `tui` widgets driven through a pseudo-terminal, and generated projects built with `zig build` |
+| `zig build e2e` | runs the `termancy` binary and compares its output, including live bash, zsh, fish, PowerShell, and nushell completion, `tui` widgets driven through a pseudo-terminal, and generated projects built with `zig build` |
 | `zig build compile-errors` | checks that misuse of `cli.command` and bad `.zon` defaults are compile errors with the promised message |
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
