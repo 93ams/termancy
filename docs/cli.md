@@ -141,7 +141,9 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.feature = "APP_BETA"` | hidden until the feature is on |
 | `.internal = true` | state, such as a flow's, that is not a flag |
 
-Beside `.fields`, `.exclusive`, `.together`, and `.one_required` take groups of fields:
+Beside `.fields`, `.env_prefix = "APP"` gives every flag the variable `APP_` and its name in
+SCREAMING_SNAKE (`--dry-run` reads `APP_DRY_RUN`; `"APP_"` works too, and `APP` is the
+spelling `cfg` takes), and `.exclusive`, `.together`, and `.one_required` take groups of fields:
 `.exclusive = &.{&.{ .json, .yaml }}`. `.naming = .preserve` keeps the fields' snake_case
 names (`--dry_run`, groups joined with `_`: `--cache_dir`) instead of kebab case; a
 field's `.name` and a group's `.separator` still win. A bool is negated by `--no-x` or
