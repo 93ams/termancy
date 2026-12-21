@@ -632,6 +632,11 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **SSH sessions re-key instead of dropping:** `sys.ssh` servers and clients re-key after
+  1 GiB either way or an hour under one key (`Config.rekey`), where they used to hang up
+  before the sequence number wrapped. Packets written during an exchange are held and
+  sent under the new keys. Checked against OpenSSH with `RekeyLimit=1K`.
+
 - **`cli.testing.run` fails when a handler writes to file descriptor 1** instead of
   through `ctx.out`, with `error.WroteToStdout` and what it wrote. Under `zig build test`
   such a write corrupted the build runner's pipe and the build hung silently. Windows and
