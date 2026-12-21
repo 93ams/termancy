@@ -168,6 +168,7 @@ The generated project builds and its tests pass with no edits. For a walkthrough
 | | |
 |---|---|
 | [Your first app in 10 minutes](docs/guide.md) | a guided tour: config, a flow, live progress, a TUI picker |
+| [Cookbook](docs/cookbook.md) | short recipes: build progress, a REPL, layered config, CLI tests, big tables, SSH-served TUIs |
 | [`cli`](docs/cli.md), [`cfg`](docs/cfg.md), [`field`](docs/field.md), [`term`](docs/term.md), [`tui`](docs/tui.md), [`sys`](docs/sys.md) | each library in depth |
 | [The `termancy` program](docs/termancy.md) | every command |
 | [Examples](examples/README.md) | small runnable apps, each showing a set of features |

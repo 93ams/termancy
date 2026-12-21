@@ -1,0 +1,182 @@
+# Cookbook
+
+Short recipes for common jobs, each pointing at the feature that does it and an example
+that uses it. The examples build and run with `zig build examples`; the doc comment at the
+top of each `main.zig` says how to try it. Components (`table`, `split`, ...) are copied
+into a project with `termancy tui add <name>`.
+
+## Progress for a build tool
+
+Stream a command's output into the scrollback with a live status line under it, and leave
+every line (compiler diagnostics included) in the scrollback afterwards:
+
+- run inline, as `tui.Program` does by default (`Options.alt_screen = false`);
+- read the output in `Model.stream`, started with `Cmd.stream(id, arg)`; each
+  `sink.send(msg)` arrives in `update` as an `.app` message, and the stream is canceled
+  when the program quits;
+- queue the lines in the model and print them in `Model.above`, which writes above the
+  frame once; the frame (the status line) stays at the bottom.
+
+Example: [`buildlog`](../examples/buildlog/main.zig) (`zig-out/bin/buildlog -- zig build
+test`). Without a model, `term.live` draws spinners and progress bars over plain output.
+
+## A REPL with history and completion
+
+`cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line
+editor with history (up and down, ctrl+r to search, suggestions from the history) and tab
+completion from the same tree the shell scripts complete from; piped, it reads a script.
+`history_path` keeps the history between runs:
+
+```zig
+const status = cli.repl.run(app, env, .{ .prompt = "app> ", .history_path = path });
+```
+
+A command group can also offer a shell on its subcommands (`.repl = true`). Example:
+[`kv`](../examples/kv/main.zig) (`kv shell`); the `shell` component is an editor to replace
+the default one with (`read_line`).
+
+## Layered configuration with an environment prefix
+
+`cfg.Config` layers defaults, files, the environment, and flags, then decodes the result
+into a struct:
+
+```zig
+config.useEnv(environ);
+try config.automaticEnv("APP"); // APP_SERVER_PORT=9000 sets server.port
+const settings = try config.decode(app, .{}, &diag);
+```
+
+`findFile` looks for a file by name in a list of directories, in any format, and `loadFile`
+loads it. Examples: [`server-config`](../examples/server-config/main.zig) (each value's
+origin), [`conf-d`](../examples/conf-d) (a directory merged across formats),
+[`settings`](../examples/settings/main.zig) (profiles, secrets, edits); [cfg.md](cfg.md).
+
+## INI with repeated keys, in any case
+
+INI has no lists, so tools such as git and systemd repeat a key. `Config.ini_options`
+says how a load reads INI: `.repeated = .list` keeps every value of a repeated key, in
+order, as a list (the default keeps the last). `Config.ignoreKeyCase()` makes keys
+compare without regard to ASCII case, as viper does; INI files loaded after it fold their
+section and key names, so `[Build]` and `[build]` add to one list:
+
+```zig
+config.ini_options.repeated = .list;
+config.ignoreKeyCase(); // before loading the INI files
+```
+
+A key given once stays a string, which a list field still decodes by splitting it on
+commas.
+
+## KDL and HCL configuration
+
+`.kdl` and `.hcl` files load like any other format (`cfg.Format.fromPath` picks by
+extension). KDL 2.0 reads in full and writes back; HCL reads its native syntax without
+evaluating anything (a `${...}` template is kept as text; `var.x` or `1 + 2` is an error),
+and does not write. In KDL a node with
+neither properties nor children is its arguments, and a repeated node name is an array; in
+HCL, a block is the table at its type and labels (`resource "aws_s3_bucket" "logs" {}` is
+`resource.aws_s3_bucket.logs`). The details are at the top of `src/cfg/kdl.zig` and
+`src/cfg/hcl.zig`.
+
+## snake_case flags and aliases
+
+Flags are kebab case by default (`dry_run` is `--dry-run`); `.naming = .preserve` in the
+options of `cli.flags` keeps the field names (`--dry_run`). A flag's `.aliases` adds other
+names, for renames that keep scripts working:
+
+```zig
+const flags = cli.flags(Flags, field.none, .{ .naming = .preserve, .fields = .{
+    .rerun = .{ .aliases = &.{"nocache_test_results"} },
+} });
+```
+
+Commands take `.aliases` too (`.{ .name = "remove", .aliases = &.{"rm"} }`). Example:
+[`git-style`](../examples/git-style/main.zig); every spelling option is in [cli.md](cli.md).
+
+## Large command trees
+
+A command tree is built at compile time. `cli.command` raises the compile-time branch quota
+itself (to a million for the whole tree), so a tree of many commands builds without an
+`@setEvalBranchQuota` of yours. Declaring big subtrees as their own `const`s, as
+[`git-style`](../examples/git-style/main.zig) does, keeps the tree readable.
+
+## Testing a CLI
+
+`cli.testing.run` runs the application in a test, with in-memory output, a chosen
+environment, and its exit status:
+
+```zig
+test "serve uses PORT" {
+    const app: cli.App = .{ .root = &root };
+    const result = try cli.testing.run(app, &.{"serve"}, .{
+        .env = &.{.{ "PORT", "9" }},
+    });
+    defer result.deinit();
+    try result.expect(0, "listening on 9\n", "");
+}
+```
+
+Write output through `ctx.out` and `ctx.err`. Under `zig build`, a test's file descriptor 1
+is the build runner's protocol pipe, and bytes written there directly hang the build; `run`
+points it at a file meanwhile and fails with `error.WroteToStdout` instead. Example: the
+tests at the end of [`git-style`](../examples/git-style/main.zig).
+
+## A TUI served over SSH
+
+`sys.ssh.Server` accepts sessions (by public key, or anyone for a demo), and
+`tui.runSession` runs a `tui` program over each session instead of a terminal, resizes
+included. Example: [`lobby`](../examples/lobby/main.zig) (`lobby serve --anyone`, then
+`ssh -p 2323 ada@localhost`), which also serves the same program to a browser
+(`sys.web.Server`).
+
+## Big tables you can filter
+
+The `table` component draws only the rows on screen, so a frame costs the same for a
+million rows as for ten, except for sizing columns, which reads every row: set
+`Column.width`, or `fit = .shown` to size them from the rows on screen.
+`table.filterRows(gpa, query)` narrows the rows to those with a cell containing `query`
+(ignoring ASCII case), keeping the highlighted row when it still matches; `freeFilter`
+frees what it keeps. The tests at the end of `src/cmd/tui/registry/table.zig` use both.
+
+## Split panes, tabs, and a help line
+
+- `split`: panes side by side or stacked, each in a titled border, tab and shift+tab moving
+  the focus. The model draws each pane's content and hands the texts to `split.view`;
+  `split.inner(i)` is the room inside pane `i`. Leave `reserved` rows for a tab row or a
+  help line.
+- `tabs`: a row of titles, one active; without `contents`, only the row is drawn and the
+  model draws the content.
+- `help`: one line of the main keys from a `tui.Keymap`, or every key after `?`. Declaring
+  the bindings once in the keymap both matches keys in `update` and lists them.
+
+Example: [`monitor`](../examples/monitor/main.zig) (tabs, a table, a keymap listed in the
+view); for a split, the tests at the end of `src/cmd/tui/registry/split.zig`.
+
+## Accessible prompts
+
+With `ACCESSIBLE` set to a true value, prompts become plain lines for screen readers:
+numbered choices, a typed answer, nothing redrawn or colored. `tui.plain.wanted(environ)`
+says whether it is set, and `tui.plain.Lines` asks that way. The `prompts` component
+switches by itself (its `accessible`, or `ACCESSIBLE` when that is null), as `termancy ui`
+does; a `form` asks plainly with `form.askPlainly(&lines)` in place of the program. Example: [`deploy`](../examples/deploy/main.zig) asks through
+`prompts`; try it with `ACCESSIBLE=1`.
+
+## Checking a screen in tests
+
+`term.vt.Screen` is a terminal emulator: write bytes to it and read back what a terminal
+would show. `Screen.text(gpa)` returns the scrollback and the screen as text, in memory
+the caller frees. `tui.testing.Driver` draws a program on one, so a test can check the
+screen after keys and time:
+
+```zig
+var driver: tui.testing.Driver(Counter) = try .init(std.testing.allocator, .{}, .{});
+defer driver.deinit();
+try driver.press("up");
+const shown = try driver.screenText(std.testing.allocator);
+defer std.testing.allocator.free(shown);
+try std.testing.expect(std.mem.indexOf(u8, shown, "count: 1") != null);
+```
+
+`expectScreenGolden` compares it with a file instead (`TERMANCY_UPDATE_GOLDEN=1` rewrites
+it). Example: the tests in [`lobby`](../examples/lobby/main.zig) and
+[`monitor`](../examples/monitor/main.zig).
