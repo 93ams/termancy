@@ -266,9 +266,13 @@ pub const Transport = struct {
                     continue;
                 },
                 else => {
-                    try t.send_lock.lock(t.io);
-                    defer t.send_lock.unlock(t.io);
-                    try t.startIfDue();
+                    // Only the receiving side's counters, which this task alone keeps: the
+                    // lock (held by writers across blocking writes) only once a re-key is due.
+                    if (t.session_id != null and t.due(t.received_bytes, t.recv_packets)) {
+                        try t.send_lock.lock(t.io);
+                        defer t.send_lock.unlock(t.io);
+                        if (!t.exchanging) try t.sendKexinit();
+                    }
                     return payload;
                 },
             }
@@ -373,17 +377,19 @@ pub const Transport = struct {
         t.held.appendSliceAssumeCapacity(payload);
     }
 
-    /// Starts a re-key once the current keys have done enough (`rekey`); the send lock is
-    /// held.
+    /// Starts a re-key once the sending side's keys have done enough (`rekey`); the send
+    /// lock is held.
     fn startIfDue(t: *Transport) Error!void {
         if (t.exchanging or t.session_id == null) return;
-        const tired = if (t.rekey.seconds) |limit|
-            Io.Timestamp.now(t.io, .awake).toSeconds() - t.keyed_at >= limit
-        else
-            false;
-        if (tired or t.sent_bytes >= t.rekey.bytes or t.received_bytes >= t.rekey.bytes or
-            t.send_packets >= rekey_packets or t.recv_packets >= rekey_packets)
-            try t.sendKexinit();
+        if (t.due(t.sent_bytes, t.send_packets)) try t.sendKexinit();
+    }
+
+    /// Whether one direction's keys, having carried `bytes` in `packets`, or the time under
+    /// them, call for a re-key.
+    fn due(t: *const Transport, bytes: u64, packets: u32) bool {
+        if (bytes >= t.rekey.bytes or packets >= rekey_packets) return true;
+        const limit = t.rekey.seconds orelse return false;
+        return Io.Timestamp.now(t.io, .awake).toSeconds() - t.keyed_at >= limit;
     }
 
     fn sendDuringKex(t: *Transport, payload: []const u8) Error!void {
@@ -601,7 +607,11 @@ pub const Transport = struct {
             });
             try t.sendDuringKex(info.bytes());
         }
-        // The new keys are in use both ways: out with what was held.
+        // The new keys are in use both ways: out with what was held. shortcut: the drain
+        // writes under the new keys without checking `rekey`, so a key may carry up to the
+        // channel windows' worth past its limit; and it blocks this reading task, so two
+        // termancy ends each holding more than the sockets buffer could stall each other
+        // (OpenSSH peers keep reading); move the drain to a writer task if that shows up.
         try t.send_lock.lock(t.io);
         defer t.send_lock.unlock(t.io);
         var rest = t.held.items;

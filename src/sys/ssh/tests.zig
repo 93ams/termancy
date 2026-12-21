@@ -211,15 +211,23 @@ test "megabytes each way, past both windows" {
     try testing.expectEqual(sent, got);
 }
 
-test "re-keys started by the client, the server, and both at once" {
-    const small: @import("transport.zig").Rekey = .{ .bytes = 16 * 1024 };
-    for ([_][2]bool{ .{ true, false }, .{ false, true }, .{ true, true } }) |tiny| {
+test "re-keys started by the client, the server, both at once, and by time" {
+    const Rekey = @import("transport.zig").Rekey;
+    const small: Rekey = .{ .bytes = 16 * 1024 };
+    // Each case: the client's limits, then the server's.
+    const cases = [_][2]Rekey{
+        .{ small, .{} },
+        .{ .{}, small },
+        .{ small, small },
+        .{ .{ .seconds = 0 }, .{} },
+    };
+    for (cases) |limits| {
         var f: Fixture = .{
             .config = .{
                 .host_key = hostKey(),
                 .handler = handler,
                 .anyone = true,
-                .rekey = if (tiny[1]) small else .{},
+                .rekey = limits[1],
             },
             .listener = undefined,
         };
@@ -228,7 +236,7 @@ test "re-keys started by the client, the server, and both at once" {
         const client = try f.connect(.{
             .user = "carol",
             .verify_host_key = trust,
-            .rekey = if (tiny[0]) small else .{},
+            .rekey = limits[0],
         });
         defer client.close();
         const session_id = client.transport.session_id.?;
