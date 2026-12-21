@@ -233,7 +233,7 @@ test "Styles.over: what is given replaces the default" {
 const Part = struct { cursor_style: Styles = .{}, item_style: Styles = .{} };
 
 test "a group: dotted, variables under the command's prefix, colors shown" {
-    const set = cli.flags(Part, field.Set(.{spec}), .{ .env_prefix = "APP_", .fields = .{
+    const set = cli.flags(Part, field.Set(.{spec}), .{ .env_prefix = "APP", .fields = .{
         .cursor_style = group("cursor"),
         .item_style = hiddenGroup("item"),
     } });

@@ -201,7 +201,7 @@ status_interrupted: []const u8 = "Interrupted (Ctrl-C)",
 pub const render = @import("field").render;
 
 /// `render` into a new string in `arena`.
-pub fn allocRender(
+pub fn text(
     arena: Allocator,
     template: []const u8,
     args: []const []const u8,
@@ -211,7 +211,20 @@ pub fn allocRender(
     return out.written();
 }
 
+/// Deprecated: use `text`.
+pub const allocRender = text;
+
 const testing = std.testing;
+
+test "allocRender is text" {
+    try testing.expectEqual(&text, &allocRender);
+}
+
+test text {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("b, a", try text(arena.allocator(), "{1}, {0}", &.{ "a", "b" }));
+}
 
 test render {
     var out: Writer.Allocating = .init(testing.allocator);

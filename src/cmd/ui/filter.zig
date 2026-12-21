@@ -71,7 +71,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
     .strip_ansi = .{ .help = term.help.strip_ansi },
     .input_delimiter = .{ .help = term.help.input_delimiter },
     .output_delimiter = .{ .help = term.help.output_delimiter },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_FILTER_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_FILTER", .fields = .{
     .selected = .{ .value_name = "item", .split = ',' },
     .indicator_style = styles.group("indicator"),
     .selected_indicator_style = styles.group("selected-indicator"),

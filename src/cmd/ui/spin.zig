@@ -73,7 +73,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
         .help = "Stop the command after this long (0 waits): status 124, \"timed out\" on stderr",
     },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_SPIN_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_SPIN", .fields = .{
     .spinner = .{ .short = 's' },
     .@"align" = .{ .short = 'a' },
     .spinner_style = styles.group("spinner"),

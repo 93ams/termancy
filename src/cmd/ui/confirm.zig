@@ -48,7 +48,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
         .help = "Answer with the button highlighted after this long (0 waits forever)",
     },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_CONFIRM_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_CONFIRM", .fields = .{
     .default = .{ .value_name = "yes|no" },
     .no_default = .{ .hidden = true },
     .prompt_style = styles.group("prompt"),

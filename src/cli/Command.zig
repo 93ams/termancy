@@ -71,7 +71,7 @@ pub const Args = struct {
     /// prompts.
     positionals: []const Positional = &.{},
 
-    /// Internal, for the parser. Whether every required positional from index `given` on
+    /// Internal: for the parser, not covered by docs/stability.md. Whether every required positional from index `given` on
     /// has a `.prompt`, so an interactive run can ask for them instead of failing.
     pub fn promptsFrom(args: Args, given: usize) bool {
         if (given >= args.min or args.min > args.positionals.len) return false;
@@ -100,8 +100,9 @@ pub const Positional = struct {
     prompt: ?[]const u8 = null,
     /// The placeholder for one value in messages: `int`, `fast|safe`.
     value_name: []const u8 = "",
-    /// Whether `text` is a valid value (one element, for a list); null accepts any text.
-    check: ?*const fn (text: []const u8) bool = null,
+    /// Whether `text` is a valid value by its type (one element, for a list); null accepts
+    /// any text. Internal: built by `cli.args`.
+    accepts: ?*const fn (text: []const u8) bool = null,
 };
 
 /// Relationships between a command's flags, by long name.
@@ -163,8 +164,9 @@ persistent_pre_run: ?Handler = null,
 persistent_post_run: ?Handler = null,
 /// Runs the checks of the command's flags and positionals (`field` specs) that need the
 /// whole decoded value, before any hook of the run: checks across fields, and a list's
-/// own. Reports every problem, then fails with `error.UsageFailed`. Built by `cli.command`.
-check: ?Handler = null,
+/// own. Reports every problem, then fails with `error.UsageFailed`. Internal: built by
+/// `cli.command`.
+validate: ?Handler = null,
 /// Runs after this command or any descendant ends, leaf first, however it ended: after
 /// success, a failure, `ctx.exit`, or an interrupt (`App.cancel_on_interrupt`). For
 /// releasing what a `persistent_pre_run` acquired. Its error is reported only when the
@@ -180,7 +182,6 @@ pub fn matches(command: *const Command, name: []const u8) bool {
     return false;
 }
 
-/// The subcommand called `name` (or aliased so).
 /// Whether the command's name or one of its aliases starts with `prefix`, for prefix
 /// matching (`App.prefix_matching`).
 pub fn startsWith(command: *const Command, prefix: []const u8) bool {
@@ -191,6 +192,7 @@ pub fn startsWith(command: *const Command, prefix: []const u8) bool {
     return false;
 }
 
+/// The subcommand called `name` (or aliased so).
 pub fn findSubcommand(command: *const Command, name: []const u8) ?*const Command {
     for (command.subcommands) |*sub| {
         if (sub.matches(name)) return sub;

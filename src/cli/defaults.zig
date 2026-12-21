@@ -106,12 +106,12 @@ test keyOf {
             return true;
         }
     }.always;
-    const port: Flag = .{ .name = "port", .field = "port", .kind = .value, .check = check };
+    const port: Flag = .{ .name = "port", .field = "port", .kind = .value, .accepts = check };
     const renamed: Flag = .{
         .name = "host",
         .field = "host",
         .kind = .value,
-        .check = check,
+        .accepts = check,
         .key = "net.host",
     };
     const root: Command = .{ .name = "tool" };

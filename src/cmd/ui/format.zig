@@ -26,7 +26,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
         "file), or code's theme (charm, dracula, monokai, tokyo-night, github, ansi)" },
     .width = .{ .help = "Columns to wrap Markdown to (default: the terminal's)" },
     .strip_ansi = .{ .help = term.help.strip_ansi },
-} }}), .{ .env_prefix = "TERMANCY_FORMAT_", .fields = .{
+} }}), .{ .env_prefix = "TERMANCY_FORMAT", .fields = .{
     .type = .{ .short = 't' },
     .language = .{ .short = 'l' },
     .width = .{ .short = 'w' },

@@ -208,14 +208,14 @@ pub fn main(init: std.process.Init) u8 {
     const app: cli.App = .{
         .root = &root,
         .asker = prompts.asker(cli.flow.Asker),
-        .exit_status = exitStatus,
+        .error_status = exitStatus,
     };
     return app.run(init);
 }
 
 const testing = std.testing;
 /// Tests answer with lines on standard input, the asker every app has by default.
-const test_app: cli.App = .{ .root = &root, .exit_status = exitStatus };
+const test_app: cli.App = .{ .root = &root, .error_status = exitStatus };
 
 test "flags answer every question, and production takes the long path" {
     const result = try cli.testing.run(test_app, &.{

@@ -144,7 +144,9 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 Beside `.fields`, `.exclusive`, `.together`, and `.one_required` take groups of fields:
 `.exclusive = &.{&.{ .json, .yaml }}`. `.naming = .preserve` keeps the fields' snake_case
 names (`--dry_run`, groups joined with `_`: `--cache_dir`) instead of kebab case; a
-field's `.name` and a group's `.separator` still win, and `--no-` still negates.
+field's `.name` and a group's `.separator` still win. A bool is negated by `--no-x` or
+`--no_x` under any naming (`--no_x` is the `.preserve` spelling); a flag really named `no_x`
+wins over the negation.
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,
 `[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`. A field without a
@@ -214,7 +216,7 @@ and `ctx.configError` reports a configuration that cannot be used with exit stat
   (`App.exit_statuses` adds the app's own codes, a command's `.exit_statuses` its own).
   `cli.docs.command` mounts it as `docs`.
 - **Exit statuses:** 0 success, 1 failure, 2 usage error, 78 configuration error
-  (`ctx.configError`), 141 when stdout closes early (`app | head`). `App.exit_status` can map
+  (`ctx.configError`), 141 when stdout closes early (`app | head`). `App.error_status` can map
   errors to others.
 
 ## Per-command options
@@ -239,7 +241,7 @@ All off by default.
 |---|---|
 | `response_files` | `@args.txt` expands to its words |
 | `prefix_matching` | `app conf` runs `config` |
-| `plugins = "app-"` | `app deploy` runs `app-deploy` from `PATH`, as git does |
+| `plugin_prefix = "app-"` | `app deploy` runs `app-deploy` from `PATH`, as git does |
 | `cancel_on_interrupt` | Ctrl-C cancels the command's `std.Io` work, runs `cleanup`, exits 130 |
 | `messages` | every sentence the library prints, replaceable to translate |
 | `translations` | [translation](#translation) |

@@ -25,7 +25,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
     .soft_wrap = .{ .help = "Wrap long lines; with --no-soft-wrap, left/right scroll sideways" },
     .timeout = .{ .help = term.help.timeout },
     .show_help = .{ .help = term.help.show_help },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_PAGER_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_PAGER", .fields = .{
     .style = styles.top,
     .line_number_style = styles.group("line-number"),
     .match_style = styles.group("match"),

@@ -98,7 +98,7 @@ pub const prompt = @import("prompt.zig");
 /// Running a command tree as an interactive shell.
 pub const repl = @import("repl.zig");
 pub const LineEditor = @import("LineEditor.zig");
-/// Commands from other programs on `PATH`, as git runs `git-<name>`: `App.plugins`.
+/// Commands from other programs on `PATH`, as git runs `git-<name>`: `App.plugin_prefix`.
 pub const plugins = @import("plugins.zig");
 /// Showing long text through `$PAGER`: `App.pager`.
 pub const pager = @import("pager.zig");

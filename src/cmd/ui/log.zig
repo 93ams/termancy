@@ -41,7 +41,7 @@ const flags_flags = cli.flags(Flags, field_.Set(.{ field_.Spec(Flags){ .fields =
     .min_level = .{ .help = "Write nothing for levels below this (a record with no level " ++
         "is always written)" },
 } }, styles.spec }), .{
-    .env_prefix = "TERMANCY_LOG_",
+    .env_prefix = "TERMANCY_LOG",
     .exclusive = &.{&.{ .format, .structured }},
     .fields = .{
         // TERMANCY_LOG_LEVEL is --min-level's.

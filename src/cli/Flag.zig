@@ -57,7 +57,7 @@ hidden: bool = false,
 deprecated: ?[]const u8 = null,
 /// The type of each value. Meaningful for `value` flags; a counter's value is its count.
 value_type: ValueType = .string,
-/// The accepted values, for an enum or a string with `.one_of`; offered by completion and
+/// The accepted values, for an enum or a string with `.oneOf`; offered by completion and
 /// shown in help.
 choices: []const []const u8 = &.{},
 /// What the field's built-in checks are (`field.Check`'s `about`), for help and docs:
@@ -66,7 +66,7 @@ about: []const field_.About = &.{},
 /// Runs the field's checks on one value as typed (one element, for a list): writes why it
 /// is invalid to `w`, sets `about` when a built-in check failed, and returns
 /// `error.Invalid`. Null when the field has no checks. Run on each value given, and on an
-/// answer to a prompt; checks across fields wait for `Command.check`.
+/// answer to a prompt; checks across fields wait for `Command.validate`.
 validate: ?*const fn (
     text: []const u8,
     w: *std.Io.Writer,
@@ -96,8 +96,9 @@ also: []const u8 = "",
 /// field's path below the settings, which `cfg.Config.bindFlags` sets (and translates to
 /// the key `cfg.settings` gives it) and `App.defaults` reads its default from.
 key: ?[]const u8 = null,
-/// Whether `text` is a valid value (for `value` flags, one element of it).
-check: *const fn (text: []const u8) bool,
+/// Whether `text` is a valid value by its type (for `value` flags, one element of it).
+/// Internal: built by `cli.flags`.
+accepts: *const fn (text: []const u8) bool,
 /// Writes the default value for help, or nothing when there is no interesting default.
 write_default: ?*const fn (writer: *std.Io.Writer) std.Io.Writer.Error!void = null,
 
@@ -174,7 +175,7 @@ test writeSpelling {
         .kind = .value,
         .short = 'p',
         .value_name = "u16",
-        .check = checkBool,
+        .accepts = checkBool,
     };
     try port.writeSpelling(&writer);
     try std.testing.expectEqualStrings("-p, --port <u16>", writer.buffered());
@@ -189,9 +190,9 @@ test parseBool {
 test "writeSpelling without a short name or a value" {
     var buffer: [64]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    const force: Flag = .{ .name = "force", .field = "force", .kind = .bool, .check = checkBool };
+    const force: Flag = .{ .name = "force", .field = "force", .kind = .bool, .accepts = checkBool };
     try force.writeSpelling(&writer);
     try std.testing.expectEqualStrings("    --force", writer.buffered());
     try std.testing.expect(!force.takesValue());
-    try std.testing.expect(force.check("off"));
+    try std.testing.expect(force.accepts("off"));
 }

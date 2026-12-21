@@ -44,7 +44,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
     .timeout = .{ .help = term.help.timeout },
     .show_help = .{ .help = term.help.show_help },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_FILE_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_FILE", .fields = .{
     .cursor = .{ .short = 'c' },
     .all = .{ .short = 'a' },
     .permissions = .{ .short = 'p' },

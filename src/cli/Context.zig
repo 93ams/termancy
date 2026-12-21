@@ -38,6 +38,8 @@ args: []const []const u8,
 passthrough: []const []const u8 = &.{},
 /// Root first, the running command last.
 path: []const *const Command,
+/// Internal: the flags as the parser found them, read through `flags`, `isSet`, and
+/// `changedFlags`; not covered by docs/stability.md.
 occurrences: []const parse.Occurrence,
 /// The application's name, used to prefix messages.
 app_name: []const u8,
@@ -80,7 +82,7 @@ err_color: term.capability.Color = .none,
 theme: *const Theme = &.default,
 /// `App.exit_statuses`, for `docs.exitStatuses`.
 exit_statuses: []const @import("docs.zig").ExitStatus = &.{},
-/// `App.plugins` is set: a plugin that cannot start exits 126.
+/// `App.plugin_prefix` is set: a plugin that cannot start exits 126.
 plugins: bool = false,
 
 /// What `-o`/`--output` chooses.
@@ -283,7 +285,7 @@ fn renderArgs(arena: Allocator, template: []const u8, args: anytype) Allocator.E
         field.writeArg(&out.writer, @field(args, name)) catch return error.OutOfMemory;
         text.* = out.written();
     }
-    return Messages.allocRender(arena, template, &texts);
+    return Messages.text(arena, template, &texts);
 }
 
 /// Whether `log` writes messages of `level`.
@@ -353,7 +355,7 @@ pub fn warn(ctx: *Context, comptime fmt: []const u8, args: anytype) void {
 /// occurrences, else from its default. `X` is the struct, or the set `cli.flags` made of
 /// it. Any struct whose flags are visible from the running command may be decoded, so a
 /// subcommand can read its parent's persistent flags. Checks run before the handlers
-/// (`Command.check`), not here.
+/// (`Command.validate`), not here.
 pub fn flags(ctx: *Context, comptime X: type) FlagsError!sets.FlagSet(X).Value {
     const T = sets.FlagSet(X).Value;
     @setEvalBranchQuota(10_000 + 20_000 * comptime flagPaths(T, "").len);
@@ -651,7 +653,7 @@ fn askSetting(context: *anyopaque, path: []const u8) ?[]const u8 {
     var question: flow.Question = .{
         .label = ctx.translate(flag.prompt.?),
         .secret = flag.secret,
-        .accepts = flag.check,
+        .accepts = flag.accepts,
         .expected = flag.value_name,
         .answer = .{ .text = "" },
     };

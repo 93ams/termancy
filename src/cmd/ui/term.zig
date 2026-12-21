@@ -17,7 +17,7 @@
 //! - `--strip-ansi`, `--input-delimiter`, `--output-delimiter`: `items` with `Input`, and
 //!   `writeJoined`. Delimiters are typed with escapes (`\n`, `\t`, `\0`).
 //! - Style groups (`--cursor.foreground`): styles.zig.
-//! - Variables: `.env_prefix = "TERMANCY_<COMMAND>_"` on the flag set.
+//! - Variables: `.env_prefix = "TERMANCY_<COMMAND>"` on the flag set.
 
 const std = @import("std");
 const cli = @import("cli");

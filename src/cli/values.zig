@@ -77,7 +77,7 @@ pub fn isList(comptime Field: type) bool {
     };
 }
 
-/// A `Flag.check` function for an element type.
+/// A `Flag.accepts` function for an element type.
 pub fn checker(comptime T: type) *const fn ([]const u8) bool {
     return &struct {
         fn check(text: []const u8) bool {

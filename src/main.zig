@@ -73,7 +73,7 @@ pub fn main(init: std.process.Init) u8 {
         // Mounted as `termancy cli completion` instead; see cmd/cli/main.zig.
         .completion_command = false,
         // `termancy <name>` runs `termancy-<name>` from PATH, as git runs `git-<name>`.
-        .plugins = "termancy-",
+        .plugin_prefix = "termancy-",
         .pager = true,
         .color_flag = true,
     };

@@ -31,7 +31,7 @@
 //!
 //! A value given for a flag is checked as it is parsed, against its type and its field's
 //! checks; checks across a struct's fields run before the command's hooks
-//! (`Command.check`), and every failure is reported, not just the first.
+//! (`Command.validate`), and every failure is reported, not just the first.
 //!
 //! `.settings = .{ .field = .config, .load = load }` names a field of the flags struct
 //! that holds settings read from configuration too: its flags are never required on the
@@ -203,7 +203,7 @@ pub fn command(comptime spec: anytype) Command {
             }
         }
         if (Flags != null or Persistent != null or Positionals != null) {
-            result.check = checker(Flags, Persistent, Positionals, settings);
+            result.validate = checker(Flags, Persistent, Positionals, settings);
         }
         checkDuplicates(result);
         const final = result;
@@ -375,7 +375,7 @@ fn checkFlags(comptime F: type, ctx: *Context, comptime skip: []const []const u8
         {
             if (field_.getAt(T, flag.field, &value) != null and !wasGiven(ctx, &flag)) {
                 failures += 1;
-                const message = try Messages.allocRender(
+                const message = try Messages.text(
                     ctx.arena,
                     ctx.messages.required_flag,
                     &.{flag.name},
@@ -435,7 +435,7 @@ const Report = struct {
         var label_buffer: [256]u8 = undefined;
         var label = r.labelOf(path.buffered(), &label_buffer);
         const m = r.ctx.messages;
-        if (index) |i| label = try Messages.allocRender(
+        if (index) |i| label = try Messages.text(
             r.ctx.arena,
             m.nth_value,
             &.{ label, try std.fmt.allocPrint(r.ctx.arena, "{d}", .{i + 1}) },
@@ -443,24 +443,24 @@ const Report = struct {
         const a = about orelse return r.ctx.invalid("{s}: {s}", .{ label, said });
         const arena = r.ctx.arena;
         const line = switch (a) {
-            .min => |b| try Messages.allocRender(arena, m.value_at_least, &.{ label, b.text }),
-            .max => |b| try Messages.allocRender(arena, m.value_at_most, &.{ label, b.text }),
-            .min_len => |n| try Messages.allocRender(
+            .min => |b| try Messages.text(arena, m.value_at_least, &.{ label, b.text }),
+            .max => |b| try Messages.text(arena, m.value_at_most, &.{ label, b.text }),
+            .min_len => |n| try Messages.text(
                 arena,
                 m.value_too_short,
                 &.{ label, try std.fmt.allocPrint(arena, "{d}", .{n}) },
             ),
-            .max_len => |n| try Messages.allocRender(
+            .max_len => |n| try Messages.text(
                 arena,
                 m.value_too_long,
                 &.{ label, try std.fmt.allocPrint(arena, "{d}", .{n}) },
             ),
-            .one_of => |choices| try Messages.allocRender(
+            .one_of => |choices| try Messages.text(
                 arena,
                 m.value_one_of,
                 &.{ label, try std.mem.join(arena, ", ", choices) },
             ),
-            .glob => |pattern| try Messages.allocRender(
+            .glob => |pattern| try Messages.text(
                 arena,
                 m.value_must_match,
                 &.{ label, pattern },
@@ -600,8 +600,8 @@ test flagsOf {
     try testing.expectEqual(Flag.Kind.count, flags[4].kind);
     try testing.expectEqual(Flag.Kind.bool, flags[5].kind);
     try testing.expect(!flags[6].required);
-    try testing.expect(flags[0].check("80"));
-    try testing.expect(!flags[0].check("http"));
+    try testing.expect(flags[0].accepts("80"));
+    try testing.expect(!flags[0].accepts("http"));
 
     var buffer: [16]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
@@ -632,7 +632,7 @@ test command {
     try testing.expectEqualStrings("x", root.subcommands[0].aliases[0]);
     try testing.expect(root.subcommands[0].run != null);
     try testing.expectEqual(1, root.constraints.exclusive.len);
-    try testing.expect(root.check != null);
+    try testing.expect(root.validate != null);
 }
 
 fn hookA(_: *Context) !void {}
@@ -680,7 +680,7 @@ test "command copies every spec field" {
     try testing.expectEqualStrings("Only a summary", bare.about());
     try testing.expectEqual(0, bare.args.max.?);
     try testing.expectEqual(null, bare.run);
-    try testing.expectEqual(null, bare.check);
+    try testing.expectEqual(null, bare.validate);
 }
 
 test "options override names; specs give help and deprecation" {
@@ -714,8 +714,8 @@ test "options override names; specs give help and deprecation" {
     try testing.expect(flags[2].repeatable);
     try testing.expect(!flags[2].required);
     try testing.expectEqualStrings("int", flags[2].value_name);
-    try testing.expect(flags[2].check("7"));
-    try testing.expect(!flags[2].check("-7"));
+    try testing.expect(flags[2].accepts("7"));
+    try testing.expect(!flags[2].accepts("-7"));
     try testing.expectEqual(Flag.Kind.count, flags[3].kind);
     try testing.expect(flags[3].repeatable);
     try testing.expectEqualStrings("gone", flags[4].deprecated.?);

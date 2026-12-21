@@ -674,7 +674,7 @@ fn readLine(ctx: *Context, label: []const u8, secret: bool) !?[]const u8 {
         .field = "answer",
         .kind = .value,
         .secret = secret,
-        .check = anyText,
+        .accepts = anyText,
     };
     return prompt.line(.{
         .io = ctx.io,

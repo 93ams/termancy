@@ -56,7 +56,7 @@ const flags_flags = cli.flags(Flags, field_.Set(.{ field_.Spec(Flags){ .fields =
     },
     .timeout = .{ .help = term.help.timeout },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_TABLE_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_TABLE", .fields = .{
     .separator = .{ .short = 's' },
     .columns = .{ .short = 'c', .value_name = "titles", .split = ',' },
     .widths = .{ .short = 'w', .split = ',' },

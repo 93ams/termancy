@@ -184,12 +184,12 @@ const Parser = struct {
 
     /// Records `template` (a `Messages` field) with `args` as the usage error.
     fn fail(p: *Parser, template: []const u8, args: []const []const u8) Error {
-        p.usage.message = try Messages.allocRender(p.arena, template, args);
+        p.usage.message = try Messages.text(p.arena, template, args);
         return error.UsageError;
     }
 
     fn hint(p: *Parser, template: []const u8, args: []const []const u8) Allocator.Error!void {
-        p.usage.hint = try Messages.allocRender(p.arena, template, args);
+        p.usage.hint = try Messages.text(p.arena, template, args);
     }
 
     fn messages(p: *const Parser) *const Messages {
@@ -201,10 +201,10 @@ const Parser = struct {
         const name = try std.fmt.allocPrint(p.arena, "--{s}", .{occurrence.flag.name});
         const from = switch (occurrence.source) {
             .argv => return name,
-            .env => try Messages.allocRender(p.arena, p.messages().from_env, &.{
+            .env => try Messages.text(p.arena, p.messages().from_env, &.{
                 occurrence.flag.env.?,
             }),
-            .config => try Messages.allocRender(p.arena, p.messages().from_config, &.{
+            .config => try Messages.text(p.arena, p.messages().from_config, &.{
                 p.options.defaults.?.name,
             }),
         };
@@ -290,7 +290,8 @@ const Parser = struct {
         const name = body[0 .. eq orelse body.len];
         const inline_value: ?[]const u8 = if (eq) |i| body[i + 1 ..] else null;
         if (p.findLong(name)) |flag| return p.record(flag, "--", name, inline_value, false);
-        if (std.mem.startsWith(u8, name, "no-")) {
+        // `--no-x` or `--no_x` (the `.preserve` spelling); an exact name was looked up first.
+        if (std.mem.startsWith(u8, name, "no-") or std.mem.startsWith(u8, name, "no_")) {
             if (p.findLong(name[3..])) |flag| {
                 if (flag.kind == .bool) {
                     if (inline_value != null) {
@@ -506,7 +507,7 @@ const Parser = struct {
     /// mean" hint hints at what was typed.
     fn checkOne(p: *Parser, occurrence: Occurrence, value: []const u8) Error!void {
         const flag = occurrence.flag;
-        if (flag.check(value) and inChoices(flag, value)) return p.checkValidate(occurrence, value);
+        if (flag.accepts(value) and inChoices(flag, value)) return p.checkValidate(occurrence, value);
         const label = try p.flagLabel(occurrence);
         const shown = flag.shownValue(value);
         if (flag.choices.len > 0) {
@@ -656,7 +657,7 @@ const Parser = struct {
     fn collectWarnings(p: *Parser) Allocator.Error!void {
         for (p.path.items) |cmd| {
             const notice = cmd.deprecated orelse continue;
-            try p.warnings.append(p.arena, try Messages.allocRender(
+            try p.warnings.append(p.arena, try Messages.text(
                 p.arena,
                 p.messages().deprecated_command,
                 &.{ cmd.name, notice },
@@ -668,7 +669,7 @@ const Parser = struct {
                 if (earlier.flag == occurrence.flag) break false;
             } else true;
             if (!first) continue;
-            try p.warnings.append(p.arena, try Messages.allocRender(
+            try p.warnings.append(p.arena, try Messages.text(
                 p.arena,
                 p.messages().deprecated_flag,
                 &.{ occurrence.flag.name, notice },
@@ -1693,7 +1694,7 @@ const Paint = struct { fg: []const u8 = "", bold: bool = true };
 const DottedFlags = struct { paint: Paint = .{} };
 const dotted_flags = sets.flags(DottedFlags, field.Set(.{field.Spec(Paint){ .fields = .{
     .fg = .{ .help = "Color" },
-} }}), .{ .env_prefix = "APP_", .fields = .{ .paint = .{ .separator = "." } } });
+} }}), .{ .env_prefix = "APP", .fields = .{ .paint = .{ .separator = "." } } });
 
 fn dottedRun(ctx: *Context, flags: DottedFlags) !void {
     try ctx.out.print("{s} {}\n", .{ flags.paint.fg, flags.paint.bold });
@@ -1752,9 +1753,11 @@ test "snake_case flags and an alias set the same field" {
         defer run.deinit();
         try run.expect(0, "true 3 out\n", "");
     }
-    const negated = try cli_testing.run(app, &.{ "--rerun", "--no-rerun" }, .{});
-    defer negated.deinit();
-    try negated.expect(0, "false 1 \n", "");
+    for ([_][]const u8{ "--no-rerun", "--no_rerun" }) |no| {
+        const negated = try cli_testing.run(app, &.{ "--rerun", no }, .{});
+        defer negated.deinit();
+        try negated.expect(0, "false 1 \n", "");
+    }
     // The kebab spelling is not accepted under `.preserve`.
     const kebab = try cli_testing.run(app, &.{"--num-runs=3"}, .{});
     defer kebab.deinit();

@@ -9,6 +9,11 @@ git history.
 
 ### Breaking
 
+- **`cli.Flag.check` is `accepts`, `Command.Positional.check` is `accepts`, and
+  `Command.check` is `validate`,** as `field` names a type test and a check across fields.
+  `cli.command`, `cli.flags`, and `cli.args` build all three; only a `Flag` or `Command`
+  written by hand needs the new names.
+
 - **A `Cmd.stream` without concurrency fails `run` with `error.ConcurrencyUnavailable`**
   instead of running inline, where an endless stream hung in raw mode.
 
@@ -207,6 +212,11 @@ git history.
 
 ### Added
 
+- **`cli.flags`' `.env_prefix` takes `"APP"`,** as `cfg.sourcesOf` and `Config.useEnvPrefix`
+  do, and adds the `_`; `"APP_"` keeps working.
+- **A bool flag is negated by `--no_x` as well as `--no-x`,** under any `naming`; `--no_x`
+  is the `.naming = .preserve` spelling. A flag really named `no_x` wins.
+
 - **[docs/cookbook.md](docs/cookbook.md):** short recipes for build-tool progress, REPLs,
   layered and watched configuration, large command trees, testing, SSH-served programs,
   big tables, panes, and accessible prompts.
@@ -287,8 +297,7 @@ git history.
   nodes and their ancestors, opened.
 - **`split` component:** panes side by side or stacked, in titled borders, one focused
   (tab and shift+tab); with `tabs` and `help` it makes a multi-pane view with a key bar.
-- **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text; `textAlloc`
-  stays as its earlier name.
+- **`term.vt.Screen.text(gpa)`** returns the screen and scrollback as text.
 
 - **INI keys given more than once can be lists,** as git, systemd, and Please's
   `.plzconfig` read them: `config.ini_options = .{ .repeated = .list }` (or
@@ -670,6 +679,17 @@ git history.
     - `daemon.SystemdUnit` writes a complete unit, with systemd's escaping.
     - A lock file left empty or unreadable for over `Lock.stale_grace` is stale.
   - `snek tui add` with no names, at a terminal, offers a multi-select of components.
+
+### Deprecated
+
+Each keeps working until the next major version (see [docs/stability.md](docs/stability.md)).
+
+- `cli.App.exit_status`: use `error_status` (the old field is read when the new one is null).
+- `cli.App.plugins`: use `plugin_prefix` (the same).
+- `cli.App.Environment.width`: use `columns` (the old field wins when set).
+- `cli.Messages.allocRender`: use `Messages.text`.
+- `cli.docs.manPage`: use `docs.writeManPage`.
+- `term.vt.Screen.textAlloc`: use `Screen.text`.
 
 ### Security
 

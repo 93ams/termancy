@@ -1,4 +1,4 @@
-//! External subcommands, as git has them: with `App.plugins = "app-"`, `app deploy ...`
+//! External subcommands, as git has them: with `App.plugin_prefix = "app-"`, `app deploy ...`
 //! runs the program `app-deploy` found on `PATH` when the tree has no `deploy`, with the
 //! remaining arguments and the same standard streams and environment, and exits with its
 //! status. Root help lists the plugins found under "Plugins", and completion offers them.

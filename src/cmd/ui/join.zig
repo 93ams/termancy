@@ -17,7 +17,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .horizontal = .{ .help = "Side by side (the default)" },
     .@"align" = .{ .help = "Where shorter blocks sit side by side (top, middle, bottom; " ++
         "left, center, right say the same), or narrower ones stacked (left, center, right)" },
-} }}), .{ .env_prefix = "TERMANCY_JOIN_" });
+} }}), .{ .env_prefix = "TERMANCY_JOIN" });
 
 const Align = enum { left, center, right, top, middle, bottom };
 

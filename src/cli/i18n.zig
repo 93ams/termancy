@@ -186,7 +186,7 @@ pub fn reasonIn(
     const translated = t.text(template);
     if (translated.ptr == template.ptr) return reason.text();
     var args: [field.max_args][]const u8 = undefined;
-    return Messages.allocRender(arena, translated, reason.args(&args));
+    return Messages.text(arena, translated, reason.args(&args));
 }
 
 /// The translation for `locale` among `translations`: same language and territory, else

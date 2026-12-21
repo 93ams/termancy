@@ -87,7 +87,7 @@ const input_flags = cli.flags(InputFlags, field.Set(.{ field.Spec(InputFlags){ .
     .timeout = .{ .help = term.help.timeout },
     .strip_ansi = .{ .help = term.help.strip_ansi },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_INPUT_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_INPUT", .fields = .{
     .cursor_mode = .{ .name = "cursor.mode" },
     .prompt_style = styles.group("prompt"),
     .placeholder_style = styles.group("placeholder"),
@@ -259,7 +259,7 @@ const write_flags = cli.flags(WriteFlags, field.Set(.{ field.Spec(WriteFlags){ .
     .timeout = .{ .help = term.help.timeout },
     .strip_ansi = .{ .help = term.help.strip_ansi },
     .padding = .{ .help = term.help.padding },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_WRITE_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_WRITE", .fields = .{
     .cursor_mode = .{ .name = "cursor.mode" },
     .base_style = styles.group("base"),
     .cursor_line_number_style = styles.group("cursor-line-number"),

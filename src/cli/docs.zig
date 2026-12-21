@@ -95,7 +95,7 @@ pub fn write(
 }
 
 /// The statuses the app's commands exit with: the runner's own, in `ctx.messages`'
-/// language (0, 1, 2, 126 when `App.plugins` is on, 130), and `App.exit_statuses` through
+/// language (0, 1, 2, 126 with `App.plugin_prefix`, 130), and `App.exit_statuses` through
 /// `ctx.translate`, by code. An app's meaning replaces the runner's for the same code.
 pub fn exitStatuses(ctx: *const Context) std.mem.Allocator.Error![]const ExitStatus {
     const m = ctx.messages;
@@ -423,8 +423,15 @@ fn pageName(writer: *Writer, path: []const *const Command) Writer.Error!void {
 }
 
 /// The man page of the last command of `path`.
-pub fn manPage(writer: *Writer, path: []const *const Command) Writer.Error!void {
+pub fn writeManPage(writer: *Writer, path: []const *const Command) Writer.Error!void {
     return manPageWith(writer, path, .{});
+}
+
+/// Deprecated: use `writeManPage`.
+pub const manPage = writeManPage;
+
+test "manPage is writeManPage" {
+    try std.testing.expectEqual(&writeManPage, &manPage);
 }
 
 fn manPageWith(writer: *Writer, path: []const *const Command, options: Options) Writer.Error!void {
@@ -1157,7 +1164,7 @@ const topic_root = spec.command(.{
 test "a man page per command" {
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try manPage(&out.writer, &.{ &topic_root, &topic_root.subcommands[0] });
+    try writeManPage(&out.writer, &.{ &topic_root, &topic_root.subcommands[0] });
     try testing.expectEqualStrings(
         \\.TH "APP-GET" 1
         \\.SH NAME
@@ -1182,7 +1189,7 @@ test "a man page per command" {
     , out.written());
 
     out.clearRetainingCapacity();
-    try manPage(&out.writer, &.{&topic_root});
+    try writeManPage(&out.writer, &.{&topic_root});
     try testing.expect(std.mem.indexOf(u8, out.written(), ".SH SEE ALSO\n\\fBapp\\-get\\fR(1),\n" ++
         "\\fBapp\\-environment\\fR(1)\n") != null);
 }
@@ -1191,7 +1198,7 @@ test "a man page lists the variables its options read" {
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     const set = &deep_root.subcommands[0].subcommands[0];
-    try manPage(&out.writer, &.{ &deep_root, &deep_root.subcommands[0], set });
+    try writeManPage(&out.writer, &.{ &deep_root, &deep_root.subcommands[0], set });
     try testing.expect(std.mem.indexOf(u8, out.written(), "Access token (env APP_TOKEN)\n" ++
         ".SH ENVIRONMENT\n.TP\n\\fBAPP_TOKEN\\fR\nAccess token\n.SH EXAMPLES") != null);
 }
@@ -1314,7 +1321,7 @@ test "every format lists typed positionals and redacts a secret's default" {
 
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try manPage(&out.writer, &.{&arguments_root});
+    try writeManPage(&out.writer, &.{&arguments_root});
     const section = "\n.SH ARGUMENTS\n.TP\n\\fIsource\\fR\nFile to copy (required)\n.TP\n" ++
         "\\fItarget\\fR\n\n.SH OPTIONS";
     try testing.expect(std.mem.indexOf(u8, out.written(), section) != null);
@@ -1420,7 +1427,7 @@ test "command documents the tree it is mounted in, with the app's exit statuses"
         "\\fB3\\fR\nNothing to do\n.TP\n\\fB130\\fR\nInterrupted (Ctrl\\-C)\n";
     try testing.expect(std.mem.endsWith(u8, r.out, section));
 
-    const plugged: App = .{ .root = &mounted_root, .plugins = "app-" };
+    const plugged: App = .{ .root = &mounted_root, .plugin_prefix = "app-" };
     const markdown_page = try cli_testing.run(plugged, &.{"docs"}, .{});
     defer markdown_page.deinit();
     try testing.expect(std.mem.indexOf(u8, markdown_page.out, "| `126` |") != null);

@@ -59,7 +59,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .
     .strip_ansi = .{ .help = term.help.strip_ansi },
     .input_delimiter = .{ .help = term.help.input_delimiter },
     .output_delimiter = .{ .help = term.help.output_delimiter },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_CHOOSE_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_CHOOSE", .fields = .{
     .selected = .{ .value_name = "item", .split = ',' },
     .cursor_style = styles.group("cursor"),
     .header_style = styles.group("header"),

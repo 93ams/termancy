@@ -16,7 +16,7 @@ pub const Flags = struct {
 const flags_flags = cli.flags(Flags, field.Set(.{ field.Spec(Flags){ .fields = .{
     .trim = .{ .help = "Remove the whitespace around every line" },
     .strip_ansi = .{ .help = term.help.strip_ansi },
-} }, styles.spec }), .{ .env_prefix = "TERMANCY_STYLE_", .fields = .{
+} }, styles.spec }), .{ .env_prefix = "TERMANCY_STYLE", .fields = .{
     .style = styles.top,
 } });
 

@@ -21,7 +21,7 @@
 //! `--public.host`). A group's place (`cli.GroupPlace`) does not depend on the struct it is
 //! in, so one can be declared once and shared. `.env_prefix`, for the whole set or a group,
 //! gives every flag under it a variable: the prefix and the flag's name in SCREAMING_SNAKE
-//! (`APP_` gives `--public-host` the variable `APP_PUBLIC_HOST`), unless the flag names its
+//! (`APP` gives `--public-host` the variable `APP_PUBLIC_HOST`), unless the flag names its
 //! own `.env` (`""` for none). A tagged union is a choice: a flag naming
 //! the variant (`--storage s3`), and each variant's fields as a group under it
 //! (`--storage-s3-bucket`, which also picks `s3`). A list of structs cannot be flags and
@@ -74,9 +74,10 @@ pub fn FlagOptions(comptime T: type) type {
     const Name = std.meta.FieldEnum(T);
     return struct {
         fields: FlagFields(T) = .{},
-        /// Read each flag from the variable named by this prefix and the flag's name in
-        /// SCREAMING_SNAKE (`APP_` gives `--dry-run` `APP_DRY_RUN`), unless it names its own
-        /// `.env`.
+        /// Read each flag from the variable named by this prefix, `_`, and the flag's name in
+        /// SCREAMING_SNAKE (`APP` gives `--dry-run` `APP_DRY_RUN`), unless it names its own
+        /// `.env`. The `_` is added when the prefix does not end in one, so `APP_` works too;
+        /// `APP` is the spelling `cfg.sourcesOf` and `Config.useEnvPrefix` take.
         env_prefix: ?[]const u8 = null,
         /// How a field's name becomes a flag's, here and in every group: `.kebab` spells
         /// `dry_run` `--dry-run`, `.preserve` keeps `--dry_run`. A field's `.name` wins.
@@ -183,7 +184,7 @@ pub fn GroupPlace(comptime C: type) type {
         /// default `-`, or `_` under `.naming = .preserve`.
         separator: ?[]const u8 = null,
         /// The variables' prefix for the group's flags, instead of the enclosing prefix and
-        /// the group's name (`APP_PUBLIC_`); see `FlagOptions.env_prefix`.
+        /// the group's name (`APP_PUBLIC`); see `FlagOptions.env_prefix`.
         env_prefix: ?[]const u8 = null,
         hidden: bool = false,
         /// Not flags: the fields keep their defaults.
@@ -283,7 +284,7 @@ fn build(comptime T: type, comptime S: type, comptime options: FlagOptions(T)) B
     comptime {
         @setEvalBranchQuota(10_000 + 20_000 * field.fieldNames(T).len);
         var out: Built = .{ .flags = &.{}, .groups = &.{} };
-        const env = options.env_prefix;
+        const env = underscored(options.env_prefix);
         const naming = options.naming;
         const sep = joiner(naming);
         collect(T, T, S, options.fields, "", "", null, "", false, sep, env, naming, &out);
@@ -319,6 +320,12 @@ fn prefixed(
 ) []const u8 {
     if (own.len == 0) return prefix;
     return if (prefix.len == 0) own else prefix ++ separator ++ own;
+}
+
+/// `prefix` ending in `_`: `APP` and `APP_` both give `APP_`; `""` stays empty.
+fn underscored(comptime prefix: ?[]const u8) ?[]const u8 {
+    const p = prefix orelse return null;
+    return if (p.len == 0 or p[p.len - 1] == '_') p else p ++ "_";
 }
 
 /// The variable prefix under `env` for a group spelled `own`: `APP_` and `public` give
@@ -373,7 +380,7 @@ fn collect(
         const field_spec = @field(spec.fields, name);
         if (field.isGroup(C)) {
             out.groups = out.groups ++ .{Group{ .path = sub, .prefix = long }};
-            const genv = place.env_prefix orelse envPrefix(env, own);
+            const genv = underscored(place.env_prefix) orelse envPrefix(env, own);
             const sep = place.separator orelse joiner(naming);
             const fields = place.fields;
             collect(Root, C, S, fields, long, sub, choice, variant, hide, sep, genv, naming, out);
@@ -398,13 +405,13 @@ fn collect(
             .feature = place.feature,
             .choice = choice,
             .variant = variant,
-            .check = undefined,
+            .accepts = undefined,
         };
         if (field.isChoice(C)) {
             flag.value_name = values.label(C);
             flag.value_type = .@"enum";
             flag.choices = values.choices(C);
-            flag.check = values.checker(C);
+            flag.accepts = values.checker(C);
             flag.required = field.isRequired(Root, sub) and choice == null;
             if (field.getAt(Root, sub, &defaults)) |d| flag.write_default = defaultWriter(C, d.*);
             out.flags = out.flags ++ .{flag};
@@ -417,7 +424,8 @@ fn collect(
                 const vpath = join(sub, vn);
                 out.groups = out.groups ++ .{Group{ .path = vpath, .prefix = vprefix }};
                 const vhide = hide or vplace.hidden;
-                const venv = vplace.env_prefix orelse envPrefix(envPrefix(env, own), vown);
+                const venv = underscored(vplace.env_prefix) orelse
+                    envPrefix(envPrefix(env, own), vown);
                 const vsep = vplace.separator orelse joiner(naming);
                 const vfields = vplace.fields;
                 collect(
@@ -465,7 +473,7 @@ fn collect(
         flag.validate = validator(Elem, checks);
         flag.required = field.isRequired(Root, sub) and flag.kind == .value and !list and
             choice == null;
-        flag.check = if (flag.kind == .count) values.checker(bool) else values.checker(Elem);
+        flag.accepts = if (flag.kind == .count) values.checker(bool) else values.checker(Elem);
         if (place.complete) |c| flag.complete = c.call;
         var requires: []const []const u8 = &.{};
         for (place.requires) |r| requires = requires ++ .{join(path, @tagName(r))};
@@ -498,7 +506,7 @@ fn validator(
     if (checks.len == 0) return null;
     return &struct {
         fn validate(word: []const u8, w: *std.Io.Writer, about: *?field.About) field.Error!void {
-            // A word of the wrong type is reported by `Flag.check`.
+            // A word of the wrong type is reported by `Flag.accepts`.
             const value = values.parse(Elem, word) catch return;
             inline for (checks) |c| {
                 c.run(value, w) catch |err| {
@@ -590,7 +598,7 @@ fn typedArgs(comptime T: type, comptime S: type, comptime options: ArgOptions(T)
                 .help = field_spec.help,
                 .prompt = place.prompt,
                 .value_name = values.label(values.Element(Field)),
-                .check = values.checker(values.Element(Field)),
+                .accepts = values.checker(values.Element(Field)),
             };
             const has_choices = values.choices(values.Element(Field)).len > 0;
             if (place.complete != null or has_choices) any_complete = true;
@@ -713,11 +721,11 @@ test "a group's separator and variables" {
     };
     const dotted: GroupPlace(Colors) = .{ .name = "cursor", .separator = "." };
     const set = flags(Flags, field.none, .{
-        .env_prefix = "APP_",
+        .env_prefix = "APP",
         .fields = .{
             .dry_run = .{ .env = "DRY" },
             .cursor_style = dotted,
-            .own = .{ .env_prefix = "MINE_", .fields = .{ .bold = .{ .env = "BOLD" } } },
+            .own = .{ .env_prefix = "MINE", .fields = .{ .bold = .{ .env = "BOLD" } } },
         },
     });
     const expected = [_][2][]const u8{
@@ -743,6 +751,16 @@ test "a group's separator and variables" {
     try testing.expectEqual(null, example.list[0].env);
 }
 
+test "a prefix ending in _ is the same prefix" {
+    const Flags = struct { dry_run: bool = false, own: struct { bold: bool = false } = .{} };
+    const set = flags(Flags, field.none, .{
+        .env_prefix = "APP_",
+        .fields = .{ .own = .{ .env_prefix = "MINE_" } },
+    });
+    try testing.expectEqualStrings("APP_DRY_RUN", set.list[0].env.?);
+    try testing.expectEqualStrings("MINE_BOLD", set.list[1].env.?);
+}
+
 test "a flag opts out of the prefix with .env = \"\"" {
     const Flags = struct { level: u8 = 0, min_level: u8 = 0 };
     const set = flags(Flags, field.none, .{ .env_prefix = "APP_", .fields = .{
@@ -764,7 +782,7 @@ test ".naming = .preserve keeps snake_case, in groups and choices too" {
         } = .none,
         log_level: u8 = 0,
     };
-    const set = flags(Flags, field.none, .{ .env_prefix = "PLZ_", .naming = .preserve, .fields = .{
+    const set = flags(Flags, field.none, .{ .env_prefix = "PLZ", .naming = .preserve, .fields = .{
         .rerun = .{ .aliases = &.{"nocache_test_results"} },
         .log_level = .{ .name = "log-level" },
     } });

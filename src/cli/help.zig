@@ -87,7 +87,7 @@ const help_flag: Flag = .{
     .field = "help",
     .kind = .bool,
     .short = 'h',
-    .check = alwaysValid,
+    .accepts = alwaysValid,
 };
 const quiet_flag: Flag = .{
     .name = "quiet",
@@ -95,7 +95,7 @@ const quiet_flag: Flag = .{
     .kind = .bool,
     .short = 'q',
     .help = "Suppress warnings",
-    .check = alwaysValid,
+    .accepts = alwaysValid,
 };
 const version_flag: Flag = .{
     .name = "version",
@@ -103,7 +103,7 @@ const version_flag: Flag = .{
     .kind = .bool,
     .short = 'V',
     .help = "Print the version",
-    .check = alwaysValid,
+    .accepts = alwaysValid,
 };
 
 fn alwaysValid(_: []const u8) bool {

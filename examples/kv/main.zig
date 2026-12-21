@@ -270,7 +270,7 @@ pub const root = cli.command(.{
 const app: cli.App = .{
     .root = &root,
     .version = "1.0.0",
-    .plugins = "kv-",
+    .plugin_prefix = "kv-",
     .pager = true,
 };
 
