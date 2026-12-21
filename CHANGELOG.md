@@ -9,6 +9,9 @@ git history.
 
 ### Breaking
 
+- **A `Cmd.stream` without concurrency fails `run` with `error.ConcurrencyUnavailable`**
+  instead of running inline, where an endless stream hung in raw mode.
+
 - **`list`, `table`, `tabs`, and `select` map clicks by zone:** their `top` fields are
   gone (a `zone` id replaces them) and `List.handleMouse` takes only the mouse. A click
   needs a `Program` or `testing.Driver`, which attach the frame's zones; two components
@@ -203,6 +206,16 @@ git history.
   registration against.
 
 ### Added
+
+- **`tui.sources` for `Cmd.stream`:** `process` (a child's stdout and stderr lines read
+  concurrently, then its exit; canceling kills it), `follow` (`tail -f`, through
+  truncation and rotation), and `socket` and `lines` (any `Io.net` stream or reader).
+  `examples/buildlog` uses `process`.
+- **`Model.dropped(gpa, msg)`** frees messages the model never receives: posted after it
+  quit, still queued at `deinit`, or results of canceled work.
+- **A `table` reads rows from a callback** (`source`), so a 10-million-row log needn't be
+  in memory; `filterRows` and `fit = .shown` work with it. A tree's filter marks matches
+  in one walk, O(nodes) per pass.
 
 - **Clickable zones** (`tui.zone`, as bubblezone): a view marks parts of its text, and
   `mouse.inZone(id)` says which part a click hit and where, through joins, padding, and
@@ -667,6 +680,9 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **On Windows, a post wakes the program's wait on the console** (`term.Terminal.Wake`),
+  so streams no longer make the loop poll.
 
 - **JSON with comments rejects a comma with nothing before it** (`[,]`); the docs say how
   to read `tsconfig.json` and VS Code settings.
