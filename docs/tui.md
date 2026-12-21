@@ -96,6 +96,10 @@ A model may also have:
 - `Program.Options.kitty_keyboard` asks the terminal for the kitty keyboard protocol, for
   unambiguous modifiers.
 
+`tui.plain` asks questions as plain lines instead, for screen readers: numbered choices, y or
+n, typed answers, nothing redrawn or colored. `tui.plain.wanted` reads `ACCESSIBLE`, the
+variable `termancy ui` and the `form` and `prompts` components follow.
+
 ## Serving over SSH or the browser
 
 `Program.runSession` (or `tui.runSession`) runs a program over a remote terminal, at the
@@ -135,6 +139,6 @@ it.
 | `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
 | `filepicker` | permissions and sizes; files, directories, or both to choose |
-| `form` | huh: inputs, texts, selects with filtering, multi-selects, confirms, files, notes, pages, conditions, and themes |
-| `prompts` | questions for a `cli.Flow`, asked with the components |
+| `form` | huh: inputs, texts, selects with filtering, multi-selects, confirms, files, notes, pages, conditions, and themes; `askPlainly` asks line by line for screen readers |
+| `prompts` | questions for a `cli.Flow`, asked with the components, or as plain lines with `ACCESSIBLE=1` |
 | `shell` | a line editor with history and tab completion, for `cli.repl` |

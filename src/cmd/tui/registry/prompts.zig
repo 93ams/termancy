@@ -15,6 +15,11 @@
 //! before it is drawn) are kept for it. `prompts` must not move once it has asked.
 //! Without a terminal each question is unanswered (null), so a caller falls back as it
 //! would at the end of input. Ctrl-C and esc are unanswered too.
+//!
+//! Accessible mode (`accessible`, or `ACCESSIBLE` set to a true value when it is null)
+//! asks with plain lines instead (`tui.plain`), for screen readers: no redraw, no color,
+//! choices numbered (`1) eu`, `Number (1-3, enter for 1): `), confirms as y or n, text as
+//! a typed line, and a refused answer asked again after a line saying why.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -36,9 +41,16 @@ height: usize = 8,
 styles: Styles = .{},
 /// What a typed answer that `accepts` refuses says, in a form.
 invalid_message: []const u8 = "Not a valid answer",
+/// Whether to ask with plain lines (accessible mode); null follows `ACCESSIBLE`.
+accessible: ?bool = null,
 /// Opened by the first question, closed by `deinit`.
 terminal: ?tui.Terminal = null,
 buffer: [4096]u8 = undefined,
+/// Accessible mode's questions and answers: on the terminal, opened by the first
+/// question, or set beforehand to ask over other streams.
+lines: ?tui.plain.Lines = null,
+in_buffer: [1024]u8 = undefined,
+reader: Io.File.Reader = undefined,
 
 pub const Styles = struct {
     mark: tui.Style = .{ .fg = .{ .indexed = 212 }, .bold = true },
@@ -62,6 +74,49 @@ fn open(prompts: *Prompts) !?*tui.Terminal {
         };
     }
     return &prompts.terminal.?;
+}
+
+fn plainly(prompts: *const Prompts) bool {
+    return prompts.accessible orelse tui.plain.wanted(prompts.environ);
+}
+
+/// The plain lines, answers going to `arena`; null without a terminal.
+fn plainLines(prompts: *Prompts, arena: Allocator) !?*tui.plain.Lines {
+    if (prompts.lines == null) {
+        const terminal = try prompts.open() orelse return null;
+        prompts.reader = terminal.input.readerStreaming(prompts.io, &prompts.in_buffer);
+        prompts.lines = .{
+            .arena = arena,
+            .in = &prompts.reader.interface,
+            .out = terminal.writer(),
+            .terminal = .{ .io = prompts.io, .input = terminal.input },
+        };
+    }
+    const lines = &prompts.lines.?;
+    lines.arena = arena;
+    return lines;
+}
+
+/// A typed line, `default` when empty, asked again while `accepts` refuses it.
+fn plainText(
+    prompts: *const Prompts,
+    lines: *tui.plain.Lines,
+    label: []const u8,
+    default: []const u8,
+    secret: bool,
+    accepts: ?*const fn ([]const u8) bool,
+) !?[]const u8 {
+    const shown = if (default.len > 0 and !secret)
+        try std.fmt.allocPrint(lines.arena, "{s} (enter for {s})", .{ label, default })
+    else
+        label;
+    var problem: ?[]const u8 = null;
+    while (true) : (problem = prompts.invalid_message) {
+        const typed_text = try lines.ask(shown, problem, secret) orelse return null;
+        const answer = if (typed_text.len == 0) default else typed_text;
+        if (accepts) |ok| if (!ok(answer)) continue;
+        return answer;
+    }
 }
 
 /// The functions as a value of `Asker`, a struct with the fields `context`, `confirm`,
@@ -102,6 +157,24 @@ fn askForm(
     title: []const u8,
     questions: []Question,
 ) !bool {
+    if (prompts.plainly()) {
+        const lines = try prompts.plainLines(arena) orelse return false;
+        if (title.len > 0) try lines.out.print("{s}\n", .{title});
+        for (questions) |*q| q.answer = switch (q.answer) {
+            .confirm => |yes| .{ .confirm = try lines.confirm(q.label, yes) orelse return false },
+            .select => |index| .{ .select = (try lines.choose(q.label, q.choices, .{
+                .preset = &.{index},
+            }) orelse return false)[0] },
+            .text => |default| .{ .text = try prompts.plainText(
+                lines,
+                q.label,
+                default,
+                q.secret,
+                q.accepts,
+            ) orelse return false },
+        };
+        return true;
+    }
     const fields = try arena.alloc(Form.Field, questions.len);
     var made: usize = 0;
     defer for (fields[0..made]) |*field| field.deinit();
@@ -160,6 +233,12 @@ fn askForm(
 
 pub fn confirm(context: ?*anyopaque, label: []const u8, default: bool) anyerror!?bool {
     const prompts: *Prompts = @ptrCast(@alignCast(context.?));
+    if (prompts.plainly()) {
+        var arena: std.heap.ArenaAllocator = .init(prompts.gpa);
+        defer arena.deinit();
+        const lines = try prompts.plainLines(arena.allocator()) orelse return null;
+        return lines.confirm(label, default);
+    }
     var model: Confirm = .{ .prompt = label, .value = default };
     if (!try prompts.run(Confirm, &model)) return null;
     if (model.status != .submitted) return null;
@@ -174,6 +253,14 @@ pub fn select(
     default: usize,
 ) anyerror!?usize {
     const prompts: *Prompts = @ptrCast(@alignCast(context.?));
+    if (prompts.plainly()) {
+        var arena: std.heap.ArenaAllocator = .init(prompts.gpa);
+        defer arena.deinit();
+        const lines = try prompts.plainLines(arena.allocator()) orelse return null;
+        const chosen = try lines.choose(label, choices, .{ .preset = &.{default} }) orelse
+            return null;
+        return chosen[0];
+    }
     var model: Select = .{
         .header = label,
         .list = .{ .items = choices, .height = prompts.height },
@@ -193,6 +280,10 @@ pub fn text(
     secret: bool,
 ) anyerror!?[]const u8 {
     const prompts: *Prompts = @ptrCast(@alignCast(context.?));
+    if (prompts.plainly()) {
+        const lines = try prompts.plainLines(arena) orelse return null;
+        return prompts.plainText(lines, label, default, secret, null);
+    }
     const prompt = try std.fmt.allocPrint(arena, "{s} ", .{label});
     var model: Input = .{
         .gpa = prompts.gpa,
@@ -280,4 +371,50 @@ test "the functions fit an asker's shape" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expect(!try bound.form.?(&prompts, arena.allocator(), "", &questions));
+}
+
+fn noDigits(text_typed: []const u8) bool {
+    return std.mem.indexOfAny(u8, text_typed, "0123456789") == null;
+}
+
+test "accessible mode asks with plain lines" {
+    const Asker = struct {
+        context: ?*anyopaque = null,
+        confirm: *const fn (?*anyopaque, []const u8, bool) anyerror!?bool,
+        select: *const fn (?*anyopaque, []const u8, []const []const u8, usize) anyerror!?usize,
+        text: *const fn (?*anyopaque, Allocator, []const u8, []const u8, bool) anyerror!?[]const u8,
+        form: ?*const fn (?*anyopaque, Allocator, []const u8, []TestQuestion) anyerror!bool = null,
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("ACCESSIBLE", "1");
+    var out: Io.Writer.Allocating = .init(arena.allocator());
+    var in: Io.Reader = .fixed("x\ny\n\n7\n2\n\nr2d2\nrey\n");
+    var prompts: Prompts = .{ .gpa = testing.allocator, .io = testing.io, .environ = &environ };
+    defer prompts.deinit();
+    prompts.lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    const bound = prompts.asker(Asker);
+    try testing.expectEqual(true, try bound.confirm(&prompts, "Deploy?", false));
+    try testing.expectEqual(1, try bound.select(&prompts, "Where?", &.{ "eu", "us" }, 1));
+    var questions = [_]TestQuestion{
+        .{ .label = "Plan", .choices = &.{ "free", "pro" }, .answer = .{ .select = 0 } },
+        .{ .label = "Name", .accepts = noDigits, .answer = .{ .text = "ada" } },
+        .{ .label = "Droid", .accepts = noDigits, .answer = .{ .text = "" } },
+    };
+    try testing.expect(try bound.form.?(&prompts, arena.allocator(), "Order", &questions));
+    try testing.expectEqual(1, questions[0].answer.select);
+    try testing.expectEqualStrings("ada", questions[1].answer.text);
+    try testing.expectEqualStrings("rey", questions[2].answer.text);
+    try testing.expectEqualStrings(
+        "Deploy? (y/N): Answer yes or no.\nDeploy? (y/N): " ++
+            "Where?\n1) eu\n2) us\nNumber (1-2, enter for 2): " ++
+            "Order\nPlan\n1) free\n2) pro\nNumber (1-2, enter for 1): " ++
+            "Type the numbers of items in the list.\nNumber (1-2, enter for 1): " ++
+            "Name (enter for ada): Droid: Not a valid answer\nDroid: ",
+        out.written(),
+    );
+    // The end of input leaves a question unanswered.
+    try testing.expectEqual(null, try bound.text(&prompts, arena.allocator(), "More", "", false));
 }

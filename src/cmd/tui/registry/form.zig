@@ -592,6 +592,126 @@ fn focusOn(form: *Form, index: usize) void {
     };
 }
 
+/// Asks the fields one after another as plain lines (`tui.plain`), for screen readers:
+/// no redraw, no cursor movement, no color. Choices and selects are numbered, a
+/// multi-select takes numbers separated by commas, a confirm y or n, an input a line, a
+/// text lines until an empty line twice, a file a typed path; notes and page titles are
+/// printed as text. An empty answer keeps the field's value. An answer the field refuses
+/// is asked again after its message. Sets `status`: submitted, or canceled (returning
+/// false) at the end of input. Run it in place of the program when `tui.plain.wanted`:
+///
+/// ```zig
+/// if (tui.plain.wanted(environ)) {
+///     var lines: tui.plain.Lines = .{ .arena = arena, .in = in, .out = out };
+///     _ = try form.askPlainly(&lines);
+/// } else _ = try tui.run(gpa, io, &form, .{ .environ = environ });
+/// ```
+pub fn askPlainly(form: *Form, lines: *tui.plain.Lines) !bool {
+    form.status = .canceled;
+    const out = lines.out;
+    if (form.title.len > 0) try out.print("{s}\n", .{form.title});
+    for (form.fields, 0..) |*field, i| {
+        if (form.pages.len > 0) {
+            const page = form.pages[form.pageOf(i)];
+            if (form.pageRange(form.pageOf(i)).start == i and page.title.len > 0) {
+                try out.print("{s}\n", .{page.title});
+                if (page.description.len > 0) try out.print("{s}\n", .{page.description});
+            }
+        }
+        if (field.hide) |hide| if (hide(form)) continue;
+        if (field.kind == .note) {
+            try out.print("{s}\n", .{field.label});
+            if (field.description.len > 0) try out.print("{s}\n", .{field.description});
+            continue;
+        }
+        if (field.description.len > 0) try out.print("{s}\n", .{field.description});
+        form.focus = i;
+        if (!try form.askField(lines, i)) return false;
+    }
+    try out.flush();
+    form.status = .submitted;
+    return true;
+}
+
+/// Asks field `i` until it is valid; false at the end of input.
+fn askField(form: *Form, lines: *tui.plain.Lines, i: usize) !bool {
+    const field = &form.fields[i];
+    const label = if (field.required)
+        try std.fmt.allocPrint(lines.arena, "{s} (required)", .{field.label})
+    else
+        field.label;
+    var problem: ?[]const u8 = null;
+    while (true) : (problem = form.problemOf(i)) {
+        switch (field.kind) {
+            .input => |*input| {
+                const answer = try lines.ask(label, problem, input.password) orelse return false;
+                if (answer.len > 0) try input.setValue(answer);
+            },
+            .text => |*area| {
+                if (problem) |why| try lines.out.print("{s}\n", .{why});
+                // A copy: with nothing typed, `text` answers with it, and `setValue`
+                // clears the text before copying.
+                const kept = try lines.arena.dupe(u8, area.value());
+                try area.setValue(try lines.text(label, area.placeholder, kept));
+            },
+            .choice => |*choice| {
+                choice.index = try pickOne(lines, label, choice.options, choice.index) orelse
+                    return false;
+            },
+            .select => |*s| {
+                s.index = try pickOne(lines, label, s.options, s.index) orelse return false;
+            },
+            .multi_select => |*m| {
+                if (problem) |why| try lines.out.print("{s}\n", .{why});
+                const options = m.options[0..@min(m.options.len, 64)];
+                var preset: std.ArrayList(usize) = .empty;
+                for (0..options.len) |o| if (m.isChosen(o)) try preset.append(lines.arena, o);
+                const chosen = try lines.choose(label, options, .{
+                    .limit = m.limit orelse options.len,
+                    .min = 0,
+                    .preset = preset.items,
+                }) orelse return false;
+                m.chosen = 0;
+                for (chosen) |o| m.chosen |= @as(u64, 1) << @intCast(o);
+            },
+            .confirm => |*c| c.value = try lines.confirm(label, c.value) orelse return false,
+            .file => |picker| {
+                const answer = try lines.ask(label, problem, false) orelse return false;
+                if (answer.len > 0) {
+                    // shortcut: the path is not checked against the picker's kinds or
+                    // extensions, nor for existence; check them if a caller relies on it.
+                    const parts: []const []const u8 = &.{ picker.dir.items, answer };
+                    const path = try std.fs.path.resolve(picker.gpa, parts);
+                    if (picker.chosen) |old| picker.gpa.free(old);
+                    picker.chosen = path;
+                }
+            },
+            .note => unreachable,
+        }
+        if (form.check(i)) return true;
+        if (lines.ended) return false;
+    }
+}
+
+fn pickOne(
+    lines: *tui.plain.Lines,
+    label: []const u8,
+    options: []const []const u8,
+    index: usize,
+) !?usize {
+    const chosen = try lines.choose(label, options, .{ .preset = &.{index} }) orelse return null;
+    return chosen[0];
+}
+
+/// What field `i` says about why it is not valid, after `check`.
+fn problemOf(form: *const Form, i: usize) []const u8 {
+    return switch (form.fields[i].kind) {
+        .input => |*input| input.message orelse form.required_message,
+        .multi_select => form.too_few_message,
+        else => form.required_message,
+    };
+}
+
 pub fn view(form: *const Form, w: *Writer) Writer.Error!void {
     if (form.title.len > 0) {
         try form.styles.title.paint(w, form.title);
@@ -988,4 +1108,101 @@ test "pages show one at a time; hidden fields are skipped" {
     try d.press("enter");
     try testing.expectEqual(Status.submitted, d.model().status);
     try testing.expectEqualStrings("line one\ntwo", fields[3].kind.text.value());
+}
+
+/// Runs `askPlainly` over `typed`, returning what it wrote.
+fn askTyped(arena: *std.heap.ArenaAllocator, form: *Form, typed: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed(typed);
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    _ = try form.askPlainly(&lines);
+    return out.written();
+}
+
+test "asked plainly: numbered choices, y or n, typed lines, and re-asking" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var fields = [_]Field{
+        .{
+            .label = "Name",
+            .kind = .{ .input = .{ .gpa = testing.allocator, .validate = noSpaces } },
+            .required = true,
+        },
+        .{ .label = "Plan", .kind = .{ .choice = .{ .options = &.{ "free", "pro" } } } },
+        .{ .label = "Read this", .description = "Billing is monthly.", .kind = .note },
+        .{
+            .label = "Fruit",
+            .kind = .{ .select = .{ .options = &.{ "apple", "banana", "cherry" } } },
+        },
+        .{
+            .label = "Extras",
+            .kind = .{ .multi_select = .{ .options = &.{ "ssl", "cdn", "dns" }, .min = 2 } },
+        },
+        .{ .label = "Agree?", .kind = .{ .confirm = .{} } },
+    };
+    defer freeFields(&fields);
+    var form: Form = .{ .fields = &fields, .title = "Sign up" };
+    const shown = try askTyped(&arena, &form, "\nada lovelace\nada\n1\n9\n2\n1\n3,1\nmaybe\ny\n");
+    try testing.expectEqualStrings(
+        "Sign up\n" ++
+            "Name (required): This field is required\n" ++
+            "Name (required): no spaces, please\n" ++
+            "Name (required): " ++
+            "Plan\n1) free\n2) pro\nNumber (1-2, enter for 1): " ++
+            "Read this\nBilling is monthly.\n" ++
+            "Fruit\n1) apple\n2) banana\n3) cherry\nNumber (1-3, enter for 1): " ++
+            "Type the numbers of items in the list.\nNumber (1-3, enter for 1): " ++
+            "Extras\n1) ssl\n2) cdn\n3) dns\nNumbers (1-3, up to 3, enter for none): " ++
+            "Choose more\n" ++
+            "Extras\n1) ssl\n2) cdn\n3) dns\nNumbers (1-3, up to 3, enter for 1): " ++
+            "Agree? (y/N): Answer yes or no.\nAgree? (y/N): ",
+        shown,
+    );
+    try testing.expectEqual(Status.submitted, form.status);
+    try testing.expectEqualStrings("ada", fields[0].kind.input.value());
+    try testing.expectEqual(0, fields[1].kind.choice.index);
+    try testing.expectEqual(1, fields[3].kind.select.index);
+    try testing.expect(fields[4].kind.multi_select.isChosen(0));
+    try testing.expect(!fields[4].kind.multi_select.isChosen(1));
+    try testing.expect(fields[4].kind.multi_select.isChosen(2));
+    try testing.expect(fields[5].kind.confirm.value);
+}
+
+test "asked plainly: a follow-up shows for its answer; the end of input cancels" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var fields = [_]Field{
+        .{ .label = "Plan", .kind = .{ .choice = .{ .options = &.{ "free", "pro" } } } },
+        .{ .label = "Seats", .kind = .{ .input = .{ .gpa = testing.allocator } }, .hide = proOnly },
+        .{ .label = "Notes", .kind = .{ .text = .{ .gpa = testing.allocator } } },
+    };
+    defer freeFields(&fields);
+    var form: Form = .{
+        .fields = &fields,
+        .pages = &.{ .{ .title = "Plan", .count = 2 }, .{ .title = "More", .count = 1 } },
+    };
+    const shown = try askTyped(&arena, &form, "2\n5\none\n\n\n");
+    try testing.expectEqualStrings(
+        "Plan\n1) free\n2) pro\nNumber (1-2, enter for 1): Seats: More\nNotes\n" ++
+            "Type the text; an empty line twice, or Ctrl-D, ends it.\n",
+        shown[5..],
+    );
+    try testing.expectEqualStrings("5", fields[1].kind.input.value());
+    try testing.expectEqualStrings("one", fields[2].kind.text.value());
+    try testing.expectEqual(Status.submitted, form.status);
+
+    var again: Form = .{ .fields = &fields };
+    _ = try askTyped(&arena, &again, "");
+    try testing.expectEqual(Status.canceled, again.status);
+
+    // A required text left empty at the end of input cancels instead of asking forever;
+    // one with a value keeps it.
+    fields[2].required = true;
+    var last: Form = .{ .fields = fields[2..] };
+    _ = try askTyped(&arena, &last, "");
+    try testing.expectEqual(Status.submitted, last.status);
+    try testing.expectEqualStrings("one", fields[2].kind.text.value());
+    try fields[2].kind.text.setValue("");
+    _ = try askTyped(&arena, &last, "");
+    try testing.expectEqual(Status.canceled, last.status);
 }

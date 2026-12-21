@@ -11,6 +11,7 @@
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
 //! | `motion` | `Spring` and `Projectile`: physics for animations, as harmonica |
+//! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
 //! | `term`, and its `Terminal`, `Style`, `Color`, `layout`, `width`, `input`, ... | see `term` |
 //!
@@ -112,6 +113,7 @@ pub const width = term.width;
 pub const keymap = @import("keymap.zig");
 pub const focus = @import("focus.zig");
 pub const motion = @import("motion.zig");
+pub const plain = @import("plain.zig");
 pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
@@ -125,6 +127,7 @@ test {
     std.testing.refAllDecls(keymap);
     std.testing.refAllDecls(focus);
     std.testing.refAllDecls(motion);
+    std.testing.refAllDecls(plain);
     std.testing.refAllDecls(testing);
 }
 

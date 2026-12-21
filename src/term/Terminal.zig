@@ -390,6 +390,48 @@ fn setCodePage(io: Io, which: anytype, code_page: u32) RawError!void {
     if (try request.operate(io, null) != .SUCCESS) return error.NotATerminal;
 }
 
+/// What `echoOff` changed, for `echoRestore`.
+pub const Echo = switch (native_os) {
+    .windows => u32,
+    .wasi, .freestanding => void,
+    else => posix.termios,
+};
+
+/// Stops `file`, a terminal's input, echoing what is typed (for a password typed as a
+/// line), keeping line editing; null when it is not a terminal or refused.
+pub fn echoOff(io: Io, file: File) ?Echo {
+    switch (native_os) {
+        .windows => {
+            var get = user_io.GET_MODE;
+            const status = get.operate(io, file) catch return null;
+            if (status != .SUCCESS) return null;
+            var set = user_io.SET_MODE(get.Data & ~@as(u32, console.echo_input));
+            _ = set.operate(io, file) catch return null;
+            return get.Data;
+        },
+        .wasi, .freestanding => return null,
+        else => {
+            const saved = posix.tcgetattr(file.handle) catch return null;
+            var quiet = saved;
+            quiet.lflag.ECHO = false;
+            posix.tcsetattr(file.handle, .FLUSH, quiet) catch return null;
+            return saved;
+        },
+    }
+}
+
+/// Puts back what `echoOff` changed.
+pub fn echoRestore(io: Io, file: File, saved: Echo) void {
+    switch (native_os) {
+        .windows => {
+            var set = user_io.SET_MODE(saved);
+            _ = set.operate(io, file) catch {};
+        },
+        .wasi, .freestanding => {},
+        else => posix.tcsetattr(file.handle, .FLUSH, saved) catch {},
+    }
+}
+
 /// Keeps `bytes`, read from the input but not used, for the next reader (`takePending`):
 /// keys typed ahead while one program was ending reach the next. What does not fit is
 /// dropped.

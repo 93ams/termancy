@@ -10,11 +10,11 @@
 //! usage error (exit 2), which names the flag to pass.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Flag = @import("Flag.zig");
 const Command = @import("Command.zig");
+const Terminal = @import("term").Terminal;
 
 /// One question.
 pub const Request = struct {
@@ -59,54 +59,13 @@ pub fn line(request: Request) anyerror![]const u8 {
     try out.writeAll(": ");
     try out.flush();
     const hide = request.flag.secret and request.terminal != null;
-    const saved = if (hide) echoOff(request.io, request.terminal.?) else null;
+    const saved = if (hide) Terminal.echoOff(request.io, request.terminal.?) else null;
     defer if (saved) |mode| {
-        echoRestore(request.io, request.terminal.?, mode);
+        Terminal.echoRestore(request.io, request.terminal.?, mode);
         out.writeByte('\n') catch {};
         out.flush() catch {};
     };
     // Null at the end of input (Ctrl-D): no answer.
     const text = try request.in.takeDelimiter('\n') orelse return error.EndOfStream;
     return request.arena.dupe(u8, std.mem.trim(u8, text, " \t\r"));
-}
-
-/// What `echoOff` changed, for `echoRestore`.
-const Saved = switch (builtin.os.tag) {
-    .windows => u32,
-    .wasi, .freestanding => void,
-    else => std.posix.termios,
-};
-
-fn echoOff(io: Io, file: Io.File) ?Saved {
-    switch (builtin.os.tag) {
-        .windows => {
-            const user_io = std.os.windows.CONSOLE.USER_IO;
-            var get = user_io.GET_MODE;
-            const status = get.operate(io, file) catch return null;
-            if (status != .SUCCESS) return null;
-            const enable_echo_input: u32 = 0x0004;
-            var set = user_io.SET_MODE(get.Data & ~enable_echo_input);
-            _ = set.operate(io, file) catch return null;
-            return get.Data;
-        },
-        .wasi, .freestanding => return null,
-        else => {
-            const saved = std.posix.tcgetattr(file.handle) catch return null;
-            var quiet = saved;
-            quiet.lflag.ECHO = false;
-            std.posix.tcsetattr(file.handle, .FLUSH, quiet) catch return null;
-            return saved;
-        },
-    }
-}
-
-fn echoRestore(io: Io, file: Io.File, saved: Saved) void {
-    switch (builtin.os.tag) {
-        .windows => {
-            var set = std.os.windows.CONSOLE.USER_IO.SET_MODE(saved);
-            _ = set.operate(io, file) catch {};
-        },
-        .wasi, .freestanding => {},
-        else => std.posix.tcsetattr(file.handle, .FLUSH, saved) catch {},
-    }
 }
