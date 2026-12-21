@@ -97,6 +97,8 @@ jobs:
       - name: Fuzz
         shell: bash
         run: |
+          # `shell: bash` already sets pipefail; said again so tee cannot hide a failure.
+          set -o pipefail
           zig build fuzz --fuzz=30K --summary failures 2>&1 | tee fuzz.log
           saved=$(sed -n "s/.*input saved to '\(.*\)'.*/\1/p" fuzz.log | tail -n 1)
           if [ -n "$saved" ]; then
