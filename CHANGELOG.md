@@ -207,6 +207,13 @@ git history.
 
 ### Added
 
+- **`cfg.Watch`** reloads and decodes again when sources change, reporting the new value
+  with what changed, or a failure once while the last good value stays: `poll` for a
+  loop of one's own, `run(io, interval, sink)` for plain programs and `tui` streams.
+- **`cfg.http.Http`:** configuration from a URL as a `Config.Source`, its format from an
+  option, the Content-Type, or the URL; a timeout, a size limit, and ETag and
+  Last-Modified re-checks. `Config.Source` gains an optional `changed`.
+
 - **`tui.sources` for `Cmd.stream`:** `process` (a child's stdout and stderr lines read
   concurrently, then its exit; canceling kills it), `follow` (`tail -f`, through
   truncation and rotation), and `socket` and `lines` (any `Io.net` stream or reader).
@@ -680,6 +687,11 @@ From a review before the repository went public:
   loopback warns that any page a visitor opens can run the command.
 
 ### Fixed
+
+- **WebAuthn refuses relying-party IDs that are public suffixes,** checked against the
+  whole Public Suffix List (ICANN and private sections), so `co.uk` and `github.io` are
+  refused; `publicSuffixLen` is public, and `tools/public_suffix.zig` regenerates the
+  embedded list (MPL-2.0, about 77 KiB in `termancy`).
 
 - **On Windows, a post wakes the program's wait on the console** (`term.Terminal.Wake`),
   so streams no longer make the loop poll.
