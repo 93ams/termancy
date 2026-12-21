@@ -137,6 +137,7 @@ pub fn hasComments(source: []const u8, format: cfg.Format) bool {
         .zon, .jsonc, .kdl => &.{ "//", "/*" },
         .ini => &.{ ";", "#" },
         .toml, .yaml, .dotenv => &.{"#"},
+        .hcl => &.{ "#", "//", "/*" },
     };
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |line| {

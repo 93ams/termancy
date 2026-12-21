@@ -80,6 +80,7 @@ const Rules = struct {
                 .any_key = false,
             },
             .kdl => .{ .null = true, .infinity = true, .table_root = true, .short_array = false },
+            .hcl => unreachable, // Read-only.
             .dotenv, .ini => unreachable, // Strings only: not round-tripped as typed trees.
         };
     }
@@ -248,6 +249,7 @@ fn writeVariant(gpa: Allocator, format: Format, value: Value, variant: u8) ![]u8
         .jsonc => try json.write(w, value, .{ .indent = 1 }),
         .ini => try ini.write(w, value),
         .kdl => try kdl.write(w, value),
+        .hcl => unreachable, // Read-only: not round-tripped.
     }
     return out.toOwnedSlice();
 }
@@ -622,6 +624,23 @@ fn corpus(format: Format) []const []const u8 {
             \\
             ,
         },
+        .hcl => &.{
+            \\# comment
+            \\name = "demo" // trailing
+            \\tags = ["a", "b", 1.5e3, null,]
+            \\meta = { owner = "me", "x-y": true }
+            \\/* block */
+            \\resource "aws_s3_bucket" "logs" {
+            \\  bucket = "logs-${var.env}"
+            \\  versioning { enabled = true }
+            \\}
+            \\resource "aws_s3_bucket" "logs" { bucket = "again" }
+            \\policy = <<-EOT
+            \\  {"a": 1}
+            \\  EOT
+            \\
+            ,
+        },
     };
 }
 
@@ -629,7 +648,7 @@ const formats = std.enums.values(Format);
 
 test "random trees round-trip through json, toml, yaml, and zon" {
     for (formats) |format| {
-        if (format == .dotenv or format == .ini) continue;
+        if (format == .dotenv or format == .ini or format == .hcl) continue;
         const base: u64 = 0x5eed_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         for (0..300) |i| try expectRoundTrip(format, base + i);
     }
@@ -662,7 +681,8 @@ test "mutated documents parse or fail cleanly" {
             var arena: std.heap.ArenaAllocator = .init(testing.allocator);
             defer arena.deinit();
             const docs = corpus(format);
-            const doc = if (format == .dotenv or format == .ini or random.boolean())
+            const corpus_only = format == .dotenv or format == .ini or format == .hcl;
+            const doc = if (corpus_only or random.boolean())
                 docs[random.uintLessThan(usize, docs.len)]
             else blk: {
                 var gen: Gen = .{
@@ -1120,6 +1140,10 @@ test "fuzz: kdl" {
     try testing.fuzz(Format.kdl, fuzzParser, .{ .corpus = fuzzInputs(.kdl) });
 }
 
+test "fuzz: hcl" {
+    try testing.fuzz(Format.hcl, fuzzParser, .{ .corpus = fuzzInputs(.hcl) });
+}
+
 /// A struct with a field of every kind `decode` handles, for the decode property.
 const Sample = struct {
     name: []const u8 = "",
@@ -1301,6 +1325,19 @@ fn decodeCorpus(format: Format) []const []const u8 {
             \\counts 1 2
             \\timeout "1m30s"
             \\inner a=3 b=x { any 1 2; }
+            ,
+        },
+        .hcl => &.{
+            \\service-name = "api"
+            \\port = 8081
+            \\small = -3
+            \\tags = ["a", "b"]
+            \\counts = [1, 2]
+            \\timeout = "1m30s"
+            \\inner {
+            \\  a = 3
+            \\  any = { k = "v" }
+            \\}
             ,
         },
     };

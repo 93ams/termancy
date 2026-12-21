@@ -11,6 +11,7 @@ const dotenv = @import("dotenv.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
 const kdl = @import("kdl.zig");
+const hcl = @import("hcl.zig");
 
 /// The length of the UTF-8 byte order mark `source` starts with, 0 or 3. Every parser
 /// starts after it, as editors on Windows often write one; spans keep counting from the
@@ -36,6 +37,9 @@ pub const Format = enum {
     ini,
     /// KDL 2.0.
     kdl,
+    /// HCL's native syntax, without expressions; read-only: writing is
+    /// `error.Unrepresentable`.
+    hcl,
 
     /// Extensions tried, in order, when searching for a file of this format.
     pub fn extensions(format: Format) []const []const u8 {
@@ -48,6 +52,7 @@ pub const Format = enum {
             .jsonc => &.{ ".jsonc", ".json5" },
             .ini => &.{ ".ini", ".cfg", ".conf" },
             .kdl => &.{".kdl"},
+            .hcl => &.{".hcl"},
         };
     }
 
@@ -90,6 +95,7 @@ pub const Format = enum {
             .jsonc => json.parseWithComments(arena, source, diag),
             .ini => ini.parse(arena, source, diag),
             .kdl => kdl.parse(arena, source, diag),
+            .hcl => hcl.parse(arena, source, diag),
         };
     }
 
@@ -104,6 +110,7 @@ pub const Format = enum {
             .jsonc => json.write(writer, value, .{}),
             .ini => ini.write(writer, value),
             .kdl => kdl.write(writer, value),
+            .hcl => error.Unrepresentable,
         };
     }
 };
@@ -130,6 +137,8 @@ test "Format.fromName" {
     try testing.expectEqual(Format.jsonc, Format.fromPath("settings.jsonc").?);
     try testing.expectEqual(Format.ini, Format.fromPath("app.conf").?);
     try testing.expectEqual(Format.kdl, Format.fromPath("config.kdl").?);
+    try testing.expectEqual(Format.hcl, Format.fromPath("nomad.hcl").?);
+    try testing.expectEqual(null, Format.fromPath("main.tf"));
 }
 
 test "every format reads what it writes" {
@@ -141,6 +150,7 @@ test "every format reads what it writes" {
     try tree.put(a, "server.port", .{ .string = "8080" });
     try tree.put(a, "name", .{ .string = "with \"quotes\" and $dollar" });
     for (std.enums.values(Format)) |format| {
+        if (format == .hcl) continue; // Read-only.
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
         try format.write(&out.writer, tree);
@@ -262,6 +272,7 @@ test "parse dispatch reports syntax errors with a position" {
         .{ .dotenv, "A=1\nB='x\n" },
         .{ .zon, ".{\n    .a = ,\n}" },
         .{ .kdl, "a 1\nb =\n" },
+        .{ .hcl, "a = 1\nb = = 2\n" },
     };
     for (bad) |case| {
         var diag: Diagnostic = .{};
@@ -303,6 +314,7 @@ test "every format reads past a byte order mark" {
         .{ .ini, "a=1\n" },
         .{ .zon, ".{ .a = 1 }" },
         .{ .kdl, "a 1\n" },
+        .{ .hcl, "a = 1\n" },
     };
     for (cases) |case| {
         const source = try std.mem.concat(a, u8, &.{ "\xEF\xBB\xBF", case[1] });

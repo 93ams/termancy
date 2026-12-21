@@ -1,0 +1,3 @@
+// KDL keeps settings like this.
+name "from-kdl"
+server port=7006

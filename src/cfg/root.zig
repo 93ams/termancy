@@ -109,6 +109,8 @@ pub const zon = @import("zon.zig");
 pub const ini = @import("ini.zig");
 /// KDL 2.0 documents.
 pub const kdl = @import("kdl.zig");
+/// HCL documents, read-only.
+pub const hcl = @import("hcl.zig");
 /// JSON Schema for a settings struct, and checking a tree against one.
 pub const schema = @import("schema.zig");
 /// Changing a document in place, keeping its comments and layout.
@@ -153,6 +155,7 @@ test {
     std.testing.refAllDecls(zon);
     std.testing.refAllDecls(ini);
     std.testing.refAllDecls(kdl);
+    std.testing.refAllDecls(hcl);
     std.testing.refAllDecls(internal.blocks);
     std.testing.refAllDecls(internal.scalar);
     std.testing.refAllDecls(schema);

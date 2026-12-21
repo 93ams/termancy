@@ -45,7 +45,7 @@ pub const global_flags = cli.flags(Global, field.Set(.{field.Spec(Global){ .fiel
 
 /// The message for a file whose extension names no supported format.
 pub const unknown_format =
-    "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, or .kdl)";
+    "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, .kdl, or .hcl)";
 
 /// Where `termancy` looks for `termancy.toml`, `termancy.yaml`, `termancy.json`, `termancy.zon`, `termancy.env`,
 /// `termancy.jsonc`, or `termancy.ini`
@@ -313,10 +313,10 @@ pub fn encode(ctx: *cli.Context, value: cfg.Value, format: cfg.Format) ![]const 
     var out: std.Io.Writer.Allocating = .init(ctx.arena);
     format.write(&out.writer, value) catch |err| switch (err) {
         error.WriteFailed => return error.OutOfMemory,
-        error.Unrepresentable => return ctx.fail(
-            "this value cannot be written as {s}",
-            .{formatName(format)},
-        ),
+        error.Unrepresentable => {
+            if (format == .hcl) return ctx.fail("hcl is read-only: it cannot be written", .{});
+            return ctx.fail("this value cannot be written as {s}", .{formatName(format)});
+        },
     };
     return out.written();
 }
@@ -403,7 +403,7 @@ pub fn completeConfigFiles(ctx: *cli.Context, prefix: []const u8) ![]const cli.C
 const config_files = [_]cli.Candidate{
     .files("toml"), .files("yaml"), .files("yml"),   .files("json"),
     .files("zon"),  .files("env"),  .files("jsonc"), .files("ini"),
-    .files("kdl"),
+    .files("kdl"),  .files("hcl"),
 };
 
 pub fn completeProfiles(ctx: *cli.Context, prefix: []const u8) ![]const cli.Candidate {

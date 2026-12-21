@@ -13,7 +13,8 @@ pub const Entry = struct {
     value: Value,
     /// Where it starts in the source, for errors.
     offset: usize,
-    /// Whether giving it more than once makes an array; otherwise that is `error.Duplicate`.
+    /// Whether giving it more than once makes an array; otherwise a second one is
+    /// `error.Duplicate`.
     repeatable: bool = true,
 };
 
@@ -35,7 +36,6 @@ pub fn build(arena: Allocator, entries: []const Entry, failed: *usize) Error!Val
     for (entries, keys, 0..) |entry, key, i| {
         failed.* = i;
         const repeated = counts.get(key).? > 1;
-        if (repeated and !entry.repeatable) return error.Duplicate;
         var at = &root;
         for (entry.path[0 .. entry.path.len - 1]) |segment| {
             const gop = try at.table.getOrPut(arena, segment);
@@ -44,7 +44,10 @@ pub fn build(arena: Allocator, entries: []const Entry, failed: *usize) Error!Val
             at = gop.value_ptr;
         }
         const gop = try at.table.getOrPut(arena, entry.path[entry.path.len - 1]);
-        if (repeated) {
+        if (!entry.repeatable) {
+            if (gop.found_existing) return error.Duplicate;
+            gop.value_ptr.* = entry.value;
+        } else if (repeated) {
             if (!gop.found_existing) gop.value_ptr.* = .{ .array = .empty };
             if (gop.value_ptr.* != .array) return error.Conflict;
             try gop.value_ptr.array.append(arena, entry.value);
@@ -95,4 +98,5 @@ test build {
         .{ .path = &.{"a"}, .value = .{ .int = 1 }, .offset = 0, .repeatable = false },
         .{ .path = &.{"a"}, .value = .{ .int = 2 }, .offset = 0, .repeatable = false },
     }, &failed));
+    try testing.expectEqual(1, failed);
 }

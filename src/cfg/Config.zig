@@ -2337,7 +2337,8 @@ fn duplicateKeys(
                 }
             },
             // A repeated KDL node makes an array, as meant.
-            .toml, .yaml, .zon, .kdl => continue,
+            // HCL rejects a repeated attribute when parsing.
+            .toml, .yaml, .zon, .kdl, .hcl => continue,
         }
         for (written.items) |key| {
             const gop = try seen.getOrPut(a, key.path);
