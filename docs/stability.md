@@ -10,26 +10,26 @@ adds, and a patch release only fixes. These are the stable declarations:
 
 | `cli` | |
 |---|---|
-| Building a tree | `command`, `Command`, `Flag`, `Candidate`, `flags`, `args`, `FlagOptions`, `ArgOptions`, `Complete`, `flagsOf`, `Defaults`, and the spec fields and options [cli.md](cli.md), `spec.zig`, and `sets.zig` document (`.settings` and `.internal` among them) |
-| Running it | `App` (its fields and `run`, `execute`, `executeLine`, `exit_*` statuses), `Context` (its fields and methods, `FlagRecord`, `SettingsAsker`) |
-| Output | `Context.render` and `text_columns`, `help`, `docs` (formats, `write`, `writeManTree`, `Options`), `complete` (scripts and the `__complete2` protocol), `json`, `Messages`, `Theme`, `version` |
+| Building a tree | `command`, `Command`, `Flag`, `Candidate`, `flags`, `args` (and the `Type` of what they return), `FlagOptions`, `GroupPlace`, `ArgOptions`, `Complete`, `flagsOf`, `Defaults`, and the spec fields and options [cli.md](cli.md), `spec.zig`, and `sets.zig` document (`.settings` and `.internal` among them) |
+| Running it | `App` (its fields, `Environment`, `run`, `execute`, `executeLine`, `executeLineIn`, `displayName`, `translationFor`, and the `exit_*` statuses), `Context` (its fields and methods, `FlagRecord`, `SettingsAsker`) |
+| Output | `Context.render` and `text_columns`, `help`, `docs` (`Format`, `write`, `writeManTree`, `writeManPage`, `Options`, `ExitStatus`, `exitStatuses`, `command`), `complete` (scripts and the `__complete2` protocol), `json`, `Messages`, `Theme`, `version` |
 | Interaction | `flow` and `Flow` (steps, `Ask`, `Asker`, `Question`, `Script`), `prompt`, `repl`, `plugins`, `interrupt`, `terminal`, `pager`, `i18n`, `defaults` |
 | Tests | `testing.run`, `Run`, and `Options` |
 
 | `cfg` | |
 |---|---|
 | The tree | `Value`, `Table`, `Array`, `value`, `path` |
-| Formats | `Format`, `json`, `toml`, `yaml`, `dotenv`, `zon`, `ini`: `parse`, `write`, and their options |
+| Formats | `Format`, `json`, `toml`, `yaml`, `dotenv`, `zon`, `ini`, `kdl`, `hcl`: `parse`, `parseWith` where there is one (and `json.parseWithComments`, `json.parseReader`, `yaml.parseReader`), `write` (not for `hcl`), `ParseOptions`, `WriteOptions`, their error sets, `max_depth`, and `ini.Repeated` |
 | Layers | `Config` (its public methods and the option, result, and error types beside them, `loadAppFile` and `AppFileOptions` among them), `Diagnostic` |
-| Typed access | `decode`, `encode`, `encodeAs`, `settings`, `Keys`, `Merge`, `sourcesOf`, `DecodeOptions`, `DecodeError`, `Duration`, `ByteSize`, `DateTime`, `infer`, `glob` |
-| Tools | `diff`, `Change`, `edit` (`apply`, `applyAll`, `reformat`, `sort`), `schema`, `encrypted`, `migrate`, `locate` |
+| Typed access | `decode`, `encode`, `encodeAs`, `settings` (and its `Type`), `Keys`, `Place`, `Merge`, `sourcesOf`, `DecodeOptions`, `DecodeError`, `Duration`, `ByteSize`, `DateTime`, `infer`, `glob` |
+| Tools | `diff`, `Change`, `edit` (`Edit`, `apply`, `applyAll`, `reformat`, `sort`), `schema`, `encrypted`, `migrate`, `locate` |
 
 | `field` | |
 |---|---|
-| Specs | `Spec`, `Field`, `Fields`, `Set`, `none`, `specAt` |
-| Checks | `Check` (its built-ins and `from`), `About`, `Bound`, `Error`, `fail`, `matches`, `validate`, `validateExcept`, `Scope`, `checkOne`, `Segment` |
+| Specs | `Spec` (and its `Type`), `Field`, `Fields`, `Set`, `isSpecSet`, `none`, `specAt`, `max_depth` |
+| Checks | `Check` (its built-ins and `from`), `About`, `Bound`, `Error`, `fail`, `max_args`, `Reason`, `render`, `glob`, `validate`, `validateExcept`, `Scope`, `checkOne`, `Segment` |
 | Types and paths | `Unwrap`, `isList`, `isGroup`, `isChoice`, `hasParse`, `fieldNames`, `fieldTypes`, `initDefaults`, `initVariant`, `isRequired`, `PathType`, `ptrAt`, `getAt` |
-| Names | `kebab`, `sameName`, `editDistance`, `suggest`, `join` |
+| Names | `kebab`, `sameName`, `editDistance`, `suggest`, `join`, `max_name_len` |
 
 **Machine output is stable too:** what `termancy` prints with `-o json` and the other formats
 in [machine-output.md](machine-output.md), its exit statuses, and the completion protocol
@@ -40,11 +40,24 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - **`tui` and `sys`** stay at 0.x after `cli` and `cfg` reach 1.0: they still change
   shape as the components and the operating-system support grow. Their breaking changes
   are listed in the CHANGELOG under **Breaking**.
-- `cli.internal` (`spec`, `parse`, `values`, `text`, `shell`, `output`) and `cfg.internal`
-  (`format`, `scalar`): the libraries' own parts, public so their files can share them.
+- `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
+  `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their files can share them.
   What they hold that is stable is re-exported above (`cli.command`, `cfg.Format`,
   `cfg.Duration`, ...); reach for it there.
-- `Config`'s fields: they are its state, read and changed through its methods.
+- `Config`'s fields: they are its state, read and changed through its methods
+  (`ini_options` through `useIni`).
+- Parts of stable types that the library builds for itself: `Context.occurrences` (read it
+  through `flags`, `isSet`, and `changedFlags`), `Command.Args.promptsFrom`, and the
+  functions `cli.command`, `cli.flags`, and `cli.args` fill in (`Flag.accepts`,
+  `Flag.validate`, `Positional.accepts`, `Command.validate`).
+- The formats' helpers beside `parse` and `write`, which `edit`, `locate`, and the other
+  formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
+  `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
+  `toml.inlineTables`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
+- `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
+  `field.isString`, helpers `cli` and `cfg` share.
+- `cfg.http` and `cfg.watch` (`cfg.Watch`): new, they stay outside until they have been
+  used for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.
 - The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig
