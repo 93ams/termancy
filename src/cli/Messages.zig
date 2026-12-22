@@ -132,6 +132,12 @@ confirm_yes: []const u8 = "y|yes",
 /// {0} the command path.
 confirm_needed: []const u8 = "\"{0}\" asks for confirmation; run it at a terminal or pass --yes",
 confirm_declined: []const u8 = "not confirmed; nothing was done",
+/// {0} the lock's name, {1} the id of the process holding it (`Context.lock`).
+lock_held_by: []const u8 = "\"{0}\" is in use by process {1}; try again when it is done",
+/// {0} the lock's name.
+lock_held: []const u8 = "\"{0}\" is in use by another process; try again when it is done",
+/// {0} the lock's name, {1} why.
+lock_failed: []const u8 = "cannot lock \"{0}\": {1}",
 /// {0} a flow step's title, {1} the error.
 flow_failed: []const u8 = "✗ {0}: {1}",
 /// {0} a flow step's title.

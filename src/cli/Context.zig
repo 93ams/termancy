@@ -18,6 +18,7 @@ const output_zig = @import("output.zig");
 const flow = @import("flow.zig");
 const Theme = @import("Theme.zig");
 const term = @import("term");
+const dirs = @import("dirs.zig");
 
 const Context = @This();
 
@@ -84,6 +85,8 @@ theme: *const Theme = &.default,
 exit_statuses: []const @import("docs.zig").ExitStatus = &.{},
 /// `App.plugin_prefix` is set: a plugin that cannot start exits 126.
 plugins: bool = false,
+/// The locks `lock` took, released when the command ends.
+locks: std.ArrayList(Io.File) = .empty,
 
 /// What `-o`/`--output` chooses.
 pub const OutputFormat = output_zig.Format;
@@ -339,6 +342,84 @@ pub fn confirm(ctx: *Context, comptime fmt: []const u8, args: anytype) ConfirmEr
 
 /// What `confirm` can fail with.
 pub const ConfirmError = Failure || Io.Writer.Error || Allocator.Error;
+
+/// How `lock` takes its lock.
+pub const LockOptions = struct {
+    /// Wait for the process holding the lock to let it go, instead of failing at once.
+    wait: bool = false,
+};
+
+/// Takes the lock `name` (a plain file name: no separators) for the rest of the command, so
+/// that one process at a time runs what follows: a file `<name>.lock` in the app's runtime
+/// directory (`$XDG_RUNTIME_DIR/<app>`, `$TMPDIR/<app>` on macOS, `%TEMP%\<app>` on
+/// Windows, else the state directory), locked with the system's file locks, which the
+/// system releases when the process ends however it ends. The runner releases it when the
+/// command ends. When another process holds it, fails at once (unless `options.wait`) with
+/// a message naming that process, where it wrote its id in the file. Fails where there are
+/// no file locks (WASI).
+pub fn lock(ctx: *Context, name: []const u8, options: LockOptions) Failure!void {
+    assert(name.len > 0 and std.mem.indexOfAny(u8, name, "/\\") == null);
+    const m = ctx.messages;
+    const io = ctx.io;
+    const os = @import("builtin").os.tag;
+    const dir = dirs.of(ctx.arena, ctx.environ, os, .runtime, ctx.app_name) catch |err|
+        return ctx.lockFailed(name, err);
+    const cwd = Io.Dir.cwd();
+    cwd.createDirPath(io, dir) catch |err| return ctx.lockFailed(name, err);
+    const file_name = std.fmt.allocPrint(ctx.arena, "{s}.lock", .{name}) catch |err|
+        return ctx.lockFailed(name, err);
+    const path = std.fs.path.join(ctx.arena, &.{ dir, file_name }) catch |err|
+        return ctx.lockFailed(name, err);
+    const file = cwd.createFile(io, path, .{ .read = true, .truncate = false }) catch |err|
+        return ctx.lockFailed(name, err);
+    errdefer file.close(io);
+    const taken = file.tryLock(io, .exclusive) catch |err| return ctx.lockFailed(name, err);
+    if (!taken) {
+        var buffer: [24]u8 = undefined;
+        // On Windows the holder's lock keeps its id from being read.
+        const n = file.readPositionalAll(io, &buffer, 0) catch 0;
+        const pid = std.mem.trim(u8, buffer[0..n], " \r\n");
+        const known = if (std.fmt.parseInt(u32, pid, 10)) |_| true else |_| false;
+        if (!options.wait) {
+            ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error") catch {};
+            if (known) {
+                Messages.render(ctx.err, m.lock_held_by, &.{ name, pid }) catch {};
+            } else Messages.render(ctx.err, m.lock_held, &.{name}) catch {};
+            ctx.err.writeByte('\n') catch {};
+            return error.CommandFailed;
+        }
+        file.lock(io, .exclusive) catch |err| return ctx.lockFailed(name, err);
+    }
+    var id: [16]u8 = undefined;
+    const text = std.fmt.bufPrint(&id, "{d}\n", .{processId()}) catch unreachable;
+    // The id is for the message above; the lock works without it.
+    file.setLength(io, 0) catch {};
+    file.writePositionalAll(io, text, 0) catch {};
+    ctx.locks.append(ctx.arena, file) catch |err| return ctx.lockFailed(name, err);
+}
+
+fn lockFailed(ctx: *Context, name: []const u8, err: anyerror) Failure {
+    ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error") catch {};
+    Messages.render(ctx.err, ctx.messages.lock_failed, &.{ name, @errorName(err) }) catch {};
+    ctx.err.writeByte('\n') catch {};
+    return error.CommandFailed;
+}
+
+/// Lets go of the locks `lock` took; the runner calls it when the command ends.
+pub fn releaseLocks(ctx: *Context) void {
+    for (ctx.locks.items) |file| {
+        file.unlock(ctx.io);
+        file.close(ctx.io);
+    }
+    ctx.locks.clearRetainingCapacity();
+}
+
+fn processId() u64 {
+    const os = @import("builtin").os.tag;
+    if (os == .windows) return std.os.windows.GetCurrentProcessId();
+    if (os == .wasi) return 0;
+    return @intCast(std.posix.system.getpid());
+}
 
 /// Prints `<app>: warning: <message>` to standard error, unless `-q`/`--quiet` was given.
 pub fn warn(ctx: *Context, comptime fmt: []const u8, args: anytype) void {

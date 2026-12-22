@@ -610,6 +610,7 @@ fn executeIn(
             error.WriteFailed => return error.WriteFailed,
         };
     }
+    defer ctx.releaseLocks();
     app.runCommand(&ctx) catch |err| {
         if (err == error.Exit) return ctx.exit_status;
         if (err == error.Canceled) return exit_interrupted;
@@ -1392,6 +1393,54 @@ test "autocorrect asks, or runs, the command a typo is close to, only when inter
     const far = try cli_testing.run(runs, &.{"zzzzzz"}, .{ .stdin = "" });
     defer far.deinit();
     try testing.expectEqual(2, far.status);
+}
+
+test "ctx.lock: one process at a time, naming the holder; released when the command ends" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    const Job = struct {
+        fn run(ctx: *Context) !void {
+            try ctx.lock("job", .{});
+            try ctx.out.writeAll("ran\n");
+        }
+    };
+    const tree = comptime spec.command(.{ .name = "app", .subcommands = .{
+        spec.command(.{ .name = "job", .run = Job.run }),
+    } });
+    const app: App = .{ .root = &tree };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const env = [_][2][]const u8{ .{ "XDG_RUNTIME_DIR", dir }, .{ "TMPDIR", dir }, .{ "TEMP", dir } };
+
+    // Free: the command runs, and the lock is let go when it ends.
+    const first = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
+    defer first.deinit();
+    try first.expect(0, "ran\n", "");
+    const second = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
+    defer second.deinit();
+    try second.expect(0, "ran\n", "");
+
+    // Held by another handle (as by another process): refused, naming it.
+    const holder = try tmp.dir.createFile(testing.io, "app/job.lock", .{ .read = true });
+    defer holder.close(testing.io);
+    try testing.expect(try holder.tryLock(testing.io, .exclusive));
+    try holder.writePositionalAll(testing.io, "4242\n", 0);
+    const refused = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
+    defer refused.deinit();
+    try testing.expectEqual(1, refused.status);
+    try testing.expectEqualStrings("", refused.out);
+    if (builtin.os.tag == .windows) {
+        try testing.expectEqualStrings("app: \"job\" is in use by another process; " ++
+            "try again when it is done\n", refused.err);
+    } else {
+        try testing.expectEqualStrings("app: \"job\" is in use by process 4242; " ++
+            "try again when it is done\n", refused.err);
+    }
+    holder.unlock(testing.io);
+    const after = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
+    defer after.deinit();
+    try after.expect(0, "ran\n", "");
 }
 
 test "help_command off, help for unknown commands, no version" {

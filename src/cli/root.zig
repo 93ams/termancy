@@ -123,6 +123,7 @@ pub const internal = struct {
     pub const text = @import("text.zig");
     pub const shell = @import("shell.zig");
     pub const output = @import("output.zig");
+    pub const dirs = @import("dirs.zig");
 };
 
 const spec = internal.spec;
@@ -158,6 +159,7 @@ test {
     std.testing.refAllDecls(pager);
     std.testing.refAllDecls(i18n);
     std.testing.refAllDecls(internal.output);
+    std.testing.refAllDecls(internal.dirs);
     std.testing.refAllDecls(flow);
     std.testing.refAllDecls(i18n.messages);
     std.testing.refAllDecls(version);

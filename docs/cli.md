@@ -78,6 +78,7 @@ persistent_pre_run (root first) → pre_run → run → post_run → persistent_
 | `ctx.configError(fmt, args)` | fail with exit 78: the configuration cannot be used |
 | `ctx.exit(status)` | any other status |
 | `ctx.warn` | a warning, silenced by `-q` |
+| `ctx.lock(name, .{ .wait = false })` | one process at a time from here to the command's end: a file lock in the app's runtime directory; another process holding it fails the command, naming its process id |
 
 ## Flags
 
