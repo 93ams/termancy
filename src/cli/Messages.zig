@@ -29,6 +29,10 @@ unknown_command: []const u8 = "unknown command \"{0}\" for \"{1}\"",
 ambiguous_command: []const u8 = "ambiguous command \"{0}\" for \"{1}\": could be {2} or {3}",
 /// {0} a command or value.
 did_you_mean: []const u8 = "Did you mean \"{0}\"?",
+/// {0} a command; the answer is yes when empty or one of `confirm_yes`'s words.
+autocorrect_prompt: []const u8 = "Did you mean \"{0}\"? [Y/n] ",
+/// {0} the word typed, {1} the command run instead.
+autocorrect_running: []const u8 = "unknown command \"{0}\"; running \"{1}\"",
 /// {0} a flag name.
 did_you_mean_flag: []const u8 = "Did you mean --{0}?",
 /// {0} the flag as spelled.

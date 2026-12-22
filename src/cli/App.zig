@@ -131,11 +131,19 @@ defaults: ?parse.Defaults = null,
 middleware: []const Context.Middleware = &.{},
 /// How `cli.Flow` asks its questions; null for plain lines (see `flow.zig`).
 asker: ?flow.Asker = null,
+/// What an unknown command close to a known one does, as git's `help.autocorrect`: `.off`
+/// is the usage error with its "Did you mean" line; `.prompt` asks "Did you mean
+/// "deploy"? [Y/n]" and runs it on yes; `.run` says so and runs it. Only in an interactive
+/// run: piped and scripted runs, and runs under CI, get the usage error.
+autocorrect: Autocorrect = .off,
 /// Show help taller than the terminal through `$PAGER` (else `less -FRX`), as git does.
 /// Only when standard output is a terminal. See `pager.zig`.
 pager: bool = false,
 /// How help and the runner's messages look on a stream that takes color. See `Theme.zig`.
 theme: *const Theme = &.default,
+
+/// The choices of `App.autocorrect`.
+pub const Autocorrect = enum { off, prompt, run };
 
 /// Everything an execution reads and writes. `run` builds one from the process.
 pub const Environment = struct {
@@ -302,6 +310,47 @@ pub fn executeLineIn(app: App, env: Environment, path: []const []const u8, line:
 
 const InternalError = Allocator.Error || Io.Writer.Error;
 
+/// `args` with the unknown command `usage` corrects replaced, when `autocorrect` says to
+/// (asking first with `.prompt`); null to report the usage error.
+fn autocorrected(
+    app: App,
+    arena: Allocator,
+    env: Environment,
+    args: []const []const u8,
+    usage: parse.Usage,
+) InternalError!?[]const []const u8 {
+    const fix = usage.correction orelse return null;
+    if (app.autocorrect == .off or !env.interactive) return null;
+    switch (app.autocorrect) {
+        .off => unreachable,
+        .prompt => {
+            const in = env.in orelse return null;
+            try Messages.render(env.err, app.messages.autocorrect_prompt, &.{fix.name});
+            try env.err.flush();
+            const line = in.takeDelimiter('\n') catch null orelse return null;
+            const answer = std.mem.trim(u8, line, " \t\r");
+            if (answer.len > 0) {
+                var yes = std.mem.splitScalar(u8, app.messages.confirm_yes, '|');
+                while (yes.next()) |word| {
+                    if (std.ascii.eqlIgnoreCase(word, answer)) break;
+                } else return null;
+            }
+        },
+        .run => {
+            const said = try Messages.text(arena, app.messages.autocorrect_running, &.{
+                args[fix.index],
+                fix.name,
+            });
+            try app.theme.writePrefix(env.err, env.err_color, app.displayName(), .warning);
+            try Messages.render(env.err, app.messages.warning, &.{said});
+            try env.err.writeByte('\n');
+        },
+    }
+    const corrected = try arena.dupe([]const u8, args);
+    corrected[fix.index] = fix.name;
+    return corrected;
+}
+
 /// The translation for the user's locale, or null for English.
 pub fn translationFor(app: App, environ: *const std.process.Environ.Map) ?*const i18n.Translation {
     if (app.translations.len == 0) return null;
@@ -402,7 +451,12 @@ fn executeIn(
         .defaults = app.defaults,
     }, &usage) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.UsageError => return app.reportUsage(arena, env, root, effective, usage),
+        error.UsageError => {
+            if (try app.autocorrected(arena, env, effective, usage)) |corrected| {
+                return app.executeIn(arena, env, corrected, translation);
+            }
+            return app.reportUsage(arena, env, root, effective, usage);
+        },
     };
     if (colorChoice(result.occurrences)) |choice| switch (choice) {
         .auto => {},
@@ -1304,6 +1358,40 @@ test "a root's own completion command is kept" {
     defer r.deinit();
     try testing.expectEqual(0, r.status);
     try testing.expectEqualStrings("mine\n", r.out);
+}
+
+test "autocorrect asks, or runs, the command a typo is close to, only when interactive" {
+    const Deploy = struct {
+        fn run(ctx: *Context) !void {
+            try ctx.out.print("deployed {d}\n", .{ctx.args.len});
+        }
+    };
+    const tree = comptime spec.command(.{ .name = "app", .subcommands = .{
+        spec.command(.{ .name = "deploy", .args = .{ .max = 1 }, .run = Deploy.run }),
+    } });
+    const asks: App = .{ .root = &tree, .autocorrect = .prompt };
+    const yes = try cli_testing.run(asks, &.{ "deplyo", "x" }, .{ .stdin = "\n" });
+    defer yes.deinit();
+    try yes.expect(0, "deployed 1\n", "Did you mean \"deploy\"? [Y/n] ");
+    const no = try cli_testing.run(asks, &.{"deplyo"}, .{ .stdin = "n\n" });
+    defer no.deinit();
+    try no.expect(2, "", "Did you mean \"deploy\"? [Y/n] app: unknown command \"deplyo\" " ++
+        "for \"app\"\nDid you mean \"deploy\"?\nRun 'app --help' for usage.\n");
+    // Without a terminal: the usage error, and nothing asked.
+    const piped = try cli_testing.run(asks, &.{"deplyo"}, .{});
+    defer piped.deinit();
+    try testing.expectEqual(2, piped.status);
+    try testing.expect(std.mem.indexOf(u8, piped.err, "[Y/n]") == null);
+
+    const runs: App = .{ .root = &tree, .autocorrect = .run };
+    const ran = try cli_testing.run(runs, &.{"deplyo"}, .{ .stdin = "" });
+    defer ran.deinit();
+    try ran.expect(0, "deployed 0\n", "app: warning: unknown command \"deplyo\"; " ++
+        "running \"deploy\"\n");
+    // Nothing close: the usage error.
+    const far = try cli_testing.run(runs, &.{"zzzzzz"}, .{ .stdin = "" });
+    defer far.deinit();
+    try testing.expectEqual(2, far.status);
 }
 
 test "help_command off, help for unknown commands, no version" {

@@ -80,6 +80,11 @@ pub const Usage = struct {
     message: []const u8 = "",
     /// A "did you mean" line, or empty.
     hint: []const u8 = "",
+    /// For an unknown command close to a known one: the argument to replace, and with what
+    /// (`App.autocorrect`).
+    correction: ?Correction = null,
+
+    pub const Correction = struct { index: usize, name: []const u8 };
 };
 
 /// What `parse` can fail with; `Usage` says why.
@@ -282,7 +287,10 @@ const Parser = struct {
             try names.append(p.arena, sub.name);
             try names.appendSlice(p.arena, sub.aliases);
         }
-        if (text.suggest(arg, names.items)) |name| try p.hint(p.messages().did_you_mean, &.{name});
+        const name = text.suggest(arg, names.items) orelse return;
+        try p.hint(p.messages().did_you_mean, &.{name});
+        // `positional` runs after the argument was taken.
+        p.usage.correction = .{ .index = p.index - 1, .name = name };
     }
 
     fn long(p: *Parser, body: []const u8) Error!void {
