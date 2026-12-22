@@ -1,7 +1,7 @@
 //! Coverage-guided fuzz tests of `term`'s parsers of untrusted input: terminal output (the
 //! escape-sequence `Parser` and the `vt` screen it drives), terminal input (`input.Decoder`),
-//! Markdown, PNG and GIF, TrueType fonts, syntax highlighting, and regular expressions (a
-//! tape's `Wait /pattern/`).
+//! Markdown, PNG and GIF, TrueType fonts, syntax highlighting, regular expressions (a
+//! tape's `Wait /pattern/`), and bidirectional text.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and each target's
@@ -18,6 +18,7 @@ const image = @import("image.zig");
 const TrueType = @import("TrueType.zig");
 const highlight = @import("highlight.zig");
 const Regex = @import("Regex.zig");
+const bidi = @import("bidi.zig");
 
 /// The longest input a target reads (regressions included: longer ones are cut).
 const max_input = 1 << 13;
@@ -517,4 +518,42 @@ test "fuzz: regex" {
 const regex_regressions = [_][]const u8{
     // A class decoded a UTF-8 sequence the end of the text cut short.
     "\x03[a]\xe4\xb8",
+};
+
+// Bidirectional text.
+
+/// Any text reorders, shaped or not, and keeps its length but for the direction controls
+/// it drops and the lam-alef ligatures shaping makes.
+fn fuzzBidi(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    const base: bidi.Direction = switch (bytes[0] % 3) {
+        0 => .ltr,
+        1 => .rtl,
+        else => .auto,
+    };
+    const options: bidi.Options = .{ .base = base, .shape = bytes[0] & 4 != 0 };
+    const text = bytes[1..];
+    const limit: ?usize = if (bytes[0] & 8 != 0) 7 else null;
+    const out = try bidi.lines(testing.allocator, text, limit, options);
+    defer testing.allocator.free(out);
+    // Colors are written again around each piece they cover, so only plain text keeps it.
+    const plain = std.mem.indexOfScalar(u8, text, 0x1b) == null;
+    if (!options.shape and bytes[0] & 8 == 0 and plain) try testing.expect(out.len <= text.len);
+}
+
+test "fuzz: bidi" {
+    try fuzzWith(fuzzBidi, &[_][]const u8{
+        "\x02abc \u{5d0}\u{5d1} 123 (\u{5d2})",
+        "\x05\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{2067}x\u{2069} \u{202e}y\u{202c}",
+        "\x0a\u{5d0}\u{5d1} \u{5d2}\u{5d3} \u{5d4}\u{5d5} \u{5d6}\x1b[1m\u{5d7}\xff\xe4",
+    } ++ bidi_regressions);
+}
+
+/// Inputs that once broke reordering.
+const bidi_regressions = [_][]const u8{
+    // A color in a right-to-left line, written again around each piece it covers.
+    "\x91 \u{5d2}\u{5d3}\n\u{5d0}\u{5d1} \u{5d2}\u{5d3} \u{5d4}\u{5d5} \u{5d6}" ++
+        "\x1b[1m\u{5d7}\xff\xe4",
 };

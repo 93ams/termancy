@@ -44,13 +44,14 @@ local cache there (`AccessDenied`). Keep the cache on the Linux filesystem:
 
 ## Third-party data
 
-Two data files are generated from upstream sources by a tool in `tools/`, and the output is
+Three data files are generated from upstream sources by a tool in `tools/`, and the output is
 committed with its source's version and licence in its header; regenerate them as each tool's
 doc comment says.
 
 | file | from | licence | tool |
 |---|---|---|---|
 | `src/term/unicode_tables.zig` | the Unicode Character Database | Unicode License v3 | `tools/unicode.zig` |
+| `src/term/bidi_tables.zig` | the Unicode Character Database | Unicode License v3 | `tools/bidi.zig` |
 | `src/sys/security/public_suffix.txt` | the [Public Suffix List](https://publicsuffix.org/) | MPL 2.0 | `tools/public_suffix.zig` |
 
 The public suffix file is embedded whole, header included, so the binary carries the notice.

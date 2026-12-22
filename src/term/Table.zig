@@ -16,6 +16,7 @@ const Writer = std.Io.Writer;
 const display = @import("width.zig");
 const layout = @import("layout.zig");
 const Style = @import("Style.zig");
+const bidi_text = @import("bidi.zig");
 
 const Table = @This();
 
@@ -35,6 +36,10 @@ width: ?usize = null,
 /// At most this wide, border included: like `width`, but only for a table wider than it.
 max_width: ?usize = null,
 wrap: bool = true,
+/// Puts each cell's lines in visual order, after wrapping them to the column: `bidi.wrapped`
+/// for right-to-left text (Hebrew, Arabic). Null leaves text in logical order, as
+/// terminals that reorder it themselves want.
+bidi: ?*const fn (gpa: Allocator, text: []const u8, limit: ?usize) Allocator.Error![]u8 = null,
 
 /// Which lines a table draws.
 pub const Lines = struct {
@@ -122,7 +127,18 @@ pub fn render(t: Table, gpa: Allocator, w: *Writer) (Writer.Error || Allocator.E
             style.width = widths[c];
             if (!t.wrap) style.max_width = widths[c];
             var out: Writer.Allocating = .init(arena);
-            const text = t.cellText(row, c);
+            var text = t.cellText(row, c);
+            if (t.bidi) |reorder| {
+                const content = widths[c] -| (style.padding.left + style.padding.right);
+                if (t.wrap) {
+                    text = try reorder(arena, text, @max(content, 1));
+                } else {
+                    // Cut in logical order, so a right-to-left cell keeps its start.
+                    var cut: Writer.Allocating = .init(arena);
+                    try display.truncate(&cut.writer, firstLine(text), content, "");
+                    text = try reorder(arena, cut.written(), null);
+                }
+            }
             try style.render(&out.writer, if (t.wrap) text else firstLine(text));
             cell.* = out.written();
             height = @max(height, layout.size(cell.*).height);
@@ -303,6 +319,30 @@ test "a width the columns shrink to, wrapping" {
         .rows = &.{&.{ "one two three", "x" }},
         .border = .normal,
         .width = 14,
+    });
+}
+
+test "right-to-left cells in visual order, wrapped first" {
+    try expectTable(
+        \\╭───────┬───╮
+        \\│ abc   │ 1 │
+        \\│ גד בא │ 2 │
+        \\│ הו    │   │
+        \\╰───────┴───╯
+    , .{
+        .rows = &.{ &.{ "abc", "1" }, &.{ "אב דג וה", "2" } },
+        .width = 13,
+        .bidi = bidi_text.wrapped,
+    });
+}
+
+test "a right-to-left cell cut keeps its start" {
+    try expectTable("│ גד בא │", .{
+        .rows = &.{&.{"אב דג וה"}},
+        .lines = .{ .top = false, .bottom = false },
+        .width = 9,
+        .wrap = false,
+        .bidi = bidi_text.wrapped,
     });
 }
 

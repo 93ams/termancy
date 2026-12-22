@@ -7,6 +7,7 @@
 //! |---|---|
 //! | `capability` | `detect(environ, .{ .is_tty })`: color level and whether escapes are allowed; `ci` |
 //! | `width` | display width (`of`), `truncate`, `wrap`, `Wrapper`, cluster `Iterator` |
+//! | `bidi` | right-to-left text in visual order (UAX #9), Arabic joined forms (`shape`) |
 //! | `ansi` | escape sequences as functions; `strip`, `downsample`; `Color` |
 //! | `Style`, `Color` | colors and attributes; padding, margin, border, width, alignment |
 //! | `layout` | `joinHorizontal`, `joinVertical`, `place`, `size`, `split`, `flex`, `compose` |
@@ -52,6 +53,7 @@ const std = @import("std");
 pub const ansi = @import("ansi.zig");
 pub const capability = @import("capability.zig");
 pub const width = @import("width.zig");
+pub const bidi = @import("bidi.zig");
 pub const input = @import("input.zig");
 pub const Parser = @import("Parser.zig");
 pub const Pen = @import("Pen.zig");
@@ -92,6 +94,7 @@ test {
     std.testing.refAllDecls(capability);
     std.testing.refAllDecls(i18n);
     std.testing.refAllDecls(width);
+    std.testing.refAllDecls(bidi);
     std.testing.refAllDecls(input);
     std.testing.refAllDecls(Parser);
     std.testing.refAllDecls(Pen);
