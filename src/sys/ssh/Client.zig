@@ -286,12 +286,15 @@ fn refuse(c: *Client, payload: []const u8) !void {
 
 /// The server connects to the forwarded agent: a channel carried to `agent_socket`.
 fn acceptAgent(c: *Client, r: *wire.Reader) !void {
+    const remote_id = try r.int();
+    const remote_window = try r.int();
+    const remote_max_packet = @max(try r.int(), 256);
     const ch = try c.gpa.create(Channel);
     ch.* = .{
         .mux = &c.mux,
-        .remote_id = try r.int(),
-        .remote_window = try r.int(),
-        .remote_max_packet = @max(try r.int(), 256),
+        .remote_id = remote_id,
+        .remote_window = remote_window,
+        .remote_max_packet = remote_max_packet,
     };
     c.mux.add(ch) catch |err| {
         c.gpa.destroy(ch);
@@ -306,8 +309,10 @@ fn acceptAgent(c: *Client, r: *wire.Reader) !void {
     try b.int(connection.max_packet);
     try c.transport.send(b.bytes());
     c.agent_tasks.concurrent(c.io, carryAgent, .{ c, ch }) catch {
+        // shortcut: the channel is closed but never freed (it leaks) when no task can
+        // start, as with an Io without concurrency; free it on the server's close if
+        // agent forwarding is wanted there.
         ch.close();
-        // Freed once the server closes it too; until then the table holds it.
     };
 }
 
