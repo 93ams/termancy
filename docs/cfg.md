@@ -191,6 +191,12 @@ try config.loadFrom(io, remote.source(), &diag);
   `Duration.toIo` converts for `std.Io`.
 - `cfg.migrate.run` upgrades documents through a list of versioned migrations.
 - `glob` matches keys.
+- `cfg.query.run(arena, tree, query, &diag)` returns the values a query matches, with their
+  paths. A query is a dotted path with more steps: `[n]` (negative from the end), `.*` and
+  `[*]`, `..name` at any depth (`..*` for everything below), and
+  `[?(@.key op literal)]` filters (`==`, `!=`, `<`, `<=`, `>`, `>=`; a number, a quoted
+  string, `true`, `false`, `null`), or `[?(@.key)]` for elements that have the key:
+  `.servers[?(@.port > 1024)].host`. A malformed query is `error.SyntaxError` at a column.
 
 What a struct's fields mean comes from `field` specs, shared with `cli`; how they are spelled
 in configuration comes from `cfg.settings`, per place. Every function that takes a type to

@@ -57,8 +57,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `toml.inlineTables`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
   `field.isString`, helpers `cli` and `cfg` share.
-- `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, and `cfg.merge`: new, they stay
-  outside until they have been used for a release.
+- `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, and `cfg.query`:
+  new, they stay outside until they have been used for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.
 - The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig

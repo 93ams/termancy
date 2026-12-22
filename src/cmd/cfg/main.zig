@@ -26,6 +26,7 @@ pub const command = cli.command(.{
     .logging = true,
     .subcommands = .{
         query.get,
+        query.query,
         query.keys,
         query.show,
         query.explain,

@@ -1,4 +1,4 @@
-//! Reading commands: `get`, `keys`, `show`, `explain`.
+//! Reading commands: `get`, `query`, `keys`, `show`, `explain`.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -83,6 +83,70 @@ fn asKind(ctx: *cli.Context, key: []const u8, value: cfg.Value, kind: Kind) !cfg
         },
     };
     return encoded;
+}
+
+pub const query = cli.command(.{
+    .name = "query",
+    .summary = "Print the values a query matches",
+    .description =
+    \\Print each value <query> matches in the effective configuration, one per line:
+    \\scalars bare, tables and arrays as one line of JSON; or, with -o, a list of them in
+    \\that format. Exits 1 when nothing matches, as grep does. Secrets are printed as they
+    \\are, as get prints them.
+    \\
+    \\A query is a dotted key (servers.0.host) with these steps: .name or ."quoted.name";
+    \\[n] (negative from the end); .* or [*] for every value; ..name for name at any depth;
+    \\[?(@.key == value)] to keep the elements where a comparison holds (==, !=, <, <=, >,
+    \\>=; a number, "string", true, false, or null), or [?(@.key)] where the key is set.
+    ,
+    .group = group,
+    .flags = query_flags,
+    .args = .{ .min = 1, .max = 1, .usage = "<query>" },
+    .examples =
+    \\termancy cfg query '.servers[*].host'
+    \\termancy cfg query '.servers[?(@.port > 1024)].host'
+    \\termancy cfg query '..password' --paths
+    ,
+    .run = runQuery,
+});
+
+const QueryFlags = struct {
+    paths: bool = false,
+};
+const query_flags = cli.flags(QueryFlags, field.Set(.{field.Spec(QueryFlags){ .fields = .{
+    .paths = .{ .help = "Print the key of each match instead of its value" },
+} }}), .{});
+
+fn runQuery(ctx: *cli.Context, flags: QueryFlags) !void {
+    const global = try ctx.flags(load.Global);
+    var config = try load.load(ctx, global);
+    defer config.deinit();
+    var diag: cfg.Diagnostic = .{};
+    const steps = cfg.query.parse(ctx.arena, ctx.args[0], &diag) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return ctx.usageError("query: column {d}: {s}", .{
+            diag.column, diag.message,
+        }),
+    };
+    const tree = try (try config.snapshot(.{ .redact = false })).clone(ctx.arena);
+    const matches = try cfg.query.eval(ctx.arena, tree, steps);
+    if (matches.len == 0) return ctx.exit(1);
+    if (global.output == .text) {
+        for (matches) |m| {
+            if (flags.paths) {
+                try ctx.out.print("{s}\n", .{m.path});
+            } else if (m.value == .table or m.value == .array) {
+                try cfg.json.writeInline(ctx.out, m.value);
+                try ctx.out.writeByte('\n');
+            } else try ctx.out.print("{f}\n", .{m.value});
+        }
+        return;
+    }
+    var list: cfg.Array = .empty;
+    for (matches) |m| {
+        try list.append(ctx.arena, if (flags.paths) .{ .string = m.path } else m.value);
+    }
+    try load.writeValue(ctx, .{ .array = list }, global.output);
 }
 
 /// The byte that ends one line of output: NUL under `--null`, else a newline.
@@ -485,4 +549,44 @@ test writeAssignment {
             "$env:A = 'it''s $(id) `x` \\ \u{2019}\u{2019}'\n",
         out.written(),
     );
+}
+
+test "query prints what a query matches, and fails on none or a malformed one" {
+    const app: cli.App = .{ .root = &@import("../../main.zig").root, .completion_command = false };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "s.toml", .data =
+        \\[[servers]]
+        \\host = "a"
+        \\port = 80
+        \\[[servers]]
+        \\host = "b"
+        \\port = 8443
+        \\
+    });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const file = try std.fs.path.join(std.testing.allocator, &.{ dir, "s.toml" });
+    defer std.testing.allocator.free(file);
+    const cases = [_]struct { []const []const u8, u8, []const u8, []const u8 }{
+        .{ &.{".servers[*].host"}, 0, "a\nb\n", "" },
+        .{ &.{ ".servers[?(@.port > 1024)]", "-o", "json" }, 0, "[\n  {\n    \"host\": \"b\",\n" ++
+            "    \"port\": 8443\n  }\n]\n", "" },
+        .{ &.{ "..port", "--paths" }, 0, "servers.0.port\nservers.1.port\n", "" },
+        .{ &.{".nope"}, 1, "", "" },
+    };
+    for (cases) |case| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(std.testing.allocator);
+        try argv.appendSlice(std.testing.allocator, &.{ "cfg", "-c", file, "query" });
+        try argv.appendSlice(std.testing.allocator, case[0]);
+        const run = try cli.testing.run(app, argv.items, .{});
+        defer run.deinit();
+        try run.expect(case[1], case[2], case[3]);
+    }
+    const bad = try cli.testing.run(app, &.{ "cfg", "-c", file, "query", ".servers[" }, .{});
+    defer bad.deinit();
+    try std.testing.expectEqual(2, bad.status);
+    const message = "query: column 10: expected an index, *, a quoted key, or ?( after [";
+    try std.testing.expect(std.mem.indexOf(u8, bad.err, message) != null);
 }

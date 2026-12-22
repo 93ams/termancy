@@ -61,6 +61,7 @@ const termancy_toml_yaml =
 
 const cfg_subcommands =
     "get\tPrint one value\n" ++
+    "query\tPrint the values a query matches\n" ++
     "keys\tList every key that has a value\n" ++
     "show\tPrint the whole effective configuration\n" ++
     "explain\tShow where each value comes from\n" ++
@@ -259,6 +260,18 @@ const cases = [_]Case{
         .name = "--set crossing a scalar",
         .args = &.{ "cfg", "--set", "a=1", "--set", "a.b=2", "get", "a" },
         .stderr = "termancy: --set: \"a.b\" crosses a value that is not a table\n",
+        .status = 1,
+    },
+
+    // query
+    .{
+        .name = "query with a filter",
+        .args = &.{ "cfg", "-c", "servers.toml", "query", ".servers[?(@.port > 8001)].host" },
+        .stdout = "beta\n",
+    },
+    .{
+        .name = "query matching nothing",
+        .args = &.{ "cfg", "-c", "servers.toml", "query", "..nope" },
         .status = 1,
     },
 
@@ -2519,7 +2532,7 @@ const color_help = "Text color (0-255, #rrggbb, or a name such as red or bright-
 const bash_cases = [_]ShellCase{
     .{
         .words = &.{ "cfg", "" },
-        .stdout = "get\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\n" ++
+        .stdout = "get\nquery\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\n" ++
             "convert\nvalidate\nfmt\nredact\ndiff\n" ++
             "encrypt\ndecrypt\nsecret\nmerge\ninit\nschema\n",
     },

@@ -100,6 +100,8 @@ pub const merge = @import("merge.zig");
 pub const value = @import("value.zig");
 /// Dotted key paths: `server.port`, `servers.0.host`, `"a.b".c`.
 pub const path = @import("path.zig");
+/// Queries over a tree: `.servers[*].host`, `..port`, `.servers[?(@.port > 1024)]`.
+pub const query = @import("query.zig");
 /// JSON, and JSON with comments.
 pub const json = @import("json.zig");
 /// TOML 1.0.
@@ -164,6 +166,7 @@ test {
     std.testing.refAllDecls(Diagnostic);
     std.testing.refAllDecls(value);
     std.testing.refAllDecls(path);
+    std.testing.refAllDecls(query);
     std.testing.refAllDecls(internal.format);
     std.testing.refAllDecls(json);
     std.testing.refAllDecls(toml);
