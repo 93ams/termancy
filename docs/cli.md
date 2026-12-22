@@ -271,7 +271,9 @@ Two more ways to run a tree:
   goes on to the next, after `.continuation_prompt` (`"... "`); `.continues` decides that
   instead, or null runs every line as read. Alt+enter breaks a line by hand; ctrl+j
   submits, as enter does. `.history_path` keeps the history in a file between runs (lines
-  that went on to others are not saved). Piped input is read as plain lines, joined the
+  that went on to others are not saved). At a terminal each prompt, command, and its output are marked for
+  the terminal (OSC 133, with the exit status), so terminals with shell integration jump
+  between prompts and flag failed commands; `.shell_integration` turns it on or off. Piped input is read as plain lines, joined the
   same way. A `read_line` of your own (such as the `shell` component, `termancy tui add
   shell`) replaces the editor.
 

@@ -15,6 +15,13 @@
 //! (such as the `tui` component `termancy tui add shell` copies into a project) can be
 //! given as `read_line`: it gets the `Repl`, whose `history` it can offer and whose
 //! `complete` answers the tab key.
+//!
+//! At a terminal the shell marks each prompt, command, and its output for the terminal
+//! (OSC 133, as bash and zsh do with shell integration): where the prompt starts (`A`) and
+//! ends (`B`), where the command's output starts (`C`), and where it ended, with its status
+//! (`D;1`). Terminals that know them (kitty, WezTerm, Ghostty, iTerm2, Windows Terminal,
+//! VS Code) jump between prompts, select a command's output, and flag the failed ones;
+//! others ignore them. `shell_integration` turns this on or off.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,7 +59,25 @@ pub const Options = struct {
     /// (`LineEditor.historyHint`). Suggestions show only where standard error takes color,
     /// since without it they would look typed.
     hints: bool = true,
+    /// Mark prompts and command output for the terminal (OSC 133, see the top of the
+    /// file). Null marks them where the default reader edits lines at a terminal that takes
+    /// escapes (`TERM` is not `dumb`); not for lines read from `env.in` or by `read_line`.
+    shell_integration: ?bool = null,
 };
+
+// shortcut: no OSC 7 (the current directory): commands run in the process's directory,
+// which the shell the REPL was started from already reported; add it with a hostname once
+// a command can change directory.
+const mark_prompt = "\x1b]133;A\x1b\\";
+const mark_input = "\x1b]133;B\x1b\\";
+const mark_output = "\x1b]133;C\x1b\\";
+
+/// Whether the shell marks prompts and output for the terminal.
+fn marks(options: Options, env: App.Environment, editing: bool) bool {
+    if (options.shell_integration) |on| return on;
+    const dumb = std.mem.eql(u8, env.environ.get("TERM") orelse "", "dumb");
+    return editing and !dumb;
+}
 
 /// Whether `line` ends inside quotes or after a backslash: words a shell would read on for.
 pub fn opensQuote(line: []const u8) bool {
@@ -80,6 +105,9 @@ pub const Repl = struct {
     terminal_buffer: [1024]u8 = undefined,
     /// The lines the default reader joined, when one went on to the next.
     joined: std.ArrayList(u8) = .empty,
+    /// `options.prompt`, followed by the end-of-prompt mark when the shell marks.
+    prompt: []const u8 = "",
+    marked_prompt: std.ArrayList(u8) = .empty,
 
     /// The completions of the last word of `line` (empty after a space), as the shell
     /// scripts would get them: each a value without description. In `arena`.
@@ -149,10 +177,19 @@ pub const Repl = struct {
         cwd.writeFile(io, .{ .sub_path = file, .data = text.written() }) catch return;
     }
 
+    /// Writes a shell-integration mark where the prompt goes: the editor's terminal, or
+    /// standard error. A mark that cannot be written is left out.
+    fn mark(repl: *Repl, comptime fmt: []const u8, args: anytype) void {
+        const w = if (repl.terminal) |*t| t.writer() else repl.env.err;
+        w.print(fmt, args) catch {};
+        w.flush() catch {};
+    }
+
     fn deinit(repl: *Repl) void {
         for (repl.history.items) |line| repl.env.gpa.free(line);
         repl.history.deinit(repl.env.gpa);
         repl.joined.deinit(repl.env.gpa);
+        repl.marked_prompt.deinit(repl.env.gpa);
         if (repl.editor) |*editor| editor.deinit();
         if (repl.terminal) |*terminal| terminal.close();
     }
@@ -161,10 +198,8 @@ pub const Repl = struct {
 /// Runs the shell until an exit word or the end of input, and returns the status of the
 /// last line run (0 when none ran).
 pub fn run(app: App, env: App.Environment, options: Options) u8 {
-    var repl: Repl = .{ .app = app, .env = env, .options = options };
+    var repl: Repl = .{ .app = app, .env = env, .options = options, .prompt = options.prompt };
     defer repl.deinit();
-    if (options.history_path) |file| repl.load(file);
-    defer if (options.history_path) |file| repl.save(file);
     if (options.read_line == null and env.interactive and env.terminal != null) open: {
         repl.terminal = term.Terminal.open(env.io, &repl.terminal_buffer) catch break :open;
         repl.editor = .{
@@ -174,7 +209,16 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
             .hint = if (options.hints and env.err_color != .none) LineEditor.historyHint else null,
         };
     }
+    const marking = marks(options, env, repl.editor != null);
+    if (marking) prompt: {
+        repl.marked_prompt.print(env.gpa, "{s}" ++ mark_input, .{options.prompt}) catch
+            break :prompt;
+        repl.prompt = repl.marked_prompt.items;
+    }
+    if (options.history_path) |file| repl.load(file);
+    defer if (options.history_path) |file| repl.save(file);
     while (true) {
+        if (marking) repl.mark(mark_prompt, .{});
         const read = options.read_line orelse readLine;
         const line_or_null = read(&repl) catch |err| {
             app.theme.writePrefix(env.err, env.err_color, app.displayName(), .@"error") catch {};
@@ -185,9 +229,11 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
         if (line.len == 0) continue;
         if (isExit(options, line)) break;
         repl.remember(line) catch {};
+        if (marking) repl.mark(mark_output, .{});
         repl.status = app.executeLineIn(env, options.path, line);
         env.out.flush() catch {};
         env.err.flush() catch {};
+        if (marking) repl.mark("\x1b]133;D;{d}\x1b\\", .{repl.status});
     }
     return repl.status;
 }
@@ -211,7 +257,7 @@ fn isExit(options: Options, line: []const u8) bool {
 fn readLine(repl: *Repl) anyerror!?[]const u8 {
     if (repl.editor) |*editor| {
         editor.history = repl.history.items;
-        return editor.readLine(&repl.terminal.?, repl.options.prompt, &Completer{ .repl = repl });
+        return editor.readLine(&repl.terminal.?, repl.prompt, &Completer{ .repl = repl });
     }
     const in = repl.env.in orelse return null;
     repl.joined.clearRetainingCapacity();
@@ -219,7 +265,7 @@ fn readLine(repl: *Repl) anyerror!?[]const u8 {
     while (true) : (first = false) {
         if (repl.env.interactive) {
             const options = repl.options;
-            try repl.env.err.writeAll(if (first) options.prompt else options.continuation_prompt);
+            try repl.env.err.writeAll(if (first) repl.prompt else options.continuation_prompt);
             try repl.env.err.flush();
         }
         const line = try in.takeDelimiter('\n') orelse
@@ -294,6 +340,46 @@ test "a line with an open quote goes on to the next" {
     try testing.expectEqualStrings("hello a\nb\nhello c\nhello c\n", out.written());
     try testing.expect(opensQuote("say \"hi"));
     try testing.expect(!opensQuote("say \"hi\""));
+}
+
+test "at a terminal, prompts, commands, and their output are marked (OSC 133)" {
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var err: Io.Writer.Allocating = .init(testing.allocator);
+    defer err.deinit();
+    var in: Io.Reader = .fixed("hello\nfail\n");
+    const env: App.Environment = .{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .environ = &environ,
+        .out = &out.writer,
+        .err = &err.writer,
+        .in = &in,
+        .interactive = true,
+    };
+    const on: Options = .{ .prompt = "$ ", .shell_integration = true };
+    try testing.expectEqual(1, run(.{ .root = &root }, env, on));
+    const a = "\x1b]133;A\x1b\\";
+    const b = "\x1b]133;B\x1b\\";
+    const c = "\x1b]133;C\x1b\\";
+    try testing.expectEqualStrings(
+        a ++ "$ " ++ b ++ c ++ "\x1b]133;D;0\x1b\\" ++
+            a ++ "$ " ++ b ++ c ++ "app: no\n\x1b]133;D;1\x1b\\" ++
+            a ++ "$ " ++ b,
+        err.written(),
+    );
+    try testing.expectEqualStrings("hello you\n", out.written());
+
+    // Not by default for lines read from `env.in`; never with TERM=dumb.
+    err.clearRetainingCapacity();
+    in = .fixed("hello\n");
+    _ = run(.{ .root = &root }, env, .{ .prompt = "$ " });
+    try testing.expectEqualStrings("$ $ ", err.written());
+    try testing.expect(marks(.{}, env, true));
+    try environ.put("TERM", "dumb");
+    try testing.expect(!marks(.{}, env, true));
 }
 
 test "the end of input ends the shell with the last status" {
