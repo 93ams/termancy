@@ -54,6 +54,7 @@ pub const german: Messages = .{
     .color_again = "Eine Farbe als #rrggbb, als Zahl von 0 bis 255 oder mit Namen eingeben.",
     .color_modes = "16 Farben|256 Farben|RGB",
     .no_differences = "Keine Unterschiede.",
+    .image_label = "Bild: {0}",
     .lines_of = "{0} von {1} Zeilen",
     .following = "folgt",
     .form_keys = "Tab weiter • Umschalt+Tab zurück • ←/→ wählen • Eingabe absenden • " ++

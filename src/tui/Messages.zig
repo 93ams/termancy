@@ -103,6 +103,8 @@ color_again: []const u8 = "Type a color as #rrggbb, a number from 0 to 255, or a
 color_modes: []const u8 = "16 colors|256 colors|RGB",
 /// Two texts that are the same (`diffview`).
 no_differences: []const u8 = "No differences.",
+/// {0} a picture's alt text, shown where the picture cannot be (`image`, `markdown`).
+image_label: []const u8 = "Image: {0}",
 /// {0} the lines shown, {1} the lines kept (`logview`).
 lines_of: []const u8 = "{0} of {1} lines",
 /// A log view that follows its newest line (`logview`).

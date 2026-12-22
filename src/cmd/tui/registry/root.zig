@@ -37,6 +37,7 @@ pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
+pub const Image = @import("image.zig");
 pub const LogView = @import("logview.zig");
 pub const DiffView = @import("diffview.zig");
 pub const ColorPicker = @import("colorpicker.zig");
@@ -64,6 +65,7 @@ pub const files = [_]File{
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
     .{ .name = "help.zig", .source = @embedFile("help.zig") },
+    .{ .name = "image.zig", .source = @embedFile("image.zig") },
     .{ .name = "input.zig", .source = @embedFile("input.zig") },
     .{ .name = "list.zig", .source = @embedFile("list.zig") },
     .{ .name = "logview.zig", .source = @embedFile("logview.zig") },
@@ -101,6 +103,7 @@ test {
     std.testing.refAllDecls(@import("filter.zig"));
     std.testing.refAllDecls(@import("form.zig"));
     std.testing.refAllDecls(@import("help.zig"));
+    std.testing.refAllDecls(@import("image.zig"));
     std.testing.refAllDecls(@import("input.zig"));
     std.testing.refAllDecls(@import("list.zig"));
     std.testing.refAllDecls(@import("logview.zig"));
@@ -147,14 +150,16 @@ test "each component's look is its styles from tui.Theme.default" {
         .{ @import("help.zig").Help(Action), "separator" },
     };
     const components = .{
-        @import("confirm.zig"),       @import("filepicker.zig"),  @import("filter.zig"),
-        @import("input.zig"),         @import("list.zig"),        @import("markdown.zig"),
-        @import("multiprogress.zig"), @import("multiselect.zig"), @import("pager.zig"),
-        @import("paginator.zig"),     @import("progress.zig"),    @import("prompts.zig"),
-        @import("select.zig"),        @import("shell.zig"),       @import("spinner.zig"),
-        @import("split.zig"),         @import("table.zig"),       @import("tabs.zig"),
-        @import("textarea.zig"),      @import("toast.zig"),       @import("tree.zig"),
-        @import("calendar.zig"),      @import("datepicker.zig"),  @import("help.zig").Help(Action),
+        @import("confirm.zig"),           @import("filepicker.zig"),  @import("filter.zig"),
+        @import("input.zig"),             @import("list.zig"),        @import("markdown.zig"),
+        @import("multiprogress.zig"),     @import("multiselect.zig"), @import("pager.zig"),
+        @import("paginator.zig"),         @import("progress.zig"),    @import("prompts.zig"),
+        @import("select.zig"),            @import("shell.zig"),       @import("spinner.zig"),
+        @import("split.zig"),             @import("table.zig"),       @import("tabs.zig"),
+        @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
+        @import("calendar.zig"),          @import("datepicker.zig"),  @import("colorpicker.zig"),
+        @import("diffview.zig"),          @import("logview.zig"),     @import("image.zig"),
+        @import("help.zig").Help(Action),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);

@@ -138,7 +138,7 @@
         .palette = .{
             .summary = "A command palette: fuzzy-find a keymap's actions, see their keys",
             .files = .{"palette.zig"},
-            .requires = .{ "filter", "input", "list" },
+            .requires = .{ "filter", "input" },
         },
         .calendar = .{
             .summary = "A month or a year of dates: marks, ranges, today, a cursor",
@@ -163,7 +163,12 @@
         .logview = .{
             .summary = "A log viewport: levels colored, a filter, following the tail, a cap on lines",
             .files = .{"logview.zig"},
-            .requires = .{ "filter", "input", "list" },
+            .requires = .{ "filter", "input" },
+        },
+        .image = .{
+            .summary = "A picture in a box of cells: fill, contain, or cover; kitty, iTerm, sixel, a mosaic, or its alt text",
+            .files = .{"image.zig"},
+            .requires = .{},
         },
     },
 }
