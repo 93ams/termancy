@@ -93,6 +93,8 @@ pub const glob = decoding.glob;
 pub const diff = differ.diff;
 /// One leaf that differs, as `diff` reports it.
 pub const Change = differ.Change;
+/// Three-way merges: a user's file brought up to new defaults. See `merge.zig`.
+pub const merge = @import("merge.zig");
 
 /// The tree: `Value` and its operations.
 pub const value = @import("value.zig");
@@ -151,6 +153,7 @@ test {
     std.testing.refAllDecls(Config);
     std.testing.refAllDecls(settings_);
     std.testing.refAllDecls(differ);
+    std.testing.refAllDecls(merge);
     std.testing.refAllDecls(edit);
     std.testing.refAllDecls(locate);
     std.testing.refAllDecls(encrypted);

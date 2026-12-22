@@ -270,6 +270,13 @@ checks an untyped tree against one.
 - Both check that the result reads back as intended, and return null rather than a wrong
   document.
 - `cfg.diff(arena, old, new)` lists the leaves that differ (`cfg.Change`).
+- `cfg.merge.three(arena, base, ours, theirs)` brings a user's file (`ours`) up to new
+  defaults (`theirs`) from the ones it started from (`base`), leaf by leaf: what only
+  `theirs` changed is taken, what only `ours` changed is kept, and a leaf both changed
+  differently is a `cfg.merge.Conflict` that keeps `ours`' value. Arrays are leaves,
+  compared whole. `cfg.merge.threeText(arena, format, ours_source, base, theirs)` makes the
+  same changes to the text with `edit.applyAll`, keeping its comments, or writes the tree
+  whole (`in_place` false) where an edit cannot be made in place.
 
 ## Secrets
 

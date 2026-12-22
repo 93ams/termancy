@@ -59,6 +59,7 @@ termancy dirs                                  # where config, cache, and state 
 | `encrypt <file>`, `decrypt <file.enc>` | keep secrets in a repository; `-c x.enc` reads them with `$TERMANCY_PASSPHRASE` |
 | `secret set\|get\|delete <service> <account>` | the system keychain (macOS, Windows Credential Manager, Secret Service); `set` reads `$TERMANCY_SECRET` or asks |
 | `merge <file>...`, `init [file]` (`--schema`), `schema infer <file>`, `schema check <schema> <file>...` | combine, start, and describe files |
+| `merge --base <base> <ours> <theirs>` (`--write`) | merge three ways, as when new defaults ship: keeps your edits and comments, takes the new defaults, exit 1 listing conflicts |
 
 Flags:
 

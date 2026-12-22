@@ -10,6 +10,17 @@ const files = @import("files.zig");
 
 const group = "File Commands";
 
+const MergeFlags = struct {
+    base: ?[]const u8 = null,
+    write: bool = false,
+};
+const merge_flags = cli.flags(MergeFlags, field.Set(.{field.Spec(MergeFlags){ .fields = .{
+    .base = .{ .help = "Merge three ways: <ours> <theirs> are this file's two descendants" },
+    .write = .{ .help = "With --base, write the result to <ours> instead of printing it" },
+} }}), .{ .fields = .{
+    .base = .{ .value_name = "file", .complete = .from(load.completeConfigFiles) },
+} });
+
 pub const merge = cli.command(.{
     .name = "merge",
     .summary = "Merge files into one",
@@ -17,21 +28,84 @@ pub const merge = cli.command(.{
     \\Merge the files in order, later files winning, tables merging key by key, and print
     \\the result in the --output format (YAML for text). The files may be in different
     \\formats; profiles, the environment, and --set do not apply.
+    \\
+    \\With --base, merge three ways, as when new defaults ship: <ours> (your file) and
+    \\<theirs> (the new defaults) both started from the base (the old defaults). A key only
+    \\<theirs> changed takes its value, or goes; a key only <ours> changed keeps it; a key
+    \\both changed differently is a conflict and keeps <ours>' value. Lists are compared
+    \\whole. The result is <ours> edited in place, keeping its comments where its format
+    \\allows (else written whole, with a warning), printed or, with --write, saved. With
+    \\conflicts, each is listed, nothing is saved, and the exit status is 1.
     ,
     .group = group,
+    .flags = merge_flags,
     .args = .{ .min = 1, .max = null, .usage = "<file>...", .complete = load.completeConfigFiles },
     .examples =
     \\termancy cfg merge base.toml prod.yaml -o toml > merged.toml
+    \\termancy cfg merge --base defaults-1.0.toml app.toml defaults-2.0.toml --write
     ,
     .run = runMerge,
 });
 
-fn runMerge(ctx: *cli.Context) !void {
+fn runMerge(ctx: *cli.Context, flags: MergeFlags) !void {
     const global = try ctx.flags(load.Global);
+    if (flags.base) |base| return mergeThree(ctx, global, flags, base);
+    if (flags.write) return ctx.usageError("--write needs --base", .{});
     var merged: cfg.Value = .empty_table;
     for (ctx.args) |file| try merged.merge(ctx.arena, try load.parseFile(ctx, file, null));
     try load.writeValue(ctx, merged, if (global.output == .text) .yaml else global.output);
 }
+
+fn mergeThree(ctx: *cli.Context, global: load.Global, flags: MergeFlags, base: []const u8) !void {
+    if (ctx.args.len != 2) return ctx.usageError("--base takes two files: <ours> <theirs>", .{});
+    const ours = ctx.args[0];
+    const format = cfg.Format.fromPath(ours) orelse
+        return ctx.fail("{s}: " ++ load.unknown_format, .{ours});
+    const source = try load.readSource(ctx, ours);
+    _ = try load.parseText(ctx, ours, source, format);
+    const base_tree = try load.parseFile(ctx, base, null);
+    const theirs = try load.parseFile(ctx, ctx.args[1], null);
+    const merged = cfg.merge.threeText(ctx.arena, format, source, base_tree, theirs) catch |err| {
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SyntaxError => unreachable, // Parsed above.
+            error.Unrepresentable => ctx.fail(
+                "{s}: the merged configuration cannot be written as {s}",
+                .{ ours, load.formatName(format) },
+            ),
+        };
+    };
+    if (!merged.in_place) ctx.warn("{s}: comments are not preserved", .{ours});
+    for (merged.conflicts) |c| {
+        try ctx.err.print("{s}: conflict: {s}: ours {f}, theirs {f}, base {f}\n", .{
+            ctx.app_name,             c.key, Shown{ .value = c.ours }, Shown{ .value = c.theirs },
+            Shown{ .value = c.base },
+        });
+    }
+    if (merged.conflicts.len == 0 and flags.write) {
+        if (!std.mem.eql(u8, merged.text, source)) try load.writeFileAtomic(ctx, ours, merged.text);
+    } else if (!flags.write) {
+        if (global.output == .text) {
+            try ctx.out.writeAll(merged.text);
+        } else {
+            const tree = try load.parseText(ctx, ours, merged.text, format);
+            try load.writeValue(ctx, tree, global.output);
+        }
+    }
+    if (merged.conflicts.len > 0) return ctx.exit(1);
+}
+
+/// A value in a conflict, as one line: `(unset)` for none.
+const Shown = struct {
+    value: ?cfg.Value,
+    pub fn format(s: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const v = s.value orelse return w.writeAll("(unset)");
+        cfg.json.writeInline(w, v) catch |err| switch (err) {
+            error.WriteFailed => return error.WriteFailed,
+            error.Unrepresentable => try w.print("{f}", .{v}), // inf and nan.
+        };
+    }
+};
 
 const InitFlags = struct {
     force: bool = false,
@@ -337,4 +411,37 @@ test "set and fmt keep a private file private" {
     const rewritten = try readTmp(tmp, "secret.toml");
     defer testing.allocator.free(rewritten);
     try testing.expectEqualStrings("a = 1\n", rewritten); // It was rewritten.
+}
+
+test "merge --base merges three ways, keeping comments, and fails on conflicts" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const documents = [_][2][]const u8{
+        .{ "base.toml", "a = 1\nb = 1\nc = 1\n" },
+        .{ "ours.toml", "# mine\na = 2\nb = 1\nc = 5\n" },
+        .{ "theirs.toml", "a = 1\nb = 3\nc = 6\n" },
+    };
+    for (documents) |f| try tmp.dir.writeFile(testing.io, .{ .sub_path = f[0], .data = f[1] });
+    var paths: [3][]u8 = undefined;
+    for (&paths, [_][]const u8{ "base.toml", "ours.toml", "theirs.toml" }) |*p, name| {
+        p.* = try std.fs.path.join(testing.allocator, &.{ dir, name });
+    }
+    defer for (paths) |p| testing.allocator.free(p);
+
+    const conflicted = try termancy(&.{ "cfg", "merge", "--base", paths[0], paths[1], paths[2] });
+    defer conflicted.deinit();
+    const conflict = "termancy: conflict: c: ours 5, theirs 6, base 1\n";
+    try conflicted.expect(1, "# mine\na = 2\nb = 3\nc = 5\n", conflict);
+
+    const theirs = "a = 1\nb = 3\nc = 1\nd = true\n";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "theirs.toml", .data = theirs });
+    const argv = &.{ "cfg", "merge", "--base", paths[0], paths[1], paths[2], "--write" };
+    const written = try termancy(argv);
+    defer written.deinit();
+    try written.expect(0, "", "");
+    const after = try readTmp(tmp, "ours.toml");
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings("# mine\na = 2\nb = 3\nc = 5\nd = true\n", after);
 }
