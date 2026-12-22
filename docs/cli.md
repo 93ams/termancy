@@ -137,7 +137,7 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.hidden` | accepted, not shown |
 | `.aliases = &.{"colour"}` | other names, for renames that keep scripts working |
 | `.requires = &.{.cert}` | sibling fields that must be given with this one |
-| `.complete = .from(fn)` | values for shell completion, beyond an enum's choices, or `.files("toml")` / `.directories` |
+| `.complete = .from(fn)` | values for shell completion, beyond an enum's choices, or `.files("toml")` / `.directories`; `.settings(Settings, Specs)` completes `key=value` for a `--set` flag: the settings' keys with their help, then a bool's or an enum's values |
 | `.prompt = "Port"` | ask for a missing required flag when the run is interactive |
 | `.feature = "APP_BETA"` | hidden until the feature is on |
 | `.internal = true` | state, such as a flow's, that is not a flag |

@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const field = @import("field");
+const Allocator = std.mem.Allocator;
 const Flag = @import("Flag.zig");
 const Command = @import("Command.zig");
 const Context = @import("Context.zig");
@@ -43,7 +44,79 @@ pub const Complete = struct {
     pub fn from(comptime f: anytype) Complete {
         return .{ .call = completer(@typeName(@TypeOf(f)), f) };
     }
+
+    /// Completes `key=value` for a flag that sets one setting of `T` (`--set port=80`):
+    /// first the keys, dotted inside groups (`server.port=`), with their help from the
+    /// specs `S` (`field.none` for none); after the `=`, a bool's `true` and `false` and
+    /// an enum's choices.
+    // shortcut: bash splits a word at `=` only after a flag, so there `port=<TAB>` offers
+    // keys again; type a key's value by hand in bash, or teach the script to join any `=`.
+    pub fn settings(comptime T: type, comptime S: type) Complete {
+        const keys = comptime settingKeys(T, S, "");
+        return .from(struct {
+            fn complete(ctx: *Context, prefix: []const u8) ![]const Command.Candidate {
+                return settingCandidates(ctx.arena, keys, prefix);
+            }
+        }.complete);
+    }
 };
+
+/// One setting `Complete.settings` offers.
+const SettingKey = struct {
+    key: []const u8,
+    help: []const u8,
+    choices: []const []const u8,
+};
+
+fn settingKeys(comptime T: type, comptime S: type, comptime at: []const u8) []const SettingKey {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var keys: []const SettingKey = &.{};
+        for (field.fieldNames(T), field.fieldTypes(T)) |name, F| {
+            const V = field.Unwrap(F);
+            if (field.isGroup(V)) {
+                keys = keys ++ settingKeys(V, S, at ++ name ++ ".");
+                continue;
+            }
+            var choices: []const []const u8 = &.{};
+            if (V == bool) choices = &.{ "true", "false" };
+            if (@typeInfo(V) == .@"enum" and !field.hasParse(V)) {
+                for (@typeInfo(V).@"enum".field_names) |tag| {
+                    choices = choices ++ &[_][]const u8{tag};
+                }
+            }
+            keys = keys ++ &[_]SettingKey{.{
+                .key = at ++ name,
+                .help = @field(S.of(T).fields, name).help,
+                .choices = choices,
+            }};
+        }
+        return keys;
+    }
+}
+
+fn settingCandidates(
+    arena: Allocator,
+    keys: []const SettingKey,
+    prefix: []const u8,
+) Allocator.Error![]const Command.Candidate {
+    var out: std.ArrayList(Command.Candidate) = .empty;
+    const eq = std.mem.indexOfScalar(u8, prefix, '=') orelse {
+        for (keys) |k| {
+            const value = try std.fmt.allocPrint(arena, "{s}=", .{k.key});
+            try out.append(arena, .{ .value = value, .description = k.help });
+        }
+        return out.items;
+    };
+    for (keys) |k| {
+        if (!std.mem.eql(u8, k.key, prefix[0..eq])) continue;
+        for (k.choices) |choice| {
+            const value = try std.fmt.allocPrint(arena, "{s}={s}", .{ k.key, choice });
+            try out.append(arena, .{ .value = value });
+        }
+    }
+    return out.items;
+}
 
 /// Checks a completer's signature and returns a pointer to it.
 pub fn completer(comptime where: []const u8, comptime function: anytype) Command.Completer {

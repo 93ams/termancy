@@ -1023,6 +1023,18 @@ fn completeNothing(ctx: *Context, prefix: []const u8) ![]const Command.Candidate
     return error.Broken;
 }
 
+const Settings = struct {
+    port: u16 = 80,
+    debug: bool = false,
+    log: struct { level: enum { info, warn } = .info } = .{},
+};
+const SetFlags = struct { set: []const []const u8 = &.{} };
+const set_flags = sets.flags(SetFlags, field.none, .{ .fields = .{
+    .set = .{ .complete = .settings(Settings, field.Set(.{field.Spec(Settings){ .fields = .{
+        .port = .{ .help = "Port to listen on" },
+    } }})) },
+} });
+
 fn paint(ctx: *Context) !void {
     _ = ctx;
 }
@@ -1031,6 +1043,7 @@ const completer_root = spec.command(.{
     .name = "app",
     .subcommands = .{
         spec.command(.{ .name = "paint", .flags = color_flags, .run = paint }),
+        spec.command(.{ .name = "serve", .flags = set_flags, .run = paint }),
         spec.command(.{
             .name = "greet",
             .args = .{ .min = 2, .max = 2, .complete = completeName },
@@ -1079,6 +1092,15 @@ test "a positional completer knows which argument it completes" {
     try expectCustom(&.{ "greet", "--palette", "x", "ann", "" }, "second\n");
     // A required argument still missing does not stop completion of the first.
     try expectCustom(&.{ "greet", "-" }, "--palette\t\n--color\t\n--help\tShow help\n");
+}
+
+test "settings complete as key=value: keys, then a bool's or an enum's values" {
+    try expectCustom(&.{ "serve", "--set", "" }, "port=\tPort to listen on\ndebug=\nlog.level=\n");
+    try expectCustom(&.{ "serve", "--set", "lo" }, "log.level=\n");
+    try expectCustom(&.{ "serve", "--set", "log.level=" }, "log.level=info\nlog.level=warn\n");
+    try expectCustom(&.{ "serve", "--set", "debug=t" }, "debug=true\n");
+    try expectCustom(&.{ "serve", "--set", "port=" }, "");
+    try expectCustom(&.{ "serve", "--set=debug=" }, "--set=debug=true\n--set=debug=false\n");
 }
 
 test "a failing completer offers nothing" {
