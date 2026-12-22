@@ -155,5 +155,10 @@
             .files = .{"colorpicker.zig"},
             .requires = .{},
         },
+        .diffview = .{
+            .summary = "Two texts compared side by side or unified, changed words highlighted",
+            .files = .{"diffview.zig"},
+            .requires = .{},
+        },
     },
 }

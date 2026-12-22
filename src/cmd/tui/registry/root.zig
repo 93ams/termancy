@@ -37,6 +37,7 @@ pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
+pub const DiffView = @import("diffview.zig");
 pub const ColorPicker = @import("colorpicker.zig");
 pub const DatePicker = @import("datepicker.zig");
 pub const Calendar = @import("calendar.zig");
@@ -57,6 +58,7 @@ pub const files = [_]File{
     .{ .name = "colorpicker.zig", .source = @embedFile("colorpicker.zig") },
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
     .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
+    .{ .name = "diffview.zig", .source = @embedFile("diffview.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
@@ -92,6 +94,7 @@ test {
     std.testing.refAllDecls(@import("colorpicker.zig"));
     std.testing.refAllDecls(@import("confirm.zig"));
     std.testing.refAllDecls(@import("datepicker.zig"));
+    std.testing.refAllDecls(@import("diffview.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));
     std.testing.refAllDecls(@import("filter.zig"));
     std.testing.refAllDecls(@import("form.zig"));
