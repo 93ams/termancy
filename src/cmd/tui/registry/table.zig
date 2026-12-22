@@ -35,6 +35,17 @@
 //! keeping the highlighted row when it still matches; `freeFilter` frees what it keeps.
 //! Rows needn't be in memory at all: set `source` to read each from a callback (a log of
 //! ten million lines, formatted as drawn).
+//!
+//! Sorting and resizing, when `sortable` or `resizable`: left/right (h/l) move the focused
+//! column, whose title is in `styles.focused_header`; s, or a click on a title, sorts by it
+//! ascending, then descending, then not at all (a ▲ or ▼ after the title). The sort is
+//! stable; two cells that both read as numbers compare as numbers, others ignoring ASCII
+//! case, unless `compare` says otherwise. It needs `gpa` to keep the order in, and holds
+//! through `filterRows`. Rows from a `source` cannot be compared (only one is valid at a
+//! time), so the table only records `sort` and calls `Source.sort`, and the program reorders
+//! its rows (then calls `filterRows` again if it filters). < and > narrow and widen the
+//! focused column, and dragging the line after a title (the mouse's default mode reports
+//! drags) sets its width; `sized` holds the widths so set.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -72,8 +83,39 @@ matches: ?[]usize = null,
 border: ?Border = .rounded,
 /// The zone the rows are marked in when `selectable`, for mouse clicks (`tui.zone`).
 zone: u32 = tui.zone.id("table"),
+/// The zones of the titles and of the lines after them, when `sortable` or `resizable`.
+header_zone: u32 = tui.zone.id("table.header"),
+edge_zone: u32 = tui.zone.id("table.edge"),
+/// Sort by a column on s and a click on its title (see the file header).
+sortable: bool = false,
+/// Resize columns with < and > and by dragging the line after a title.
+resizable: bool = false,
+/// The column the keys sort and resize.
+column: usize = 0,
+/// The order of the rows; null keeps them as they are.
+sort: ?Sort = null,
+/// Compares two cells of `column` instead of `compareCells`.
+compare: ?*const fn (column: usize, a: []const u8, b: []const u8) std.math.Order = null,
+/// Where the sorted order is kept; without it sorting rows in memory does nothing.
+gpa: ?std.mem.Allocator = null,
+/// Widths set by resizing, which take the place of `Column.width`.
+sized: [max_columns]?usize = @splat(null),
+/// A column line being dragged.
+drag: ?Drag = null,
+/// Whether `matches` comes from `filterRows` rather than only from sorting.
+filtered: bool = false,
 status: Status = .active,
 styles: Styles = .{},
+
+/// How rows are sorted: by the cells of `column`.
+pub const Sort = struct {
+    column: usize,
+    order: Order = .ascending,
+
+    pub const Order = enum { ascending, descending };
+};
+
+const Drag = struct { column: usize, x: usize, width: usize };
 
 pub const Fit = enum {
     /// Every row: stable widths, a pass over all rows each frame.
@@ -91,6 +133,9 @@ pub const Source = struct {
     context: *anyopaque,
     count: *const fn (context: *anyopaque) usize,
     row: *const fn (context: *anyopaque, index: usize) []const []const u8,
+    /// Called when the user sorts (null: back to the source's own order), for the program
+    /// to reorder the rows `row` returns; the table does not reorder a source.
+    sort: ?*const fn (context: *anyopaque, sort: ?Sort) void = null,
 };
 
 pub const Column = struct {
@@ -106,9 +151,14 @@ pub const Styles = struct {
     /// The highlighted row: bold as well as colored, so it shows under `NO_COLOR`.
     selected: tui.Style = .{ .fg = .{ .indexed = 212 }, .bold = true },
     border: tui.Style = .{ .fg = .{ .indexed = 238 } },
+    /// The focused column's title, when the table sorts or resizes: underlined as well.
+    focused_header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true, .underline = true },
 
     pub fn fromTheme(theme: tui.Theme) Styles {
+        var focused = theme.title;
+        focused.underline = true;
         return .{
+            .focused_header = focused,
             .header = theme.title,
             .cell = theme.text,
             .selected = theme.selected,
@@ -209,6 +259,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
 /// Moves the highlight on up/down (k/j), pgup/pgdown, and home/end (g/G); whether
 /// `key` was one of them. Never quits. A table that is not selectable takes none.
 pub fn handleKey(table: *Table, key: tui.input.Key) bool {
+    if (table.handleColumnKey(key)) return true;
     if (!table.selectable) return false;
     const page: isize = @intCast(@max(table.shown() orelse table.count(), 1));
     if (key.matches("up") or key.matches("k")) {
@@ -225,6 +276,99 @@ pub fn handleKey(table: *Table, key: tui.input.Key) bool {
         table.moveTo(table.count() -| 1);
     } else return false;
     return true;
+}
+
+/// Left/right (h/l) focus a column, s sorts by it, < and > resize it, when the table
+/// sorts or resizes; whether `key` was one of them.
+fn handleColumnKey(table: *Table, key: tui.input.Key) bool {
+    if (!table.sortable and !table.resizable) return false;
+    const n = @min(table.columns.len, max_columns);
+    if (key.matches("left") or key.matches("h")) {
+        table.column -|= 1;
+    } else if (key.matches("right") or key.matches("l")) {
+        table.column = @min(table.column + 1, n -| 1);
+    } else if (table.sortable and key.matches("s")) {
+        table.cycleSort(table.column);
+    } else if (table.resizable and (key.matches("<") or key.matches(">"))) {
+        if (table.column >= n) return true;
+        var buffer: [max_columns]usize = undefined;
+        const width = table.widths(&buffer)[table.column];
+        table.sized[table.column] = if (key.matches("<")) @max(width -| 1, 1) else width + 1;
+    } else return false;
+    return true;
+}
+
+/// Sorts by `column` ascending, or, when it already sorts by it, descending, then not at
+/// all.
+pub fn cycleSort(table: *Table, column: usize) void {
+    table.column = column;
+    const next: ?Sort = if (table.sort) |current| switch (current.order) {
+        .ascending => if (current.column == column)
+            .{ .column = column, .order = .descending }
+        else
+            .{ .column = column },
+        .descending => if (current.column == column) null else .{ .column = column },
+    } else .{ .column = column };
+    table.sortBy(next) catch {};
+}
+
+/// Orders the rows by `sort` (null: their own order), keeping the highlight on its row.
+/// Rows from a `source` are left to `Source.sort`.
+pub fn sortBy(table: *Table, sort: ?Sort) std.mem.Allocator.Error!void {
+    table.sort = sort;
+    if (table.source) |from| {
+        if (from.sort) |reorder| reorder(from.context, sort);
+        return;
+    }
+    const gpa = table.gpa orelse return;
+    const was: ?usize = if (table.count() > 0) table.rowIndex(table.cursor) else null;
+    try table.applySort(gpa);
+    if (was) |row| for (0..table.count()) |i| {
+        if (table.rowIndex(i) == row) return table.moveTo(i);
+    };
+}
+
+/// Puts `matches` in `sort`'s order (rows in memory only).
+fn applySort(table: *Table, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
+    if (table.source != null) return;
+    const sort = table.sort orelse {
+        if (!table.filtered) return table.freeFilter(gpa);
+        std.mem.sort(usize, table.matches.?, {}, std.sort.asc(usize));
+        return;
+    };
+    if (table.matches == null) {
+        const all = try gpa.alloc(usize, table.rows.len);
+        for (all, 0..) |*index, i| index.* = i;
+        table.matches = all;
+    }
+    // Stable: equal cells keep the order they had.
+    std.mem.sort(usize, table.matches.?, SortContext{ .table = table, .sort = sort }, lessRow);
+}
+
+const SortContext = struct { table: *const Table, sort: Sort };
+
+fn lessRow(context: SortContext, a: usize, b: usize) bool {
+    const t = context.table;
+    const column = context.sort.column;
+    const ra = t.rows[a];
+    const rb = t.rows[b];
+    const ca = if (column < ra.len) ra[column] else "";
+    const cb = if (column < rb.len) rb[column] else "";
+    const order = if (t.compare) |compare| compare(column, ca, cb) else compareCells(ca, cb);
+    const wanted: std.math.Order = switch (context.sort.order) {
+        .ascending => .lt,
+        .descending => .gt,
+    };
+    return order == wanted;
+}
+
+/// The default order of two cells: as numbers when both read as one, otherwise as text,
+/// ignoring ASCII case.
+pub fn compareCells(a: []const u8, b: []const u8) std.math.Order {
+    const na = std.fmt.parseFloat(f64, std.mem.trim(u8, a, " ")) catch null;
+    const nb = std.fmt.parseFloat(f64, std.mem.trim(u8, b, " ")) catch null;
+    if (na != null and nb != null) return std.math.order(na.?, nb.?);
+    return std.ascii.orderIgnoreCase(a, b);
 }
 
 /// Moves the highlight by `delta` rows, stopping at either end.
@@ -329,7 +473,11 @@ pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.
         }
     }
     table.freeFilter(gpa);
-    if (query.len > 0) table.matches = try kept.toOwnedSlice(gpa);
+    if (query.len > 0) {
+        table.matches = try kept.toOwnedSlice(gpa);
+        table.filtered = true;
+    }
+    if (table.sort != null) try table.applySort(gpa);
     table.offset = 0;
     var cursor: usize = 0;
     if (was) |row| for (0..table.count()) |i| {
@@ -338,10 +486,12 @@ pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.
     table.moveTo(cursor);
 }
 
-/// Frees what `filterRows` keeps; the table shows every row again.
+/// Frees what `filterRows` and sorting keep; the table shows every row again, in its own
+/// order.
 pub fn freeFilter(table: *Table, gpa: std.mem.Allocator) void {
     if (table.matches) |m| gpa.free(m);
     table.matches = null;
+    table.filtered = false;
 }
 
 /// The index into `rows` of shown row `i`.
@@ -354,9 +504,12 @@ fn rowIndex(table: *const Table, i: usize) usize {
 pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
     const n = @min(table.columns.len, max_columns);
     var sized = false;
-    for (table.columns[0..n], buffer[0..n]) |column, *width| {
-        width.* = column.width orelse tui.width.of(column.title);
-        if (column.width == null) sized = true;
+    for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
+        const fixed = table.sized[i] orelse column.width;
+        // Room for the sort mark, so sorting does not move the columns.
+        const mark: usize = if (table.sortable) 2 else 0;
+        width.* = fixed orelse tui.width.of(column.title) + mark;
+        if (fixed == null) sized = true;
     }
     const from, const to = switch (table.fit) {
         .all => .{ 0, table.count() },
@@ -366,7 +519,8 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
     if (sized) for (from..to) |r| {
         const row = table.rowAt(r);
         for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
-            if (column.width == null and i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
+            const fixed = table.sized[i] != null or column.width != null;
+            if (!fixed and i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
         }
     };
     const columns = buffer[0..n];
@@ -386,6 +540,7 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
 
 /// The wheel moves the cursor; a left click on a row chooses it.
 fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
+    if (table.handleHeaderMouse(mouse)) return .none;
     if (!table.selectable) return .none;
     switch (mouse.button) {
         .wheel_up => table.moveBy(-1),
@@ -400,6 +555,39 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
         else => {},
     }
     return .none;
+}
+
+/// A click on a title sorts by it; a press on the line after one starts dragging it, and
+/// a drag moves it. Whether the event was one of those.
+fn handleHeaderMouse(table: *Table, mouse: tui.input.Mouse) bool {
+    if (mouse.button != .left) return false;
+    if (table.drag) |drag| switch (mouse.action) {
+        .motion => {
+            const moved = @as(isize, mouse.x) - @as(isize, @intCast(drag.x));
+            const width = @as(isize, @intCast(drag.width)) + moved;
+            table.sized[drag.column] = @intCast(@max(width, 1));
+            return true;
+        },
+        .release => {
+            table.drag = null;
+            return true;
+        },
+        .press => table.drag = null,
+    };
+    if (mouse.action != .press) return false;
+    if (table.resizable) if (mouse.inZone(table.edge_zone)) |hit| {
+        var buffer: [max_columns]usize = undefined;
+        const columns = table.widths(&buffer);
+        if (hit.index >= columns.len) return false;
+        table.column = hit.index;
+        table.drag = .{ .column = hit.index, .x = mouse.x, .width = columns[hit.index] };
+        return true;
+    };
+    if (table.sortable) if (mouse.inZone(table.header_zone)) |hit| {
+        table.cycleSort(hit.index);
+        return true;
+    };
+    return false;
 }
 
 pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
@@ -422,7 +610,7 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         const highlighted = table.selectable and i == table.cursor;
         const style = if (highlighted) table.styles.selected else table.styles.cell;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
-        try table.writeRow(w, columns, row, style);
+        try table.writeRow(w, columns, row, style, false);
         if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
@@ -442,10 +630,16 @@ fn window(table: *const Table) struct { usize, usize } {
 
 fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.Error!void {
     var titles: [max_columns][]const u8 = undefined;
-    for (titles[0..columns.len], table.columns[0..columns.len]) |*title, column| {
+    var marked: [max_columns][256]u8 = undefined;
+    for (titles[0..columns.len], table.columns[0..columns.len], 0..) |*title, column, i| {
         title.* = column.title;
+        const sort = table.sort orelse continue;
+        if (sort.column != i) continue;
+        const arrow = if (sort.order == .ascending) "▲" else "▼";
+        title.* = std.fmt.bufPrint(&marked[i], "{s} {s}", .{ column.title, arrow }) catch
+            column.title;
     }
-    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header);
+    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, true);
 }
 
 fn writeRow(
@@ -453,25 +647,36 @@ fn writeRow(
     w: *Writer,
     columns: []const usize,
     cells: []const []const u8,
-    style: tui.Style,
+    row_style: tui.Style,
+    header: bool,
 ) Writer.Error!void {
     // Inside a border, cells have a space on each side; without one, two spaces
     // separate them.
     const pad: []const u8 = if (table.border != null) " " else "";
+    const marked = header and (table.sortable or table.resizable);
     for (columns, 0..) |width, i| {
+        if (marked and i > 0) try tui.zone.begin(w, table.edge_zone, @intCast(i - 1));
         if (table.border) |border| {
             try table.styles.border.paint(w, border.vertical);
         } else if (i > 0) {
             try w.writeAll("  ");
         }
+        if (marked and i > 0) try tui.zone.end(w);
         const cell = if (i < cells.len) cells[i] else "";
+        const style = if (marked and i == table.column) table.styles.focused_header else row_style;
+        if (marked) try tui.zone.begin(w, table.header_zone, @intCast(i));
         try style.writeSgr(w);
         try w.writeAll(pad);
         try writeCell(w, cell, width, table.columns[i].@"align");
         try w.writeAll(pad);
         if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
+        if (marked) try tui.zone.end(w);
+    }
+    if (marked and table.border != null) {
+        try tui.zone.begin(w, table.edge_zone, @intCast(columns.len - 1));
     }
     if (table.border) |border| try table.styles.border.paint(w, border.vertical);
+    if (marked and table.border != null) try tui.zone.end(w);
 }
 
 const Edge = enum { top, middle, bottom };
@@ -851,4 +1056,148 @@ test "a million rows: a frame reads only the rows on screen with fit = .shown" {
     try table.filterRows(testing.allocator, "LAST");
     try testing.expectEqual(1, table.count());
     try testing.expectEqualStrings("failed", table.selected().?[1]);
+}
+
+const scores = [_][]const []const u8{
+    &.{ "ada", "10" },
+    &.{ "Bob", "9" },
+    &.{ "cy", "10" },
+    &.{ "Al", "100" },
+};
+
+test "s sorts by the focused column: ascending, descending, then as given" {
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Score", .@"align" = .end } },
+        .rows = &scores,
+        .border = null,
+        .sortable = true,
+        .gpa = testing.allocator,
+    }, .{});
+    defer d.deinit();
+    defer d.model().freeFilter(testing.allocator);
+    try d.expectFrame("Name      Score\nada          10\nBob           9\n" ++
+        "cy           10\nAl          100");
+    try d.press("l");
+    try d.press("s");
+    // As numbers, not text; the two tens keep their order.
+    try d.expectFrame("Name    Score ▲\nBob           9\nada          10\n" ++
+        "cy           10\nAl          100");
+    try d.press("s");
+    try d.expectFrame("Name    Score ▼\nAl          100\nada          10\n" ++
+        "cy           10\nBob           9");
+    try d.press("s");
+    try d.expectFrame("Name      Score\nada          10\nBob           9\n" ++
+        "cy           10\nAl          100");
+    try testing.expectEqual(null, d.model().sort);
+    // Text ignores case.
+    try d.press("h");
+    try d.press("s");
+    try d.expectFrame("Name ▲    Score\nada          10\nAl          100\n" ++
+        "Bob           9\ncy           10");
+}
+
+test "the highlight stays on its row; the sort holds through filterRows" {
+    var table: Table = .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Score" } },
+        .rows = &scores,
+        .sortable = true,
+        .gpa = testing.allocator,
+    };
+    defer table.freeFilter(testing.allocator);
+    table.moveTo(3);
+    try table.sortBy(.{ .column = 1, .order = .descending });
+    try testing.expectEqualStrings("Al", table.selected().?[0]);
+    try testing.expectEqual(0, table.cursor);
+    try table.filterRows(testing.allocator, "10");
+    try testing.expectEqual(3, table.count());
+    try testing.expectEqualStrings("Al", table.rowAt(0)[0]);
+    try testing.expectEqualStrings("cy", table.rowAt(2)[0]);
+    try table.sortBy(null);
+    // Still filtered, back in the rows' order.
+    try testing.expectEqualStrings("ada", table.rowAt(0)[0]);
+    try testing.expectEqual(3, table.count());
+    try table.filterRows(testing.allocator, "");
+    try testing.expectEqual(null, table.matches);
+}
+
+test "a custom compare" {
+    const byLength = struct {
+        fn order(_: usize, a: []const u8, b: []const u8) std.math.Order {
+            return std.math.order(a.len, b.len);
+        }
+    }.order;
+    var table: Table = .{
+        .columns = &.{.{ .title = "Name" }},
+        .rows = &scores,
+        .gpa = testing.allocator,
+        .compare = byLength,
+    };
+    defer table.freeFilter(testing.allocator);
+    try table.sortBy(.{ .column = 0 });
+    try testing.expectEqualStrings("cy", table.rowAt(0)[0]);
+    try testing.expectEqualStrings("Al", table.rowAt(1)[0]);
+    try testing.expectEqualStrings("Bob", table.rowAt(3)[0]);
+}
+
+test "a click on a title sorts; a source is told to sort its rows" {
+    const Rows = struct {
+        var asked: ?Sort = null;
+        var calls: usize = 0;
+        fn len(_: *anyopaque) usize {
+            return scores.len;
+        }
+        fn at(_: *anyopaque, index: usize) []const []const u8 {
+            return scores[index];
+        }
+        fn sort(_: *anyopaque, by: ?Sort) void {
+            asked = by;
+            calls += 1;
+        }
+    };
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Score" } },
+        .source = .{
+            .context = @ptrCast(&Rows.calls),
+            .count = Rows.len,
+            .row = Rows.at,
+            .sort = Rows.sort,
+        },
+        .sortable = true,
+    }, .{});
+    defer d.deinit();
+    try d.click(d.model().header_zone, 1);
+    try testing.expectEqualDeep(Sort{ .column = 1 }, Rows.asked.?);
+    try d.expectFrameContains("Score ▲");
+    // The table leaves the order to the source.
+    try d.expectFrameContains("│ ada    │ 10      │");
+    try d.click(d.model().header_zone, 1);
+    try d.click(d.model().header_zone, 1);
+    try testing.expectEqual(null, Rows.asked);
+    try testing.expectEqual(3, Rows.calls);
+}
+
+test "< and > resize the focused column; dragging the line after a title does too" {
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Age" } },
+        .rows = &.{&.{ "Ada", "36" }},
+        .resizable = true,
+        .selectable = false,
+    }, .{});
+    defer d.deinit();
+    try d.expectFrameContains("│ Name │ Age │");
+    try d.press(">");
+    try d.press(">");
+    try d.expectFrameContains("│ Name   │ Age │");
+    try d.press("l");
+    try d.press("<");
+    try d.expectFrameContains("│ Name   │ A… │");
+    // Drag the line after "Name" (column 9 on the header row) two cells left.
+    const edge = d.model().edge_zone;
+    try d.click(edge, 0);
+    try testing.expect(d.model().drag != null);
+    try d.send(.{ .mouse = .{ .x = 7, .y = 1, .button = .left, .action = .motion } });
+    try d.send(.{ .mouse = .{ .x = 7, .y = 1, .button = .left, .action = .release } });
+    try testing.expectEqual(null, d.model().drag);
+    try d.expectFrameContains("│ Name │ A… │");
+    try testing.expectEqual(4, d.model().sized[0].?);
 }
