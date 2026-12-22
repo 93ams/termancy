@@ -201,7 +201,8 @@ fn drawChanges(
             var gap: usize = 0;
             var probe = end;
             while (probe < end_of_row) : (probe += 1) {
-                const unchanged = Buffer.sameCell(old, old.at(row, probe), next, next.at(row, probe));
+                const was = old.at(row, probe);
+                const unchanged = Buffer.sameCell(old, was, next, next.at(row, probe));
                 if (unchanged and !(images_went and r.underGoneImage(next, row, probe))) {
                     gap += 1;
                     if (gap > max_gap) break;
@@ -498,7 +499,8 @@ test "images: drawn once, again when moved, and taken away; kitty's by id" {
     try testing.expectEqual(1, buffer.graphics.items.len);
     try renderer.draw(&out.writer, &buffer, .{});
     // At its cell, the cursor kept around it.
-    try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[2;1H\x1b7\x1b_Ga=T,f=100,q=2,i=7,C=1,c=2,r=1") != null);
+    const placement = "\x1b[2;1H\x1b7\x1b_Ga=T,f=100,q=2,i=7,C=1,c=2,r=1";
+    try testing.expect(std.mem.indexOf(u8, out.written(), placement) != null);
     try testing.expect(std.mem.endsWith(u8, out.written(), "\x1b\\\x1b8"));
 
     // The same frame again: nothing.
@@ -546,8 +548,9 @@ test "images: a sixel that moves has the cells it covered written again" {
         defer out.deinit();
         try imageFrame(&buffer, protocol, 1, "a");
         try renderer.draw(&out.writer, &buffer, .{});
-        const start = if (protocol == .sixel) "\x1b[2;1H\x1b7\x1bP" else "\x1b[2;1H\x1b7\x1b]1337;File=";
-        try testing.expect(std.mem.indexOf(u8, out.written(), start) != null);
+        const opening = if (protocol == .sixel) "\x1bP" else "\x1b]1337;File=";
+        const at = std.mem.indexOf(u8, out.written(), "\x1b[2;1H\x1b7").?;
+        try testing.expect(std.mem.startsWith(u8, out.written()[at + 8 ..], opening));
         out.clearRetainingCapacity();
         try imageFrame(&buffer, protocol, 2, "a");
         try renderer.draw(&out.writer, &buffer, .{});

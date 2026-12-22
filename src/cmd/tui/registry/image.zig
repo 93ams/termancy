@@ -333,7 +333,12 @@ test "sixel and iTerm: placed at the box's corner" {
     var picture = try halves();
     defer picture.deinit(testing.allocator);
     for ([_]graphics.Protocol{ .sixel, .iterm }) |protocol| {
-        var img: Image = .{ .gpa = testing.allocator, .columns = 4, .rows = 2, .protocol = protocol };
+        var img: Image = .{
+            .gpa = testing.allocator,
+            .columns = 4,
+            .rows = 2,
+            .protocol = protocol,
+        };
         defer img.deinit();
         img.fit = .fill;
         try img.set(&picture);

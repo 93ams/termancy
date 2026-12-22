@@ -10,6 +10,10 @@
 //!
 //! Keys: those of `viewport` (up/down, j/k, pgup/pgdown, space, ctrl+u/ctrl+d, g/G, the
 //! wheel); q or esc quits. The last row is a status line: the scroll position, as glow's.
+//!
+//! With `images` set, a picture on a paragraph of its own, `![alt](path)` with a relative
+//! path, is read from `images.dir` and drawn (`tui.term.graphics.place`) instead of its
+//! "Image: alt → path" line, which stays where the file cannot be read or decoded.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -29,6 +33,8 @@ title: []const u8 = "",
 status_line: bool = true,
 /// Columns rendered to at most, however wide the terminal (readable lines).
 max_width: usize = 120,
+/// Pictures from local files; null leaves them as text.
+images: ?Images = null,
 rendered: std.ArrayList(u8) = .empty,
 viewport: Viewport = .{ .wrap = false },
 styles: Styles = .{},
@@ -43,6 +49,21 @@ pub const Styles = struct {
     }
 };
 
+/// Where pictures come from, and how the terminal draws them.
+pub const Images = struct {
+    io: std.Io,
+    /// Paths are relative to it; absolute ones, those with `..`, and URLs are not read.
+    dir: std.Io.Dir,
+    /// `tui.term.graphics.detect`.
+    protocol: tui.term.graphics.Protocol,
+    /// The most rows a picture takes; a taller one is drawn smaller.
+    max_rows: usize = 16,
+    /// The largest file read.
+    max_bytes: usize = 16 << 20,
+    cell_pixels: [2]usize = .{ 10, 20 },
+    color: tui.capability.Color = .truecolor,
+};
+
 pub fn deinit(doc: *Markdown) void {
     doc.rendered.deinit(doc.gpa);
     doc.* = undefined;
@@ -54,7 +75,7 @@ pub fn layout(doc: *Markdown, width: usize) Allocator.Error!void {
     options.width = @min(width, doc.max_width);
     doc.rendered.clearRetainingCapacity();
     var out: Writer.Allocating = .fromArrayList(doc.gpa, &doc.rendered);
-    tui.term.markdown.render(doc.gpa, &out.writer, doc.source, options) catch {
+    doc.renderWithImages(&out.writer, options) catch {
         doc.rendered = out.toArrayList();
         return error.OutOfMemory;
     };
@@ -63,6 +84,101 @@ pub fn layout(doc: *Markdown, width: usize) Allocator.Error!void {
     const first = doc.viewport.content.len == 0;
     doc.viewport.setContent(doc.rendered.items);
     if (first) doc.viewport.offset = 0;
+}
+
+/// Renders the source, the pictures on paragraphs of their own drawn between its parts.
+// shortcut: each part is rendered alone, so a reference link defined in another part is
+// left as text; render the parts with the whole document's definitions if that matters.
+fn renderWithImages(
+    doc: *const Markdown,
+    w: *Writer,
+    options: tui.term.markdown.Options,
+) (Writer.Error || Allocator.Error)!void {
+    const images = doc.images orelse
+        return tui.term.markdown.render(doc.gpa, w, doc.source, options);
+    var part_start: usize = 0;
+    var fenced = false;
+    var blank_before = true;
+    var lines = std.mem.splitScalar(u8, doc.source, '\n');
+    while (lines.next()) |line| {
+        const start = @intFromPtr(line.ptr) - @intFromPtr(doc.source.ptr);
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        const was_blank = blank_before;
+        blank_before = trimmed.len == 0;
+        if (std.mem.startsWith(u8, trimmed, "```") or std.mem.startsWith(u8, trimmed, "~~~")) {
+            fenced = !fenced;
+        }
+        if (fenced or !was_blank) continue;
+        const after = lines.peek();
+        if (after != null and std.mem.trim(u8, after.?, " \t\r").len > 0) continue;
+        const path = localImage(trimmed) orelse continue;
+        var picture = loadImage(doc.gpa, images, path) orelse continue;
+        defer picture.deinit(doc.gpa);
+        try tui.term.markdown.render(doc.gpa, w, doc.source[part_start..start], options);
+        try placeImage(doc.gpa, w, &picture, images, options);
+        part_start = start + line.len;
+    }
+    try tui.term.markdown.render(doc.gpa, w, doc.source[part_start..], options);
+}
+
+/// The path of `![alt](path)` when that is the whole line and the path a relative one.
+fn localImage(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, "![") or !std.mem.endsWith(u8, line, ")")) return null;
+    const middle = std.mem.indexOf(u8, line, "](") orelse return null;
+    var path = line[middle + 2 .. line.len - 1];
+    // A title after the path: `![alt](path "title")`.
+    if (std.mem.indexOfScalar(u8, path, ' ')) |space| path = path[0..space];
+    if (path.len == 0 or path[0] == '/' or path[0] == '\\') return null;
+    if (std.mem.indexOfScalar(u8, path, ':') != null) return null; // a URL, or C:
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return null;
+    return path;
+}
+
+fn loadImage(gpa: Allocator, images: Images, path: []const u8) ?tui.term.image.Image {
+    const limit: std.Io.Limit = .limited(images.max_bytes);
+    const data = images.dir.readFileAlloc(images.io, path, gpa, limit) catch return null;
+    defer gpa.free(data);
+    return tui.term.image.decode(gpa, data) catch null;
+}
+
+fn placeImage(
+    gpa: Allocator,
+    w: *Writer,
+    picture: *const tui.term.image.Image,
+    images: Images,
+    options: tui.term.markdown.Options,
+) (Writer.Error || Allocator.Error)!void {
+    const margin = options.style.margin;
+    const room = @max(1, options.width -| 2 * margin);
+    var place: tui.term.graphics.Options = .{
+        .protocol = images.protocol,
+        .cell_pixels = images.cell_pixels,
+        .color = images.color,
+    };
+    var columns, var rows = tui.term.graphics.cells(picture, place);
+    if (columns > room) {
+        rows = @max(1, rows * room / columns);
+        columns = room;
+    }
+    if (rows > images.max_rows) {
+        columns = @max(1, columns * images.max_rows / rows);
+        rows = images.max_rows;
+    }
+    place.columns = columns;
+    place.rows = rows;
+    var block: Writer.Allocating = .init(gpa);
+    defer block.deinit();
+    try tui.term.graphics.place(gpa, &block.writer, picture, place);
+    // shortcut: a picture whose first row scrolls above the viewport is not drawn (its
+    // escape sequences are on that row); crop it when scrolling past pictures matters.
+    var block_rows = std.mem.splitScalar(u8, block.written(), '\n');
+    while (block_rows.next()) |row| {
+        try w.splatByteAll(' ', margin);
+        try w.writeAll(row);
+        try w.writeByte('\n');
+    }
+    try w.writeByte('\n');
 }
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
@@ -126,4 +242,48 @@ test "renders at the terminal's width and scrolls" {
     try d.expectFrameContains("100%");
     try d.press("q");
     try testing.expect(d.done());
+}
+
+test "a picture on a paragraph of its own, from a local file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var picture: tui.term.image.Image = try .init(testing.allocator, 20, 20);
+    defer picture.deinit(testing.allocator);
+    picture.fill(.{ .r = 255, .g = 0, .b = 0 });
+    var png: Writer.Allocating = .init(testing.allocator);
+    defer png.deinit();
+    try tui.term.image.writePng(testing.allocator, &png.writer, &picture);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "red.png", .data = png.written() });
+
+    var d: tui.testing.Driver(Markdown) = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .source = "Before.\n\n![a red square](red.png)\n\n![gone](missing.png)\n\n" ++
+            "![up](../red.png)\n\nAfter.",
+        .options = .{ .style = .ascii },
+        .styles = .{ .status = .{}, .title = .{} },
+        .images = .{ .io = testing.io, .dir = tmp.dir, .protocol = .kitty, .max_rows = 1 },
+    }, .{ .program = .{ .size = .{ .width = 30, .height = 12 } } });
+    defer d.deinit();
+    const rendered = d.model().rendered.items;
+    // The picture, a row high (max_rows), two cells wide, after the margin.
+    try testing.expect(std.mem.indexOf(u8, rendered, "  \x1b]7701;") != null);
+    try testing.expect(std.mem.indexOf(u8, rendered, "c=2,r=1,") != null);
+    try testing.expectEqual(1, std.mem.count(u8, rendered, "\x1b_G"));
+    // A file that is not there, and one outside the directory, stay text.
+    try d.expectFrameContains("Image: gone → missing.png");
+    try d.expectFrameContains("Image: up → ../red.png");
+    try d.expectFrameContains("Before.");
+    try d.expectFrameContains("After.");
+    // Through the viewport and the renderer, to the terminal, where its cell is.
+    try d.advance(.fromMilliseconds(100));
+    try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b7\x1b_Ga=T") != null);
+}
+
+test localImage {
+    try testing.expectEqualStrings("a/b.png", localImage("![x](a/b.png)").?);
+    try testing.expectEqualStrings("b.png", localImage("![x](b.png \"title\")").?);
+    try testing.expectEqual(null, localImage("![x](/etc/passwd)"));
+    try testing.expectEqual(null, localImage("![x](https://example.com/a.png)"));
+    try testing.expectEqual(null, localImage("![x](a/../../b.png)"));
+    try testing.expectEqual(null, localImage("text ![x](b.png)"));
 }
