@@ -126,13 +126,15 @@ pub fn paint(ctx: *Context, style: term.Style, text: []const u8) Io.Writer.Error
 }
 
 /// Spinners, bars, and step lists on standard error (`term.live`): redrawn in place at a
-/// terminal that shows color, a line per change elsewhere, nothing with `-q`. `items` must
+/// terminal that shows color (and on its taskbar or tab, where it shows progress), a line
+/// per change elsewhere, nothing with `-q`. `items` must
 /// outlive the result.
 pub fn live(ctx: *Context, items: []const term.live.Item) term.live.Live {
     var display: term.live.Live = .detect(ctx.io, ctx.environ, .stderr(), ctx.err, items);
     // `err` is not always the process's standard error (tests); its own color decides.
     display.color = ctx.err_color;
     display.animate = display.animate and ctx.err_color != .none and !ctx.quiet;
+    display.progress = display.progress and display.animate;
     if (ctx.quiet) display.items = &.{};
     return display;
 }

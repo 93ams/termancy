@@ -18,7 +18,9 @@
 //!    console (truecolor) on Windows and 16 colors elsewhere.
 //!
 //! Escapes (cursor movement, redraws) are allowed only on a terminal whose `TERM` is not
-//! `dumb`. Color and escapes are independent: `NO_COLOR` still allows an interactive
+//! `dumb`. Taskbar progress (OSC 9;4) and desktop notifications (OSC 9 and 777) are allowed
+//! only where escapes are and the terminal is one known to show them, since a terminal
+//! that reads OSC 9 as a notification would pop one for each progress update. Color and escapes are independent: `NO_COLOR` still allows an interactive
 //! program, and `FORCE_COLOR` into a pipe yields color without cursor control.
 
 const std = @import("std");
@@ -55,8 +57,14 @@ pub const Capability = struct {
     /// Whether the terminal rewraps lines when it narrows, as most do; xterm, st, and the
     /// Linux console cut them instead. Redrawing in place after a resize counts rows by it.
     reflows: bool = true,
+    /// Whether the terminal shows a long job's progress on its taskbar or tab
+    /// (`ansi.setProgress`): Windows Terminal, ConEmu, WezTerm, Ghostty, iTerm2.
+    progress: bool = false,
+    /// Whether the terminal turns `ansi.notify` into a desktop notification: iTerm2,
+    /// WezTerm, Ghostty, kitty, foot.
+    notifications: bool = false,
 
-    /// Everything allowed; the default for in-memory rendering.
+    /// Everything allowed but progress and notifications; the default for in-memory rendering.
     pub const full: Capability = .{ .color = .truecolor, .escapes = true };
     /// Plain text only.
     pub const plain: Capability = .{ .color = .none, .escapes = false };
@@ -74,11 +82,36 @@ pub const Facts = struct {
 pub fn detect(environ: *const Environ.Map, facts: Facts) Capability {
     const term = environ.get("TERM");
     const dumb = if (term) |t| std.mem.eql(u8, t, "dumb") else false;
+    const escapes = facts.is_tty and !dumb;
     return .{
         .color = colorLevel(environ, facts, dumb),
-        .escapes = facts.is_tty and !dumb,
+        .escapes = escapes,
         .reflows = reflows(environ, term orelse ""),
+        .progress = escapes and showsProgress(environ, term orelse ""),
+        .notifications = escapes and notifies(environ, term orelse ""),
     };
+}
+
+/// Terminals known to read OSC 9;4 as progress.
+fn showsProgress(environ: *const Environ.Map, term: []const u8) bool {
+    if (environ.get("WT_SESSION") != null) return true;
+    if (std.mem.eql(u8, environ.get("ConEmuANSI") orelse "", "ON")) return true;
+    const program = environ.get("TERM_PROGRAM") orelse "";
+    for ([_][]const u8{ "WezTerm", "ghostty", "iTerm.app" }) |name| {
+        if (std.mem.eql(u8, program, name)) return true;
+    }
+    return contains(term, "ghostty");
+}
+
+/// Terminals known to read OSC 9 or 777 as a desktop notification.
+fn notifies(environ: *const Environ.Map, term: []const u8) bool {
+    const program = environ.get("TERM_PROGRAM") orelse "";
+    for ([_][]const u8{ "WezTerm", "ghostty", "iTerm.app" }) |name| {
+        if (std.mem.eql(u8, program, name)) return true;
+    }
+    if (environ.get("KITTY_WINDOW_ID") != null) return true;
+    for ([_][]const u8{ "kitty", "ghostty", "foot" }) |name| if (contains(term, name)) return true;
+    return false;
 }
 
 /// Whether the terminal rewraps lines when it narrows: not xterm (which sets
@@ -243,6 +276,22 @@ test "detect: the terminal variables set the level" {
     });
     try expectCase(.{ .env = &.{.{ "TERM", "screen-256color" }}, .color = .ansi256 });
     try expectCase(.{ .env = &.{.{ "TERM", "linux" }}, .color = .basic, .reflows = false });
+}
+
+test "detect: progress and notifications only where known, at a terminal" {
+    var environ: Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("TERM", "xterm-256color");
+    try testing.expect(!detect(&environ, .{ .is_tty = true }).progress);
+    try environ.put("WT_SESSION", "x");
+    try testing.expect(detect(&environ, .{ .is_tty = true }).progress);
+    try testing.expect(!detect(&environ, .{ .is_tty = true }).notifications);
+    try testing.expect(!detect(&environ, .{ .is_tty = false }).progress);
+    try environ.put("TERM_PROGRAM", "iTerm.app");
+    try testing.expect(detect(&environ, .{ .is_tty = true }).notifications);
+    try testing.expect(!detect(&environ, .{ .is_tty = false }).notifications);
+    try environ.put("TERM", "dumb");
+    try testing.expect(!detect(&environ, .{ .is_tty = true }).progress);
 }
 
 test "detect: dumb terminals get neither color nor escapes" {

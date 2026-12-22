@@ -9,6 +9,9 @@
 //!   Ctrl-C cancels the stream, which kills the command;
 //! - `Model.dropped`: lines that arrive after the program quit are freed there;
 //! - `Cmd.every`: the elapsed time and the spinner, in step with the clock;
+//! - `Model.progress`: busy on the terminal's taskbar or tab, then done or failed, where the
+//!   terminal shows progress; `Cmd.notify` with `focus_events`: a desktop notification when
+//!   the build ends while the terminal is not focused;
 //! - the command's exit status as the program's.
 //!
 //!     zig build examples
@@ -85,12 +88,12 @@ pub const Build = struct {
                 },
                 .exit => |status| {
                     b.exit = status;
-                    return .quit;
+                    return .batch(&.{ .notify, .quit });
                 },
                 .failed => |name| {
                     b.failure = name;
                     b.exit = 127;
-                    return .quit;
+                    return .batch(&.{ .notify, .quit });
                 },
             },
             else => {},
@@ -111,6 +114,18 @@ pub const Build = struct {
             if (style) |s| try s.paint(w, line) else try w.writeAll(line);
             try w.writeByte('\n');
         }
+    }
+
+    /// Busy on the terminal's taskbar or tab until the command ends, then done or failed.
+    pub fn progress(b: *const Build) tui.term.ansi.Progress {
+        const status = b.exit orelse return .indeterminate;
+        return if (status == 0) .{ .normal = 100 } else .{ .@"error" = 100 };
+    }
+
+    /// Shown when the build ends while the terminal is not focused.
+    pub fn notification(b: *const Build) tui.Notification {
+        const failed = b.exit != 0;
+        return .{ .title = "buildlog", .body = if (failed) "build failed" else "build done" };
     }
 
     pub fn view(b: *const Build, w: *Io.Writer) Io.Writer.Error!void {
@@ -199,6 +214,8 @@ fn run(ctx: *cli.Context, flags: Flags, args: Args) !void {
     defer build.deinit();
     const status = try tui.run(ctx.gpa, ctx.io, &build, .{
         .environ = ctx.environ,
+        // To know whether the user looked away when the build ended (`notification`).
+        .program = .{ .focus_events = true },
         .snapshot = flags.snapshot,
         .snapshot_out = ctx.out,
     });
@@ -228,6 +245,7 @@ test "lines stay in the scrollback above the status line, which shows the result
     }, .{ .before = "$ buildlog --demo\r\n", .program = .{ .size = .{ .width = 70, .height = 10 } } });
     defer d.deinit();
     try testing.expectEqual(1, d.model().exit);
+    try testing.expectEqual(tui.term.ansi.Progress{ .@"error" = 100 }, d.model().progress());
     try d.expectScreen(
         \\$ buildlog --demo
         \\Compiling src/main.zig

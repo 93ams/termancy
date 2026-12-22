@@ -94,6 +94,7 @@ pub const Cmd = program.Cmd;
 pub const Sink = program.Sink;
 pub const Options = program.Options;
 pub const Outcome = program.Outcome;
+pub const Notification = program.Notification;
 pub const rowsOf = program.rowsOf;
 
 const run_zig = @import("run.zig");

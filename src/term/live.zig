@@ -32,6 +32,11 @@
 //! and ticks as needed. The clock is the caller's: every call takes `now`, so tests pass
 //! the times they like.
 //!
+//! At a terminal that shows progress on its taskbar or tab (`Capability.progress`), an
+//! animated `Live` reports it there too (`taskbar`): the bars' and step lists' share done,
+//! busy for spinners and bars of unknown size, an error once one failed; `finish` and
+//! `clear` clear it.
+//!
 //! While an animation hides the cursor on a terminal (`file`), a SIGINT, SIGTERM, SIGHUP,
 //! or SIGQUIT that would end the process (its action is the default) first ends the
 //! synchronized update, shows the cursor, and leaves the line; then the process ends as it
@@ -577,6 +582,52 @@ pub const Item = union(enum) {
     }
 };
 
+/// What a taskbar shows of `items`: the share the bars and step lists have done (an error
+/// once one failed), busy while only spinners and bars of unknown size run, nothing when
+/// all have finished.
+pub fn taskbar(items: []const Item) ansi.Progress {
+    var done: f64 = 0;
+    var counted: usize = 0;
+    var busy = false;
+    var failed = false;
+    for (items) |item| switch (item) {
+        .bar => |b| {
+            if (b.outcome == .failure) failed = true;
+            if (b.fraction()) |part| {
+                done += part;
+                counted += 1;
+            } else if (b.outcome == null) busy = true;
+        },
+        .spinner => |s| {
+            if (s.outcome == null) busy = true;
+            if (s.outcome == .failure) failed = true;
+        },
+        .steps => |s| {
+            var finished: usize = 0;
+            for (s.items) |step| switch (step.state) {
+                .pending, .running => {},
+                .failed => {
+                    failed = true;
+                    finished += 1;
+                },
+                .done, .skipped => finished += 1,
+            };
+            if (s.items.len == 0) continue;
+            done += @as(f64, @floatFromInt(finished)) / @as(f64, @floatFromInt(s.items.len));
+            counted += 1;
+        },
+        .text => {},
+    };
+    if (counted > 0) {
+        const share: u8 = @intFromFloat(@round(done / @as(f64, @floatFromInt(counted)) * 100));
+        if (failed) return .{ .@"error" = share };
+        if (share == 100 and !busy) return .none;
+        return .{ .normal = share };
+    }
+    if (failed) return .{ .@"error" = 100 };
+    return if (busy) .indeterminate else .none;
+}
+
 /// The longest line drawn; anything past it is lost.
 const line_max = 2048;
 
@@ -592,6 +643,10 @@ pub const Live = struct {
     ascii: bool = false,
     /// Whether the terminal rewraps lines when it narrows (`Capability.reflows`).
     reflows: bool = true,
+    /// Report `taskbar` to the terminal while animating (`Capability.progress`).
+    progress: bool = false,
+    /// What the taskbar shows now, when this `Live` set it.
+    progress_shown: ?ansi.Progress = null,
     /// The terminal's size when `file` cannot say; a height of 0 limits nothing.
     columns: u16 = 80,
     rows: u16 = 0,
@@ -622,6 +677,7 @@ pub const Live = struct {
             .animate = cap.escapes,
             .color = cap.color,
             .reflows = cap.reflows,
+            .progress = cap.escapes and cap.progress,
         };
     }
 
@@ -699,6 +755,7 @@ pub const Live = struct {
         };
         try ansi.eraseScreen(w, .to_end);
         l.drawn = row;
+        if (l.progress) try l.showProgress(taskbar(l.items));
         try ansi.setMode(w, .synchronized_output, false);
         try w.flush();
     }
@@ -831,7 +888,15 @@ pub const Live = struct {
         if (above > 0) try ansi.cursorUp(l.out, above);
     }
 
+    fn showProgress(l: *Live, progress: ansi.Progress) Writer.Error!void {
+        if (l.progress_shown) |shown| if (std.meta.eql(shown, progress)) return;
+        try ansi.setProgress(l.out, progress);
+        l.progress_shown = if (progress == .none) null else progress;
+        restore.progress.store(l.progress_shown != null, .release);
+    }
+
     fn showCursor(l: *Live) Writer.Error!void {
+        if (l.progress_shown != null) try l.showProgress(.none);
         if (l.cursor_hidden) try ansi.setMode(l.out, .cursor_visible, true);
         l.cursor_hidden = false;
         if (l.restore_armed) restore.disarm();
@@ -852,6 +917,14 @@ const restore = struct {
 
     /// Ends a synchronized update, resets the style, shows the cursor, leaves the line.
     const bytes = "\x1b[?2026l\x1b[0m\x1b[?25h\r\n";
+    /// `bytes`, and clears the taskbar progress.
+    const bytes_progress = bytes ++ "\x1b]9;4;0;0\x1b\\";
+    /// A `Live` shows taskbar progress, which a signal clears too.
+    var progress: std.atomic.Value(bool) = .init(false);
+
+    fn toWrite() []const u8 {
+        return if (progress.load(.acquire)) bytes_progress else bytes;
+    }
 
     /// The terminal to write `bytes` to; -1 when not armed.
     var fd: std.atomic.Value(i32) = .init(-1);
@@ -912,7 +985,8 @@ const restore = struct {
     /// the handler returns, then its default action ends the process.
     fn handle(sig: posix.SIG) callconv(.c) void {
         const terminal = fd.load(.acquire);
-        if (terminal >= 0) _ = posix.system.write(terminal, bytes, bytes.len);
+        const out = toWrite();
+        if (terminal >= 0) _ = posix.system.write(terminal, out.ptr, out.len);
         posix.raise(sig) catch {};
     }
 
@@ -925,7 +999,8 @@ const restore = struct {
         }
         const terminal = console.load(.acquire) orelse return .FALSE;
         var written: std.os.windows.DWORD = 0;
-        _ = win32.WriteFile(terminal, bytes, bytes.len, &written, null);
+        const out = toWrite();
+        _ = win32.WriteFile(terminal, out.ptr, @intCast(out.len), &written, null);
         return .FALSE;
     }
 
@@ -1121,6 +1196,46 @@ test "redrawn in place: one region on the screen, log lines above it" {
     const out = bytes.written();
     try testing.expect(std.mem.startsWith(u8, out[6..], "\x1b[?2026h\x1b[?25l"));
     try testing.expect(std.mem.endsWith(u8, out, "\r\n\x1b[?25h"));
+}
+
+test "taskbar progress: busy, then the share done, cleared on finish" {
+    var bytes: Writer.Allocating = .init(testing.allocator);
+    defer bytes.deinit();
+    var spin: Spinner = .{ .title = "resolve" };
+    var bar: Bar = .{ .label = "fetch" };
+    const items = [_]Item{ .{ .spinner = &spin }, .{ .bar = &bar } };
+    const cap: capability.Capability = .{ .color = .none, .escapes = true, .progress = true };
+    var live: Live = .init(&bytes.writer, cap, &items);
+    try live.draw(ms(0));
+    try testing.expect(std.mem.indexOf(u8, bytes.written(), "\x1b]9;4;3;0\x1b\\") != null);
+    const before = bytes.written().len;
+    try live.draw(ms(100)); // unchanged: not written again
+    try testing.expect(std.mem.indexOf(u8, bytes.written()[before..], "\x1b]9;4") == null);
+    spin.finish(.success, null);
+    bar.total = 4;
+    bar.set(1);
+    try live.draw(ms(200));
+    try testing.expect(std.mem.indexOf(u8, bytes.written(), "\x1b]9;4;1;25\x1b\\") != null);
+    try live.finish(ms(300));
+    try testing.expect(std.mem.endsWith(u8, bytes.written(), "\x1b]9;4;0;0\x1b\\\x1b[?25h"));
+
+    // Without the capability, nothing of it.
+    var plain: Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    var other: Live = .init(&plain.writer, .{ .color = .none, .escapes = true }, &items);
+    try other.draw(ms(0));
+    try other.finish(ms(10));
+    try testing.expect(std.mem.indexOf(u8, plain.written(), "\x1b]9") == null);
+}
+
+test taskbar {
+    var steps_list = [_]Steps.Step{ .{ .name = "a", .state = .done }, .{ .name = "b" } };
+    var steps: Steps = .{ .items = &steps_list };
+    try testing.expectEqual(ansi.Progress{ .normal = 50 }, taskbar(&.{.{ .steps = &steps }}));
+    steps_list[1].state = .failed;
+    try testing.expectEqual(ansi.Progress{ .@"error" = 100 }, taskbar(&.{.{ .steps = &steps }}));
+    steps_list[1].state = .done;
+    try testing.expectEqual(ansi.Progress.none, taskbar(&.{.{ .steps = &steps }}));
 }
 
 test "a shorter frame erases the rows it no longer uses; clear erases all" {

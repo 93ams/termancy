@@ -98,6 +98,12 @@ pub fn eta(bar: *const Progress) ?Io.Duration {
     return .fromNanoseconds(@divTrunc(elapsed * left, done));
 }
 
+/// The share done, on the taskbar or tab of a terminal that shows progress
+/// (`tui.Program`).
+pub fn progress(bar: *const Progress) tui.term.ansi.Progress {
+    return .{ .normal = @intFromFloat(@round(bar.fraction() * 100)) };
+}
+
 /// `set`, for an animated bar: returns the frame that starts it moving (nothing when
 /// one is under way, or the bar does not animate).
 pub fn setAnimated(bar: *Progress, current: u64, at: Io.Timestamp) tui.Cmd {

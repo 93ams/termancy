@@ -56,6 +56,19 @@ pub fn done(multi: *const MultiProgress) bool {
     return true;
 }
 
+/// The share of all the work done, on the taskbar or tab of a terminal that shows progress
+/// (`tui.Program`).
+pub fn progress(multi: *const MultiProgress) tui.term.ansi.Progress {
+    var current: u64 = 0;
+    var total: u64 = 0;
+    for (multi.tasks) |task| {
+        current += task.bar.current;
+        total += task.bar.total;
+    }
+    if (total == 0) return .{ .normal = 100 };
+    return .{ .normal = @intCast(@min(current * 100 / total, 100)) };
+}
+
 pub fn view(multi: *const MultiProgress, w: *Writer) Writer.Error!void {
     var label_width: usize = 0;
     for (multi.tasks) |task| label_width = @max(label_width, tui.width.of(task.label));
@@ -101,6 +114,7 @@ test "each task fills on its own, and the program quits when all are done" {
     try d.expectFrame("get    ....   0%\nunpack ....   0%");
     try d.send(.{ .app = .{ .task = 1, .sample = .{ .current = 1, .at = at(1) } } });
     try d.expectFrame("get    ....   0%\nunpack #### 100% done");
+    try testing.expectEqual(tui.term.ansi.Progress{ .normal = 33 }, d.model().progress());
     try testing.expect(!d.done());
     try d.send(.{ .app = .{ .task = 0, .sample = .{ .current = 2, .at = at(2) } } });
     try testing.expect(d.done());

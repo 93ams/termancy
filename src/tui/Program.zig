@@ -35,6 +35,8 @@
 //! | `pub const Message = T` | the type of `.app` messages; `void` otherwise |
 //! | `pub fn cursor(*const Model) ?Cursor` | where the terminal's own cursor shows, in the view |
 //! | `pub fn title(*const Model) []const u8` | the window title, set when it changes |
+//! | `pub fn progress(*const Model) ansi.Progress` | the taskbar or tab progress, set when it changes, cleared on quit (`Capability.progress`) |
+//! | `pub fn notification(*const Model) Notification` | what `Cmd.notify` shows |
 //! | `pub fn filter(*Model, Msg) ?Msg` | sees each message first: change it, or drop it (null) |
 //! | `pub fn above(*Model, *Writer) !void` | lines to print above the frame, once; drain a queue here |
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
@@ -162,6 +164,9 @@ pub const Cmd = struct {
         clipboard,
         /// Ring the terminal's bell.
         bell,
+        /// Show `Model.notification` on the desktop, when the window is not focused (see
+        /// `notify`).
+        notify,
         /// Switch to the alternate screen (true) or back inline (false).
         alt_screen: bool,
         /// Change what the mouse reports.
@@ -269,6 +274,11 @@ pub const Cmd = struct {
     pub const clipboard: Cmd = one(.clipboard);
     /// Rings the bell.
     pub const bell: Cmd = one(.bell);
+    /// Shows `Model.notification(model)` as a desktop notification, for work that ended
+    /// while the user looked elsewhere: only when the terminal has said it lost focus
+    /// (`Options.focus_events`, without which the window counts as focused) and shows
+    /// notifications (`Capability.notifications`). Otherwise nothing.
+    pub const notify: Cmd = one(.notify);
     /// Asks for the terminal's size, which arrives as a `.resize` message.
     pub const window_size: Cmd = one(.window_size);
 
@@ -339,6 +349,12 @@ pub const Options = struct {
     /// `Outcome.timed_out` set (as for a `--timeout`). A deadline like any other, so it needs
     /// no signals.
     timeout: ?Io.Duration = null,
+};
+
+/// A desktop notification (`Model.notification`, `Cmd.notify`).
+pub const Notification = struct {
+    title: []const u8,
+    body: []const u8 = "",
 };
 
 /// Where the terminal's cursor shows (`Model.cursor`): `x` columns into line `y` of the
@@ -445,6 +461,11 @@ pub fn Program(comptime Model: type) type {
         frame_due: bool = false,
         /// The window title as last set.
         title_shown: std.ArrayList(u8) = .empty,
+        /// The taskbar progress as last set (`Model.progress`).
+        progress_shown: ansi.Progress = .none,
+        /// Whether the terminal has the focus, as its last focus event said.
+        focused: bool = true,
+        notify_pending: bool = false,
         /// Where the cursor was last shown, when it was.
         cursor_shown: ?Cursor = null,
         /// Messages posted from other threads (`post`), and the lock that guards them.
@@ -678,6 +699,7 @@ pub fn Program(comptime Model: type) type {
             if (!p.options.capability.escapes) return why;
             if (!p.alt_screen) try p.renderer.erase(p.out, p.size.width);
             p.renderer.forget();
+            try p.showProgress(.none);
             try p.modes().writeOff(p.out);
             p.cursor_shown = null;
             try p.out.flush();
@@ -857,8 +879,14 @@ pub fn Program(comptime Model: type) type {
                 },
                 .mouse => |mouse| try p.apply(.{ .mouse = mouse }),
                 .paste => |text| try p.apply(.{ .paste = text }),
-                .focus_in => try p.apply(.{ .focus = true }),
-                .focus_out => try p.apply(.{ .focus = false }),
+                .focus_in => {
+                    p.focused = true;
+                    try p.apply(.{ .focus = true });
+                },
+                .focus_out => {
+                    p.focused = false;
+                    try p.apply(.{ .focus = false });
+                },
                 .report => |report| {
                     // The answer to `probeReflow` is the program's; any other, the model's.
                     if (report == .cursor and p.reflow_asked) {
@@ -933,6 +961,15 @@ pub fn Program(comptime Model: type) type {
                     try p.pendingOutput(.clipboard);
                 },
                 .bell => try p.pendingOutput(.bell),
+                .notify => {
+                    if (!@hasDecl(Model, "notification")) {
+                        @panic(@typeName(Model) ++ " returned Cmd.notify but has no notification");
+                    }
+                    if (!p.focused and p.options.capability.notifications) {
+                        p.notify_pending = true;
+                        p.dirty = true;
+                    }
+                },
                 .alt_screen => |on| p.switchScreen(on),
                 .mouse => |mode| {
                     if (mode != p.mouse) {
@@ -1059,6 +1096,16 @@ pub fn Program(comptime Model: type) type {
                     try ansi.copyToClipboard(w, text.written());
                 }
             }
+            if (p.notify_pending) {
+                p.notify_pending = false;
+                if (@hasDecl(Model, "notification")) {
+                    const note: Notification = p.model.notification();
+                    try ansi.notify(w, note.title, note.body);
+                }
+            }
+            if (@hasDecl(Model, "progress") and p.options.capability.progress) {
+                try p.showProgress(p.model.progress());
+            }
             if (@hasDecl(Model, "title")) {
                 const title = p.model.title();
                 if (!std.mem.eql(u8, title, p.title_shown.items)) {
@@ -1067,6 +1114,12 @@ pub fn Program(comptime Model: type) type {
                     try p.title_shown.appendSlice(p.gpa, title);
                 }
             }
+        }
+
+        fn showProgress(p: *Self, progress: ansi.Progress) Io.Writer.Error!void {
+            if (std.meta.eql(progress, p.progress_shown)) return;
+            try ansi.setProgress(p.out, progress);
+            p.progress_shown = progress;
         }
 
         /// Prints what `Model.above` writes above the frame, where it stays (in the
@@ -1211,6 +1264,7 @@ pub fn Program(comptime Model: type) type {
             if (p.cursor_shown != null or @hasDecl(Model, "cursor")) {
                 try w.writeAll(ansi.csi ++ "0 q");
             }
+            try p.showProgress(.none);
             try p.modes().writeOff(w);
             try w.flush();
         }
@@ -1923,6 +1977,56 @@ test "the kitty keyboard protocol is requested and released when asked for" {
     try std.testing.expect(d.model().last.?.matches("ctrl+i"));
     try d.press("q");
     try std.testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b[<u") != null);
+}
+
+test "Model.progress reaches the taskbar where shown; Cmd.notify only when unfocused" {
+    const testing_mod = @import("testing.zig");
+    const Job = struct {
+        done: u8 = 0,
+        pub fn update(m: *@This(), msg: Msg) Cmd {
+            if (msg != .key) return .none;
+            if (msg.key.matches("q")) return .quit;
+            m.done += 50;
+            return if (m.done >= 100) .notify else .none;
+        }
+        pub fn view(_: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll("x");
+        }
+        pub fn progress(m: *const @This()) ansi.Progress {
+            return if (m.done == 0) .indeterminate else .{ .normal = m.done };
+        }
+        pub fn notification(_: *const @This()) Notification {
+            return .{ .title = "job", .body = "done" };
+        }
+    };
+    const cap: capability.Capability = .{
+        .color = .none,
+        .escapes = true,
+        .progress = true,
+        .notifications = true,
+    };
+    var d: testing_mod.Driver(Job) = try .init(std.testing.allocator, .{}, .{
+        .program = .{ .capability = cap, .focus_events = true },
+    });
+    defer d.deinit();
+    const out = std.testing.expect;
+    try out(std.mem.indexOf(u8, d.outputBytes(), "\x1b]9;4;3;0\x1b\\") != null);
+    try d.press("a");
+    try out(std.mem.indexOf(u8, d.outputBytes(), "\x1b]9;4;1;50\x1b\\") != null);
+    try d.feed("\x1b[O"); // focus out
+    try d.press("a");
+    try out(std.mem.indexOf(u8, d.outputBytes(), "\x1b]9;done\x1b\\") != null);
+    try d.press("q");
+    try out(std.mem.indexOf(u8, d.outputBytes(), "\x1b]9;4;0;0\x1b\\") != null);
+
+    // Focused, or without the capability: neither.
+    var e: testing_mod.Driver(Job) = try .init(std.testing.allocator, .{}, .{
+        .program = .{ .capability = .{ .color = .none, .escapes = true, .notifications = true } },
+    });
+    defer e.deinit();
+    try e.press("a");
+    try e.press("a");
+    try out(std.mem.indexOf(u8, e.outputBytes(), "\x1b]9") == null);
 }
 
 test "background work runs concurrently and its result arrives as a message" {

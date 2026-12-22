@@ -51,6 +51,11 @@ pub fn update(spinner: *Spinner, msg: tui.Msg) tui.Cmd {
     return .none;
 }
 
+/// Busy, on the taskbar or tab of a terminal that shows progress (`tui.Program`).
+pub fn progress(_: *const Spinner) tui.term.ansi.Progress {
+    return .indeterminate;
+}
+
 pub fn view(spinner: *const Spinner, w: *std.Io.Writer) std.Io.Writer.Error!void {
     try spinner.styles.spinner.paint(w, spinner.frames[spinner.frame]);
     if (spinner.title.len == 0) return;
@@ -76,6 +81,7 @@ test "one frame per interval" {
     try d.advance(.fromMilliseconds(240));
     try d.expectFrame("- Working"); // wrapped around
     try testing.expect(!d.done());
+    try testing.expectEqual(.indeterminate, d.model().progress());
 }
 
 test "other timers and keys are ignored" {
