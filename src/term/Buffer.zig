@@ -12,8 +12,10 @@
 //!
 //! Text is read as a terminal reads it: grapheme clusters and wide characters (`width`),
 //! SGR colors and attributes (`Pen`), OSC 8 hyperlinks, `\n` to start a row, and tabs to
-//! the next multiple of 8. Zone marks (`zone`) take no cells and are recorded in `zones`.
-//! Other escape sequences take no cells and are dropped.
+//! the next multiple of 8. Zone marks (`zone`) take no cells and are recorded in `zones`;
+//! images placed with `graphics.place` are recorded in `graphics`, with their escape
+//! sequences, where their first cell is. Other escape sequences take no cells and are
+//! dropped.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -26,6 +28,7 @@ const Parser = @import("Parser.zig");
 const Pen = @import("Pen.zig");
 const vt = @import("vt.zig");
 const zone = @import("zone.zig");
+const placed_images = @import("graphics.zig");
 
 const Buffer = @This();
 
@@ -41,6 +44,45 @@ cells: std.ArrayList(Cell) = .empty,
 links: std.ArrayList([]u8) = .empty,
 /// Where the text's zone marks put their parts, by row and column.
 zones: zone.Map = .{},
+/// The images placed in the text (`graphics.place`), in order.
+graphics: std.ArrayList(Graphic) = .empty,
+/// Their escape sequences, one after another.
+graphic_bytes: std.ArrayList(u8) = .empty,
+
+/// An image placed at `row`, `column`, covering `columns` by `rows` cells.
+pub const Graphic = struct {
+    id: u32,
+    row: usize,
+    column: usize,
+    columns: usize,
+    rows: usize,
+    /// Its escape sequences, in `graphic_bytes`.
+    start: usize,
+    len: usize = 0,
+    /// Of the escape sequences, to tell a changed image from the same one.
+    hash: u64 = 0,
+
+    /// Whether two are the same image in the same place.
+    pub fn eql(a: Graphic, b: Graphic) bool {
+        return a.id == b.id and a.row == b.row and a.column == b.column and
+            a.columns == b.columns and a.rows == b.rows and a.hash == b.hash and a.len == b.len;
+    }
+
+    /// Whether it is drawn with the kitty graphics protocol, which deletes it by its id.
+    pub fn isKitty(g: Graphic, b: *const Buffer) bool {
+        return std.mem.startsWith(u8, b.graphicBytes(g), "\x1b_G");
+    }
+
+    /// Whether it covers the cell at row `r`, column `c`.
+    pub fn covers(g: Graphic, r: usize, c: usize) bool {
+        return r >= g.row and r < g.row + g.rows and c >= g.column and c < g.column + g.columns;
+    }
+};
+
+/// The escape sequences that draw `g`.
+pub fn graphicBytes(b: *const Buffer, g: Graphic) []const u8 {
+    return b.graphic_bytes.items[g.start..][0..g.len];
+}
 
 /// An empty buffer.
 pub fn init(gpa: Allocator) Buffer {
@@ -53,6 +95,8 @@ pub fn deinit(b: *Buffer) void {
     b.links.deinit(b.gpa);
     b.cells.deinit(b.gpa);
     b.zones.deinit(b.gpa);
+    b.graphics.deinit(b.gpa);
+    b.graphic_bytes.deinit(b.gpa);
     b.* = undefined;
 }
 
@@ -68,6 +112,8 @@ pub fn reset(b: *Buffer, width: usize, rows: usize) Allocator.Error!void {
     b.rows = 0;
     b.cells.clearRetainingCapacity();
     b.zones.spans.clearRetainingCapacity();
+    b.graphics.clearRetainingCapacity();
+    b.graphic_bytes.clearRetainingCapacity();
     try b.addRows(rows);
 }
 
@@ -97,6 +143,18 @@ pub fn window(b: *Buffer, first: usize, count: usize) void {
         } else {
             span.row -= start;
             i += 1;
+        }
+    }
+    // shortcut: an image partly outside the rows kept is dropped, not cut; crop it (kitty's
+    // source rectangle) if scrolled images must show in part.
+    var g: usize = 0;
+    while (g < b.graphics.items.len) {
+        const graphic = &b.graphics.items[g];
+        if (graphic.row < start or graphic.row + graphic.rows > start + kept) {
+            _ = b.graphics.orderedRemove(g);
+        } else {
+            graphic.row -= start;
+            g += 1;
         }
     }
 }
@@ -168,6 +226,8 @@ const TextWriter = struct {
     /// The zone parts open on this row, innermost last (indexes in `zones.spans`).
     open: [max_open]usize = undefined,
     open_len: usize = 0,
+    /// The image whose escape sequences are being read, by index in `graphics`.
+    graphic: ?usize = null,
 
     const max_open = 8;
 
@@ -268,7 +328,33 @@ const TextWriter = struct {
         }
     }
 
+    fn graphicMark(tw: *TextWriter, m: placed_images.Mark) Allocator.Error!void {
+        switch (m) {
+            .begin => |placed| {
+                const b = tw.buffer;
+                try b.graphics.append(b.gpa, .{
+                    .id = placed.id,
+                    .row = tw.r,
+                    .column = tw.c,
+                    .columns = placed.columns,
+                    .rows = placed.rows,
+                    .start = b.graphic_bytes.items.len,
+                });
+                tw.graphic = b.graphics.items.len - 1;
+            },
+            .end => tw.graphic = null,
+        }
+    }
+
     fn escape(tw: *TextWriter, bytes: []const u8) Allocator.Error!void {
+        if (tw.graphic) |i| if (!placed_images.isMark(bytes)) {
+            const b = tw.buffer;
+            try b.graphic_bytes.appendSlice(b.gpa, bytes);
+            const g = &b.graphics.items[i];
+            g.len += bytes.len;
+            g.hash = std.hash.Wyhash.hash(g.hash, bytes);
+            return;
+        };
         var parser: Parser = .{};
         var sink: Sink = .{ .tw = tw };
         parser.feed(bytes, &sink);
@@ -286,6 +372,12 @@ const TextWriter = struct {
         }
 
         pub fn osc(s: *Sink, data: []const u8) void {
+            if (placed_images.Mark.parse(data)) |m| {
+                s.tw.graphicMark(m) catch {
+                    s.failed = true;
+                };
+                return;
+            }
             if (zone.Mark.parse(data)) |m| {
                 s.tw.mark(m) catch {
                     s.failed = true;

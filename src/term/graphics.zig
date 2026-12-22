@@ -11,6 +11,12 @@
 //! const protocol = term.graphics.detect(environ);
 //! try term.graphics.write(gpa, w, &img, .{ .protocol = protocol, .columns = 40 });
 //! ```
+//!
+//! In a frame that `Renderer` draws (a `tui` view), `place` writes an image as a block of
+//! cells instead: marks around its escape sequences, which `Buffer` keeps beside the cells,
+//! and blanks for the cells it covers. The renderer draws it after the cells, again only
+//! when it moved or changed, and takes it away when it goes: kitty's by its id, the
+//! others' by writing the cells under them again.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -134,6 +140,9 @@ pub const Options = struct {
     cell_pixels: [2]usize = .{ 10, 20 },
     /// The mosaic's colors.
     color: capability.Color = .truecolor,
+    /// The kitty image id `place` gives it; null takes one from the pixels and the size,
+    /// so two different images in a frame have different ids.
+    id: ?u32 = null,
 };
 
 /// The image's size in cells under `options`.
@@ -182,6 +191,96 @@ pub fn write(
     try w.writeByte('\n');
 }
 
+/// The OSC number of the marks around a placed image's escape sequences (`place`).
+const mark_code = "7701";
+
+/// A placed image's mark: the start, with the image's id and size in cells, or the end.
+pub const Mark = union(enum) {
+    begin: struct { id: u32, columns: usize, rows: usize },
+    end,
+
+    /// The mark in an OSC's data (what follows `ESC ]`); null for other OSCs.
+    pub fn parse(data: []const u8) ?Mark {
+        if (!std.mem.startsWith(u8, data, mark_code)) return null;
+        const rest = data[mark_code.len..];
+        if (rest.len == 0) return .end;
+        if (rest[0] != ';') return null;
+        var fields = std.mem.splitScalar(u8, rest[1..], ';');
+        const id = std.fmt.parseInt(u32, fields.next() orelse return null, 10) catch return null;
+        const columns = std.fmt.parseInt(usize, fields.next() orelse return null, 10) catch
+            return null;
+        const rows = std.fmt.parseInt(usize, fields.next() orelse return null, 10) catch
+            return null;
+        return .{ .begin = .{ .id = id, .columns = columns, .rows = rows } };
+    }
+};
+
+/// Whether the escape sequence `sequence` is a `Mark`.
+pub fn isMark(sequence: []const u8) bool {
+    const prefix = ansi.osc ++ mark_code;
+    if (!std.mem.startsWith(u8, sequence, prefix) or sequence.len == prefix.len) return false;
+    const next = sequence[prefix.len];
+    return next == ';' or next == 0x07 or next == 0x1b;
+}
+
+/// Writes `img` as a block of `columns` by `rows` cells for a frame `Renderer` draws: the
+/// mosaic as half blocks; the other protocols as their escape sequences between marks
+/// (`Mark`), followed by blank cells, the first row's after the marks. No newline after
+/// the last row, so the block can be joined to others.
+pub fn place(
+    gpa: Allocator,
+    w: *Writer,
+    img: *const Image,
+    options: Options,
+) (Writer.Error || Allocator.Error)!void {
+    const columns, const rows = cells(img, options);
+    if (options.protocol == .mosaic) {
+        var scaled = try image.resize(gpa, img, columns, rows * 2);
+        defer scaled.deinit(gpa);
+        var out: Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try writeMosaic(&out.writer, &scaled, options.color);
+        return w.writeAll(std.mem.trimEnd(u8, out.written(), "\n"));
+    }
+    const id = options.id orelse idOf(img, columns, rows);
+    try w.print(ansi.osc ++ mark_code ++ ";{d};{d};{d}" ++ ansi.st, .{ id, columns, rows });
+    switch (options.protocol) {
+        .kitty => {
+            var params: [32]u8 = undefined;
+            // C=1: the cursor stays where the image starts.
+            const extra = std.fmt.bufPrint(&params, "i={d},C=1,", .{id}) catch unreachable;
+            try writeKittyWith(gpa, w, img, columns, rows, extra);
+        },
+        .iterm => try writeIterm(gpa, w, img, columns, rows),
+        .sixel => {
+            const cw, const ch = options.cell_pixels;
+            var scaled = try image.resize(gpa, img, columns * cw, rows * ch);
+            defer scaled.deinit(gpa);
+            try writeSixel(gpa, w, &scaled);
+        },
+        .mosaic => unreachable,
+    }
+    try w.writeAll(ansi.osc ++ mark_code ++ ansi.st);
+    for (0..rows) |r| {
+        if (r > 0) try w.writeByte('\n');
+        try w.splatByteAll(' ', columns);
+    }
+}
+
+/// A kitty image id from `img`'s pixels and its size in cells (the same image at two sizes
+/// is two images): never 0, which kitty reserves.
+fn idOf(img: *const Image, columns: usize, rows: usize) u32 {
+    var hash = std.hash.Wyhash.init(img.width);
+    hash.update(std.mem.asBytes(&[2]usize{ columns, rows }));
+    hash.update(std.mem.sliceAsBytes(img.pixels));
+    return @as(u32, @truncate(hash.final())) | 1;
+}
+
+/// What deletes kitty image `id`'s placements (keeping nothing of it).
+pub fn writeKittyDelete(w: *Writer, id: u32) Writer.Error!void {
+    try w.print("\x1b_Ga=d,d=I,i={d},q=2\x1b\\", .{id});
+}
+
 /// The image as PNG, base64 encoded.
 fn base64Png(gpa: Allocator, img: *const Image) (Writer.Error || Allocator.Error)![]u8 {
     var png: Writer.Allocating = .init(gpa);
@@ -202,6 +301,18 @@ pub fn writeKitty(
     columns: usize,
     rows: usize,
 ) (Writer.Error || Allocator.Error)!void {
+    return writeKittyWith(gpa, w, img, columns, rows, "");
+}
+
+/// `writeKitty`, with `extra` keys (each ending in a comma) in the first chunk.
+fn writeKittyWith(
+    gpa: Allocator,
+    w: *Writer,
+    img: *const Image,
+    columns: usize,
+    rows: usize,
+    extra: []const u8,
+) (Writer.Error || Allocator.Error)!void {
     const data = try base64Png(gpa, img);
     defer gpa.free(data);
     var offset: usize = 0;
@@ -210,7 +321,12 @@ pub fn writeKitty(
         const end = @min(data.len, offset + 4096);
         const more: u8 = if (end < data.len) 1 else 0;
         if (first) {
-            try w.print("\x1b_Ga=T,f=100,q=2,c={d},r={d},m={d};", .{ columns, rows, more });
+            try w.print("\x1b_Ga=T,f=100,q=2,{s}c={d},r={d},m={d};", .{
+                extra,
+                columns,
+                rows,
+                more,
+            });
         } else {
             try w.print("\x1b_Gm={d};", .{more});
         }

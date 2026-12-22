@@ -14,6 +14,11 @@
 //! between frames, and a taller frame scrolls the screen to make room. Full-screen frames
 //! start at the top left. The renderer only knows what it drew: output by others (or a
 //! resize) between frames needs `erase` or a whole redraw.
+//!
+//! Images a frame places (`graphics.place`, kept in `Buffer.graphics`) are drawn after its
+//! cells, each with the cursor saved and restored around it, and only when it is new,
+//! moved, or changed; one that goes is taken away, kitty's by its id, the others' by
+//! writing the cells it covered again.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -21,6 +26,7 @@ const Writer = std.Io.Writer;
 const ansi = @import("ansi.zig");
 const capability = @import("capability.zig");
 const Buffer = @import("Buffer.zig");
+const graphics = @import("graphics.zig");
 
 const Renderer = @This();
 
@@ -100,10 +106,63 @@ pub fn draw(
         r.cursor_row = next.rows -| 1;
         r.cursor_column = null;
         r.cursor_after_row = true;
+        try r.placeImages(w, next, true);
     } else {
         try r.drawChanges(w, next);
+        try r.placeImages(w, next, false);
     }
     try r.keep(next);
+}
+
+/// Whether `g` is in `buffer` in the same place.
+fn kept(buffer: *const Buffer, g: Buffer.Graphic) bool {
+    for (buffer.graphics.items) |other| if (other.eql(g)) return true;
+    return false;
+}
+
+/// Deletes the kitty images shown that `next` does not keep (all of them when null), and
+/// returns whether other images went, whose cells must be written again.
+fn takeAwayImages(r: *Renderer, w: *Writer, next: ?*const Buffer) Writer.Error!bool {
+    var others = false;
+    if (!r.showing) return false;
+    for (r.shown.graphics.items) |g| {
+        if (next) |n| if (kept(n, g)) continue;
+        if (g.isKitty(&r.shown)) {
+            try graphics.writeKittyDelete(w, g.id);
+        } else {
+            others = true;
+        }
+    }
+    return others;
+}
+
+/// Draws the images in `next` that are not on screen already (all of them with `all`).
+fn placeImages(r: *Renderer, w: *Writer, next: *const Buffer, all: bool) Writer.Error!void {
+    var placed = false;
+    for (next.graphics.items) |g| {
+        // shortcut: kitty's image is sent again when it moves; place it by id (a=p) once
+        // sent if moving big images costs too much.
+        if (!all and r.showing and kept(&r.shown, g)) continue;
+        if (g.row >= next.rows) continue;
+        try r.moveTo(w, g.row, g.column, false);
+        try w.writeAll("\x1b7");
+        try w.writeAll(next.graphicBytes(g));
+        try w.writeAll("\x1b8");
+        placed = true;
+    }
+    if (placed) {
+        try r.moveTo(w, next.rows -| 1, 0, false);
+        r.cursor_after_row = false;
+    }
+}
+
+/// Whether the cell at `row`, `column` was under an image of the last frame that `next`
+/// does not keep.
+fn underGoneImage(r: *const Renderer, next: *const Buffer, row: usize, column: usize) bool {
+    for (r.shown.graphics.items) |g| {
+        if (g.covers(row, column) and !kept(next, g)) return true;
+    }
+    return false;
 }
 
 fn drawChanges(
@@ -112,6 +171,7 @@ fn drawChanges(
     next: *const Buffer,
 ) (Writer.Error || Allocator.Error)!void {
     const old = &r.shown;
+    const images_went = try r.takeAwayImages(w, next);
     var out: Buffer.Output = .{ .w = w, .level = r.options.level };
     for (0..next.rows) |row| {
         if (row >= old.rows) {
@@ -126,8 +186,11 @@ fn drawChanges(
         const new_end = next.rowEnd(row);
         const old_end = old.rowEnd(row);
         var c: usize = 0;
-        while (c < new_end) {
-            if (Buffer.sameCell(old, old.at(row, c), next, next.at(row, c))) {
+        // The cells under an image that went are written again, blank or not.
+        const end_of_row = if (images_went) next.width else new_end;
+        while (c < end_of_row) {
+            const same = Buffer.sameCell(old, old.at(row, c), next, next.at(row, c));
+            if (same and !(images_went and r.underGoneImage(next, row, c))) {
                 c += 1;
                 continue;
             }
@@ -137,8 +200,9 @@ fn drawChanges(
             var end = c + 1;
             var gap: usize = 0;
             var probe = end;
-            while (probe < new_end) : (probe += 1) {
-                if (Buffer.sameCell(old, old.at(row, probe), next, next.at(row, probe))) {
+            while (probe < end_of_row) : (probe += 1) {
+                const unchanged = Buffer.sameCell(old, old.at(row, probe), next, next.at(row, probe));
+                if (unchanged and !(images_went and r.underGoneImage(next, row, probe))) {
                     gap += 1;
                     if (gap > max_gap) break;
                 } else {
@@ -214,6 +278,8 @@ fn moveTo(r: *Renderer, w: *Writer, row: usize, column: usize, grow: bool) Write
 fn keep(r: *Renderer, next: *const Buffer) Allocator.Error!void {
     try r.shown.reset(next.width, next.rows);
     @memcpy(r.shown.cells.items, next.cells.items);
+    try r.shown.graphics.appendSlice(r.gpa, next.graphics.items);
+    try r.shown.graphic_bytes.appendSlice(r.gpa, next.graphic_bytes.items);
     for (next.links.items) |url| {
         const copy = try r.gpa.dupe(u8, url);
         r.shown.links.append(r.gpa, copy) catch |err| {
@@ -228,6 +294,8 @@ fn keep(r: *Renderer, next: *const Buffer) Allocator.Error!void {
 /// its lines reflowed into at `width`, after a resize) and erases from there down;
 /// full-screen, clears the screen. The cursor ends where the next frame starts.
 pub fn erase(r: *Renderer, w: *Writer, width: usize) Writer.Error!void {
+    // Erasing text leaves kitty's images; the others go with the text under them.
+    _ = try r.takeAwayImages(w, null);
     if (r.options.mode == .full_screen) {
         try ansi.cursorTo(w, 0, 0);
         try ansi.eraseScreen(w, .to_end);
@@ -391,4 +459,121 @@ test "random frames always draw what a whole redraw draws" {
         }
         try expectFrames(mode, &frames);
     }
+}
+
+/// A frame with a placed image of `protocol`, 2 by 1 cells, at `row` (none when null), and
+/// `text` on its first row.
+fn imageFrame(
+    buffer: *Buffer,
+    protocol: graphics.Protocol,
+    row: ?usize,
+    text: []const u8,
+) !void {
+    var img: @import("image.zig").Image = try .init(testing.allocator, 2, 2);
+    defer img.deinit(testing.allocator);
+    img.fill(.{ .r = 255, .g = 0, .b = 0 });
+    var frame: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer frame.deinit();
+    try frame.writer.writeAll(text);
+    for (0..row orelse 3) |_| try frame.writer.writeByte('\n');
+    if (row != null) try graphics.place(testing.allocator, &frame.writer, &img, .{
+        .protocol = protocol,
+        .columns = 2,
+        .rows = 1,
+        .id = 7,
+    });
+    try buffer.layout(frame.written(), .{ .width = 8 });
+}
+
+test "images: drawn once, again when moved, and taken away; kitty's by id" {
+    var renderer: Renderer = .init(testing.allocator, .{ .mode = .full_screen });
+    defer renderer.deinit();
+    var buffer: Buffer = .init(testing.allocator);
+    defer buffer.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const delete = "\x1b_Ga=d,d=I,i=7,q=2\x1b\\";
+
+    try imageFrame(&buffer, .kitty, 1, "a");
+    try testing.expectEqual(1, buffer.graphics.items.len);
+    try renderer.draw(&out.writer, &buffer, .{});
+    // At its cell, the cursor kept around it.
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[2;1H\x1b7\x1b_Ga=T,f=100,q=2,i=7,C=1,c=2,r=1") != null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\x1b\\\x1b8"));
+
+    // The same frame again: nothing.
+    out.clearRetainingCapacity();
+    try imageFrame(&buffer, .kitty, 1, "a");
+    try renderer.draw(&out.writer, &buffer, .{});
+    try testing.expectEqualStrings("", out.written());
+
+    // Text changes elsewhere: the image stays as it is.
+    out.clearRetainingCapacity();
+    try imageFrame(&buffer, .kitty, 1, "b");
+    try renderer.draw(&out.writer, &buffer, .{});
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b_G") == null);
+
+    // Scrolled a row: deleted, and drawn where it is now.
+    out.clearRetainingCapacity();
+    try imageFrame(&buffer, .kitty, 2, "b");
+    try renderer.draw(&out.writer, &buffer, .{});
+    try testing.expect(std.mem.startsWith(u8, out.written(), delete));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b[3;1H\x1b7\x1b_Ga=T") != null);
+
+    // Gone, text in its place: deleted.
+    out.clearRetainingCapacity();
+    try imageFrame(&buffer, .kitty, null, "b\n\nxy");
+    try renderer.draw(&out.writer, &buffer, .{});
+    try testing.expect(std.mem.startsWith(u8, out.written(), delete));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "xy") != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b_Ga=T") == null);
+
+    // Erasing the frame deletes kitty's images too.
+    try imageFrame(&buffer, .kitty, 1, "b");
+    try renderer.draw(&out.writer, &buffer, .{});
+    out.clearRetainingCapacity();
+    try renderer.erase(&out.writer, 8);
+    try testing.expect(std.mem.startsWith(u8, out.written(), delete));
+}
+
+test "images: a sixel that moves has the cells it covered written again" {
+    for ([_]graphics.Protocol{ .sixel, .iterm }) |protocol| {
+        var renderer: Renderer = .init(testing.allocator, .{ .mode = .full_screen });
+        defer renderer.deinit();
+        var buffer: Buffer = .init(testing.allocator);
+        defer buffer.deinit();
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try imageFrame(&buffer, protocol, 1, "a");
+        try renderer.draw(&out.writer, &buffer, .{});
+        const start = if (protocol == .sixel) "\x1b[2;1H\x1b7\x1bP" else "\x1b[2;1H\x1b7\x1b]1337;File=";
+        try testing.expect(std.mem.indexOf(u8, out.written(), start) != null);
+        out.clearRetainingCapacity();
+        try imageFrame(&buffer, protocol, 2, "a");
+        try renderer.draw(&out.writer, &buffer, .{});
+        // Row 2 cleared of what the image left, then the image on row 3.
+        const blanks = std.mem.indexOf(u8, out.written(), "\x1b[2;1H").?;
+        const placed = std.mem.indexOf(u8, out.written(), "\x1b[3;1H\x1b7").?;
+        try testing.expect(blanks < placed);
+        try testing.expect(std.mem.indexOf(u8, out.written(), "\x1b_G") == null);
+        // Gone, with blanks where it was that look the same as its: written all the same.
+        out.clearRetainingCapacity();
+        try imageFrame(&buffer, protocol, null, "a\n\n  x");
+        try renderer.draw(&out.writer, &buffer, .{});
+        try testing.expect(std.mem.indexOf(u8, out.written(), "  x") != null);
+    }
+}
+
+test "images: windowing drops one that does not fit, and the mosaic is plain cells" {
+    var buffer: Buffer = .init(testing.allocator);
+    defer buffer.deinit();
+    try imageFrame(&buffer, .kitty, 2, "a");
+    buffer.window(1, 2);
+    try testing.expectEqual(1, buffer.graphics.items[0].row);
+    try imageFrame(&buffer, .kitty, 2, "a");
+    buffer.window(0, 2);
+    try testing.expectEqual(0, buffer.graphics.items.len);
+    try imageFrame(&buffer, .mosaic, 1, "a");
+    try testing.expectEqual(0, buffer.graphics.items.len);
+    try testing.expectEqualStrings("\u{2580}", buffer.at(1, 0).bytes());
 }
