@@ -87,6 +87,7 @@ const Terminal = @import("term").Terminal;
 const term = @import("term");
 const Theme = @import("Theme.zig");
 const Messages = @import("Messages.zig");
+const Selection = @import("Selection.zig");
 
 /// A size in cells.
 pub const Size = Terminal.Size;
@@ -360,6 +361,10 @@ pub const Options = struct {
     /// For a model with `useMessages`: given at `start`, for the words its components
     /// show. Null leaves them as they are (English, unless set by hand).
     messages: ?*const Messages = null,
+    /// Select text on the screen with the mouse and copy it (`tui.Selection`): for a
+    /// full-screen program with `mouse`, which takes the terminal's own selection. Most
+    /// terminals still select their own way while shift is held.
+    selection: ?Selection.Options = null,
 };
 
 /// A desktop notification (`Model.notification`, `Cmd.notify`).
@@ -494,6 +499,9 @@ pub fn Program(comptime Model: type) type {
         mouse_changed: bool = false,
         size_requested: bool = false,
         copy_pending: bool = false,
+        /// Text selected on screen (`Options.selection`), and a copy of it asked for.
+        selection: Selection = .{},
+        selection_copy: bool = false,
         bells: u8 = 0,
         screen_switch: ?bool = null,
         /// The first row of the laid-out frame that is on screen.
@@ -569,6 +577,7 @@ pub fn Program(comptime Model: type) type {
             p.queued_work.deinit(p.gpa);
             p.above.deinit(p.gpa);
             p.title_shown.deinit(p.gpa);
+            p.selection.deinit(p.gpa);
             for (p.inbox.items) |msg| p.drop(msg);
             p.inbox.deinit(p.gpa);
             p.* = undefined;
@@ -923,6 +932,22 @@ pub fn Program(comptime Model: type) type {
             var event = msg;
             // A click is mapped against the frame on screen: its zones, as last laid out.
             if (event == .mouse and event.mouse.zones == null) event.mouse.zones = &p.cells.zones;
+            if (p.options.selection) |options| if (p.alt_screen) {
+                // shortcut: full-screen only, where frame rows are screen rows (as for zones).
+                switch (p.selection.handle(event, options, p.now)) {
+                    .pass => {},
+                    .pass_changed => p.dirty = true,
+                    .taken => {
+                        p.dirty = true;
+                        return;
+                    },
+                    .copy => {
+                        p.selection_copy = true;
+                        p.dirty = true;
+                        return;
+                    },
+                }
+            };
             if (@hasDecl(Model, "useTheme") and event == .report and event.report == .background) {
                 const pair = p.options.theme;
                 if (pair != null and p.options.capability.color != .none) {
@@ -1026,6 +1051,7 @@ pub fn Program(comptime Model: type) type {
 
         fn switchScreen(p: *Self, on: bool) void {
             if (on == p.alt_screen) return;
+            p.selection.clear();
             p.screen_switch = on;
             p.dirty = true;
         }
@@ -1123,6 +1149,13 @@ pub fn Program(comptime Model: type) type {
                     try ansi.copyToClipboard(w, text.written());
                 }
             }
+            if (p.selection_copy) {
+                p.selection_copy = false;
+                var text: Io.Writer.Allocating = .init(p.gpa);
+                defer text.deinit();
+                try p.selection.write(&p.cells, &text.writer);
+                try ansi.copyToClipboard(w, text.written());
+            }
             if (p.notify_pending) {
                 p.notify_pending = false;
                 if (@hasDecl(Model, "notification")) {
@@ -1191,6 +1224,7 @@ pub fn Program(comptime Model: type) type {
             const first = if (p.alt_screen) 0 else p.cells.rows -| height;
             p.cells.window(first, height);
             p.frame_first = first;
+            if (p.selection.shown) _ = try p.selection.paint(p.gpa, &p.cells);
             p.renderer.options.level = p.options.capability.color;
             try p.renderer.draw(w, &p.cells, .{ .whole = p.redraw });
             p.redraw = false;

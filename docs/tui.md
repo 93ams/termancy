@@ -124,6 +124,13 @@ A model may also have:
   motion while a button is held. A `reorderable` `list` moves items by dragging (and
   alt+up, alt+down), and `split` resizes panes by dragging the border between them (and
   alt+shift with the arrows).
+- `Options.selection` selects text on the screen of a full-screen program with the mouse,
+  whose capture takes the terminal's own selection (most terminals give it back while
+  shift is held): a left drag selects cells in reading order, or a rectangle with alt; a
+  double click a word, a triple click a line. It shows in reverse video and is copied
+  through OSC 52 on release or on `y` (`Selection.Options` sets the modifiers a press
+  needs, the copy key, and whether release copies). Escape, a click, a resize, or a change
+  to the text under it clears it. Clicks and the press of a drag still reach the model.
 - `Options.queries` asks the terminal for its colors (dark or light, `Rgb.isDark`), whether it
   knows a mode, and the kitty keyboard protocol; replies arrive as `.report` messages.
 - `Program.Options.kitty_keyboard` asks the terminal for the kitty keyboard protocol, for

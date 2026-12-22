@@ -508,3 +508,39 @@ test "not reorderable: alt+arrows and drags move nothing" {
     (Reorder{ .from = 0, .to = 2 }).apply(u8, &items);
     try testing.expectEqualSlices(u8, &.{ 5, 2, 1, 3, 4 }, &items);
 }
+
+test "with the program's text selection on, a drag selects instead of moving the item" {
+    const Ordered = struct {
+        items: [3][]const u8 = .{ "a", "b", "c" },
+        list: List = .{ .items = &.{}, .reorderable = true },
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            m.list.items = &m.items;
+            _ = m.list.update(msg);
+            if (m.list.reorder(msg)) |move| move.apply([]const u8, &m.items);
+            return .none;
+        }
+
+        pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            var list = m.list;
+            list.items = &m.items;
+            try list.view(w);
+        }
+    };
+    var d: tui.testing.Driver(Ordered) = try .init(testing.allocator, .{}, .{ .program = .{
+        .alt_screen = true,
+        .mouse = true,
+        .selection = .{},
+    } });
+    defer d.deinit();
+    const rows = tui.zone.id("list");
+    try d.drag(try d.zoneAt(rows, 0), try d.zoneAt(rows, 2));
+    try testing.expect(d.program.selection.shown);
+    try d.expectFrame("> a\n  b\n  c");
+    // With selection behind ctrl, a plain drag reorders again.
+    d.program.options.selection = .{ .mods = .{ .ctrl = true } };
+    try d.press("esc");
+    try d.drag(try d.zoneAt(rows, 0), try d.zoneAt(rows, 2));
+    try testing.expect(!d.program.selection.shown);
+    try d.expectFrame("  b\n  c\n> a");
+}
