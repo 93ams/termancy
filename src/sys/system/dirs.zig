@@ -313,8 +313,8 @@ fn windowsVar(environ: *const Environ.Map, name: []const u8) ?[]const u8 {
 }
 
 /// The home directory of `os`: `HOME` on POSIX, `USERPROFILE` on Windows. Either must be
-/// absolute.
-fn homeDir(environ: *const Environ.Map, os: Os) error{HomeNotFound}![]const u8 {
+/// absolute. Borrowed from `environ`.
+pub fn homeDir(environ: *const Environ.Map, os: Os) error{HomeNotFound}![]const u8 {
     if (os != .windows) {
         const home = nonEmpty(environ.get("HOME")) orelse return error.HomeNotFound;
         return if (isAbsolute(os, home)) home else error.HomeNotFound;

@@ -38,8 +38,8 @@ pub const root = cli.command(.{
     \\environment variables and overrides, and lets you query, explain, edit, and convert
     \\it (termancy cfg). termancy cli and termancy tui generate new applications and components; termancy
     \\ui gives shell scripts interactive widgets. The other commands read Markdown, show
-    \\images, record terminals, sign releases, manage SSH keys and passkeys, and update
-    \\termancy.
+    \\images, record terminals, sign releases, manage SSH keys and passkeys, run termancy as
+    \\a background service, and update termancy.
     ,
     .subcommands = .{
         @import("cmd/cfg/main.zig").command,
@@ -56,6 +56,7 @@ pub const root = cli.command(.{
         @import("cmd/passkey.zig").command,
         @import("cmd/release.zig").command,
         @import("cmd/dirs.zig").command,
+        @import("cmd/service.zig").command,
         @import("cmd/info.zig").command,
         @import("cmd/update.zig").command,
         version_command,
@@ -123,6 +124,7 @@ test {
     std.testing.refAllDecls(@import("cmd/passkey.zig"));
     std.testing.refAllDecls(@import("cmd/release.zig"));
     std.testing.refAllDecls(@import("cmd/dirs.zig"));
+    std.testing.refAllDecls(@import("cmd/service.zig"));
     std.testing.refAllDecls(@import("cmd/info.zig"));
     std.testing.refAllDecls(@import("cmd/update.zig"));
 }

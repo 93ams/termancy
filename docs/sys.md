@@ -16,6 +16,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `signal` | Ctrl-C as a flag, exit 130 |
 | `files` | atomic writes, lock files, a 0600 state store |
 | `daemon` | |
+| `service` | a per-user background service: systemd user unit, launchd agent, or Windows logon task (a `.cmd` script for its variables, log, and restarts); written, started, stopped, queried, removed without administrator rights |
 | `proctitle` | hide secret arguments from `ps`, Task Manager included |
 | `dynlib` | hot reload |
 

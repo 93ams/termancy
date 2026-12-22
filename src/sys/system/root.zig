@@ -24,6 +24,8 @@ pub const signal = @import("signal.zig");
 pub const files = @import("files.zig");
 /// PID files, `daemonize` on POSIX, `detach` on every OS, systemd units.
 pub const daemon = @import("daemon.zig");
+/// Per-user background services: systemd user units, launchd agents, logon tasks.
+pub const service = @import("service.zig");
 /// Scrubbing secret flag values from the arguments `ps` shows.
 pub const proctitle = @import("proctitle.zig");
 /// Loading shared libraries and hot-reloading them on request.
@@ -47,6 +49,7 @@ test {
     std.testing.refAllDecls(signal);
     std.testing.refAllDecls(files);
     std.testing.refAllDecls(daemon);
+    std.testing.refAllDecls(service);
     std.testing.refAllDecls(proctitle);
     std.testing.refAllDecls(dynlib);
     std.testing.refAllDecls(timezone);

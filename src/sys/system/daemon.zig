@@ -229,6 +229,11 @@ pub const SystemdUnit = struct {
     /// needed (see `writeSystemdArg`).
     exec_start: []const []const u8,
     restart: Restart = .on_failure,
+    /// `RestartSec=`, in seconds; null leaves systemd's default (100 ms).
+    restart_sec: ?u32 = null,
+    /// `StandardOutput=append:` and `StandardError=append:` this absolute path; null
+    /// leaves both to the journal.
+    log_path: ?[]const u8 = null,
     /// `Environment=` lines, in order.
     environment: []const EnvVar = &.{},
     working_directory: ?[]const u8 = null,
@@ -277,6 +282,14 @@ pub const SystemdUnit = struct {
         try w.writeAll("\nRestart=");
         for (@tagName(unit.restart)) |c| try w.writeByte(if (c == '_') '-' else c);
         try w.writeByte('\n');
+        if (unit.restart_sec) |seconds| try w.print("RestartSec={d}\n", .{seconds});
+        if (unit.log_path) |log| {
+            inline for (.{ "StandardOutput", "StandardError" }) |stream| {
+                try w.writeAll(stream ++ "=append:");
+                try writeSystemdLine(w, log);
+                try w.writeByte('\n');
+            }
+        }
         for (unit.environment) |variable| {
             try writeSystemdEnvironment(w, variable.name, variable.value);
         }

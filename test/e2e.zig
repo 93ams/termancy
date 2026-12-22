@@ -1505,6 +1505,35 @@ const cases = [_]Case{
         .status = 2,
     },
 
+    // service
+    if (builtin.os.tag == .macos) .{
+        .name = "service show for another OS",
+        .args = &.{ "service", "show", "--os", "linux", "--", "serve", "a b" },
+        .env = &.{.{ "HOME", "/home/ann" }},
+        .stdout_contains = "ExecStart=/home/ann/.local/bin/termancy serve \"a b\"\n",
+    } else .{
+        .name = "service show for another OS",
+        .args = &.{ "service", "show", "--os", "macos", "--", "serve", "a&b" },
+        .env = &.{ .{ "HOME", "/home/ann" }, .{ "USERPROFILE", "C:\\Users\\ann" } },
+        .stdout_contains = "    <string>/home/ann/.local/bin/termancy</string>\n" ++
+            "    <string>serve</string>\n    <string>a&amp;b</string>\n",
+    },
+    .{
+        .name = "service show refuses a name with a slash",
+        .args = &.{ "service", "show", "--name", "a/b" },
+        .env = &.{ .{ "HOME", "/home/ann" }, .{ "USERPROFILE", "C:\\Users\\ann" } },
+        .stderr = "termancy: --name: use letters, digits, and ._- only\n" ++
+            "Run 'termancy service show --help' for usage.\n",
+        .status = 2,
+    },
+    .{
+        .name = "service status of one not installed",
+        .args = &.{ "service", "status", "--name", "termancy-e2e-none" },
+        .env = &.{ .{ "HOME", "/nonexistent/ann" }, .{ "USERPROFILE", "C:\\nonexistent" } },
+        .stdout = "termancy-e2e-none: not installed\n",
+        .status = 3,
+    },
+
     // dirs, info, update, release, passkey
     .{
         .name = "dirs on any OS",
@@ -1631,6 +1660,7 @@ const cases = [_]Case{
             "passkey\tSign in with a passkey or security key, or create one, from a script\n" ++
             "release\tSign release assets and write package manifests\n" ++
             "dirs\tPrint where an application's files go on this system\n" ++
+            "service\tRun termancy in the background, as a per-user service\n" ++
             "info\tPrint the OS, architecture, CI service, and terminal state\n" ++
             "update\tUpdate termancy to its latest release\n" ++
             "version\tPrint version information\n" ++
@@ -1812,6 +1842,39 @@ pub fn addCases(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.St
     addEncryptChain(b, exe, step);
     addProjectChains(b, exe, step);
     addShellCompletion(b, exe, step);
+    addServiceChecks(b, exe, step);
+}
+
+/// The definitions `termancy service show` writes, checked by the tools that read them:
+/// `systemd-analyze verify` for the unit (Linux), `xmllint` for the plist and the task.
+fn addServiceChecks(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step) void {
+    if (builtin.os.tag == .windows) return;
+    const sh = b.findProgram(.{ .names = &.{"sh"} }) orelse return;
+    const checks = [_]struct { name: []const u8, tool: []const u8, script: []const u8 }{
+        .{ .name = "systemd-analyze", .tool = "systemd-analyze", .script =
+        \\dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT
+        \\"$1" service show --env 'A=50% "x"' -- serve "a b" '$HOME' >"$dir/t.service" &&
+        \\systemd-analyze --user verify "$dir/t.service" && echo valid
+        },
+        .{ .name = "xmllint", .tool = "xmllint", .script =
+        \\"$1" service show --os macos --env 'A=<&>' -- serve "a&b" | xmllint --noout - &&
+        \\"$1" service show --os windows -- serve "<x>" | sed -n '1,/<\/Task>/p' |
+        \\    sed 's/UTF-16/UTF-8/' | xmllint --noout - && echo valid
+        },
+    };
+    for (checks) |check| {
+        if (builtin.os.tag != .linux and std.mem.eql(u8, check.tool, "systemd-analyze")) continue;
+        _ = b.findProgram(.{ .names = &.{check.tool} }) orelse continue;
+        const run = std.Build.Step.Run.create(b, b.fmt("e2e: service definitions pass {s}", .{
+            check.name,
+        }));
+        run.addArgs(&.{ sh, "-c", check.script, "sh" });
+        run.addArtifactArg(exe);
+        run.setEnvironmentVariable("HOME", "/home/ann");
+        run.expectStdOutEqual("valid\n");
+        run.expectExitCode(0);
+        step.dependOn(&run.step);
+    }
 }
 
 fn addCase(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step, case: Case) void {

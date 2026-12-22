@@ -225,4 +225,5 @@ the path can come from `TERMANCY_FILE_PATH`.
 | command | |
 |---|---|
 | `dirs`, `info`, `update` | standard directories, system facts, self-update |
+| `service install -- args...`, `show`, `status`, `start`, `stop`, `uninstall` | termancy as a per-user background service: a systemd user unit, a launchd agent, or a Windows logon task, with a log in the state directory and a restart policy |
 | `version`, `help [command...]`, `help --search <words>` | |
