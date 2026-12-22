@@ -601,6 +601,7 @@ pub const Transport = struct {
             try info.string("server-sig-algs");
             try info.names(&.{
                 "ssh-ed25519",
+                "ssh-ed25519-cert-v01@openssh.com",
                 "ecdsa-sha2-nistp256",
                 "rsa-sha2-512",
                 "rsa-sha2-256",

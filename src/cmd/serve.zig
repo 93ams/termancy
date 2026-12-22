@@ -19,6 +19,10 @@ const Flags = struct {
     web: bool = false,
     host_key: ?[]const u8 = null,
     authorized_keys: ?[]const u8 = null,
+    trusted_user_ca: ?[]const u8 = null,
+    agent_forwarding: bool = false,
+    sftp: ?[]const u8 = null,
+    sftp_read_only: bool = false,
     anyone: bool = false,
     banner: []const u8 = "",
 };
@@ -30,6 +34,13 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
         "termancy's state directory)" },
     .authorized_keys = .{ .help = "Who may connect: an authorized_keys file " ++
         "(default: ~/.ssh/authorized_keys)" },
+    .trusted_user_ca = .{ .help = "Also let in certificates (ssh-keygen -s) signed by a CA " ++
+        "key in this file, as their principals" },
+    .agent_forwarding = .{ .help = "Let clients forward their ssh-agent (ssh -A) to the " ++
+        "command, as SSH_AUTH_SOCK" },
+    .sftp = .{ .help = "Serve files under this directory to sftp and scp, as / (the " ++
+        "command after -- may then be left out)" },
+    .sftp_read_only = .{ .help = "With --sftp, refuse every change" },
     .anyone = .{ .help = "Let anyone connect, without a key or token (for demos on " ++
         "trusted networks)" },
     .banner = .{ .help = "Text shown before logging in" },
@@ -44,10 +55,12 @@ pub const command = cli.command(.{
     .description =
     \\Listen for SSH connections and run the command after -- for each one, on a pseudo-
     \\terminal the size of the client's, following its resizes. Logins are by public key:
-    \\the keys in --authorized-keys (by default your own ~/.ssh/authorized_keys), or, with
-    \\--anyone, no login at all. The command sees TERM, SSH_USER, SSH_CLIENT_KEY (the
-    \\key's fingerprint) and SSH_ORIGINAL_COMMAND (what the client asked to run, never run
-    \\itself). The host key is made on first use and kept.
+    \\the keys in --authorized-keys (by default your own ~/.ssh/authorized_keys), certificates
+    \\signed by a --trusted-user-ca key for the user's name, or, with --anyone, no login at
+    \\all. The command sees TERM, SSH_USER, SSH_CLIENT_KEY (the key's fingerprint),
+    \\SSH_CERT_ID (a certificate's key ID), SSH_AUTH_SOCK (with --agent-forwarding, their
+    \\agent, when they forward it), and SSH_ORIGINAL_COMMAND (what the client asked
+    \\to run, never run itself). The host key is made on first use and kept.
     \\
     \\With --web, browsers connect instead: open the link it prints, whose token (new each
     \\run) lets you in; --anyone drops the token. Each tab runs its own command, with
@@ -62,6 +75,7 @@ pub const command = cli.command(.{
     \\termancy serve --anyone -l 0.0.0.0:2222 -- htop
     \\ssh -p 2222 localhost
     \\termancy serve --web -- htop
+    \\termancy serve --sftp ~/shared --sftp-read-only
     ,
     .run = run,
 });
@@ -87,8 +101,16 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     if (!term.Pty.supported)
         return ctx.fail("serving needs pseudo-terminals, which this system lacks", .{});
     const argv = if (ctx.passthrough.len > 0) ctx.passthrough else ctx.args;
-    if (argv.len == 0) return ctx.usageError("give the command to serve after --", .{});
-    if (flags.web) return serveWeb(ctx, flags, argv);
+    if (argv.len == 0 and flags.sftp == null)
+        return ctx.usageError("give the command to serve after --", .{});
+    if (flags.sftp_read_only and flags.sftp == null)
+        return ctx.usageError("--sftp-read-only needs --sftp", .{});
+    if (flags.web) {
+        if (flags.sftp != null) return ctx.usageError("--sftp is for SSH", .{});
+        return serveWeb(ctx, flags, argv);
+    }
+    if (flags.sftp) |root| Io.Dir.cwd().access(ctx.io, root, .{}) catch |err|
+        return ctx.fail("--sftp {s}: {t}", .{ root, err });
     const listen = flags.listen orelse "127.0.0.1:2222";
     const address = parseAddress(listen) orelse
         return ctx.usageError("--listen {s}: give an address and port, as 127.0.0.1:2222", .{
@@ -104,8 +126,17 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         else => return ctx.fail("{s}: {s}", .{ key_path, @errorName(err) }),
     };
 
+    var cas: []const ssh.keys.PublicKey = &.{};
+    if (flags.trusted_user_ca) |path| {
+        cas = readCas(ctx, path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return ctx.fail("{s}: {t}", .{ path, err }),
+        };
+        if (cas.len == 0) return ctx.fail("{s}: no CA keys this server can check", .{path});
+    }
     var allowed: []const ssh.keys.Authorized = &.{};
-    if (!flags.anyone) {
+    // With a CA and no --authorized-keys, certificates are the only way in.
+    if (!flags.anyone and (cas.len == 0 or flags.authorized_keys != null)) {
         const path = flags.authorized_keys orelse if (ctx.environ.get("HOME")) |home|
             try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "authorized_keys" })
         else
@@ -126,7 +157,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
                 "this server does not enforce them",
             .{ path, all.len - allowed.len },
         );
-        if (allowed.len == 0) return ctx.fail("{s}: no keys this server can check", .{path});
+        if (allowed.len == 0 and cas.len == 0)
+            return ctx.fail("{s}: no keys this server can check", .{path});
     }
 
     var served: Served = .{
@@ -144,14 +176,24 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     const host_blob = host_key.publicBlob();
     const fp = (ssh.keys.PublicKey.parse(&host_blob) catch unreachable).fingerprint(&fp_buffer);
     try ctx.err.print("serving {s} on {s} (host key {s}){s}\n", .{
-        argv[0], listen, fp, if (flags.anyone) ", open to anyone" else "",
+        if (argv.len > 0) argv[0] else "sftp",
+        listen,
+        fp,
+        if (flags.anyone) ", open to anyone" else "",
     });
     try ctx.err.flush();
     const config: ssh.Server.Config = .{
         .host_key = host_key,
         .handler = handle,
         .context = &served,
-        .public_key = if (flags.anyone) null else allow,
+        .public_key = if (flags.anyone or allowed.len == 0) null else allow,
+        .trusted_user_cas = cas,
+        .agent_forwarding = flags.agent_forwarding,
+        .sftp = if (flags.sftp) |root|
+            .{ .root = root, .read_only = flags.sftp_read_only }
+        else
+            null,
+        .agent_dir = try sys.dirs.tempDir(ctx.arena, ctx.environ, sys.dirs.native),
         .anyone = flags.anyone,
         .banner = flags.banner,
     };
@@ -244,6 +286,16 @@ pub fn loadOrCreateKey(ctx: *cli.Context, path: []const u8) !ssh.keys.KeyPair {
     return key;
 }
 
+/// The CA keys in an `authorized_keys`-style file (options, such as `cert-authority`, are
+/// ignored).
+fn readCas(ctx: *cli.Context, path: []const u8) ![]const ssh.keys.PublicKey {
+    const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
+    const all = try ssh.keys.parseAuthorizedKeys(ctx.arena, text);
+    const out = try ctx.arena.alloc(ssh.keys.PublicKey, all.len);
+    for (all, out) |a, *key| key.* = a.key;
+    return out;
+}
+
 /// The keys without options: options restrict a key (to an address, a command), and a
 /// key whose restrictions are not enforced must not get in.
 fn withoutOptions(
@@ -263,6 +315,10 @@ fn allow(context: ?*anyopaque, _: []const u8, key: ssh.keys.PublicKey) bool {
 
 fn handle(context: ?*anyopaque, session: *ssh.Session) anyerror!void {
     const served: *Served = @ptrCast(@alignCast(context.?));
+    if (served.argv.len == 0) {
+        try session.writeStderr("termancy: this server only serves sftp\r\n");
+        return session.exit(1);
+    }
     const gpa = served.gpa;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -280,7 +336,14 @@ fn handle(context: ?*anyopaque, session: *ssh.Session) anyerror!void {
         var fp: [50]u8 = undefined;
         try env.put("SSH_CLIENT_KEY", key.fingerprint(&fp));
     }
-    if (session.command) |c| try env.put("SSH_ORIGINAL_COMMAND", c);
+    if (session.original_command orelse session.command) |c|
+        try env.put("SSH_ORIGINAL_COMMAND", c);
+    if (session.certificate_id) |id| try env.put("SSH_CERT_ID", id);
+    // Theirs, or none: never the agent of whoever runs the server.
+    if (session.agent_path) |path|
+        try env.put("SSH_AUTH_SOCK", path)
+    else
+        _ = env.swapRemove("SSH_AUTH_SOCK");
     // The locale they sent, as sshd's AcceptEnv does by default.
     for (session.env.items) |entry| {
         const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;

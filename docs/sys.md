@@ -46,10 +46,12 @@ Nothing starts a thread or touches the network unless the function called says s
 | | |
 |---|---|
 | `keys` | public keys, fingerprints, `authorized_keys`; Ed25519, ECDSA, and RSA signatures checked; Ed25519 keys made and kept in OpenSSH's format, under a passphrase or not; `ssh-keygen -Y` signatures made and checked |
-| `Server` | logins by key or password, terminals, resizes, signals, exit statuses, opt-in `ssh -L` and `ssh -R` forwarding; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange; re-keys when either side asks, and itself after 1 GiB or an hour under one key (`Config.rekey`) |
-| `Client` | host keys checked against `known_hosts`, Ed25519 keys from files or the ssh-agent, or passwords, commands and terminals, `ssh -L`; re-keys as `Server` does |
+| `Server` | logins by key, password, or OpenSSH user certificate from a trusted CA, terminals, resizes, signals, exit statuses, opt-in `ssh -L` and `ssh -R` forwarding, opt-in agent forwarding (`ssh -A`, a socket per connection for the handler), an opt-in SFTP subsystem; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange; re-keys when either side asks, and itself after 1 GiB or an hour under one key (`Config.rekey`) |
+| `Client` | host keys checked against `known_hosts`, Ed25519 keys from files or the ssh-agent, or passwords, commands and terminals, `ssh -L`, the agent forwarded on request; re-keys as `Server` does |
 | `Agent` | ssh-agent at `$SSH_AUTH_SOCK` |
 | `known_hosts` | |
+| `certificate` | `ssh-ed25519-cert-v01@openssh.com` user certificates: CA signature, principals, validity, `force-command`, `source-address`; other critical options refused |
+| `sftp` | SFTP v3 server rooted at a directory (`..` stops at its `/`, symbolic links out refused), read-only on request |
 | `mnemonic` | BIP 39 words for a secret, as melt |
 
 ## Web

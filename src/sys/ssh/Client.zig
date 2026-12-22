@@ -41,6 +41,9 @@ out_buffer: [64 * 1024]u8,
 transport: Transport,
 mux: connection.Mux,
 reading: ?Io.Future(void) = null,
+/// The forwarded agent's connections (`Config.agent_socket`).
+agent_tasks: Io.Group = .init,
+agent_socket: ?[]const u8 = null,
 
 pub const Config = struct {
     user: []const u8,
@@ -55,6 +58,10 @@ pub const Config = struct {
     agent: ?*Agent = null,
     /// The key tried after the agent's (as OpenSSH tries `~/.ssh/id_ed25519`).
     default_identity: ?keys.KeyPair = null,
+    /// The ssh-agent socket to forward, as `ssh -A` does, for sessions that ask with
+    /// `Session.forwardAgent`; null refuses the server's every agent connection. Unix
+    /// sockets only (not Windows' agent pipe).
+    agent_socket: ?[]const u8 = null,
     /// The password to log in with, when the key is not enough.
     password: ?[]const u8 = null,
     /// The version this client says it is.
@@ -87,6 +94,8 @@ pub fn connect(gpa: Allocator, io: Io, stream: Io.net.Stream, config: Config) Er
     c.transport.rekey = config.rekey;
     c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
     c.reading = null;
+    c.agent_tasks = .init;
+    c.agent_socket = config.agent_socket;
     errdefer c.close();
     try c.transport.handshake();
     const host_key = keys.PublicKey.parse(c.transport.peer_host_key.items) catch unreachable;
@@ -104,6 +113,7 @@ pub fn close(c: *Client) void {
     // The reader stops first: a read cut off by `shutdown` fails on Windows with
     // `error.Unexpected` (and a stack trace in Debug) where POSIX ends the stream.
     if (c.reading) |*f| f.cancel(c.io);
+    c.agent_tasks.cancel(c.io);
     c.transport.disconnect(.by_application, "bye");
     c.stream.shutdown(c.io, .both) catch {};
     c.stream.close(c.io);
@@ -258,7 +268,9 @@ fn refuse(c: *Client, payload: []const u8) !void {
             try c.transport.send(&b);
         },
         msg.channel_open => {
-            _ = try r.string();
+            const kind = try r.string();
+            if (c.agent_socket != null and std.mem.eql(u8, kind, "auth-agent@openssh.com"))
+                return c.acceptAgent(&r);
             var b: wire.Builder = .init(c.gpa);
             defer b.deinit();
             try b.byte(msg.channel_open_failure);
@@ -270,6 +282,44 @@ fn refuse(c: *Client, payload: []const u8) !void {
         },
         else => {},
     }
+}
+
+/// The server connects to the forwarded agent: a channel carried to `agent_socket`.
+fn acceptAgent(c: *Client, r: *wire.Reader) !void {
+    const ch = try c.gpa.create(Channel);
+    ch.* = .{
+        .mux = &c.mux,
+        .remote_id = try r.int(),
+        .remote_window = try r.int(),
+        .remote_max_packet = @max(try r.int(), 256),
+    };
+    c.mux.add(ch) catch |err| {
+        c.gpa.destroy(ch);
+        return err;
+    };
+    var b: wire.Builder = .init(c.gpa);
+    defer b.deinit();
+    try b.byte(msg.channel_open_confirmation);
+    try b.int(ch.remote_id);
+    try b.int(ch.local_id);
+    try b.int(connection.window_size);
+    try b.int(connection.max_packet);
+    try c.transport.send(b.bytes());
+    c.agent_tasks.concurrent(c.io, carryAgent, .{ c, ch }) catch {
+        ch.close();
+        // Freed once the server closes it too; until then the table holds it.
+    };
+}
+
+fn carryAgent(c: *Client, ch: *Channel) void {
+    defer {
+        ch.waitClosed();
+        ch.deinit();
+        c.gpa.destroy(ch);
+    }
+    const address = Io.net.UnixAddress.init(c.agent_socket.?) catch return ch.close();
+    const stream = address.connect(c.io) catch return ch.close();
+    connection.pump(ch, stream);
 }
 
 /// Opens a channel of `kind` (with `extra` after the window and packet size); the
@@ -322,6 +372,13 @@ pub const Session = struct {
         try b.string(name);
         try b.string(value);
         _ = try s.channel.request("env", false, b.bytes());
+    }
+
+    /// Asks the server to forward the agent (`Config.agent_socket`) to this session, as
+    /// `ssh -A` does (before `shell` or `exec`); error.Refused when it will not.
+    pub fn forwardAgent(s: Session) !void {
+        if (s.client.agent_socket == null) return error.Refused;
+        if (!try s.channel.request("auth-agent-req@openssh.com", true, "")) return error.Refused;
     }
 
     /// Starts the user's shell.

@@ -1,0 +1,374 @@
+//! OpenSSH user certificates (PROTOCOL.certkeys): an Ed25519 key signed by a certificate
+//! authority, for some principals (user names), for a time, under some options, as
+//! `ssh-keygen -s ca -I id -n alice -V +1h key.pub` makes them. A server that trusts the CA
+//! (sshd's `TrustedUserCAKeys`) lets the key in as any of its principals.
+//!
+//! `parse` reads `ssh-ed25519-cert-v01@openssh.com` blobs; `Certificate.check` does every
+//! check sshd does for a user certificate: its type, a trusted CA (any key kind `keys`
+//! verifies, but not itself a certificate), the CA's signature over the whole certificate,
+//! the user among its principals (an empty list is refused), the validity window, and its
+//! critical options: `force-command` (returned, for the server to run instead) and
+//! `source-address` (checked); any other critical option refuses the certificate.
+
+const std = @import("std");
+const Io = std.Io;
+const wire = @import("wire.zig");
+const keys = @import("keys.zig");
+
+/// The certificate type this module reads.
+pub const ed25519_cert = "ssh-ed25519-cert-v01@openssh.com";
+
+pub const user_type = 1;
+pub const host_type = 2;
+
+/// A parsed certificate; its slices borrow from the blob.
+pub const Certificate = struct {
+    /// The certified key's blob, as `keys.PublicKey` takes it.
+    key_blob: [51]u8,
+    serial: u64,
+    /// `user_type` or `host_type`.
+    type: u32,
+    key_id: []const u8,
+    /// The principals, packed as SSH strings; see `principals`.
+    principals_raw: []const u8,
+    /// Seconds since the epoch: valid from `valid_after` up to (not at) `valid_before`.
+    valid_after: u64,
+    valid_before: u64,
+    critical_options: []const u8,
+    extensions: []const u8,
+    /// The CA's public key blob.
+    signature_key: []const u8,
+    /// The CA's signature, wire form.
+    signature: []const u8,
+    /// What the signature covers: the blob up to the signature.
+    signed: []const u8,
+
+    /// The principals, one by one.
+    pub fn principals(c: *const Certificate) Principals {
+        return .{ .r = .init(c.principals_raw) };
+    }
+
+    /// The certified key; borrows `c`.
+    pub fn key(c: *const Certificate) keys.PublicKey {
+        return .{ .blob = &c.key_blob, .kind = .ed25519 };
+    }
+
+    /// Checks the certificate for a login as `user`; see the module's description.
+    pub fn check(c: *const Certificate, options: CheckOptions) CheckError!Checked {
+        if (c.type != user_type) return error.NotUserCertificate;
+        const ca = for (options.trusted_cas) |trusted| {
+            if (std.mem.eql(u8, trusted.blob, c.signature_key)) break trusted;
+        } else return error.UntrustedAuthority;
+        ca.verify(c.signature, c.signed) catch return error.BadSignature;
+        var it = c.principals();
+        var any = false;
+        while (it.next() catch return error.Malformed) |name| {
+            any = true;
+            if (std.mem.eql(u8, name, options.user)) break;
+        } else return if (any) error.PrincipalMismatch else error.NoPrincipals;
+        if (options.now < 0 or @as(u64, @intCast(options.now)) < c.valid_after)
+            return error.NotYetValid;
+        if (@as(u64, @intCast(options.now)) >= c.valid_before) return error.Expired;
+        var checked: Checked = .{};
+        var r: wire.Reader = .init(c.critical_options);
+        while (!r.done()) {
+            const name = r.string() catch return error.Malformed;
+            var data: wire.Reader = .init(r.string() catch return error.Malformed);
+            const value = data.string() catch return error.Malformed;
+            if (std.mem.eql(u8, name, "force-command")) {
+                checked.force_command = value;
+            } else if (std.mem.eql(u8, name, "source-address")) {
+                const from = options.remote orelse return error.SourceAddressMismatch;
+                if (!addressListed(value, from)) return error.SourceAddressMismatch;
+            } else return error.UnknownCriticalOption;
+        }
+        return checked;
+    }
+};
+
+pub const Principals = struct {
+    r: wire.Reader,
+
+    pub fn next(p: *Principals) wire.Error!?[]const u8 {
+        if (p.r.done()) return null;
+        return try p.r.string();
+    }
+};
+
+/// What `Certificate.check` checks against.
+pub const CheckOptions = struct {
+    /// The CA keys trusted to sign user certificates.
+    trusted_cas: []const keys.PublicKey,
+    /// The name they log in as.
+    user: []const u8,
+    /// Seconds since the epoch.
+    now: i64,
+    /// Where they connect from, for `source-address`; null refuses a certificate with one.
+    remote: ?Io.net.IpAddress = null,
+};
+
+/// What a certificate that passes `check` asks of the server.
+pub const Checked = struct {
+    /// Run this instead of what they ask.
+    force_command: ?[]const u8 = null,
+};
+
+pub const CheckError = error{
+    NotUserCertificate,
+    UntrustedAuthority,
+    BadSignature,
+    NoPrincipals,
+    PrincipalMismatch,
+    NotYetValid,
+    Expired,
+    UnknownCriticalOption,
+    SourceAddressMismatch,
+    Malformed,
+};
+
+/// Reads an `ssh-ed25519-cert-v01@openssh.com` blob.
+pub fn parse(blob: []const u8) keys.Error!Certificate {
+    var r: wire.Reader = .init(blob);
+    if (!std.mem.eql(u8, try r.string(), ed25519_cert)) return error.UnsupportedKey;
+    _ = try r.string(); // nonce
+    const pk = try r.string();
+    if (pk.len != 32) return error.InvalidKey;
+    var c: Certificate = undefined;
+    var b: [51]u8 = undefined;
+    std.mem.writeInt(u32, b[0..4], 11, .big);
+    @memcpy(b[4..15], "ssh-ed25519");
+    std.mem.writeInt(u32, b[15..19], 32, .big);
+    @memcpy(b[19..51], pk);
+    c.key_blob = b;
+    c.serial = try int64(&r);
+    c.type = try r.int();
+    c.key_id = try r.string();
+    c.principals_raw = try r.string();
+    c.valid_after = try int64(&r);
+    c.valid_before = try int64(&r);
+    c.critical_options = try r.string();
+    c.extensions = try r.string();
+    _ = try r.string(); // reserved
+    c.signature_key = try r.string();
+    c.signed = blob[0..r.index];
+    c.signature = try r.string();
+    if (!r.done()) return error.InvalidKey;
+    return c;
+}
+
+fn int64(r: *wire.Reader) wire.Error!u64 {
+    return std.mem.readInt(u64, (try r.take(8))[0..8], .big);
+}
+
+/// Whether `from` is in `list`: addresses and CIDR blocks, comma-separated, as
+/// `source-address` writes them.
+pub fn addressListed(list: []const u8, from: Io.net.IpAddress) bool {
+    const ip = unmapped(from);
+    var it = std.mem.tokenizeScalar(u8, list, ',');
+    while (it.next()) |raw| {
+        const entry = std.mem.trim(u8, raw, " ");
+        const slash = std.mem.indexOfScalar(u8, entry, '/');
+        const text = entry[0 .. slash orelse entry.len];
+        const net = Io.net.IpAddress.parse(text, 0) catch continue;
+        const want, const have = switch (net) {
+            .ip4 => |a| .{ a.bytes[0..], switch (ip) {
+                .ip4 => |b| b.bytes[0..],
+                .ip6 => continue,
+            } },
+            .ip6 => |a| .{ a.bytes[0..], switch (ip) {
+                .ip6 => |b| b.bytes[0..],
+                .ip4 => continue,
+            } },
+        };
+        const all = want.len * 8;
+        const bits = if (slash) |s|
+            std.fmt.parseInt(usize, entry[s + 1 ..], 10) catch continue
+        else
+            all;
+        if (bits > all) continue;
+        if (prefixEql(want, have, bits)) return true;
+    }
+    return false;
+}
+
+fn prefixEql(a: []const u8, b: []const u8, bits: usize) bool {
+    const whole = bits / 8;
+    if (!std.mem.eql(u8, a[0..whole], b[0..whole])) return false;
+    const rest: u3 = @intCast(bits % 8);
+    if (rest == 0) return true;
+    const mask = @as(u8, 0xff) << @intCast(8 - @as(u4, rest));
+    return a[whole] & mask == b[whole] & mask;
+}
+
+/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as the IPv4 address.
+fn unmapped(address: Io.net.IpAddress) Io.net.IpAddress {
+    switch (address) {
+        .ip4 => return address,
+        .ip6 => |a| {
+            const prefix = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff };
+            if (!std.mem.eql(u8, a.bytes[0..12], &prefix)) return address;
+            return .{ .ip4 = .{ .bytes = a.bytes[12..16].*, .port = a.port } };
+        },
+    }
+}
+
+const testing = std.testing;
+
+/// Builds a certificate for `subject`, signed by `ca`; for tests.
+pub fn buildForTest(
+    gpa: std.mem.Allocator,
+    subject: keys.KeyPair,
+    ca: keys.KeyPair,
+    fields: struct {
+        type: u32 = user_type,
+        principals: []const []const u8 = &.{"alice"},
+        valid_after: u64 = 0,
+        valid_before: u64 = std.math.maxInt(u64),
+        critical: []const [2][]const u8 = &.{},
+    },
+) ![]u8 {
+    var b: wire.Builder = .init(gpa);
+    errdefer b.deinit();
+    try b.string(ed25519_cert);
+    try b.string("nonce-nonce-nonce-nonce-nonce-32");
+    const blob = subject.publicBlob();
+    try b.string(blob[19..51]);
+    try b.raw(&std.mem.toBytes(std.mem.nativeToBig(u64, 7)));
+    try b.int(fields.type);
+    try b.string("test-id");
+    var p: wire.Builder = .init(gpa);
+    defer p.deinit();
+    for (fields.principals) |name| try p.string(name);
+    try b.string(p.bytes());
+    try b.raw(&std.mem.toBytes(std.mem.nativeToBig(u64, fields.valid_after)));
+    try b.raw(&std.mem.toBytes(std.mem.nativeToBig(u64, fields.valid_before)));
+    var o: wire.Builder = .init(gpa);
+    defer o.deinit();
+    for (fields.critical) |pair| {
+        try o.string(pair[0]);
+        var v: wire.Builder = .init(gpa);
+        defer v.deinit();
+        try v.string(pair[1]);
+        try o.string(v.bytes());
+    }
+    try b.string(o.bytes());
+    try b.string(""); // extensions
+    try b.string(""); // reserved
+    try b.string(&ca.publicBlob());
+    try b.string(&ca.sign(b.bytes()));
+    return b.list.toOwnedSlice(gpa);
+}
+
+fn testKey(seed: u8) keys.KeyPair {
+    return .fromSeed(@splat(seed));
+}
+
+test "a user certificate: accepted for its principals, in its window, from its CA" {
+    const gpa = testing.allocator;
+    const authority = testKey(1);
+    const ca_blob = authority.publicBlob();
+    const trusted = [_]keys.PublicKey{try keys.PublicKey.parse(&ca_blob)};
+    const user_key = testKey(2);
+    const blob = try buildForTest(gpa, user_key, authority, .{
+        .principals = &.{ "root", "alice" },
+        .valid_after = 100,
+        .valid_before = 200,
+        .critical = &.{.{ "force-command", "uptime" }},
+    });
+    defer gpa.free(blob);
+    const c = try parse(blob);
+    try testing.expectEqualSlices(u8, &user_key.publicBlob(), &c.key_blob);
+    try testing.expectEqualStrings("test-id", c.key_id);
+    try testing.expectEqual(7, c.serial);
+    const checked = try c.check(.{ .trusted_cas = &trusted, .user = "alice", .now = 150 });
+    try testing.expectEqualStrings("uptime", checked.force_command.?);
+    try testing.expectError(error.PrincipalMismatch, c.check(.{
+        .trusted_cas = &trusted,
+        .user = "bob",
+        .now = 150,
+    }));
+    try testing.expectError(error.NotYetValid, c.check(.{
+        .trusted_cas = &trusted,
+        .user = "alice",
+        .now = 99,
+    }));
+    try testing.expectError(error.Expired, c.check(.{
+        .trusted_cas = &trusted,
+        .user = "alice",
+        .now = 200,
+    }));
+    const other_blob = testKey(3).publicBlob();
+    const other = [_]keys.PublicKey{try keys.PublicKey.parse(&other_blob)};
+    try testing.expectError(error.UntrustedAuthority, c.check(.{
+        .trusted_cas = &other,
+        .user = "alice",
+        .now = 150,
+    }));
+}
+
+test "certificates refused: tampered, host, no principals, unknown option, wrong source" {
+    const gpa = testing.allocator;
+    const authority = testKey(1);
+    const ca_blob = authority.publicBlob();
+    const trusted = [_]keys.PublicKey{try keys.PublicKey.parse(&ca_blob)};
+    const opts: CheckOptions = .{ .trusted_cas = &trusted, .user = "alice", .now = 1 };
+
+    const good = try buildForTest(gpa, testKey(2), authority, .{});
+    defer gpa.free(good);
+    const tampered = try gpa.dupe(u8, good);
+    defer gpa.free(tampered);
+    // A byte of the principal "alice", inside what the CA signed.
+    const at = std.mem.indexOf(u8, tampered, "alice").?;
+    tampered[at] = 'b';
+    try testing.expectError(error.BadSignature, (try parse(tampered)).check(.{
+        .trusted_cas = &trusted,
+        .user = "blice",
+        .now = 1,
+    }));
+
+    const host = try buildForTest(gpa, testKey(2), authority, .{ .type = host_type });
+    defer gpa.free(host);
+    try testing.expectError(error.NotUserCertificate, (try parse(host)).check(opts));
+
+    const nobody = try buildForTest(gpa, testKey(2), authority, .{ .principals = &.{} });
+    defer gpa.free(nobody);
+    try testing.expectError(error.NoPrincipals, (try parse(nobody)).check(opts));
+
+    const unknown = try buildForTest(gpa, testKey(2), authority, .{
+        .critical = &.{.{ "verify-required", "" }},
+    });
+    defer gpa.free(unknown);
+    try testing.expectError(error.UnknownCriticalOption, (try parse(unknown)).check(opts));
+
+    const sourced = try buildForTest(gpa, testKey(2), authority, .{
+        .critical = &.{.{ "source-address", "10.0.0.0/8,::1" }},
+    });
+    defer gpa.free(sourced);
+    const c = try parse(sourced);
+    try testing.expectError(error.SourceAddressMismatch, c.check(opts));
+    var from = opts;
+    from.remote = try Io.net.IpAddress.parse("10.1.2.3", 22);
+    _ = try c.check(from);
+    from.remote = try Io.net.IpAddress.parse("11.1.2.3", 22);
+    try testing.expectError(error.SourceAddressMismatch, c.check(from));
+    from.remote = try Io.net.IpAddress.parse("::1", 22);
+    _ = try c.check(from);
+
+    try testing.expectError(error.UnsupportedKey, parse(&testKey(2).publicBlob()));
+    try testing.expectError(error.Malformed, parse(good[0 .. good.len - 1]));
+}
+
+test addressListed {
+    const ip = struct {
+        fn f(text: []const u8) Io.net.IpAddress {
+            return Io.net.IpAddress.parse(text, 0) catch unreachable;
+        }
+    }.f;
+    try testing.expect(addressListed("192.168.1.0/24", ip("192.168.1.77")));
+    try testing.expect(!addressListed("192.168.1.0/24", ip("192.168.2.1")));
+    try testing.expect(addressListed("192.168.0.0/23", ip("192.168.1.1")));
+    try testing.expect(addressListed("1.2.3.4", ip("::ffff:1.2.3.4")));
+    try testing.expect(addressListed("0.0.0.0/0", ip("8.8.8.8")));
+    try testing.expect(addressListed("fe80::/10", ip("fe80::1")));
+    try testing.expect(!addressListed("fe80::/10, junk, 1.2.3.4/40", ip("fec0::1")));
+}

@@ -630,3 +630,80 @@ test "session requests are bounded: variables, terminals, signals" {
     try b.string("NOT-A-SIGNAL");
     try testing.expect(!try s.channel.request("signal", true, b.bytes()));
 }
+
+/// Lists the forwarded agent's keys and has it sign with the one that logs in.
+fn agentHandler(_: ?*anyopaque, s: *Server.Session) anyerror!void {
+    const path = s.agent_path orelse return s.write("no agent");
+    const a = try Agent.connect(testing.allocator, testing.io, path);
+    defer a.close();
+    var it = try a.identities();
+    var n: usize = 0;
+    while (try it.next()) |_| n += 1;
+    const signature = try a.sign(&agentKey(22).publicBlob(), "data");
+    const key = try keys.PublicKey.parse(&agentKey(22).publicBlob());
+    try key.verify(signature, "data");
+    var line: [32]u8 = undefined;
+    try s.write(try std.fmt.bufPrint(&line, "{d} keys, signed", .{n}));
+}
+
+test "agent forwarding (ssh -A): refused unless both sides allow it, then carried" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var name: [32]u8 = undefined;
+    const sock = try std.fmt.bufPrint(&name, "\x00termancy-fwd-{x}", .{testing.random_seed});
+    const address: Io.net.UnixAddress = try .init(sock);
+    var agent: FakeAgent = .{
+        .held = .{ agentKey(21), agentKey(22) },
+        .listener = try address.listen(testing.io, .{}),
+    };
+    defer agent.listener.deinit(testing.io);
+    var serving = try testing.io.concurrent(FakeAgent.serve, .{&agent});
+    defer serving.cancel(testing.io);
+
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = agentHandler, .public_key = allowAll },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const login: Client.Config = .{
+        .user = "fay",
+        .identity = agentKey(22),
+        .verify_host_key = trust,
+        .agent_socket = sock,
+    };
+    {
+        // The server does not allow it.
+        const client = try f.connect(login);
+        defer client.close();
+        const s = try client.session();
+        defer s.close();
+        try testing.expectError(error.Refused, s.forwardAgent());
+    }
+    f.config.agent_forwarding = true;
+    {
+        // The client did not offer one.
+        var plain = login;
+        plain.agent_socket = null;
+        const client = try f.connect(plain);
+        defer client.close();
+        const s = try client.session();
+        defer s.close();
+        try testing.expectError(error.Refused, s.forwardAgent());
+    }
+    const client = try f.connect(login);
+    defer client.close();
+    const s = try client.session();
+    try s.forwardAgent();
+    try s.exec("x");
+    s.closeInput();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    while (true) switch (try s.read(.none)) {
+        .data => |d| try out.appendSlice(testing.allocator, d),
+        .closed => break,
+        else => {},
+    };
+    s.close();
+    try testing.expectEqualStrings("3 keys, signed", out.items);
+    try testing.expectEqual(1, agent.signed);
+}

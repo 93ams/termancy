@@ -15,12 +15,15 @@
 
 const std = @import("std");
 const event = @import("../system/event.zig");
+const files = @import("../system/files.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
 const transport = @import("transport.zig");
 const connection = @import("connection.zig");
+const certificate = @import("certificate.zig");
+const sftp = @import("sftp.zig");
 const Transport = transport.Transport;
 const Channel = connection.Channel;
 const msg = transport.msg;
@@ -38,6 +41,9 @@ pub const Config = struct {
         user: []const u8,
         key: keys.PublicKey,
     ) bool = null,
+    /// The certificate authorities whose user certificates (`ssh-keygen -s`) log in as any
+    /// of their principals, as sshd's `TrustedUserCAKeys`; see `certificate`.
+    trusted_user_cas: []const keys.PublicKey = &.{},
     /// Whether `user` may log in with `password`; null for no password logins.
     password: ?*const fn (context: ?*anyopaque, user: []const u8, password: []const u8) bool = null,
     /// Whether `user` may have the server connect to `host`:`port` for them (`ssh -L`,
@@ -56,6 +62,14 @@ pub const Config = struct {
         address: []const u8,
         port: u16,
     ) bool = null,
+    /// The `sftp` subsystem (what `sftp` and `scp` use), rooted at a directory; null
+    /// refuses it. Sessions that ask for it never reach `handler`.
+    sftp: ?sftp.Config = null,
+    /// Whether a client's agent may be forwarded (`ssh -A`, `auth-agent-req@openssh.com`):
+    /// the session's `agent_path` is then a Unix socket that reaches it.
+    agent_forwarding: bool = false,
+    /// Where forwarded agents' sockets go, each in a directory only this user can enter.
+    agent_dir: []const u8 = "/tmp",
     /// Let anyone in without a key or password: for demos on a trusted network only.
     anyone: bool = false,
     /// Shown before logging in.
@@ -95,8 +109,14 @@ pub const Event = union(enum) {
 pub const Session = struct {
     /// The name they logged in as.
     user: []const u8,
-    /// The key they logged in with, if they did with one.
+    /// The key they logged in with, if they did with one (for a certificate, the key it
+    /// certifies).
     public_key: ?keys.PublicKey,
+    /// The key ID of the certificate they logged in with, if they did with one.
+    certificate_id: ?[]const u8 = null,
+    /// The command they asked for, when their certificate's `force-command` replaced it
+    /// in `command`.
+    original_command: ?[]const u8 = null,
     /// The address they connect from.
     remote: Io.net.IpAddress,
     /// The command they gave (`ssh host command`), or null for a shell.
@@ -105,6 +125,10 @@ pub const Session = struct {
     pty: ?Pty = null,
     /// The variables they sent (`SendEnv`), as `NAME=value`.
     env: std.ArrayList([]const u8) = .empty,
+    /// Their forwarded agent (`ssh -A`), when they asked and `Config.agent_forwarding`
+    /// allows: a Unix socket for `Agent.connect`, or for `SSH_AUTH_SOCK`. It lasts as long
+    /// as the connection.
+    agent_path: ?[]const u8 = null,
 
     channel: *Channel,
 
@@ -195,6 +219,8 @@ const Served = struct {
     channel: Channel,
     session: Session,
     started: bool = false,
+    /// Serves the `sftp` subsystem instead of running the handler.
+    subsystem: bool = false,
     /// The task serving it.
     future: ?Io.Future(void) = null,
     /// A forwarded connection, whose task is canceled rather than awaited at the end.
@@ -223,6 +249,14 @@ const Forward = struct {
 
 const max_forwards = 4;
 
+/// The socket that reaches a client's forwarded agent.
+const AgentSocket = struct {
+    dir: []const u8,
+    path: []const u8,
+    listener: Io.net.Server,
+    future: Io.Future(void) = undefined,
+};
+
 const Connection = struct {
     gpa: Allocator,
     arena: Allocator,
@@ -232,8 +266,12 @@ const Connection = struct {
     remote: Io.net.IpAddress,
     user: []const u8 = "",
     public_key: ?keys.PublicKey = null,
+    certificate_id: ?[]const u8 = null,
+    /// A certificate's `force-command`.
+    force_command: ?[]const u8 = null,
     mux: connection.Mux,
     forwards: [max_forwards]?*Forward = @splat(null),
+    agent: ?*AgentSocket = null,
 
     fn run(conn: *Connection) !void {
         // A connection that has not logged in by the timeout is given up on. The login is
@@ -328,7 +366,7 @@ const Connection = struct {
             try b.byte(msg.userauth_failure);
             var methods: [2][]const u8 = undefined;
             var n: usize = 0;
-            if (conn.config.public_key != null) {
+            if (conn.config.public_key != null or conn.config.trusted_user_cas.len > 0) {
                 methods[n] = "publickey";
                 n += 1;
             }
@@ -345,14 +383,27 @@ const Connection = struct {
     /// A public key login: true or false once proven, null after answering a query (is
     /// this key acceptable?) with `PK_OK`.
     fn publicKeyAuth(conn: *Connection, user: []const u8, r: *wire.Reader) !?bool {
-        const check = conn.config.public_key orelse return false;
         const signed = try r.boolean();
         const algorithm = try r.string();
         const blob = try r.string();
-        const key = keys.PublicKey.parse(blob) catch return false;
-        if (!key.signsAs(algorithm)) return false;
+        var cert: ?certificate.Certificate = null;
+        var checked: certificate.Checked = .{};
+        if (std.mem.eql(u8, algorithm, certificate.ed25519_cert)) {
+            if (conn.config.trusted_user_cas.len == 0) return false;
+            cert = certificate.parse(blob) catch return false;
+            checked = cert.?.check(.{
+                .trusted_cas = conn.config.trusted_user_cas,
+                .user = user,
+                .now = Io.Timestamp.now(conn.io, .real).toSeconds(),
+                .remote = conn.remote,
+            }) catch return false;
+        }
+        const check = conn.config.public_key;
+        if (cert == null and check == null) return false;
+        const key = if (cert) |*c| c.key() else keys.PublicKey.parse(blob) catch return false;
+        if (cert == null and !key.signsAs(algorithm)) return false;
         if (!signed) {
-            if (!check(conn.config.context, user, key)) return false;
+            if (cert == null and !check.?(conn.config.context, user, key)) return false;
             var b: wire.Builder = .init(conn.gpa);
             defer b.deinit();
             try b.byte(msg.userauth_pk_ok);
@@ -373,9 +424,14 @@ const Connection = struct {
         try data.string(algorithm);
         try data.string(blob);
         key.verify(signature, data.bytes()) catch return false;
-        if (!check(conn.config.context, user, key)) return false;
-        const kept = try conn.arena.dupe(u8, blob);
+        if (cert == null and !check.?(conn.config.context, user, key)) return false;
+        const kept = try conn.arena.dupe(u8, key.blob);
         conn.public_key = .{ .blob = kept, .kind = key.kind };
+        if (cert) |c| {
+            conn.certificate_id = try conn.arena.dupe(u8, c.key_id);
+            if (checked.force_command) |command|
+                conn.force_command = try conn.arena.dupe(u8, command);
+        }
         return true;
     }
 
@@ -436,6 +492,7 @@ const Connection = struct {
             .session = .{
                 .user = conn.user,
                 .public_key = conn.public_key,
+                .certificate_id = conn.certificate_id,
                 .remote = conn.remote,
                 .channel = undefined,
             },
@@ -559,6 +616,9 @@ const Connection = struct {
                 const pair = try std.fmt.allocPrint(arena, "{s}={s}", .{ name, value });
                 try s.session.env.append(arena, pair);
             } else ok = false;
+        } else if (std.mem.eql(u8, kind, "auth-agent-req@openssh.com")) {
+            ok = conn.config.agent_forwarding and conn.startAgent();
+            if (ok) s.session.agent_path = conn.agent.?.path;
         } else if (std.mem.eql(u8, kind, "window-change")) {
             const size = sizeOf(try r.int(), try r.int());
             try conn.mux.lock.lock(conn.io);
@@ -576,11 +636,22 @@ const Connection = struct {
                 conn.mux.changed.broadcast(conn.io);
                 break;
             } else ok = false;
-        } else if ((std.mem.eql(u8, kind, "shell") or std.mem.eql(u8, kind, "exec")) and
-            !s.started)
+        } else if ((std.mem.eql(u8, kind, "shell") or std.mem.eql(u8, kind, "exec") or
+            std.mem.eql(u8, kind, "subsystem")) and !s.started)
         {
+            if (std.mem.eql(u8, kind, "subsystem")) {
+                if (conn.config.sftp == null or !std.mem.eql(u8, try r.string(), "sftp")) {
+                    if (want_reply) try conn.reply(c, false);
+                    return;
+                }
+                s.subsystem = true;
+            }
             if (std.mem.eql(u8, kind, "exec"))
                 s.session.command = try arena.dupe(u8, try r.string());
+            if (conn.force_command) |forced| {
+                s.session.original_command = s.session.command;
+                s.session.command = forced;
+            }
             s.started = true;
             if (want_reply) try conn.reply(c, true);
             // The handler waits on input this task reads, so it needs a task of its own.
@@ -603,7 +674,11 @@ const Connection = struct {
 
     fn runHandler(s: *Served) void {
         const conn: *Connection = @fieldParentPtr("mux", s.channel.mux);
-        conn.config.handler(conn.config.context, &s.session) catch |err| {
+        const result = if (s.subsystem)
+            sftp.serve(conn.gpa, conn.io, &s.session, conn.config.sftp.?)
+        else
+            conn.config.handler(conn.config.context, &s.session);
+        result catch |err| {
             var text: [128]u8 = undefined;
             const shown = std.fmt.bufPrint(&text, "error: {s}\r\n", .{@errorName(err)}) catch
                 "error\r\n";
@@ -697,6 +772,27 @@ const Connection = struct {
     }
 
     fn forwardBack(conn: *Connection, f: *Forward, stream: Io.net.Stream) !void {
+        var origin: [64]u8 = undefined;
+        var w: Io.Writer = .fixed(&origin);
+        stream.socket.address.format(&w) catch {};
+        const shown = w.buffered();
+        const colon = std.mem.lastIndexOfScalar(u8, shown, ':') orelse shown.len;
+        var b: wire.Builder = .init(conn.gpa);
+        defer b.deinit();
+        try b.string(f.address);
+        try b.int(f.port);
+        try b.string(std.mem.trim(u8, shown[0..colon], "[]"));
+        try b.int(stream.socket.address.getPort());
+        try conn.openBack(stream, "forwarded-tcpip", b.bytes());
+    }
+
+    /// Opens a channel of `kind` to the client for `stream`, and carries it once open.
+    fn openBack(
+        conn: *Connection,
+        stream: Io.net.Stream,
+        kind: []const u8,
+        extra: []const u8,
+    ) !void {
         const s = try conn.newServed(true);
         s.channel.opening = true;
         conn.mux.add(&s.channel) catch |err| {
@@ -712,22 +808,62 @@ const Connection = struct {
             s.channel.refused = true;
             return err;
         };
-        conn.sendForwardOpen(f, s, stream) catch {};
+        conn.mux.sendOpen(&s.channel, kind, extra) catch {};
     }
 
-    fn sendForwardOpen(conn: *Connection, f: *Forward, s: *Served, stream: Io.net.Stream) !void {
-        var origin: [64]u8 = undefined;
-        var w: Io.Writer = .fixed(&origin);
-        stream.socket.address.format(&w) catch {};
-        const shown = w.buffered();
-        const colon = std.mem.lastIndexOfScalar(u8, shown, ':') orelse shown.len;
-        var b: wire.Builder = .init(conn.gpa);
-        defer b.deinit();
-        try b.string(f.address);
-        try b.int(f.port);
-        try b.string(std.mem.trim(u8, shown[0..colon], "[]"));
-        try b.int(stream.socket.address.getPort());
-        try conn.mux.sendOpen(&s.channel, "forwarded-tcpip", b.bytes());
+    /// The forwarded agent's socket, made on the first request; whether there is one.
+    fn startAgent(conn: *Connection) bool {
+        if (conn.agent != null) return true;
+        if (comptime !Io.net.has_unix_sockets) return false;
+        const io = conn.io;
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        const dir = std.fmt.allocPrint(conn.arena, "{s}/termancy-agent-{x}", .{
+            conn.config.agent_dir, &random,
+        }) catch return false;
+        const path = std.fmt.allocPrint(conn.arena, "{s}/agent.sock", .{dir}) catch return false;
+        const address = Io.net.UnixAddress.init(path) catch return false;
+        Io.Dir.cwd().createDir(io, dir, files.private_dir) catch return false;
+        const a = conn.gpa.create(AgentSocket) catch {
+            Io.Dir.cwd().deleteDir(io, dir) catch {};
+            return false;
+        };
+        a.* = .{
+            .dir = dir,
+            .path = path,
+            .listener = address.listen(io, .{}) catch {
+                conn.gpa.destroy(a);
+                Io.Dir.cwd().deleteDir(io, dir) catch {};
+                return false;
+            },
+        };
+        a.future = io.concurrent(acceptAgent, .{ conn, a }) catch {
+            conn.endAgent(a);
+            return false;
+        };
+        conn.agent = a;
+        return true;
+    }
+
+    /// Opens an `auth-agent@openssh.com` channel for each connection to the agent socket.
+    fn acceptAgent(conn: *Connection, a: *AgentSocket) void {
+        while (true) {
+            const stream = a.listener.accept(conn.io) catch |err| switch (err) {
+                error.ConnectionAborted => continue,
+                else => return,
+            };
+            conn.openBack(stream, "auth-agent@openssh.com", "") catch stream.close(conn.io);
+        }
+    }
+
+    fn endAgent(conn: *Connection, a: *AgentSocket) void {
+        // Removed even when the server is being canceled.
+        const protection = conn.io.swapCancelProtection(.blocked);
+        defer _ = conn.io.swapCancelProtection(protection);
+        a.listener.deinit(conn.io);
+        Io.Dir.cwd().deleteFile(conn.io, a.path) catch {};
+        Io.Dir.cwd().deleteDir(conn.io, a.dir) catch {};
+        conn.gpa.destroy(a);
     }
 
     fn forwardOpened(c: *Channel, stream: Io.net.Stream) void {
@@ -740,6 +876,11 @@ const Connection = struct {
             conn.endForward(f);
             slot.* = null;
         };
+        if (conn.agent) |a| {
+            a.future.cancel(conn.io);
+            conn.endAgent(a);
+            conn.agent = null;
+        }
         var left: [connection.max_channels]*Channel = undefined;
         const n = conn.mux.closeAll(&left);
         for (left[0..n]) |c| conn.release(@fieldParentPtr("channel", c));

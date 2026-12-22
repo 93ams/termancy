@@ -218,7 +218,8 @@ fn writeSystemd(service: Service, w: *Io.Writer) Io.Writer.Error!void {
 fn writePlist(service: Service, w: *Io.Writer) Io.Writer.Error!void {
     try w.writeAll(
         \\<?xml version="1.0" encoding="UTF-8"?>
-        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    ++ " \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" ++
         \\<plist version="1.0">
         \\<dict>
         \\
@@ -418,16 +419,19 @@ pub fn commands(arena: Allocator, os: Os, op: Op, names: Names) ![]const Command
             switch (op) {
                 .install => {
                     try list.append(arena, .of(&.{ ctl, "--user", "daemon-reload" }));
-                    try list.append(arena, .of(try dupe(arena, &.{ ctl, "--user", "enable", unit })));
-                    try list.append(arena, .of(try dupe(arena, &.{ ctl, "--user", "restart", unit })));
+                    for ([_][]const u8{ "enable", "restart" }) |verb| {
+                        const argv = try dupe(arena, &.{ ctl, "--user", verb, unit });
+                        try list.append(arena, .of(argv));
+                    }
                 },
                 .uninstall => {
                     try list.append(arena, .mayFail(try dupe(arena, &.{
                         ctl, "--user", "disable", "--now", unit,
                     })));
                 },
-                .start => try list.append(arena, .of(try dupe(arena, &.{ ctl, "--user", "start", unit }))),
-                .stop => try list.append(arena, .of(try dupe(arena, &.{ ctl, "--user", "stop", unit }))),
+                .start, .stop => try list.append(arena, .of(try dupe(arena, &.{
+                    ctl, "--user", @tagName(op), unit,
+                }))),
                 .status => try list.append(arena, .mayFail(try dupe(arena, &.{
                     ctl, "--user", "is-active", unit,
                 }))),
@@ -450,7 +454,9 @@ pub fn commands(arena: Allocator, os: Os, op: Op, names: Names) ![]const Command
                     try list.append(arena, .mayFail(bootstrap));
                     try list.append(arena, .of(try dupe(arena, &.{ ctl, "kickstart", label })));
                 },
-                .status => try list.append(arena, .mayFail(try dupe(arena, &.{ ctl, "print", label }))),
+                .status => try list.append(arena, .mayFail(try dupe(arena, &.{
+                    ctl, "print", label,
+                }))),
             }
         },
         .schtasks => {
@@ -626,7 +632,13 @@ pub const Manager = struct {
         try m.runAll(arena, op, name, definition);
     }
 
-    fn runAll(m: *Manager, arena: Allocator, op: Op, name: []const u8, definition: []const u8) Error!void {
+    fn runAll(
+        m: *Manager,
+        arena: Allocator,
+        op: Op,
+        name: []const u8,
+        definition: []const u8,
+    ) Error!void {
         const list = try commands(arena, os, op, .{
             .name = name,
             .definition = definition,
@@ -722,7 +734,8 @@ test "launchd plist" {
     service.working_directory = "/tmp";
     try expectWritten(service, .{ .os = .macos },
         \\<?xml version="1.0" encoding="UTF-8"?>
-        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    ++ " \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" ++
         \\<plist version="1.0">
         \\<dict>
         \\  <key>Label</key>
@@ -894,7 +907,9 @@ test commands {
         "systemctl --user enable app.service",
         "systemctl --user restart app.service",
     });
-    try expectCommands(.linux, .uninstall, &.{"systemctl --user disable --now app.service || true"});
+    try expectCommands(.linux, .uninstall, &.{
+        "systemctl --user disable --now app.service || true",
+    });
     try expectCommands(.linux, .status, &.{"systemctl --user is-active app.service || true"});
     try expectCommands(.macos, .install, &.{
         "launchctl bootout gui/501/app || true",
@@ -929,6 +944,8 @@ test parseStatus {
     try testing.expectEqual(.failed, parseStatus(.linux, of(no, "failed\n")));
     try testing.expectEqual(.running, parseStatus(.macos, of(ok, "\tstate = running\n")));
     try testing.expectEqual(.stopped, parseStatus(.macos, of(no, "")));
-    try testing.expectEqual(.running, parseStatus(.windows, of(ok, "\"app\",\"N/A\",\"Running\"\r\n")));
-    try testing.expectEqual(.stopped, parseStatus(.windows, of(ok, "\"app\",\"N/A\",\"Ready\"\r\n")));
+    const running = "\"app\",\"N/A\",\"Running\"\r\n";
+    try testing.expectEqual(.running, parseStatus(.windows, of(ok, running)));
+    const ready = "\"app\",\"N/A\",\"Ready\"\r\n";
+    try testing.expectEqual(.stopped, parseStatus(.windows, of(ok, ready)));
 }

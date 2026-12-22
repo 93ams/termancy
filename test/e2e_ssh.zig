@@ -19,6 +19,11 @@ const Io = std.Io;
 
 /// The script's start: `termancy serve <serve>` running, its standard error in serve.log.
 fn setupServing(comptime serve: []const u8) []const u8 {
+    return setupServingAfter("", serve);
+}
+
+/// `setupServing`, with the shell commands `before` run once the client's key is made.
+fn setupServingAfter(comptime before: []const u8, comptime serve: []const u8) []const u8 {
     return
     \\# Absolute, since the script moves to a scratch directory.
     \\case $1 in /*) termancy=$1 ;; *) termancy=$PWD/$1 ;; esac
@@ -30,7 +35,9 @@ fn setupServing(comptime serve: []const u8) []const u8 {
     \\export HOME="$dir"
     \\port=$((20000 + $$ % 20000))
     \\"$termancy" ssh keygen -f client -C e2e >/dev/null || exit 92
-    \\"$termancy" serve -l 127.0.0.1:$port --host-key host -k client.pub
+    \\
+    ++ before ++
+        \\"$termancy" serve -l 127.0.0.1:$port --host-key host -k client.pub
     ++ serve ++ " 2>serve.log &\n" ++
         \\pid=$!
         \\i=0
@@ -107,6 +114,102 @@ const ours = setup ++
     \\echo "changed $?"
 ;
 
+/// OpenSSH's options for every client below: no configuration, no host key checks.
+const ssh_options = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " ++
+    "-o LogLevel=ERROR -o BatchMode=yes -o IdentitiesOnly=yes -F /dev/null";
+
+/// `ssh-keygen -s` certificates: a good one, one for another principal, an expired one, one
+/// from a CA the server does not trust, and a host certificate. The server takes no plain
+/// keys (its authorized_keys is empty).
+const certificates = setupServingAfter(
+    \\ssh-keygen -q -t ed25519 -N '' -f ca && ssh-keygen -q -t ed25519 -N '' -f rogue || exit 97
+    \\: >empty.pub
+    \\sign() {
+    \\    ca=$1 name=$2; shift 2
+    \\    ssh-keygen -q -s "$ca" -I "$name" "$@" client.pub && mv client-cert.pub "$name.pub"
+    \\}
+    \\sign ca good -n alice -V +1h
+    \\sign ca other -n bob -V +1h
+    \\sign ca old -n alice -V 20000101:20000102
+    \\sign rogue rogue -n alice -V +1h
+    \\sign ca host -h -n alice -V +1h
+    \\
+,
+    \\ --trusted-user-ca ca.pub -k empty.pub -- sh -c 'echo "in as $SSH_USER, $SSH_CERT_ID"'
+) ++
+    \\for cert in good other old rogue host; do
+    \\    ssh -T -i client -o CertificateFile=$cert.pub -p $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 x </dev/null 2>/dev/null
+    \\    echo "$cert $?"
+    \\done
+    \\
+;
+
+/// `ssh -A` with a running `ssh-agent` holding the client's key: the command lists the
+/// keys through the forwarded socket; without -A it has none.
+const agent_forwarding = setupServing(
+    \\ --agent-forwarding -- sh -c 'ssh-add -l >/dev/null 2>&1; echo "agent $?"'
+) ++
+    \\eval "$(ssh-agent -s -a "$dir/agent.sock")" >/dev/null || exit 98
+    \\trap 'exec 2>/dev/null; kill "$pid" "$SSH_AGENT_PID"; rm -rf "$dir"' EXIT
+    \\ssh-add -q client 2>/dev/null || exit 99
+    \\ssh -T -A -i client -p $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 x </dev/null
+    \\ssh -T -i client -p $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 x </dev/null
+    \\
+;
+
+/// `sftp` and `scp` against `--sftp root`: 3 MB both ways, directories, renames, the root's
+/// walls (`..` and a symbolic link out), and `--sftp-read-only`.
+const sftp_case = setupServingAfter(
+    \\mkdir root && echo outside >secret && ln -s ../secret root/escape || exit 97
+    \\head -c 3000000 /dev/urandom >big
+    \\
+,
+    \\ --sftp root
+) ++
+    \\cat >batch <<'EOF'
+    \\put big
+    \\get big got
+    \\mkdir d
+    \\rename big d/moved
+    \\-get /../../secret leaked
+    \\-get escape leaked
+    \\rm d/moved
+    \\rmdir d
+    \\EOF
+    \\sftp -q -b batch -i client -P $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 >/dev/null 2>&1
+    \\echo "sftp $?"
+    \\cmp -s big got && echo same
+    \\[ -e leaked ] || echo "walls hold"
+    \\ls root
+    \\scp -q -i client -P $port
+++ " " ++ ssh_options ++ " " ++
+    \\big alice@127.0.0.1:/copied && cmp -s big root/copied && echo "scp same"
+    \\kill "$pid"
+    \\"$termancy" serve -l 127.0.0.1:$((port + 1)) --host-key host -k client.pub \
+    \\    --sftp root --sftp-read-only 2>serve.log &
+    \\pid=$!
+    \\i=0
+    \\until grep -q serving serve.log 2>/dev/null; do
+    \\    i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 93; }
+    \\    sleep 0.05
+    \\done
+    \\printf 'get copied again\nput big nope\n' >batch
+    \\sftp -q -b batch -i client -P $((port + 1))
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 >/dev/null 2>&1
+    \\echo "read-only $?"
+    \\cmp -s big again && [ ! -e root/nope ] && echo "read, not written"
+    \\
+;
+
 pub fn addCases(
     b: *std.Build,
     exe: *std.Build.Step.Compile,
@@ -143,6 +246,30 @@ pub fn addCases(
     const rekey = shell(b, exe, sh, rekey_name, rekeying);
     rekey.expectStdOutEqual("status 0\nsame\n");
     step.dependOn(&rekey.step);
+
+    if (b.findProgram(.{ .names = &.{"ssh-keygen"} }) != null) {
+        const certs = shell(b, exe, sh, "e2e: ssh with ssh-keygen certificates into " ++
+            "termancy serve", certificates);
+        certs.expectStdOutEqual("in as alice, good\ngood 0\nother 255\nold 255\nrogue 255\n" ++
+            "host 255\n");
+        step.dependOn(&certs.step);
+    }
+    if (b.findProgram(.{ .names = &.{"ssh-agent"} }) != null and
+        b.findProgram(.{ .names = &.{"ssh-add"} }) != null)
+    {
+        const name = "e2e: ssh -A with ssh-agent into termancy serve";
+        const agent = shell(b, exe, sh, name, agent_forwarding);
+        agent.expectStdOutEqual("agent 0\nagent 2\n");
+        step.dependOn(&agent.step);
+    }
+    if (b.findProgram(.{ .names = &.{"sftp"} }) != null and
+        b.findProgram(.{ .names = &.{"scp"} }) != null)
+    {
+        const files = shell(b, exe, sh, "e2e: sftp and scp into termancy serve --sftp", sftp_case);
+        files.expectStdOutEqual("sftp 0\nsame\nwalls hold\nescape\nscp same\nread-only 1\n" ++
+            "read, not written\n");
+        step.dependOn(&files.step);
+    }
 
     const forwarding = b.addExecutable(.{
         .name = "e2e-ssh-forward",
