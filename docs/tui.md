@@ -104,6 +104,10 @@ A model may also have:
   `LANG`, and `Options.messages` sets one; a model with `useMessages` takes it, as do the
   components inside it. Text a program sets itself (a confirm's `prompt`) stays.
 - `layout.split` divides rows or columns by lengths, percentages, and fills.
+- `layout.flex` places items as flexbox does, in whole cells: a row or a column, each with a
+  basis, grow and shrink weights, a min and a max, and a size across; gap, padding,
+  `justify`, alignment, and wrapping. Rounding goes to the earliest items, so a layout is
+  the same every time. `layout.compose` writes blocks into the rects it gives, zones kept.
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.
 - `ansi.notify` and `ansi.setProgress` reach the desktop and the taskbar.

@@ -8,7 +8,7 @@ lipgloss, ultraviolet, x/ansi, x/vt, colorprofile, glamour, and sequin.
 |---|---|
 | detection | `capability.detect`: the color profile (none, 16, 256, true color) from `NO_COLOR`, `CLICOLOR_FORCE`, `FORCE_COLOR`, `COLORTERM`, `TERM`, and the terminal's own variables (kitty, Ghostty, WezTerm, iTerm2, VS Code, Windows Terminal, ...); `ansi.Downsampler` lowers any styled output to it as it is written |
 | text | `width`: display width, wrapping, truncation and cutting that keep styles and links open across lines, and grapheme clusters by UAX #29 with Unicode 17 tables, checked against the Unicode test suite |
-| styling | `Style` (lipgloss): colors, attributes, padding, margins, borders (with titles, per-side colors, and gradients), alignment, sizes; `layout` joins and places blocks; `Canvas` stacks layers; `Table`, `List`, and `Tree`; `Color` blends in Oklab, makes gradients, and picks light or dark variants |
+| styling | `Style` (lipgloss): colors, attributes, padding, margins, borders (with titles, per-side colors, and gradients), alignment, sizes; `layout` joins and places blocks, splits and flexes rows and columns; `Canvas` stacks layers; `Table`, `List`, and `Tree`; `Color` blends in Oklab, makes gradients, and picks light or dark variants |
 | sequences | `ansi` writes them; `Parser` reads any (VT500); `Pen` tracks SGR state; `explain` says what each does (sequin) |
 | emulation | `vt.Screen`: a terminal emulator with scrollback, modes, queries, OSC titles, links, and clipboard, written out as text, ANSI, or SVG; `Pty` runs a program on a pseudo-terminal (ConPTY on Windows); `Buffer` and `Renderer` draw frames by cell |
 | content | `highlight` (30 languages, themes), `markdown` (CommonMark and GFM, style sheets, as glamour), `Regex` |

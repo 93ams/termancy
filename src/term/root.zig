@@ -9,7 +9,7 @@
 //! | `width` | display width (`of`), `truncate`, `wrap`, `Wrapper`, cluster `Iterator` |
 //! | `ansi` | escape sequences as functions; `strip`, `downsample`; `Color` |
 //! | `Style`, `Color` | colors and attributes; padding, margin, border, width, alignment |
-//! | `layout` | `joinHorizontal`, `joinVertical`, `place`, `size`, `split` |
+//! | `layout` | `joinHorizontal`, `joinVertical`, `place`, `size`, `split`, `flex`, `compose` |
 //! | `input` | `Key` (`parse`, `matches`, `printable`), `Mouse`, `Event`, `Decoder`, `encode` |
 //! | `Parser` | the VT500 state machine: text and every kind of escape sequence, as actions |
 //! | `Pen` | the attributes SGR sets, applied from parameters and written as the shortest change |
