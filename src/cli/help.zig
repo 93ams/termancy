@@ -37,6 +37,9 @@ pub const Options = struct {
     messages: *const Messages = &Messages.english,
     /// Translates summaries, descriptions, group headings, flag help, and examples.
     translation: ?*const i18n.Translation = null,
+    /// Renders descriptions and help topics, which are then Markdown, when there is color
+    /// (`markdown` renders it for the terminal); null writes them as they are.
+    render_text: ?TextRenderer = null,
 
     fn tr(options: Options, english: []const u8) []const u8 {
         return i18n.textIn(options.translation, english);
@@ -60,6 +63,52 @@ pub const Options = struct {
         try options.close(writer, style);
     }
 };
+
+/// Writes a description or a help topic `text`, `width` columns wide, in `color`.
+pub const TextRenderer = *const fn (
+    writer: *Writer,
+    text: []const u8,
+    width: u16,
+    color: term.capability.Color,
+) Writer.Error!void;
+
+/// A `TextRenderer` for descriptions written in Markdown (`term.markdown`): headings,
+/// lists, emphasis, code, and links (OSC 8 hyperlinks), wrapped to the help's width. Links
+/// a terminal cannot follow still show their text. `App.markdown_help = cli.help.markdown`;
+/// an app that does not name it does not link the renderer in.
+pub fn markdown(
+    writer: *Writer,
+    text: []const u8,
+    width: u16,
+    color: term.capability.Color,
+) Writer.Error!void {
+    var sheet: term.markdown.StyleSheet = if (color == .basic) .notty else .dark;
+    sheet.margin = 0;
+    // shortcut: page_allocator, since help has no allocator of its own; the parsed text is
+    // freed before this returns.
+    term.markdown.render(std.heap.page_allocator, writer, text, .{
+        .width = width,
+        .style = sheet,
+        .hyperlinks = true,
+        .emoji = false,
+    }) catch |err| switch (err) {
+        error.WriteFailed => return error.WriteFailed,
+        error.OutOfMemory => try writer.print("{s}\n", .{text}),
+    };
+}
+
+/// Writes a description or topic: rendered when there is color and a renderer, else as is.
+fn writeText(writer: *Writer, text: []const u8, options: Options) Writer.Error!void {
+    const trimmed = std.mem.trimEnd(u8, text, "\n");
+    if (options.render_text) |renderer| if (options.color != .none) {
+        var rendered: Writer.Allocating = .init(std.heap.page_allocator);
+        defer rendered.deinit();
+        renderer(&rendered.writer, trimmed, options.width, options.color) catch
+            return writer.print("{s}\n", .{trimmed});
+        return writer.print("{s}\n", .{std.mem.trimEnd(u8, rendered.written(), "\n")});
+    };
+    try writer.print("{s}\n", .{trimmed});
+}
 
 /// Writes one part of a help page for the last command of `path`.
 pub const Section = *const fn (writer: *Writer, path: []const *const Command) Writer.Error!void;
@@ -117,11 +166,12 @@ pub fn write(writer: *Writer, path: []const *const Command, options: Options) Wr
     const is_root = path.len == 1;
     // A topic is a page of text, not a command.
     const about = options.tr(cmd.about());
-    if (cmd.topic) return writer.print("{s}\n", .{std.mem.trimEnd(u8, about, "\n")});
+    if (cmd.topic) return writeText(writer, about, options);
     if (options.sections.header) |header| {
         try header(writer, path);
     } else if (about.len > 0) {
-        try writer.print("{s}\n\n", .{std.mem.trimEnd(u8, about, "\n")});
+        try writeText(writer, about, options);
+        try writer.writeByte('\n');
     }
     if (options.sections.usage) |usage| try usage(writer, path) else {
         try writeUsageStyled(writer, path, options);
@@ -142,7 +192,17 @@ pub fn write(writer: *Writer, path: []const *const Command, options: Options) Wr
         try heading(writer, options, options.messages.heading_examples);
         const examples = options.tr(cmd.examples);
         var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, examples, "\n"), '\n');
-        while (lines.next()) |line| try writeExample(writer, line, options);
+        var after_command = false;
+        while (lines.next()) |line| {
+            const command = std.mem.startsWith(u8, line, "$ ");
+            // What a `$ ` example prints follows it, up to the next example or comment.
+            if (after_command and !command and !std.mem.startsWith(u8, line, "#")) {
+                try writer.print("  {s}\n", .{line});
+                continue;
+            }
+            after_command = command;
+            try writeExample(writer, line, options);
+        }
     }
     if (options.sections.footer) |footer| return footer(writer, path);
     if (hasVisibleSubcommands(cmd)) {
@@ -175,7 +235,9 @@ fn headingLine(writer: *Writer, options: Options, name: []const u8) Writer.Error
 }
 
 /// One line of examples, indented: a comment (`# ...`) in the comment style, otherwise
-/// flags (words starting with `-`) in the flag style.
+/// flags (words starting with `-`) in the flag style. A command line may start with `$ `,
+/// and then the lines after it, up to the next `$ ` or `#` line, are what it prints, which
+/// `testing.checkExamples` checks.
 fn writeExample(writer: *Writer, line: []const u8, options: Options) Writer.Error!void {
     try writer.writeAll("  ");
     if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "#")) {
@@ -759,6 +821,37 @@ test "root help" {
         \\Use "app <command> --help" for more information about a command.
         \\
     , text);
+}
+
+test "a $ example's output is shown under it, unstyled" {
+    const root = comptime spec.command(.{
+        .name = "app",
+        .run = noop,
+        .examples = "$ app --name x\n--name is x\n# a comment\napp -v",
+    });
+    const text = try render(&.{&root}, .{ .help_command = false });
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "Examples:\n  $ app --name x\n  --name is x\n" ++
+        "  # a comment\n  app -v\n") != null);
+}
+
+test "descriptions in Markdown render where help takes color, and stay as written elsewhere" {
+    const root = comptime spec.command(.{
+        .name = "app",
+        .description = "Reads **every** file. See [the guide](https://example.com/guide).",
+        .run = noop,
+    });
+    const plain = try render(&.{&root}, .{ .help_command = false, .render_text = markdown });
+    defer testing.allocator.free(plain);
+    try testing.expect(std.mem.startsWith(u8, plain, "Reads **every** file. See [the guide]"));
+    const colored = try render(&.{&root}, .{
+        .help_command = false,
+        .color = .truecolor,
+        .render_text = markdown,
+    });
+    defer testing.allocator.free(colored);
+    try testing.expect(std.mem.indexOf(u8, colored, "**") == null);
+    try testing.expect(std.mem.indexOf(u8, colored, "\x1b]8;;https://example.com/guide") != null);
 }
 
 test "long descriptions wrap" {

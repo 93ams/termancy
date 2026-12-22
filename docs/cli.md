@@ -33,6 +33,10 @@ Commands are data: `cli.command(.{ ... })` runs at compile time and yields a pla
 | `subcommands` | child commands |
 | `run` and the hooks | [handlers](#handlers-and-context) |
 
+An example line starting with `$ ` is followed by what it prints, which help shows under
+it and `cli.testing.checkExamples` checks ([below](#testing-an-app)). Descriptions and topics
+may be Markdown, rendered at a color terminal with `App.markdown_help = cli.help.markdown`.
+
 Mistakes such as a duplicate flag, a flag group naming a field the struct lacks, or an option
 on a field it does not fit are compile errors.
 
@@ -252,6 +256,7 @@ All off by default.
 | `translations` | [translation](#translation) |
 | `prompter` | how missing flags are asked for |
 | `pager` | help taller than the terminal goes through `$PAGER`, else `less -FRX`, as git does |
+| `markdown_help = cli.help.markdown` | descriptions and help topics rendered as Markdown (headings, lists, emphasis, code, hyperlinks) where help takes color; as written elsewhere. About 130 KB, linked only by apps that name it |
 | `color_flag` | `--color auto\|always\|never` over the environment's choice |
 | `defaults = .from(&config, .{})` | flag defaults from a `cfg.Config` (or anything with `flagText(key)`), after the command line and the environment; `examples/tasks` reads them with `cfg` |
 | `aliases` | the user's own commands, as git's `alias.*`: `.{ "co", "checkout -b" }` |
@@ -338,7 +343,9 @@ try result.expect(status, out, err);
 ```
 
 `cli.testing.run` runs the app in memory and returns the exit status and everything written
-to stdout and stderr; `expect` compares all three. `.stdin` makes the run interactive, for
+to stdout and stderr; `expect` compares all three. `try cli.testing.checkExamples(app)` runs
+every `$ ` example of the tree and fails when one does not exit 0 or prints other than the
+lines under it, so the examples in help cannot drift. `.stdin` makes the run interactive, for
 testing prompts. Handlers write through `ctx.out` and `ctx.err`: under `zig build`, a test's
 file descriptor 1 is the build runner's protocol pipe, and bytes written there directly
 (`std.c.write(1, ...)`, `std.Io.File.stdout()`, a child process) would hang the build. `run`

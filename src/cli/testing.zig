@@ -24,6 +24,7 @@ const posix = std.posix;
 const sets = @import("sets.zig");
 const field = @import("field");
 const App = @import("App.zig");
+const shell = @import("shell.zig");
 
 /// How `run` runs the application.
 pub const Options = struct {
@@ -101,6 +102,60 @@ pub fn run(app: App, args: []const []const u8, options: Options) !Run {
     const out_text = try out.toOwnedSlice();
     errdefer gpa.free(out_text);
     return .{ .status = status, .out = out_text, .err = try err.toOwnedSlice() };
+}
+
+/// Runs every example of `app`'s commands that starts with `$ ` and checks it exits with 0
+/// and prints the lines written under it, so the examples help shows cannot drift from
+/// what the app does:
+///
+/// ```zig
+/// .examples =
+///     \\$ app greet --name Ann
+///     \\hello, Ann
+///     \\# what a plain line shows is not checked
+///     \\app serve --port 80
+/// ,
+/// ```
+///
+/// An example's words are split as a shell would (without expansions), and its first, the
+/// app's name, is dropped. Examples without `$ ` are not run. Each example that fails is
+/// reported on standard error, and then `error.ExampleFailed` is returned.
+pub fn checkExamples(app: App) !void {
+    var failed: usize = 0;
+    try checkCommand(app, app.root, &failed);
+    if (failed > 0) return error.ExampleFailed;
+}
+
+/// Whether `checkExamples` says what failed; off only in this file's test.
+var report_examples = true;
+
+fn checkCommand(app: App, cmd: *const @import("Command.zig"), failed: *usize) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var lines = std.mem.splitScalar(u8, cmd.examples, '\n');
+    var next = lines.next();
+    while (next) |line| {
+        next = lines.next();
+        if (!std.mem.startsWith(u8, line, "$ ")) continue;
+        var expected: std.ArrayList(u8) = .empty;
+        while (next) |output| : (next = lines.next()) {
+            if (std.mem.startsWith(u8, output, "$ ") or std.mem.startsWith(u8, output, "#")) break;
+            try expected.print(arena, "{s}\n", .{output});
+        }
+        const want = std.mem.trimEnd(u8, expected.items, "\n");
+        const words = try shell.tokenize(arena, line[2..]);
+        const result = try run(app, if (words.len > 0) words[1..] else words, .{});
+        defer result.deinit();
+        const got = std.mem.trimEnd(u8, result.out, "\n");
+        if (result.status == 0 and std.mem.eql(u8, got, want)) continue;
+        failed.* += 1;
+        if (!report_examples) continue;
+        std.debug.print("example `{s}` exited with {d}, printing:\n{s}\n{s}expected:\n{s}\n", .{
+            line[2..], result.status, result.out, result.err, want,
+        });
+    }
+    for (cmd.subcommands) |*sub| try checkCommand(app, sub, failed);
 }
 
 /// File descriptor 1, swapped for a file while the application runs, so that output written
@@ -194,6 +249,31 @@ test run {
     defer usage.deinit();
     try std.testing.expectEqual(2, usage.status);
     try std.testing.expect(std.mem.indexOf(u8, usage.err, "--port") != null);
+}
+
+test checkExamples {
+    const Flags = struct { name: []const u8 = "you" };
+    const Greet = struct {
+        fn run(ctx: *Context, flags: Flags) !void {
+            try ctx.out.print("hello, {s}\nbye\n", .{flags.name});
+        }
+    };
+    const good = comptime spec.command(.{ .name = "app", .subcommands = .{spec.command(.{
+        .name = "greet",
+        .flags = Flags,
+        .run = Greet.run,
+        .examples = "$ app greet --name 'Ann Lee'\nhello, Ann Lee\nbye\n\n# not run\napp greet",
+    })} });
+    try checkExamples(.{ .root = &good });
+    const drifted = comptime spec.command(.{ .name = "app", .subcommands = .{spec.command(.{
+        .name = "greet",
+        .flags = Flags,
+        .run = Greet.run,
+        .examples = "$ app greet\nhello, me\n$ app greet --nope\n",
+    })} });
+    report_examples = false;
+    defer report_examples = true;
+    try std.testing.expectError(error.ExampleFailed, checkExamples(.{ .root = &drifted }));
 }
 
 test "the environment is only what the options give" {

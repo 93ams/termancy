@@ -137,6 +137,11 @@ asker: ?flow.Asker = null,
 /// "deploy"? [Y/n]" and runs it on yes; `.run` says so and runs it. Only in an interactive
 /// run: piped and scripted runs, and runs under CI, get the usage error.
 autocorrect: Autocorrect = .off,
+/// Renders the commands' descriptions and help topics, written in Markdown, where help
+/// takes color: `cli.help.markdown` draws headings, lists, emphasis, code, and links
+/// (hyperlinks the terminal can follow). Elsewhere, and when null, they are written as they
+/// are. Only an app that names a renderer links it in.
+markdown_help: ?help.TextRenderer = null,
 /// Show help taller than the terminal through `$PAGER` (else `less -FRX`), as git does.
 /// Only when standard output is a terminal. See `pager.zig`.
 pager: bool = false,
@@ -549,6 +554,7 @@ fn executeIn(
         .sections = app.help_sections,
         .messages = app.messages,
         .translation = translation,
+        .render_text = app.markdown_help,
         .plugins = if (app.pluginPrefix() != null and result.path.len == 1)
             try app.pluginNames(arena, env, root)
         else
