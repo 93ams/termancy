@@ -85,7 +85,7 @@ theme: *const Theme = &.default,
 exit_statuses: []const @import("docs.zig").ExitStatus = &.{},
 /// `App.plugin_prefix` is set: a plugin that cannot start exits 126.
 plugins: bool = false,
-/// The locks `lock` took, released when the command ends.
+/// The locks `lock` took, released when the command ends. Internal.
 locks: std.ArrayList(Io.File) = .empty,
 
 /// What `-o`/`--output` chooses.
@@ -405,7 +405,7 @@ fn lockFailed(ctx: *Context, name: []const u8, err: anyerror) Failure {
     return error.CommandFailed;
 }
 
-/// Lets go of the locks `lock` took; the runner calls it when the command ends.
+/// Lets go of the locks `lock` took; the runner calls it when the command ends. Internal.
 pub fn releaseLocks(ctx: *Context) void {
     for (ctx.locks.items) |file| {
         file.unlock(ctx.io);

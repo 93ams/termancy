@@ -554,7 +554,9 @@ fn executeIn(
         .sections = app.help_sections,
         .messages = app.messages,
         .translation = translation,
-        .render_text = app.markdown_help,
+        // Rendered only for a terminal: hyperlinks and styles have no place in a pipe or a
+        // CI log, even one that takes color.
+        .render_text = if (env.rows != null) app.markdown_help else null,
         .plugins = if (app.pluginPrefix() != null and result.path.len == 1)
             try app.pluginNames(arena, env, root)
         else
@@ -1504,6 +1506,29 @@ test "usage_stats counts commands and flags, without values, for __usage" {
     const off = try cli_testing.run(.{ .root = &tree }, &.{"__usage"}, .{ .env = &env });
     defer off.deinit();
     try testing.expectEqual(2, off.status);
+}
+
+test "markdown_help renders only for a terminal, even where color is forced" {
+    const tree = comptime spec.command(.{ .name = "app", .description = "Reads **every** file." });
+    const app: App = .{ .root = &tree, .markdown_help = help.markdown };
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var env: Environment = .{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .environ = &environ,
+        .out = &out.writer,
+        .err = &out.writer,
+        .color = .truecolor,
+    };
+    try testing.expectEqual(0, app.execute(env, &.{"--help"}));
+    try testing.expect(std.mem.startsWith(u8, out.written(), "Reads **every** file.\n"));
+    out.clearRetainingCapacity();
+    env.rows = 50;
+    try testing.expectEqual(0, app.execute(env, &.{"--help"}));
+    try testing.expect(std.mem.indexOf(u8, out.written(), "**") == null);
 }
 
 test "help_command off, help for unknown commands, no version" {

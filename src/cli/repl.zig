@@ -105,7 +105,7 @@ pub const Repl = struct {
     terminal_buffer: [1024]u8 = undefined,
     /// The lines the default reader joined, when one went on to the next.
     joined: std.ArrayList(u8) = .empty,
-    /// `options.prompt`, followed by the end-of-prompt mark when the shell marks.
+    /// `options.prompt`, followed by the end-of-prompt mark when the shell marks. Internal.
     prompt: []const u8 = "",
     marked_prompt: std.ArrayList(u8) = .empty,
 
@@ -378,6 +378,8 @@ test "at a terminal, prompts, commands, and their output are marked (OSC 133)" {
     _ = run(.{ .root = &root }, env, .{ .prompt = "$ " });
     try testing.expectEqualStrings("$ $ ", err.written());
     try testing.expect(marks(.{}, env, true));
+    // The line editor measures the prompt: the marks take no columns.
+    try testing.expectEqual(0, term.width.of(mark_prompt ++ mark_input ++ mark_output));
     try environ.put("TERM", "dumb");
     try testing.expect(!marks(.{}, env, true));
 }

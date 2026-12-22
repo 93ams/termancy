@@ -889,7 +889,7 @@ pub const Live = struct {
     }
 
     fn showProgress(l: *Live, progress: ansi.Progress) Writer.Error!void {
-        if (l.progress_shown) |shown| if (std.meta.eql(shown, progress)) return;
+        if (std.meta.eql(l.progress_shown orelse .none, progress)) return;
         try ansi.setProgress(l.out, progress);
         l.progress_shown = if (progress == .none) null else progress;
         restore.progress.store(l.progress_shown != null, .release);
@@ -1218,6 +1218,12 @@ test "taskbar progress: busy, then the share done, cleared on finish" {
     try testing.expect(std.mem.indexOf(u8, bytes.written(), "\x1b]9;4;1;25\x1b\\") != null);
     try live.finish(ms(300));
     try testing.expect(std.mem.endsWith(u8, bytes.written(), "\x1b]9;4;0;0\x1b\\\x1b[?25h"));
+    // Nothing shown and nothing to show: no clear on every frame.
+    bar.finish(.success);
+    const done = bytes.written().len;
+    try live.draw(ms(400));
+    try live.draw(ms(500));
+    try testing.expect(std.mem.indexOf(u8, bytes.written()[done..], "\x1b]9;4") == null);
 
     // Without the capability, nothing of it.
     var plain: Writer.Allocating = .init(testing.allocator);

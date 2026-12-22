@@ -35,7 +35,7 @@
 //! | `pub const Message = T` | the type of `.app` messages; `void` otherwise |
 //! | `pub fn cursor(*const Model) ?Cursor` | where the terminal's own cursor shows, in the view |
 //! | `pub fn title(*const Model) []const u8` | the window title, set when it changes |
-//! | `pub fn progress(*const Model) ansi.Progress` | the taskbar or tab progress, set when it changes, cleared on quit (`Capability.progress`) |
+//! | `pub fn progress(*const Model) ansi.Progress` | taskbar progress, cleared on quit |
 //! | `pub fn notification(*const Model) Notification` | what `Cmd.notify` shows |
 //! | `pub fn filter(*Model, Msg) ?Msg` | sees each message first: change it, or drop it (null) |
 //! | `pub fn above(*Model, *Writer) !void` | lines to print above the frame, once; drain a queue here |

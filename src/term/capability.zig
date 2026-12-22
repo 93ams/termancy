@@ -20,8 +20,9 @@
 //! Escapes (cursor movement, redraws) are allowed only on a terminal whose `TERM` is not
 //! `dumb`. Taskbar progress (OSC 9;4) and desktop notifications (OSC 9 and 777) are allowed
 //! only where escapes are and the terminal is one known to show them, since a terminal
-//! that reads OSC 9 as a notification would pop one for each progress update. Color and escapes are independent: `NO_COLOR` still allows an interactive
-//! program, and `FORCE_COLOR` into a pipe yields color without cursor control.
+//! that reads OSC 9 as a notification would pop one for each progress update. Color and
+//! escapes are independent: `NO_COLOR` still allows an interactive program, and
+//! `FORCE_COLOR` into a pipe yields color without cursor control.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -58,7 +59,7 @@ pub const Capability = struct {
     /// Linux console cut them instead. Redrawing in place after a resize counts rows by it.
     reflows: bool = true,
     /// Whether the terminal shows a long job's progress on its taskbar or tab
-    /// (`ansi.setProgress`): Windows Terminal, ConEmu, WezTerm, Ghostty, iTerm2.
+    /// (`ansi.setProgress`): Windows Terminal, ConEmu, WezTerm, Ghostty.
     progress: bool = false,
     /// Whether the terminal turns `ansi.notify` into a desktop notification: iTerm2,
     /// WezTerm, Ghostty, kitty, foot.
@@ -97,7 +98,7 @@ fn showsProgress(environ: *const Environ.Map, term: []const u8) bool {
     if (environ.get("WT_SESSION") != null) return true;
     if (std.mem.eql(u8, environ.get("ConEmuANSI") orelse "", "ON")) return true;
     const program = environ.get("TERM_PROGRAM") orelse "";
-    for ([_][]const u8{ "WezTerm", "ghostty", "iTerm.app" }) |name| {
+    for ([_][]const u8{ "WezTerm", "ghostty" }) |name| {
         if (std.mem.eql(u8, program, name)) return true;
     }
     return contains(term, "ghostty");
@@ -289,6 +290,9 @@ test "detect: progress and notifications only where known, at a terminal" {
     try testing.expect(!detect(&environ, .{ .is_tty = false }).progress);
     try environ.put("TERM_PROGRAM", "iTerm.app");
     try testing.expect(detect(&environ, .{ .is_tty = true }).notifications);
+    // iTerm2 reads OSC 9 as a notification: progress there would pop one per update.
+    _ = environ.swapRemove("WT_SESSION");
+    try testing.expect(!detect(&environ, .{ .is_tty = true }).progress);
     try testing.expect(!detect(&environ, .{ .is_tty = false }).notifications);
     try environ.put("TERM", "dumb");
     try testing.expect(!detect(&environ, .{ .is_tty = true }).progress);

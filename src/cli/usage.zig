@@ -56,7 +56,8 @@ pub fn record(
     if (std.fs.path.dirname(file_path)) |dir| cwd.createDirPath(io, dir) catch return;
     const file = cwd.createFile(io, file_path, .{ .truncate = false }) catch return;
     defer file.close(io);
-    file.lock(io, .exclusive) catch {};
+    // Another process appending now: this run goes uncounted rather than wait.
+    if (!(file.tryLock(io, .exclusive) catch false)) return;
     const end = file.length(io) catch return;
     file.writePositionalAll(io, text, end) catch {};
 }

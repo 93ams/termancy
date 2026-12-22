@@ -52,7 +52,7 @@ A model may also have:
 - `work`: run in the background by `Cmd.work`;
 - `handoff`: given the terminal by `Cmd.handoff`;
 - `progress`: the job's progress on the terminal's taskbar or tab (Windows Terminal,
-  WezTerm, Ghostty, iTerm2, ConEmu), cleared on quit; the `spinner`, `progress`, and
+  WezTerm, Ghostty, ConEmu), cleared on quit; the `spinner`, `progress`, and
   `multiprogress` components have one;
 - `notification`: what `Cmd.notify` shows on the desktop, when the terminal has lost focus
   (`focus_events`) and shows notifications;
