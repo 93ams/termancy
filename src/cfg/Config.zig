@@ -37,6 +37,7 @@ const path = @import("path.zig");
 const scalar = @import("scalar.zig");
 const differ = @import("diff.zig");
 const encrypted = @import("encrypted.zig");
+const keychain = @import("keychain.zig");
 const json = @import("json.zig");
 const yaml = @import("yaml.zig");
 const ini = @import("ini.zig");
@@ -1642,9 +1643,10 @@ pub const SecretProvider = struct {
 
 /// Makes `${secret:<scheme>:<name>}` in a loaded file ask `provider` for `name`: a vault,
 /// a keychain, a cloud secret store. Built in: `env` (an environment variable, from
-/// `useEnv`) and `file` (a file's contents without the final line break, as Docker and
-/// Kubernetes mount secrets). Secrets are looked up when a file is loaded, and every key
-/// holding one is marked secret, so `write` redacts it.
+/// `useEnv`), `file` (a file's contents without the final line break, as Docker and
+/// Kubernetes mount secrets), and `keychain` (`<service>/<account>` in the operating
+/// system's keychain; see `cfg.keychain`). Secrets are looked up when a file is loaded,
+/// and every key holding one is marked secret, so `write` redacts it.
 pub fn addSecretProvider(
     config: *Config,
     scheme: []const u8,
@@ -1685,22 +1687,32 @@ fn expandSecrets(
             const resolver = config.resolvers.get(head);
             if (!is_secret and resolver == null) continue; // A reference, or plain text.
             try out.appendSlice(a, text[i..start]);
+            var failure: ?anyerror = null;
             const resolved = (if (is_secret) secret: {
                 const split = std.mem.indexOfScalar(u8, rest, ':') orelse rest.len;
                 const name = if (split < rest.len) rest[split + 1 ..] else "";
                 break :secret config.fetchSecret(io, a, rest[0..split], name);
             } else resolver.?.fetch(resolver.?.context, io, a, rest)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                else => null,
+                else => fail: {
+                    failure = err;
+                    break :fail null;
+                },
             } orelse {
+                const unavailable = if (failure) |f| f == error.KeychainUnavailable else false;
+                const why = if (unavailable)
+                    " (no keychain: needs macOS, Windows, or secret-tool from libsecret)"
+                else
+                    "";
                 if (diag) |d| d.* = .{
                     .key = try config.arena.allocator().dupe(u8, key),
                     .message = try std.fmt.allocPrint(
                         config.arena.allocator(),
-                        "{s} {s}",
+                        "{s} {s}{s}",
                         .{
                             if (is_secret) "no secret" else "nothing for",
                             text[start .. close + 1],
+                            why,
                         },
                     ),
                 };
@@ -1749,6 +1761,11 @@ fn fetchSecret(
     if (std.mem.eql(u8, scheme, "env")) {
         const environ = config.environ orelse return null;
         return environ.get(name);
+    }
+    if (std.mem.eql(u8, scheme, "keychain")) {
+        const names = keychain.splitName(name) orelse return null;
+        const k: keychain.Keychain = .{};
+        return k.get(io, a, names[0], names[1]);
     }
     if (std.mem.eql(u8, scheme, "file")) {
         const limit: Io.Limit = .limited(max_file_size);
@@ -3653,6 +3670,13 @@ test "secret references resolve at load and are redacted" {
     try testing.expectError(error.SecretNotFound, failed);
     try testing.expectEqualStrings("x", diag.key);
     try testing.expectEqualStrings("no secret ${secret:env:NOPE}", diag.message);
+
+    // Not set anywhere: a keychain without it, or none at all, which the message says.
+    const reference = "${secret:keychain:termancy-test/never-set}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "kc.toml", .data = "x = \"" ++ reference ++ "\"\n" });
+    const missing = config.loadFile(io, tmp.dir, "kc.toml", null, &diag);
+    try testing.expectError(error.SecretNotFound, missing);
+    try testing.expect(std.mem.startsWith(u8, diag.message, "no secret " ++ reference));
 }
 
 fn fakeVault(_: ?*anyopaque, _: Io, _: Allocator, name: []const u8) anyerror!?[]const u8 {

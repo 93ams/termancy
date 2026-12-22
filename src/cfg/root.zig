@@ -122,6 +122,8 @@ pub const edit = @import("edit.zig");
 pub const locate = @import("locate.zig");
 /// Encrypted configuration files.
 pub const encrypted = @import("encrypted.zig");
+/// The operating system's keychain, and `${secret:keychain:<service>/<account>}`.
+pub const keychain = @import("keychain.zig");
 /// Upgrading documents between schema versions.
 pub const migrate = @import("migrate.zig");
 /// Configuration from a URL, as a `Config.Source`.
@@ -152,6 +154,7 @@ test {
     std.testing.refAllDecls(edit);
     std.testing.refAllDecls(locate);
     std.testing.refAllDecls(encrypted);
+    std.testing.refAllDecls(keychain);
     std.testing.refAllDecls(migrate);
     std.testing.refAllDecls(http);
     std.testing.refAllDecls(watch);

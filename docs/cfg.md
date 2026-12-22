@@ -275,5 +275,12 @@ checks an untyped tree against one.
 
 - `${secret:env:NAME}` and `${secret:file:path}` resolve at load and are marked secret;
   `addSecretProvider` adds more schemes.
+- `${secret:keychain:<service>/<account>}` reads the operating system's keychain
+  (`cfg.keychain`), split at the last `/`: on macOS the login keychain through `security`,
+  on Windows the Credential Manager (a generic credential named `<service>/<account>`, its
+  blob the secret's UTF-8 bytes), elsewhere the Secret Service through `secret-tool`
+  (attributes `service` and `account`). The commands run at load; without one, the load
+  fails with `no secret ... (no keychain: ...)`. `termancy cfg secret set|get|delete`
+  keeps them.
 - To keep secrets out of swap and core dumps, give the `Config` `sys.secure`'s allocator: memory
   is page-locked and zeroed on free.

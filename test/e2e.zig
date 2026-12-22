@@ -76,6 +76,7 @@ const cfg_subcommands =
     "diff\tCompare two files, or two layers, key by key\n" ++
     "encrypt\tEncrypt a file for keeping secrets in a repository\n" ++
     "decrypt\tPrint an encrypted file's contents\n" ++
+    "secret\tKeep, print, or remove a secret in the system keychain\n" ++
     "merge\tMerge files into one\n" ++
     "init\tWrite a starter config file\n" ++
     "schema\tInfer a JSON Schema, or check files against one\n";
@@ -2520,7 +2521,7 @@ const bash_cases = [_]ShellCase{
         .words = &.{ "cfg", "" },
         .stdout = "get\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\n" ++
             "convert\nvalidate\nfmt\nredact\ndiff\n" ++
-            "encrypt\ndecrypt\nmerge\ninit\nschema\n",
+            "encrypt\ndecrypt\nsecret\nmerge\ninit\nschema\n",
     },
     .{ .words = &.{ "cfg", "get", "-o", "y" }, .stdout = "yaml\n" },
     .{ .words = &.{ "cfg", "get", "--pro" }, .stdout = "--profile\n" },

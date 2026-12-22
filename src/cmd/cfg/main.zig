@@ -8,6 +8,7 @@ const edit = @import("edit.zig");
 const files = @import("files.zig");
 const tools = @import("tools.zig");
 const profile = @import("profile.zig");
+const secret = @import("secret.zig");
 
 pub const command = cli.command(.{
     .name = "cfg",
@@ -40,6 +41,7 @@ pub const command = cli.command(.{
         files.diff,
         files.encrypt,
         files.decrypt,
+        secret.command,
         tools.merge,
         tools.init,
         tools.schema_command,
@@ -53,4 +55,5 @@ test {
     std.testing.refAllDecls(files);
     std.testing.refAllDecls(tools);
     std.testing.refAllDecls(profile);
+    std.testing.refAllDecls(secret);
 }
