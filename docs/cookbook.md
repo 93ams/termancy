@@ -20,6 +20,18 @@ every line (compiler diagnostics included) in the scrollback afterwards:
 Example: [`buildlog`](../examples/buildlog/main.zig) (`zig-out/bin/buildlog -- zig build
 test`). Without a model, `term.live` draws spinners and progress bars over plain output.
 
+## Watching a log file
+
+Follow a file as `tail -f` does and browse it full screen:
+
+- `tui.sources.follow` in `Model.stream` sends each line added to the file (and those
+  already there, with `.existing = true`);
+- the `logview` component takes each line (`append`), colors it by its level (logfmt,
+  JSON, `[WARN]`), filters it (`/`, and v/V for the lowest level), follows the tail until
+  scrolled away from it, and keeps at most `max_lines`.
+
+Example: [`logs`](../examples/logs/main.zig) (`zig-out/bin/logs app.log`, or `--demo`).
+
 ## A REPL with history and completion
 
 `cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line

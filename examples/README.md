@@ -16,6 +16,7 @@ each `main.zig` lists what it shows and how to try it.
 | `conf-d` | a `conf.d` directory merged across formats |
 | `settings` | `cfg` tooling: variants, profiles, encrypted secrets, every problem located with a caret, JSON Schema, comment-preserving edits, diffs, migrations |
 | `buildlog` | a command's output streaming into the scrollback above a live status line, without the alternate screen: `Model.above`, `Cmd.stream` reading both pipes, the exit status passed on |
+| `logs` | a log file followed as it grows (`tui.sources.follow`) in the `logview` component: levels colored, a typed filter, the lowest level, following the tail |
 | `monitor` | a full-screen `tui` program from components (tabs, table, chart, spinner, progress), keymaps, timers, the mouse, and headless tests |
 | `lobby` | a guestbook served over SSH: `sys.ssh.Server`, `Program.runSession`, state shared between sessions, border titles and gradients, golden-file and scripted-session tests |
 | `repos` | a real tool end to end: a config file under `REPOS_*` overrides, a first-run `cli.Flow` that keeps the file's comments, `list -o text\|json\|jsonl`, concurrent `git fetch` under `ctx.live`, a filterable TUI from components copied with `termancy tui add` (its `ui/` and `tui.zon`), served with `--web` |

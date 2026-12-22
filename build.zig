@@ -124,6 +124,11 @@ const examples = [_]Example{
         .stdout = "⠋ building  0.0s  0 lines\n",
     },
     .{
+        .name = "logs",
+        .args = &.{ "--demo", "--snapshot" },
+        .stdout = "\n\n\n0 of 0 lines  following\n",
+    },
+    .{
         .name = "monitor",
         .args = &.{"--snapshot"},
         .stdout =
