@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`cfg.Format` has `.csv`, `.tsv`, and `.plist`:** exhaustive switches over it need
+  branches.
 - **tui components take text from `Messages`:** `confirm.prompt`, `affirmative`, and
   `negative`, `Form.required_message`, `too_few_message`, `Form.Confirm.affirmative` and
   `negative`, and `Prompts.invalid_message` are optional; null takes the translated text.
@@ -222,6 +224,19 @@ git history.
 
 ### Added
 
+- **Keychain secrets:** `${secret:keychain:<service>/<account>}` reads the system keychain
+  (macOS `security`, Windows Credential Manager, the Secret Service through `secret-tool`);
+  `cfg.keychain`, and `termancy cfg secret set|get|delete`.
+- **Three-way merge:** `cfg.merge.three` and `threeText` merge base, ours, and theirs with
+  conflicts, keeping the user's comments where the format allows;
+  `termancy cfg merge --base <base> <ours> <theirs> [--write]`.
+- **`cfg.query`:** dotted paths, `[n]`, `*`, `..name`, and `[?(@.key op value)]` filters;
+  `termancy cfg query`.
+- **More formats:** CSV and TSV (`cfg.csv`) and XML property lists (`cfg.plist`);
+  `termancy ui table` reads CSV through `cfg.csv`.
+- **Checked environment variables:** `Config.unknownEnv` reports prefixed variables no
+  setting reads, with suggestions; `cfg.schema.envExample` and `writeEnvExample` write a
+  `.env.example`; `termancy cfg schema env`, and `cfg validate --env-prefix` warns.
 - **Accessible `tui.run`:** under `ACCESSIBLE`, a model with `askPlainly` is asked in plain
   lines instead of being drawn (`RunOptions.accessible`); select, multiselect, filter,
   confirm, input, textarea, table, and filepicker have it.
