@@ -1315,6 +1315,58 @@ pub fn registerKeys(config: *Config, key_paths: []const []const u8) Allocator.Er
     }
 }
 
+/// What `unknownEnv` passes over.
+pub const UnknownEnvOptions = struct {
+    /// Variables with the prefix that are not settings, such as the one naming the
+    /// configuration file: names, or `glob` patterns (`APP_LOG_*`).
+    ignore: []const []const u8 = &.{},
+};
+
+/// The environment variables with the `useEnvPrefix` prefix that no setting reads: typos
+/// such as `APP_SERVR_PORT`, each a diagnostic whose key is `$` and the name, and whose
+/// message suggests the closest variable that is read. A variable is read when it is
+/// the name of a registered key (`register`, `initFor`, `decode`), of a key any layer
+/// sets, or one a key is bound to. Empty without a prefix, an environment, or registered
+/// keys, as then any variable may be meant. In `arena`.
+pub fn unknownEnv(
+    config: *Config,
+    arena: Allocator,
+    options: UnknownEnvOptions,
+) Allocator.Error![]const Diagnostic {
+    const environ = config.environ orelse return &.{};
+    if (!config.automatic_env or config.env_prefix.len == 0) return &.{};
+    if (config.known_keys.count() == 0) return &.{};
+    var candidates: std.ArrayList([]const u8) = .empty;
+    try (try config.resolve()).leafPaths(arena, "", &candidates);
+    try candidates.appendSlice(arena, config.known_keys.keys());
+    var read: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (candidates.items) |key| {
+        const name = config.env_bindings.get(key) orelse
+            try path.toEnvName(arena, config.env_prefix, key);
+        try read.put(arena, name, {});
+    }
+    for (config.env_bindings.values()) |name| try read.put(arena, name, {});
+    const prefix = try path.toEnvName(arena, config.env_prefix, "");
+    var out: std.ArrayList(Diagnostic) = .empty;
+    for (environ.keys()) |name| {
+        if (!std.mem.startsWith(u8, name, prefix) or read.contains(name)) continue;
+        for (options.ignore) |pattern| {
+            if (decoding.glob(pattern, name)) break;
+        } else {
+            const upper = try std.ascii.allocUpperString(arena, name);
+            const near = if (read.contains(upper)) upper else path.suggest(upper, read.keys());
+            try out.append(arena, .{
+                .key = try std.mem.concat(arena, u8, &.{ "$", name }),
+                .message = if (near) |n|
+                    try std.fmt.allocPrint(arena, "no setting reads it; did you mean ${s}?", .{n})
+                else
+                    "no setting reads it",
+            });
+        }
+    }
+    return out.items;
+}
+
 /// How `bindFlags` turns flag names into keys.
 pub const BindOptions = struct {
     /// Prepended to every flag name, with a `.`.
@@ -2935,6 +2987,45 @@ test "a dotenv source expands variables from the environment given to useEnv" {
     try config.loadText("b.env", source, .dotenv, null);
     try testing.expectEqualStrings("http://example.com:80/", (try config.getString("url")).?);
     try testing.expectEqualStrings("b.env", (try config.explain("url")).?.source);
+}
+
+test "unknownEnv names variables with the prefix that no setting reads" {
+    const Settings = struct {
+        server: struct { host: []const u8 = "localhost", port: u16 = 8080 } = .{},
+        token: ?[]const u8 = null,
+    };
+    const app = settings_.settings(Settings, field.none, .{ .fields = .{
+        .token = .{ .env = "API_TOKEN" },
+    } });
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("APP_SERVER_PORT", "1");
+    try environ.put("APP_SERVR_PORT", "2");
+    try environ.put("app_server_host", "h");
+    try environ.put("APP_CONFIG", "x.toml");
+    try environ.put("APP_ZZZZZZZZ", "?");
+    try environ.put("API_TOKEN", "t");
+    try environ.put("HOME", "/home/x");
+    var config: Config = try .initFor(app, testing.allocator);
+    defer config.deinit();
+    config.useEnv(&environ);
+    try config.useEnvPrefix("APP");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const unknown = try config.unknownEnv(arena.allocator(), .{ .ignore = &.{"APP_CONF*"} });
+    try testing.expectEqual(2, unknown.len);
+    try testing.expectEqualStrings("$APP_SERVR_PORT", unknown[0].key);
+    const hint = "no setting reads it; did you mean $APP_SERVER_PORT?";
+    try testing.expectEqualStrings(hint, unknown[0].message);
+    try testing.expectEqualStrings("$APP_ZZZZZZZZ", unknown[1].key);
+    try testing.expectEqualStrings("no setting reads it", unknown[1].message);
+    // `app_server_host` lacks the prefix as written. Without registered keys, any
+    // variable may be meant.
+    var plain: Config = .init(testing.allocator);
+    defer plain.deinit();
+    plain.useEnv(&environ);
+    try plain.useEnvPrefix("APP");
+    try testing.expectEqual(0, (try plain.unknownEnv(arena.allocator(), .{})).len);
 }
 
 test "bindEnv wins over the automatic name" {

@@ -695,6 +695,94 @@ const List = struct {
     }
 };
 
+/// How `writeEnvExample` names the variables.
+pub const EnvExampleOptions = struct {
+    /// The prefix of `Config.useEnvPrefix`: with `APP`, the key `server.port` is
+    /// `APP_SERVER_PORT`.
+    prefix: []const u8 = "",
+    /// Keys read from a variable of their own (a place's `.env`), by key.
+    bindings: []const settings_.EnvBinding = &.{},
+};
+
+/// Writes a `.env.example` for the settings type `X`: every value it reads, under the
+/// variable it is read from, after its help as a comment, set to its default; a secret is
+/// left blank.
+pub fn envExample(
+    comptime X: type,
+    arena: Allocator,
+    writer: *std.Io.Writer,
+    prefix: []const u8,
+) (std.Io.Writer.Error || decoding.EncodeError)!void {
+    const tree = try build(X, arena);
+    const bindings = comptime settings_.envBindings(X);
+    try writeEnvExample(arena, writer, tree, .{ .prefix = prefix, .bindings = bindings });
+}
+
+/// Writes a `.env.example` for a JSON Schema, as `envExample` does for a settings type:
+/// each property that is not an object with properties of its own, at any depth, as
+/// `NAME=default` after its `description` (and its `deprecationMessage`); a `writeOnly`
+/// one (a secret) or one without a default left blank.
+pub fn writeEnvExample(
+    arena: Allocator,
+    writer: *std.Io.Writer,
+    schema: Value,
+    options: EnvExampleOptions,
+) (std.Io.Writer.Error || Allocator.Error)!void {
+    var first = true;
+    try envEntries(arena, writer, schema, "", options, &first);
+}
+
+fn envEntries(
+    arena: Allocator,
+    writer: *std.Io.Writer,
+    schema: Value,
+    key: []const u8,
+    options: EnvExampleOptions,
+    first: *bool,
+) (std.Io.Writer.Error || Allocator.Error)!void {
+    if (schema != .table) return;
+    if (schema.table.get("properties")) |properties| if (properties == .table) {
+        var it = properties.table.iterator();
+        while (it.next()) |entry| {
+            const sub = try path.join(arena, key, entry.key_ptr.*);
+            try envEntries(arena, writer, entry.value_ptr.*, sub, options, first);
+        }
+        return;
+    };
+    if (key.len == 0) return;
+    if (!first.*) try writer.writeByte('\n');
+    first.* = false;
+    const name = for (options.bindings) |b| {
+        if (std.mem.eql(u8, b.key, key)) break b.env;
+    } else try path.toEnvName(arena, options.prefix, key);
+    const t = schema.table;
+    if (t.get("description")) |d| if (d == .string) try writeComment(writer, d.string);
+    if (t.get("deprecationMessage")) |d| if (d == .string) {
+        try writer.writeAll("# Deprecated: ");
+        try writeComment(writer, d.string);
+    };
+    const secret = if (t.get("writeOnly")) |w| w == .bool and w.bool else false;
+    try writer.print("{s}=", .{name});
+    if (!secret) if (t.get("default")) |default| {
+        dotenvValue(writer, default) catch |err| switch (err) {
+            error.WriteFailed => return error.WriteFailed,
+            error.Unrepresentable => {}, // A table or null default: left blank.
+        };
+    };
+    try writer.writeByte('\n');
+}
+
+fn writeComment(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        try writer.print("{s}{s}\n", .{ if (first) "# " else "#   ", line });
+        first = false;
+    }
+}
+
+const dotenvValue = @import("dotenv.zig").writeValue;
+
 const testing = std.testing;
 
 test "schema for a struct" {
@@ -1064,4 +1152,34 @@ test "schema for a choice: a variant's name, or an object naming it" {
     }
     const bad = try json.parse(a, "{\"storage\": \"tape\"}", null);
     try testing.expect(!try validate(a, schema, bad, .{}, &problems));
+}
+
+test envExample {
+    const Settings = struct {
+        server: struct { host: []const u8 = "localhost", port: u16 = 8080 } = .{},
+        token: ?[]const u8 = null,
+        tags: []const []const u8 = &.{ "a", "b" },
+        motto: []const u8 = "hello world",
+    };
+    const app = settings_.settings(Settings, field.Set(.{field.Spec(Settings){ .fields = .{
+        .token = .{ .help = "API token", .secret = true },
+        .server = .{ .help = "Where to listen" },
+    } }}), .{ .fields = .{ .token = .{ .env = "API_TOKEN" } } });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    try envExample(app, arena.allocator(), &out.writer, "APP");
+    try testing.expectEqualStrings(
+        \\APP_SERVER_HOST=localhost
+        \\
+        \\APP_SERVER_PORT=8080
+        \\
+        \\# API token
+        \\API_TOKEN=
+        \\
+        \\APP_TAGS=a,b
+        \\
+        \\APP_MOTTO="hello world"
+        \\
+    , out.written());
 }

@@ -102,6 +102,14 @@ Opt-ins:
   loaded before or after; INI folds its names as it reads, so call it before loading INI.
 - `useIni(.{ .repeated = .list })`: how INI is read from the next load on.
 
+Variables with the prefix that no setting reads are typos: `config.unknownEnv(arena,
+.{ .ignore = &.{"APP_CONFIG"} })` returns one diagnostic each (`$APP_SERVR_PORT: no setting
+reads it; did you mean $APP_SERVER_PORT?`), once the configuration knows its keys
+(`initFor`, `register`, `decode`). Report them as warnings or fail on them; `decode` does not
+look. `cfg.schema.envExample(Settings, arena, writer, "APP")` writes a `.env.example`: each
+setting's variable after its help, set to its default, secrets blank
+(`cfg.schema.writeEnvExample` does it from a JSON Schema).
+
 Reloading:
 
 - `reload` reads every source again and returns what changed.

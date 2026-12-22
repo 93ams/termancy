@@ -202,7 +202,7 @@ pub const schema_command = cli.command(.{
     .name = "schema",
     .summary = "Infer a JSON Schema, or check files against one",
     .group = group,
-    .subcommands = .{ infer, check },
+    .subcommands = .{ infer, check, env_example },
 });
 
 const infer = cli.command(.{
@@ -243,6 +243,41 @@ const check = cli.command(.{
 fn runCheck(ctx: *cli.Context) !void {
     const tree = try load.parseFile(ctx, ctx.args[0], null);
     try files.validateFiles(ctx, tree, ctx.args[1..]);
+}
+
+const EnvExampleFlags = struct {
+    prefix: ?[]const u8 = null,
+};
+const env_example_flags = cli.flags(EnvExampleFlags, field.Set(.{field.Spec(EnvExampleFlags){
+    .fields = .{
+        .prefix = .{ .help = "Prepend this and _ to every name, as --env-prefix reads them" },
+    },
+}}), .{ .fields = .{
+    .prefix = .{ .value_name = "prefix" },
+} });
+
+const env_example = cli.command(.{
+    .name = "env",
+    .summary = "Print a .env.example for a JSON Schema",
+    .description =
+    \\Print one NAME=value line for each setting <schema> declares, named the way
+    \\--env-prefix reads it (server.port with --prefix APP is APP_SERVER_PORT), after its
+    \\description as a comment, and set to its default. Secrets (writeOnly) and settings
+    \\without a default are left blank. "termancy cfg validate --schema <schema>
+    \\--env-prefix APP" warns about variables with the prefix that are none of them.
+    ,
+    .flags = env_example_flags,
+    .args = .{ .min = 1, .max = 1, .usage = "<schema>", .complete = load.completeConfigFiles },
+    .examples =
+    \\termancy cfg schema env schema.json --prefix APP > .env.example
+    ,
+    .run = runEnvExample,
+});
+
+fn runEnvExample(ctx: *cli.Context, flags: EnvExampleFlags) !void {
+    const schema = try load.parseFile(ctx, ctx.args[0], null);
+    const options: cfg.schema.EnvExampleOptions = .{ .prefix = flags.prefix orelse "" };
+    try cfg.schema.writeEnvExample(ctx.arena, ctx.out, schema, options);
 }
 
 pub const edit = cli.command(.{
@@ -444,4 +479,37 @@ test "merge --base merges three ways, keeping comments, and fails on conflicts" 
     const after = try readTmp(tmp, "ours.toml");
     defer testing.allocator.free(after);
     try testing.expectEqualStrings("# mine\na = 2\nb = 3\nc = 5\nd = true\n", after);
+}
+
+test "schema env writes a .env.example, and validate warns about unknown variables" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "schema.json", .data =
+        \\{"properties": {"port": {"type": "integer", "default": 80, "description": "Port"},
+        \\ "token": {"type": "string", "writeOnly": true, "default": "x"},
+        \\ "db": {"type": "object", "properties": {"url": {"type": "string"}}}}}
+    });
+    // No port in the file: $APP_PORT, text, is not read into it for the check.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.toml", .data = "[db]\nurl = \"u\"\n" });
+    const schema = try std.fs.path.join(testing.allocator, &.{ dir, "schema.json" });
+    defer testing.allocator.free(schema);
+    const app = try std.fs.path.join(testing.allocator, &.{ dir, "app.toml" });
+    defer testing.allocator.free(app);
+
+    const example = try termancy(&.{ "cfg", "schema", "env", schema, "--prefix", "APP" });
+    defer example.deinit();
+    try example.expect(0, "# Port\nAPP_PORT=80\n\nAPP_TOKEN=\n\nAPP_DB_URL=\n", "");
+
+    const root: cli.App = .{ .root = &@import("../../main.zig").root, .completion_command = false };
+    const argv = &.{ "cfg", "-c", app, "--env-prefix", "APP", "validate", "--schema", schema };
+    const env = &.{ .{ "APP_PROT", "2" }, .{ "APP_PORT", "8080" } };
+    const validated = try cli.testing.run(root, argv, .{ .env = env });
+    defer validated.deinit();
+    try validated.expect(
+        0,
+        "configuration: ok\n",
+        "termancy: warning: $APP_PROT: no setting reads it; did you mean $APP_PORT?\n",
+    );
 }

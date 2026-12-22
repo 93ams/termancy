@@ -58,8 +58,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
   `field.isString`, helpers `cli` and `cfg` share.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,
-  `cfg.csv`, `cfg.plist`, and `Format`'s `csv`, `tsv`, and `plist`: new, they stay outside
-  until they have been used for a release.
+  `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`, and
+  `schema.envExample` and `schema.writeEnvExample`: new, they stay outside until they have
+  been used for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.
 - The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig

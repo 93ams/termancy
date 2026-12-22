@@ -150,26 +150,55 @@ fn validateEffective(ctx: *cli.Context, schema: ?cfg.Value) !void {
     defer config.deinit();
     if (schema) |s| {
         var problems: std.ArrayList(cfg.Diagnostic) = .empty;
-        if (!try cfg.schema.validate(ctx.arena, s, try config.resolve(), .{}, &problems)) {
-            for (problems.items) |*problem| {
-                config.locateDiagnostic(problem);
-                try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
-                try ctx.err.print("{f}", .{problem.*});
-                const origin = if (problem.file.len > 0) null else try config.explain(problem.key);
-                if (origin) |o| try ctx.err.print(" (from {s}{s})", switch (o.layer) {
-                    .env => .{ "$", o.source },
-                    .override => .{ "", "--set" },
-                    .default => .{ "", "a default" },
-                    .profile => .{ "the profile in ", o.source },
-                    .file, .flag => .{ "", o.source },
-                });
-                try ctx.err.writeByte('\n');
-                if (config.sourceText(problem.file)) |text| try problem.writeSnippet(ctx.err, text);
-            }
-            return error.CommandFailed;
+        const valid = try cfg.schema.validate(ctx.arena, s, try config.resolve(), .{}, &problems);
+        for (problems.items) |*problem| {
+            config.locateDiagnostic(problem);
+            try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
+            try ctx.err.print("{f}", .{problem.*});
+            const origin = if (problem.file.len > 0) null else try config.explain(problem.key);
+            if (origin) |o| try ctx.err.print(" (from {s}{s})", switch (o.layer) {
+                .env => .{ "$", o.source },
+                .override => .{ "", "--set" },
+                .default => .{ "", "a default" },
+                .profile => .{ "the profile in ", o.source },
+                .file, .flag => .{ "", o.source },
+            });
+            try ctx.err.writeByte('\n');
+            if (config.sourceText(problem.file)) |text| try problem.writeSnippet(ctx.err, text);
         }
+        // Last, as registering keys reads more of the environment: the schema says which
+        // keys are settings, so a variable with the prefix that maps to none is a typo.
+        if (global.env_prefix != null) {
+            var keys: std.ArrayList([]const u8) = .empty;
+            try schemaKeys(ctx.arena, s, "", &keys);
+            try config.registerKeys(keys.items);
+            for (try config.unknownEnv(ctx.arena, .{})) |unknown| {
+                ctx.warn("{s}: {s}", .{ unknown.key, unknown.message });
+            }
+        }
+        if (!valid) return error.CommandFailed;
     }
     try ctx.out.writeAll("configuration: ok\n");
+}
+
+/// The key of each property of `schema` that is not an object with properties.
+fn schemaKeys(
+    arena: std.mem.Allocator,
+    schema: cfg.Value,
+    key: []const u8,
+    out: *std.ArrayList([]const u8),
+) std.mem.Allocator.Error!void {
+    if (schema != .table) return;
+    const properties = schema.table.get("properties") orelse {
+        if (key.len > 0) try out.append(arena, key);
+        return;
+    };
+    if (properties != .table) return;
+    var it = properties.table.iterator();
+    while (it.next()) |entry| {
+        const sub = try cfg.path.join(arena, key, entry.key_ptr.*);
+        try schemaKeys(arena, entry.value_ptr.*, sub, out);
+    }
 }
 
 /// Checks that each of `files` parses and, with a `schema`, conforms to it; prints
