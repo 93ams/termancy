@@ -56,6 +56,13 @@ doc comment says.
 
 The public suffix file is embedded whole, header included, so the binary carries the notice.
 
+Tests also read upstream files from `src/term/testdata/`, which are not built into any binary:
+
+| file | from | licence |
+|---|---|---|
+| `GraphemeBreakTest.txt`, `BidiCharacterTest.txt` (every 40th case) | the Unicode Character Database | Unicode License v3 |
+| `JSON.tmLanguage.json` | [vscode-JSON.tmLanguage](https://github.com/microsoft/vscode-JSON.tmLanguage), as VS Code ships it | MIT (`JSON.tmLanguage.LICENSE`) |
+
 ## Fuzzing
 
 Parsers are fuzzed with seeded generators: random trees must round-trip through every `cfg`

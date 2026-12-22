@@ -32,6 +32,23 @@ pub const Options = struct {
     emoji: bool = true,
     /// Keep the line breaks inside paragraphs instead of reflowing them.
     preserve_newlines: bool = false,
+    /// Highlights code blocks before the built-in languages do, such as TextMate grammars
+    /// (`highlight.Grammar.Set.highlighter`).
+    code: ?Highlighter = null,
+};
+
+/// A highlighter of code blocks: `write` writes one and returns true, or returns false for
+/// a language it does not know.
+pub const Highlighter = struct {
+    context: *const anyopaque,
+    write: *const fn (
+        context: *const anyopaque,
+        gpa: Allocator,
+        w: *Writer,
+        language: []const u8,
+        text: []const u8,
+        theme: highlight.Theme,
+    ) (Writer.Error || Allocator.Error)!bool,
 };
 
 /// How each element looks: a style, and the text before and after it.
@@ -970,7 +987,12 @@ const Renderer = struct {
         var highlighted: Writer.Allocating = .init(r.arena);
         const lang = if (language.len > 0) highlight.language(language) else null;
         if (r.sheet.code_theme) |theme| {
-            if (lang) |l| {
+            const custom = if (r.options.code) |h|
+                language.len > 0 and
+                    try h.write(h.context, r.arena, &highlighted.writer, language, text, theme)
+            else
+                false;
+            if (custom) {} else if (lang) |l| {
                 try highlight.write(&highlighted.writer, text, l, theme);
             } else {
                 try r.sheet.code_block.style.paint(&highlighted.writer, text);

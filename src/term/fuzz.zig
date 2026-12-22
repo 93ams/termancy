@@ -1,7 +1,7 @@
 //! Coverage-guided fuzz tests of `term`'s parsers of untrusted input: terminal output (the
 //! escape-sequence `Parser` and the `vt` screen it drives), terminal input (`input.Decoder`),
 //! Markdown, PNG and GIF, TrueType fonts, syntax highlighting, regular expressions (a
-//! tape's `Wait /pattern/`), and bidirectional text.
+//! tape's `Wait /pattern/`), TextMate grammars, and bidirectional text.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and each target's
@@ -19,6 +19,7 @@ const TrueType = @import("TrueType.zig");
 const highlight = @import("highlight.zig");
 const Regex = @import("Regex.zig");
 const bidi = @import("bidi.zig");
+const Grammar = @import("Grammar.zig");
 
 /// The longest input a target reads (regressions included: longer ones are cut).
 const max_input = 1 << 13;
@@ -511,6 +512,10 @@ test "fuzz: regex" {
         "\x11ready in [0-9]+msready in 42ms",
         "\x13^(?:a|b)*?c{2,3}\\b$abbacc",
         "\x10[^\\d\\s]+\\w{1,}.$x\xc3\xa9 1",
+        "\x1b(?<q>\"+)(?>[^\"]++|\\k<q>)*\"\"" ++
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\"\"",
+        "\x18(?=(\\w+))\\1(?<!x)\\b\\h{2}" ++
+            "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab",
     } ++ regex_regressions);
 }
 
@@ -519,6 +524,53 @@ const regex_regressions = [_][]const u8{
     // A class decoded a UTF-8 sequence the end of the text cut short.
     "\x03[a]\xe4\xb8",
 };
+
+// TextMate grammars.
+
+/// A grammar with regions, captures, `while`, and an end that refers to its begin: any
+/// source splits into tokens that put together are the source.
+const fuzz_grammar =
+    \\{"scopeName": "source.f", "patterns": [
+    \\  {"match": "\\b(let)\\s+(\\w+)", "captures": {"1": {"name": "keyword"},
+    \\    "2": {"name": "variable"}}},
+    \\  {"begin": "\"", "end": "\"", "name": "string", "patterns": [{"match": "\\\\."}]},
+    \\  {"begin": "<<(\\w+)", "end": "^\\1$", "name": "string.heredoc"},
+    \\  {"begin": "^>", "while": "^>", "name": "markup.quote",
+    \\    "patterns": [{"include": "$self"}]},
+    \\  {"begin": "\\(", "end": "\\)", "patterns": [{"include": "$self"}]},
+    \\  {"match": "(?=x)"}, {"match": "\\d+", "name": "constant.numeric"}
+    \\]}
+;
+
+fn fuzzGrammar(grammar: *const Grammar, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const Sink = struct {
+        w: *std.Io.Writer,
+        pub fn token(s: @This(), text: []const u8, _: []const []const u8) !void {
+            try s.w.writeAll(text);
+        }
+    };
+    try grammar.tokenize(testing.allocator, bytes, Sink{ .w = &out.writer });
+    try testing.expectEqualStrings(bytes, out.written());
+}
+
+test "fuzz: grammar" {
+    var grammar = try Grammar.load(testing.allocator, fuzz_grammar);
+    defer grammar.deinit();
+    try testing.expectEqual(0, grammar.skipped);
+    const seeds = [_][]const u8{
+        "let x = \"a\\\"b\" (1 (2)) <<EOF\nbody\nEOF\n> quoted (3\n> more\nx\n",
+        "((((\"\n\n<<A\nA",
+        "\r\n\xff\x00",
+    };
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const corpus = try inputs(arena_state.allocator(), &seeds);
+    try testing.fuzz(@as(*const Grammar, &grammar), fuzzGrammar, .{ .corpus = corpus });
+}
 
 // Bidirectional text.
 

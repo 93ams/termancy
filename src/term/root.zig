@@ -23,7 +23,7 @@
 //! | `Canvas`, `Layer` | blocks at positions, stacked by depth: dialogs, toasts, popups |
 //! | `Table` | a table drawn as text: header, rows, borders, cell styles, a width to fit |
 //! | `List`, `Tree` | lists (bullets, numbers, letters, roman) and trees drawn as text |
-//! | `highlight` | syntax highlighting: 30 languages, themes (charm, dracula, monokai, ...) |
+//! | `highlight` | syntax highlighting: 30 languages, themes, TextMate grammars (`Grammar`) |
 //! | `TrueType` | TrueType fonts: glyphs by codepoint, metrics, anti-aliased masks |
 //! | `image` | RGBA images; PNG and GIF written and read; JPEG read (baseline, progressive) |
 //! | `graphics` | images in the terminal: kitty, iTerm2, sixel, or half-block mosaic |
@@ -31,7 +31,7 @@
 //! | `diff` | line diffs (Myers): `unified` writes `diff -u` output, colored or plain |
 //! | `raster` | a screen drawn as pixels in a font, and the window around it |
 //! | `fonts` | the machine's fonts, found by family name, loaded with fallbacks |
-//! | `Regex` | regular expressions for waiting on screens and matching lines |
+//! | `Regex` | regular expressions in Oniguruma syntax: tapes, lines, grammars |
 //! | `markdown` | Markdown rendered for the terminal, as glamour: style sheets, highlighting |
 //! | `live` | spinners, progress bars, step lists: redrawn in place, or a line per change |
 //! | `i18n` | the user's locale, plural rules, choosing a translation, filling in templates |

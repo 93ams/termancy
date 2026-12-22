@@ -23,6 +23,7 @@ const Flags = struct {
     all: bool = false,
     hyperlinks: bool = true,
     preserve_newlines: bool = false,
+    grammars: ?[]const u8 = null,
 };
 const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .style = .{ .help = "dark, light, auto, notty, ascii, dracula, " ++
@@ -34,11 +35,14 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .all = .{ .help = "Also list hidden files and directories" },
     .hyperlinks = .{ .help = "Make links clickable where the terminal can" },
     .preserve_newlines = .{ .help = "Keep the line breaks inside paragraphs" },
+    .grammars = .{ .help = "A directory of TextMate grammars (*.tmLanguage.json) to " ++
+        "highlight code blocks with, before the built-in languages" },
 } }}), .{ .fields = .{
     .style = .{ .short = 's', .env = "GLAMOUR_STYLE" },
     .width = .{ .short = 'w' },
     .pager = .{ .short = 'p' },
     .all = .{ .short = 'a' },
+    .grammars = .{ .env = "TERMANCY_GRAMMARS" },
 } });
 
 pub const command = cli.command(.{
@@ -78,6 +82,11 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         .hyperlinks = flags.hyperlinks and color != .none,
         .preserve_newlines = flags.preserve_newlines,
     };
+    if (flags.grammars) |dir| {
+        const set = try ctx.arena.create(tui.term.highlight.Grammar.Set);
+        set.* = .{ .grammars = try loadGrammars(ctx, dir) };
+        options.code = set.highlighter();
+    }
 
     // A directory: pick a file from it (at a terminal), or list what it has.
     if (!std.mem.eql(u8, source_arg, "-") and !isRemote(source_arg)) {
@@ -253,6 +262,31 @@ fn fetchError(err: anyerror) []const u8 {
         error.TooLarge => "too large",
         else => "cannot be fetched",
     };
+}
+
+/// The TextMate grammars in `path`, each `*.tmLanguage.json` file; one that does not load
+/// is left out with a warning.
+fn loadGrammars(ctx: *cli.Context, path: []const u8) ![]const tui.term.highlight.Grammar {
+    const Grammar = tui.term.highlight.Grammar;
+    var dir = Io.Dir.cwd().openDir(ctx.io, path, .{ .iterate = true }) catch |err|
+        return ctx.fail("{s}: {t}", .{ path, err });
+    defer dir.close(ctx.io);
+    var grammars: std.ArrayList(Grammar) = .empty;
+    var it = dir.iterate();
+    while (try it.next(ctx.io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".tmLanguage.json")) continue;
+        const limit: Io.Limit = .limited(16 << 20);
+        const json = dir.readFileAlloc(ctx.io, entry.name, ctx.arena, limit) catch |err| {
+            ctx.warn("{s}: {t}", .{ entry.name, err });
+            continue;
+        };
+        const grammar = Grammar.load(ctx.arena, json) catch |err| {
+            ctx.warn("{s}: {t}", .{ entry.name, err });
+            continue;
+        };
+        try grammars.append(ctx.arena, grammar);
+    }
+    return grammars.items;
 }
 
 fn isDirectory(io: Io, path: []const u8) bool {

@@ -12,11 +12,17 @@
 //! never fails on code it does not understand. Languages: Zig, C, C++, Rust, Go, Python,
 //! JavaScript, TypeScript, Java, Kotlin, Swift, C#, Ruby, Lua, PHP, shell, PowerShell, SQL,
 //! JSON, YAML, TOML, INI, HTML/XML, CSS, Dockerfile, Makefile, diff, Markdown, and VHS tapes.
+//!
+//! Other languages come from TextMate grammars (`Grammar`), as editors highlight them;
+//! `writeSyntax` takes either.
 
 const std = @import("std");
 const Writer = std.Io.Writer;
 const Style = @import("Style.zig");
 const Color = @import("ansi.zig").Color;
+
+/// TextMate grammars, loaded from their JSON: `Grammar.load`.
+pub const Grammar = @import("Grammar.zig");
 
 /// What a piece of source is.
 pub const Kind = enum {
@@ -95,6 +101,26 @@ pub fn writeNamed(
 ) Writer.Error!void {
     if (language(name)) |lang| return write(w, source, lang, theme);
     try theme.styleOf(.text).paint(w, source);
+}
+
+/// What source is highlighted by: a built-in language or a loaded grammar.
+pub const Syntax = union(enum) {
+    language: *const Language,
+    grammar: *const Grammar,
+};
+
+/// `write` for either kind of syntax; a grammar needs `gpa` for its state.
+pub fn writeSyntax(
+    gpa: std.mem.Allocator,
+    w: *Writer,
+    source: []const u8,
+    syntax: Syntax,
+    theme: Theme,
+) (Writer.Error || std.mem.Allocator.Error)!void {
+    switch (syntax) {
+        .language => |lang| try write(w, source, lang, theme),
+        .grammar => |g| try g.write(gpa, w, source, theme),
+    }
 }
 
 /// One token.
