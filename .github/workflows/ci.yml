@@ -43,6 +43,12 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.0
+      # Windows and macOS file systems ignore case, so two paths that differ only in case
+      # check out as one file there.
+      - name: No paths that differ only in case
+        run: |
+          clash=$(git ls-files | sort -f | uniq -di)
+          if [ -n "$clash" ]; then echo "paths differing only in case: $clash"; exit 1; fi
       - run: zig build check --summary all
       # Size and startup budgets of the smallest cli, cfg, and tui applications (measured
       # on Linux, bench/budget.zig), and the bytes tui writes per frame (bench/frames.zig).

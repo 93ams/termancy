@@ -276,7 +276,7 @@ test "in another language" {
         .arena = arena.allocator(),
         .in = &in,
         .out = &out.writer,
-        .messages = &@import("messages.zig").german,
+        .messages = &@import("translations.zig").german,
     };
     try testing.expectEqual(true, try lines.confirm("Weiter?", false));
     try testing.expectEqualSlices(usize, &.{1}, (try lines.choose("", &.{ "a", "b" }, .{
