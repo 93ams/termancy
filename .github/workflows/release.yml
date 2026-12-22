@@ -2,6 +2,11 @@
 # as `termancy update` expects (termancy-<os>-<cpu>.tar.gz, .zip for Windows), with SHA256SUMS, an
 # Ed25519 signature beside each archive, and Homebrew, Scoop, and winget manifests.
 #
+# Each archive also gets patches from the newest release and the newest stable one
+# (<archive>.from-<version>.patch, signed too), which termancy update downloads instead of
+# the archive when it runs that version. SHA256SUMS lists the executable each archive holds
+# as <archive>.unpacked, which a patch's result is checked against.
+#
 # The signing key is the repository secret TERMANCY_SIGNING_KEY, made once with
 # `termancy release keygen`. termancy's update requires signatures made with it (the public
 # half is in src/cmd/update.zig), so the release fails without the secret.
@@ -72,12 +77,54 @@ jobs:
                 mv "$exe.signed" "$exe"
                 osslsigncode verify -in "$exe" > /dev/null
               fi
-              (cd "out/$target/bin" && zip -q "$GITHUB_WORKSPACE/dist/termancy-$os-$cpu.zip" termancy.exe)
+              archive=termancy-$os-$cpu.zip exe=termancy.exe
+              (cd "out/$target/bin" && zip -q "$GITHUB_WORKSPACE/dist/$archive" $exe)
             else
-              tar -C "out/$target/bin" -czf "dist/termancy-$os-$cpu.tar.gz" termancy
+              archive=termancy-$os-$cpu.tar.gz exe=termancy
+              tar -C "out/$target/bin" -czf "dist/$archive" $exe
             fi
+            sum=$(sha256sum < "out/$target/bin/$exe" | cut -d' ' -f1)
+            printf '%s  %s.unpacked\n' "$sum" "$archive" >> unpacked.sums
           done
           (cd dist && sha256sum * > SHA256SUMS)
+          cat unpacked.sums >> dist/SHA256SUMS
+
+      - name: Patches from earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The newest release, and the newest stable one: where termancy update starts from
+          # on either channel. Not this tag's own release, should the job run again.
+          previous=$({
+            gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'
+            gh release view --json tagName --jq .tagName 2>/dev/null || true
+          } | grep -vx "$GITHUB_REF_NAME" | sort -u || true)
+          tool=out/x86_64-linux-musl/bin/termancy # ReleaseSafe, and runs here
+          unpack() {
+            case $1 in *.zip) unzip -q "$1" -d "$2" ;; *) tar -xzf "$1" -C "$2" ;; esac
+          }
+          for tag in $previous; do
+            mkdir -p "previous/$tag"
+            if ! gh release download "$tag" --dir "previous/$tag" \
+                --pattern 'termancy-*.tar.gz' --pattern 'termancy-*.zip'; then
+              echo "::warning::cannot download $tag; no patches from it"
+              continue
+            fi
+            for archive in dist/termancy-*.tar.gz dist/termancy-*.zip; do
+              name=$(basename "$archive")
+              [ -f "previous/$tag/$name" ] || continue
+              rm -rf old new && mkdir old new
+              unpack "previous/$tag/$name" old && unpack "$archive" new
+              exe=termancy && case $name in *.zip) exe=termancy.exe ;; esac
+              patch="dist/$name.from-${tag#v}.patch"
+              "$tool" release diff "old/$exe" "new/$exe" -o "$patch"
+              if [ "$(stat -c %s "$patch")" -ge "$(stat -c %s "$archive")" ]; then
+                echo "$(basename "$patch") is no smaller than $name; not published"
+                rm "$patch"
+              fi
+            done
+          done
+          rm -rf old new previous
 
       - name: Sign
         env:
@@ -88,9 +135,10 @@ jobs:
             exit 1
           fi
           cd dist
-          ../zig-out/bin/termancy release sign *.tar.gz *.zip
+          shopt -s nullglob # a release without patches
+          ../zig-out/bin/termancy release sign *.tar.gz *.zip *.patch
           key=$(sed -n 's/^const public_key = "\(.*\)";$/\1/p' ../src/cmd/update.zig)
-          ../zig-out/bin/termancy release verify --public-key "$key" *.tar.gz *.zip
+          ../zig-out/bin/termancy release verify --public-key "$key" *.tar.gz *.zip *.patch
 
       - name: Manifests
         run: |
