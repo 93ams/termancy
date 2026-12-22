@@ -9,6 +9,10 @@ git history.
 
 ### Breaking
 
+- **tui components take text from `Messages`:** `confirm.prompt`, `affirmative`, and
+  `negative`, `Form.required_message`, `too_few_message`, `Form.Confirm.affirmative` and
+  `negative`, and `Prompts.invalid_message` are optional; null takes the translated text.
+  Form's `Styles.*` themes are `fromTheme` of the matching `tui.Theme`.
 - **tui:** `progress` and `notification` are reserved `Model` declaration names, and
   `Cmd.Item` has a `.notify` variant (exhaustive switches over it need a branch).
 - **`cfg.ini.write` takes a third argument, `WriteOptions`** (empty for now), as the other
@@ -218,6 +222,17 @@ git history.
 
 ### Added
 
+- **Accessible `tui.run`:** under `ACCESSIBLE`, a model with `askPlainly` is asked in plain
+  lines instead of being drawn (`RunOptions.accessible`); select, multiselect, filter,
+  confirm, input, textarea, table, and filepicker have it.
+- **`tui.Theme`** (charm_dark and charm_light, dracula, catppuccin, base16, base) and
+  `Theme.Pair`. Every component gets `Styles.fromTheme` and `useTheme`; `Options.theme`
+  picks light or dark from the terminal's background, and `base` without colours.
+- **Translatable component text:** `tui.Messages` and `tui.messages.german`, set by
+  `Options.messages` or chosen by locale from `RunOptions.languages`, with `useMessages` on
+  the components and `plain.Lines.messages`.
+- **`term.i18n`** holds `Locale`, `detect`, the plural rules, `pick`, and `render`; the
+  `cli.i18n` names are kept.
 - **Taskbar progress and notifications:** `term.capability` reports which terminals show
   taskbar or tab progress (OSC 9;4) and desktop notifications. `term.live` and `ctx.live`
   report their progress there and clear it on finish, clear, and a terminating signal;
