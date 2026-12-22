@@ -33,6 +33,7 @@ const Messages = @import("Messages.zig");
 const interrupt = @import("interrupt.zig");
 const prompt = @import("prompt.zig");
 const paging = @import("pager.zig");
+const stats = @import("usage.zig");
 const repl = @import("repl.zig");
 const i18n = @import("i18n.zig");
 const flow = @import("flow.zig");
@@ -141,6 +142,12 @@ autocorrect: Autocorrect = .off,
 pager: bool = false,
 /// How help and the runner's messages look on a stream that takes color. See `Theme.zig`.
 theme: *const Theme = &.default,
+
+/// Count which commands and flags are used, in a file in the app's state directory
+/// (`$XDG_STATE_HOME/<app>/usage`, `~/Library/Application Support/<app>/state/usage`,
+/// `%LOCALAPPDATA%\<app>\state\usage`), never sent anywhere; the hidden command
+/// `<app> __usage` prints the counts. Flag values are not kept. See `usage.zig`.
+usage_stats: bool = false,
 
 /// The choices of `App.autocorrect`.
 pub const Autocorrect = enum { off, prompt, run };
@@ -422,6 +429,10 @@ fn executeIn(
             };
             return exit_success;
         }
+        if (app.usage_stats and std.mem.eql(u8, args[0], stats.command)) {
+            try stats.report(env.io, arena, env.environ, app.displayName(), env.out);
+            return exit_success;
+        }
         const is_help = app.help_command and std.mem.eql(u8, args[0], "help");
         if (is_help and args.len > 1 and std.mem.eql(u8, args[1], "--search")) {
             return app.searchHelp(arena, env, root, args[2..], translation);
@@ -569,6 +580,7 @@ fn executeIn(
         return exit_success;
     }
 
+    if (app.usage_stats) stats.record(env.io, arena, env.environ, app.displayName(), result);
     var ctx: Context = .{
         .io = env.io,
         .gpa = env.gpa,
@@ -1411,7 +1423,9 @@ test "ctx.lock: one process at a time, naming the holder; released when the comm
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir);
-    const env = [_][2][]const u8{ .{ "XDG_RUNTIME_DIR", dir }, .{ "TMPDIR", dir }, .{ "TEMP", dir } };
+    const env = [_][2][]const u8{
+        .{ "XDG_RUNTIME_DIR", dir }, .{ "TMPDIR", dir }, .{ "TEMP", dir },
+    };
 
     // Free: the command runs, and the lock is let go when it ends.
     const first = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
@@ -1441,6 +1455,49 @@ test "ctx.lock: one process at a time, naming the holder; released when the comm
     const after = try cli_testing.run(app, &.{"job"}, .{ .env = &env });
     defer after.deinit();
     try after.expect(0, "ran\n", "");
+}
+
+test "usage_stats counts commands and flags, without values, for __usage" {
+    if (builtin.os.tag == .wasi) return error.SkipZigTest;
+    const Flags = struct { force: bool = false, env: []const u8 = "dev" };
+    const Deploy = struct {
+        fn run(_: *Context, _: Flags) !void {}
+    };
+    const tree = comptime spec.command(.{ .name = "app", .subcommands = .{
+        spec.command(.{ .name = "deploy", .flags = Flags, .run = Deploy.run }),
+    } });
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    // The state directory on each system.
+    const env = [_][2][]const u8{
+        .{ "XDG_STATE_HOME", dir }, .{ "HOME", dir }, .{ "LOCALAPPDATA", dir },
+    };
+    const app: App = .{ .root = &tree, .usage_stats = true };
+    const runs = [_][]const []const u8{
+        &.{ "deploy", "--force", "--env", "prod-secret" },
+        &.{"deploy"},
+        &.{ "deploy", "--help" },
+    };
+    for (runs) |args| {
+        const ran = try cli_testing.run(app, args, .{ .env = &env });
+        defer ran.deinit();
+        try testing.expectEqual(0, ran.status);
+    }
+    const counts = try cli_testing.run(app, &.{"__usage"}, .{ .env = &env });
+    defer counts.deinit();
+    try counts.expect(0, "     2  deploy\n     1  deploy --env\n     1  deploy --force\n", "");
+    if (builtin.os.tag == .linux) {
+        const gpa = testing.allocator;
+        const kept = try tmp.dir.readFileAlloc(testing.io, "app/usage", gpa, .unlimited);
+        defer gpa.free(kept);
+        try testing.expectEqualStrings("deploy --force --env\ndeploy\n", kept);
+    }
+    // Off: no file, no command.
+    const off = try cli_testing.run(.{ .root = &tree }, &.{"__usage"}, .{ .env = &env });
+    defer off.deinit();
+    try testing.expectEqual(2, off.status);
 }
 
 test "help_command off, help for unknown commands, no version" {

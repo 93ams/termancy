@@ -244,6 +244,7 @@ All off by default.
 |---|---|
 | `response_files` | `@args.txt` expands to its words |
 | `prefix_matching` | `app conf` runs `config` |
+| `usage_stats` | counts the commands and flags used (never their values) in a file in the app's state directory, never sent anywhere; `app __usage` prints the counts |
 | `autocorrect = .prompt` | an unknown command close to a known one asks "Did you mean "deploy"? [Y/n]" and runs it on yes; `.run` runs it with a warning, as git's `help.autocorrect`. Only in an interactive run |
 | `plugin_prefix = "app-"` | `app deploy` runs `app-deploy` from `PATH`, as git does |
 | `cancel_on_interrupt` | Ctrl-C cancels the command's `std.Io` work, runs `cleanup`, exits 130 |
