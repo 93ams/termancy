@@ -133,8 +133,9 @@ pub const Document = struct {
 /// Whether any line of `source` is a comment in `format`.
 pub fn hasComments(source: []const u8, format: cfg.Format) bool {
     const markers: []const []const u8 = switch (format) {
-        .json => return false,
+        .json, .csv, .tsv => return false,
         .zon, .jsonc, .kdl => &.{ "//", "/*" },
+        .plist => &.{"<!--"},
         .ini => &.{ ";", "#" },
         .toml, .yaml, .dotenv => &.{"#"},
         .hcl => &.{ "#", "//", "/*" },

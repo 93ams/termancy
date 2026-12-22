@@ -1,6 +1,6 @@
 # `cfg`
 
-Layered configuration: TOML, YAML, JSON, ZON, dotenv, INI, KDL, HCL; defaults, files, profiles, environment,
+Layered configuration: TOML, YAML, JSON, ZON, dotenv, INI, KDL, HCL, property lists; defaults, files, profiles, environment,
 flags, overrides; decoding into structs; provenance. The role [viper] plays in Go.
 
 [viper]: https://github.com/spf13/viper
@@ -23,7 +23,7 @@ reads one, and the other formats write it as text, which they read back as a str
 
 ## Formats
 
-All read, with errors at line and column, and all but HCL written:
+All read, with errors at line and column (CSV at its line), and all but HCL written:
 
 | | |
 |---|---|
@@ -36,6 +36,8 @@ All read, with errors at line and column, and all but HCL written:
 | INI | `.ini`, `.cfg`, `.conf`: `[section.sub]` headers, `key = value` or `key: value`, `;` and `#` comments; values are text. A repeated key keeps its last value, or every value as a list with `config.useIni(.{ .repeated = .list })`; `useCaseInsensitiveKeys`, called before the INI is loaded, makes `[Build]` and `[build]` one section |
 | KDL | 2.0.0, `.kdl`: every string, number, keyword, and comment form; type annotations are dropped. A node without properties or children is its arguments (one: that value; several: an array; none: `true`); a node with them is a table of properties then children, and its arguments, which must be strings, name nested tables (`bind "Ctrl a" { quit }` is `bind."Ctrl a".quit`); a name repeated in one table is an array of the nodes. Written back as nodes and children blocks; an array needs two or more elements, and one inside an array two or more scalars, or it cannot be written |
 | HCL | `.hcl`, read-only: HCL 2's native syntax without expressions. Attributes, blocks with labels (`resource "aws_s3_bucket" "logs" { ... }` is the table `resource.aws_s3_bucket.logs`; blocks repeated at one type and labels are an array), `#`, `//`, `/* */` comments; numbers, `true`, `false`, `null`, quoted strings with escapes, heredocs (`<<EOT`, `<<-EOT`), lists, objects. `${...}` and `%{...}` inside strings stay as text; any other expression (`var.x`, `f(x)`, `1 + 2`) is a syntax error. An attribute set twice is an error. `.tf` is not registered: Terraform files are mostly expressions |
+| CSV, TSV | `.csv`, `.tsv`: RFC 4180 quoting (`"a, b"`, `""` for a quote, line breaks in quotes). The header's names key an array of tables, its fields text; `cfg.csv.parseWith` takes another separator, no header (an array of arrays), and `.infer` to type fields as `cfg.infer` does. Written with a header of every row's keys. A document is an array, so `convert` and `Format` read it, not a `Config` |
+| Property list | `.plist`, Apple's XML: `dict`, `array`, `string`, `integer`, `real`, `true`, `false`, `date` (a date-time), `data` (its base64 text, as a string); comments, CDATA, and the five XML entities and character references. Written as Apple writes it; null cannot be. Binary property lists are not read |
 
 ## Layers
 

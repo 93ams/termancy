@@ -83,7 +83,7 @@ const cfg_subcommands =
     "schema\tInfer a JSON Schema, or check files against one\n";
 
 const unknown_format = "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, " ++
-    ".kdl, or .hcl)";
+    ".kdl, .hcl, .csv, .tsv, or .plist)";
 
 const get_usage = "Usage:\n  termancy cfg get [flags] <key>\n";
 
@@ -599,6 +599,22 @@ const cases = [_]Case{
             "      \"port\": 7007\n    }\n  }\n}\n",
     },
     .{
+        .name = "convert CSV to JSON, and JSON to a property list",
+        .args = &.{ "cfg", "convert", "hosts.csv", "--to", "json" },
+        .stdout = "[\n  {\n    \"host\": \"alpha\",\n    \"note\": \"first, main\"\n  },\n" ++
+            "  {\n    \"host\": \"beta\",\n    \"note\": \"\"\n  }\n]\n",
+    },
+    .{
+        .name = "read a property list",
+        .args = &.{ "cfg", "-c", "app.plist", "get", "server.port" },
+        .stdout = "8080\n",
+    },
+    .{
+        .name = "convert a property list to TOML",
+        .args = &.{ "cfg", "convert", "app.plist", "--to", "toml" },
+        .stdout = "name = \"from-plist\"\n\n[server]\nport = 8080\ntls = true\n",
+    },
+    .{
         .name = "HCL is read-only",
         .args = &.{ "cfg", "convert", "app.ini", "--to", "hcl" },
         .stderr = "termancy: hcl is read-only: it cannot be written\n",
@@ -1064,7 +1080,7 @@ const cases = [_]Case{
         .name = "convert to an unknown format",
         .args = &.{ "cfg", "convert", "data.json", "--to", "xml" },
         .stderr = "termancy: invalid value \"xml\" for flag --to: expected one of " ++
-            "json, yaml, toml, zon, env, jsonc, ini, kdl, hcl\n" ++
+            "json, yaml, toml, zon, env, jsonc, ini, kdl, hcl, csv, tsv, plist\n" ++
             "Run 'termancy cfg convert --help' for usage.\n",
         .status = 2,
     },
@@ -1110,7 +1126,7 @@ const cases = [_]Case{
         .stderr =
         \\termancy: bad.toml:2:5: expected a value
         \\termancy: bad.yaml:3:2: inconsistent indentation
-        \\termancy: notes.txt: unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, .kdl, or .hcl)
+        \\termancy: notes.txt: unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, .kdl, .hcl, .csv, .tsv, or .plist)
         \\termancy: bad.json:1:9: invalid JSON
         \\termancy: missing.toml: no such file
         \\
@@ -1702,7 +1718,7 @@ const cases = [_]Case{
     .{
         .name = "completion of convert formats",
         .args = &.{ "__complete", "cfg", "convert", "--to", "" },
-        .stdout = "json\nyaml\ntoml\nzon\nenv\njsonc\nini\nkdl\nhcl\n",
+        .stdout = "json\nyaml\ntoml\nzon\nenv\njsonc\nini\nkdl\nhcl\ncsv\ntsv\nplist\n",
     },
     .{
         .name = "completion of shells",
@@ -2574,7 +2590,7 @@ const zsh_cases = [_]ShellCase{
     .{ .words = &.{ "cfg", "get", "k" }, .stdout = "<files>\n" },
     .{
         .words = &.{ "cfg", "validate", "s" },
-        .stdout = "<files -g *.(toml|yaml|yml|json|zon|env|jsonc|ini|kdl|hcl)>\n",
+        .stdout = "<files -g *.(toml|yaml|yml|json|zon|env|jsonc|ini|kdl|hcl|plist)>\n",
     },
     .{ .words = &.{ "cli", "docs", "--dir", "" }, .stdout = "<files -/>\n" },
     .{ .words = &.{ "cli", "docs", "--dir=y" }, .stdout = "<files -/ after --dir=>\n" },

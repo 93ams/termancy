@@ -36,6 +36,8 @@ const dotenv = @import("dotenv.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
 const kdl = @import("kdl.zig");
+const csv = @import("csv.zig");
+const plist = @import("plist.zig");
 const edit = @import("edit.zig");
 const locate = @import("locate.zig");
 const path = @import("path.zig");
@@ -80,8 +82,10 @@ const Rules = struct {
                 .any_key = false,
             },
             .kdl => .{ .null = true, .infinity = true, .table_root = true, .short_array = false },
+            .plist => .{ .null = false, .infinity = false, .table_root = false },
             .hcl => unreachable, // Read-only.
-            .dotenv, .ini => unreachable, // Strings only: not round-tripped as typed trees.
+            // Strings only: not round-tripped as typed trees.
+            .dotenv, .ini, .csv, .tsv => unreachable,
         };
     }
 };
@@ -249,6 +253,9 @@ fn writeVariant(gpa: Allocator, format: Format, value: Value, variant: u8) ![]u8
         .jsonc => try json.write(w, value, .{ .indent = 1 }),
         .ini => try ini.write(w, value, .{}),
         .kdl => try kdl.write(w, value, .{}),
+        .plist => try plist.write(w, value, .{}),
+        .csv => try csv.write(w, value, .{ .separator = ";" }),
+        .tsv => try csv.write(w, value, .{ .separator = "\t" }),
         .hcl => unreachable, // Read-only: not round-tripped.
     }
     return out.toOwnedSlice();
@@ -641,6 +648,32 @@ fn corpus(format: Format) []const []const u8 {
             \\
             ,
         },
+        .csv => &.{
+            \\name,port,"note, quoted"
+            \\web,80,"say ""hi"""
+            \\db,5432,"two
+            \\lines"
+            \\
+            ,
+        },
+        .tsv => &.{"name\tport\nweb\t80\n\"a\tb\"\t\n"},
+        .plist => &.{
+            \\<?xml version="1.0" encoding="UTF-8"?>
+            \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "x.dtd">
+            \\<plist version="1.0">
+            \\<dict>
+            \\  <key>name</key><string>demo &amp; co</string>
+            \\  <!-- comment -->
+            \\  <key>server</key>
+            \\  <dict><key>port</key><integer>8080</integer><key>on</key><true/></dict>
+            \\  <key>tags</key><array><string>a</string><real>1.5</real><false/></array>
+            \\  <key>when</key><date>2024-01-01T00:00:00Z</date>
+            \\  <key>blob</key><data>aGk=</data>
+            \\</dict>
+            \\</plist>
+            \\
+            ,
+        },
     };
 }
 
@@ -649,6 +682,7 @@ const formats = std.enums.values(Format);
 test "random trees round-trip through json, toml, yaml, and zon" {
     for (formats) |format| {
         if (format == .dotenv or format == .ini or format == .hcl) continue;
+        if (format == .csv or format == .tsv) continue; // Rows of text: see csv.zig.
         const base: u64 = 0x5eed_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         for (0..300) |i| try expectRoundTrip(format, base + i);
     }
@@ -681,7 +715,10 @@ test "mutated documents parse or fail cleanly" {
             var arena: std.heap.ArenaAllocator = .init(testing.allocator);
             defer arena.deinit();
             const docs = corpus(format);
-            const corpus_only = format == .dotenv or format == .ini or format == .hcl;
+            const corpus_only = switch (format) {
+                .dotenv, .ini, .hcl, .csv, .tsv => true,
+                else => false,
+            };
             const doc = if (corpus_only or random.boolean())
                 docs[random.uintLessThan(usize, docs.len)]
             else blk: {
@@ -1088,6 +1125,8 @@ fn regressions(format: Format) []const []const u8 {
             "{a: 1,\nb: 2}\nc: 3\n",
             "# c\n  a: 'x\nb: y'\nc: 1\n",
         },
+        // A comment that never ended inside text looped forever.
+        .plist => &.{"<string><!--"},
         else => &.{},
     };
 }
@@ -1138,6 +1177,18 @@ test "fuzz: ini" {
 
 test "fuzz: kdl" {
     try testing.fuzz(Format.kdl, fuzzParser, .{ .corpus = fuzzInputs(.kdl) });
+}
+
+test "fuzz: csv" {
+    try testing.fuzz(Format.csv, fuzzParser, .{ .corpus = fuzzInputs(.csv) });
+}
+
+test "fuzz: tsv" {
+    try testing.fuzz(Format.tsv, fuzzParser, .{ .corpus = fuzzInputs(.tsv) });
+}
+
+test "fuzz: plist" {
+    try testing.fuzz(Format.plist, fuzzParser, .{ .corpus = fuzzInputs(.plist) });
 }
 
 test "fuzz: hcl" {
@@ -1228,6 +1279,7 @@ fn expectDecode(arena: Allocator, format: Format, doc: []const u8, strict: bool,
 
 test "parsed trees decode or fail with a diagnostic, and decoded values round-trip" {
     inline for (formats) |format| {
+        if (format == .csv or format == .tsv) continue; // Rows, not settings.
         const base: u64 = 0xdec0_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         var decoded: usize = 0;
         for (0..400) |i| {
@@ -1341,6 +1393,19 @@ fn decodeCorpus(format: Format) []const []const u8 {
             \\}
             ,
         },
+        .plist => &.{
+            \\<plist version="1.0"><dict>
+            \\<key>service-name</key><string>api</string>
+            \\<key>port</key><integer>8081</integer>
+            \\<key>small</key><integer>-3</integer>
+            \\<key>tags</key><array><string>a</string><string>b</string></array>
+            \\<key>timeout</key><string>1m30s</string>
+            \\<key>inner</key><dict><key>a</key><integer>3</integer></dict>
+            \\</dict></plist>
+            ,
+        },
+        // Arrays of rows, which a struct does not decode from.
+        .csv, .tsv => &.{},
     };
 }
 
@@ -1444,6 +1509,7 @@ fn expectLocated(arena: Allocator, format: Format, doc: []const u8, seed: u64) !
 
 test "every key of a document is located" {
     for (formats) |format| {
+        if (format == .csv or format == .tsv or format == .plist) continue; // No spans yet.
         const base: u64 = 0x10c4_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         var located: usize = 0;
         for (0..600) |i| {

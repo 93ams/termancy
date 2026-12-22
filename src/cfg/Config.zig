@@ -2393,8 +2393,10 @@ fn duplicateKeys(
                 }
             },
             // A repeated KDL node makes an array, as meant.
-            // HCL rejects a repeated attribute when parsing.
-            .toml, .yaml, .zon, .kdl, .hcl => continue,
+            // HCL rejects a repeated attribute when parsing, and so does a plist dict.
+            .toml, .yaml, .zon, .kdl, .hcl, .plist => continue,
+            // An array of rows: no file of a `Config`.
+            .csv, .tsv => continue,
         }
         for (written.items) |key| {
             const gop = try seen.getOrPut(a, key.path);

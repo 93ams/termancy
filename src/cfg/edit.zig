@@ -138,6 +138,9 @@ fn edit(arena: Allocator, format: Format, source: []const u8, change: Edit) Edit
         // shortcut: no in-place edits, so KDL is rewritten (losing comments) and HCL, being
         // read-only, cannot be changed; edit through `kdl.spans` / `hcl.spans` to keep them.
         .kdl, .hcl => error.Unsupported,
+        // shortcut: CSV and property lists are rewritten whole; edit them in place through
+        // spans of their own when comments in a plist matter.
+        .csv, .tsv, .plist => error.Unsupported,
     };
 }
 
@@ -156,7 +159,7 @@ pub fn reformat(arena: Allocator, format: Format, source: []const u8) Allocator.
         .toml => reformatToml(arena, source, before),
         .dotenv => reformatDotenv(arena, source),
         .yaml => reformatYaml(arena, source, before),
-        .json, .jsonc, .ini, .kdl, .hcl => error.Unsupported,
+        .json, .jsonc, .ini, .kdl, .hcl, .csv, .tsv, .plist => error.Unsupported,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unsupported => return null,

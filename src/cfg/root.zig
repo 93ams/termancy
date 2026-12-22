@@ -118,6 +118,10 @@ pub const ini = @import("ini.zig");
 pub const kdl = @import("kdl.zig");
 /// HCL documents, read-only.
 pub const hcl = @import("hcl.zig");
+/// CSV and TSV: arrays of rows.
+pub const csv = @import("csv.zig");
+/// Apple property lists, in XML.
+pub const plist = @import("plist.zig");
 /// JSON Schema for a settings struct, and checking a tree against one.
 pub const schema = @import("schema.zig");
 /// Changing a document in place, keeping its comments and layout.
@@ -176,6 +180,8 @@ test {
     std.testing.refAllDecls(ini);
     std.testing.refAllDecls(kdl);
     std.testing.refAllDecls(hcl);
+    std.testing.refAllDecls(csv);
+    std.testing.refAllDecls(plist);
     std.testing.refAllDecls(internal.blocks);
     std.testing.refAllDecls(internal.scalar);
     std.testing.refAllDecls(schema);

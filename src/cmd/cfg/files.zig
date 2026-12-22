@@ -23,6 +23,9 @@ const FileFormat = enum {
     ini,
     kdl,
     hcl,
+    csv,
+    tsv,
+    plist,
 
     fn toCfg(format: FileFormat) cfg.Format {
         return switch (format) {
@@ -35,6 +38,9 @@ const FileFormat = enum {
             .ini => .ini,
             .kdl => .kdl,
             .hcl => .hcl,
+            .csv => .csv,
+            .tsv => .tsv,
+            .plist => .plist,
         };
     }
 };

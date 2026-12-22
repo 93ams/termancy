@@ -45,7 +45,8 @@ pub const global_flags = cli.flags(Global, field.Set(.{field.Spec(Global){ .fiel
 
 /// The message for a file whose extension names no supported format.
 pub const unknown_format =
-    "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, .kdl, or .hcl)";
+    "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, .kdl, .hcl, .csv, " ++
+    ".tsv, or .plist)";
 
 /// Where `termancy` looks for `termancy.toml`, `termancy.yaml`, `termancy.json`, `termancy.zon`, `termancy.env`,
 /// `termancy.jsonc`, or `termancy.ini`
@@ -403,7 +404,7 @@ pub fn completeConfigFiles(ctx: *cli.Context, prefix: []const u8) ![]const cli.C
 const config_files = [_]cli.Candidate{
     .files("toml"), .files("yaml"), .files("yml"),   .files("json"),
     .files("zon"),  .files("env"),  .files("jsonc"), .files("ini"),
-    .files("kdl"),  .files("hcl"),
+    .files("kdl"),  .files("hcl"),  .files("plist"),
 };
 
 pub fn completeProfiles(ctx: *cli.Context, prefix: []const u8) ![]const cli.Candidate {

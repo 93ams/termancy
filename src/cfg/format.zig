@@ -12,6 +12,8 @@ const zon = @import("zon.zig");
 const ini = @import("ini.zig");
 const kdl = @import("kdl.zig");
 const hcl = @import("hcl.zig");
+const csv = @import("csv.zig");
+const plist = @import("plist.zig");
 
 /// The length of the UTF-8 byte order mark `source` starts with, 0 or 3. Every parser
 /// starts after it, as editors on Windows often write one; spans keep counting from the
@@ -40,6 +42,12 @@ pub const Format = enum {
     /// HCL's native syntax, without expressions; read-only: writing is
     /// `error.Unrepresentable`.
     hcl,
+    /// Comma-separated values: an array of tables keyed by the header's names.
+    csv,
+    /// Tab-separated values, as `csv`.
+    tsv,
+    /// Apple property lists in XML.
+    plist,
 
     /// Extensions tried, in order, when searching for a file of this format.
     pub fn extensions(format: Format) []const []const u8 {
@@ -53,6 +61,9 @@ pub const Format = enum {
             .ini => &.{ ".ini", ".cfg", ".conf" },
             .kdl => &.{".kdl"},
             .hcl => &.{".hcl"},
+            .csv => &.{".csv"},
+            .tsv => &.{".tsv"},
+            .plist => &.{".plist"},
         };
     }
 
@@ -96,6 +107,9 @@ pub const Format = enum {
             .ini => ini.parse(arena, source, diag),
             .kdl => kdl.parse(arena, source, diag),
             .hcl => hcl.parse(arena, source, diag),
+            .csv => csv.parse(arena, source, diag),
+            .tsv => csv.parseWith(arena, source, .{ .separator = "\t" }, diag),
+            .plist => plist.parse(arena, source, diag),
         };
     }
 
@@ -111,6 +125,9 @@ pub const Format = enum {
             .ini => ini.write(writer, value, .{}),
             .kdl => kdl.write(writer, value, .{}),
             .hcl => error.Unrepresentable,
+            .csv => csv.write(writer, value, .{}),
+            .tsv => csv.write(writer, value, .{ .separator = "\t" }),
+            .plist => plist.write(writer, value, .{}),
         };
     }
 };
@@ -151,12 +168,33 @@ test "every format reads what it writes" {
     try tree.put(a, "name", .{ .string = "with \"quotes\" and $dollar" });
     for (std.enums.values(Format)) |format| {
         if (format == .hcl) continue; // Read-only.
+        if (format == .csv or format == .tsv) continue; // Arrays of rows: tested below.
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
         defer out.deinit();
         try format.write(&out.writer, tree);
         const back = try format.parse(a, out.written(), null);
         try testing.expect(tree.eql(back));
     }
+}
+
+const plist_head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " ++
+    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" ++
+    "<plist version=\"1.0\">\n";
+
+test "CSV and TSV read what they write: rows of text" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "[{\"name\": \"a, \\\"b\\\"\", \"n\": \"1\"}, {\"name\": \"c\", \"n\": \"\"}]";
+    const rows = try Format.json.parse(a, text, null);
+    for ([_]Format{ .csv, .tsv }) |format| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        try format.write(&out.writer, rows);
+        try testing.expect(rows.eql(try format.parse(a, out.written(), null)));
+    }
+    try testing.expectEqual(Format.tsv, Format.fromPath("data.TSV").?);
+    try testing.expectEqual(Format.plist, Format.fromPath("Info.plist").?);
 }
 
 test "a date-like string stays a string in TOML, and a TOML date-time stays a date" {
@@ -175,6 +213,12 @@ test "a date-like string stays a string in TOML, and a TOML date-time stays a da
         .{ from_toml, .dotenv, "D=2024-01-01\n" },
         .{ from_toml, .ini, "d = 2024-01-01\n" },
         .{ from_toml, .kdl, "d \"2024-01-01\"\n" },
+        .{
+            from_toml,
+            .plist,
+            plist_head ++ "<dict>\n\t<key>d</key>\n\t<string>2024-01-01</string>\n" ++
+                "</dict>\n</plist>\n",
+        },
     };
     for (cases) |case| {
         var out: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -273,6 +317,9 @@ test "parse dispatch reports syntax errors with a position" {
         .{ .zon, ".{\n    .a = ,\n}" },
         .{ .kdl, "a 1\nb =\n" },
         .{ .hcl, "a = 1\nb = = 2\n" },
+        .{ .csv, "a,b\n\"1\"x,2\n" },
+        .{ .tsv, "a\tb\nx\"\t2\n" },
+        .{ .plist, "<dict>\n<key>a</key><integer>x</integer></dict>" },
     };
     for (bad) |case| {
         var diag: Diagnostic = .{};
@@ -315,6 +362,7 @@ test "every format reads past a byte order mark" {
         .{ .zon, ".{ .a = 1 }" },
         .{ .kdl, "a 1\n" },
         .{ .hcl, "a = 1\n" },
+        .{ .plist, "<dict><key>a</key><integer>1</integer></dict>" },
     };
     for (cases) |case| {
         const source = try std.mem.concat(a, u8, &.{ "\xEF\xBB\xBF", case[1] });

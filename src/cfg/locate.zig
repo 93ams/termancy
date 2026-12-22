@@ -147,6 +147,9 @@ fn placesOf(arena: Allocator, format: Format, source: []const u8) ![]const Place
         .hcl => for (try hcl.spans(arena, source)) |s| {
             try out.append(arena, .{ .segments = s.path, .offset = s.offset });
         },
+        // shortcut: no spans for CSV and property lists, so their keys are not located and a
+        // problem in one names no line; add `spans` to them when that is wanted.
+        .csv, .tsv, .plist => {},
     }
     return out.items;
 }
