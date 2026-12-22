@@ -56,6 +56,8 @@ pub const command = cli.command(.{
             "was found)" },
         .{ .code = 1, .meaning = "The lookup, download, verification, or install failed, " ++
             "or the update was not confirmed" },
+        .{ .code = 78, .meaning = "termancy's config file cannot be read, or its " ++
+            "update.channel is not stable or beta" },
     },
     .examples =
     \\termancy update --check

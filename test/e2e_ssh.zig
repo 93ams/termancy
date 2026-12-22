@@ -133,15 +133,33 @@ const certificates = setupServingAfter(
     \\sign ca old -n alice -V 20000101:20000102
     \\sign rogue rogue -n alice -V +1h
     \\sign ca host -h -n alice -V +1h
+    \\sign ca forced -n alice -V +1h -O force-command=true
+    \\sign ca bare -n alice -V +1h -O clear
+    \\mkdir root && echo ls >batch
     \\
 ,
-    \\ --trusted-user-ca ca.pub -k empty.pub -- sh -c 'echo "in as $SSH_USER, $SSH_CERT_ID"'
-) ++
+    \\ --trusted-user-ca ca.pub -k empty.pub --sftp root --
+++ " sh -c 'echo \"in as $SSH_USER, $SSH_CERT_ID\"; [ ! -t 1 ] || echo terminal'") ++
     \\for cert in good other old rogue host; do
     \\    ssh -T -i client -o CertificateFile=$cert.pub -p $port
 ++ " " ++ ssh_options ++ " " ++
     \\alice@127.0.0.1 x </dev/null 2>/dev/null
     \\    echo "$cert $?"
+    \\done
+    \\# Without permit-pty, no terminal (which ssh -tt takes as fatal).
+    \\for cert in good bare; do
+    \\    ssh -tt -i client -o CertificateFile=$cert.pub -p $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 x </dev/null >out 2>/dev/null
+    \\    echo "-tt $cert $?"
+    \\    tr -d '\r' <out
+    \\done
+    \\# A certificate held to one command gets no files.
+    \\for cert in good forced; do
+    \\    sftp -q -b batch -i client -o CertificateFile=$cert.pub -P $port
+++ " " ++ ssh_options ++ " " ++
+    \\alice@127.0.0.1 >/dev/null 2>&1
+    \\    echo "sftp $cert $?"
     \\done
     \\
 ;
@@ -251,7 +269,8 @@ pub fn addCases(
         const certs = shell(b, exe, sh, "e2e: ssh with ssh-keygen certificates into " ++
             "termancy serve", certificates);
         certs.expectStdOutEqual("in as alice, good\ngood 0\nother 255\nold 255\nrogue 255\n" ++
-            "host 255\n");
+            "host 255\n-tt good 0\nin as alice, good\nterminal\n-tt bare 255\n" ++
+            "sftp good 0\nsftp forced 255\n");
         step.dependOn(&certs.step);
     }
     if (b.findProgram(.{ .names = &.{"ssh-agent"} }) != null and

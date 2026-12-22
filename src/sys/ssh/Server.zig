@@ -269,6 +269,8 @@ const Connection = struct {
     certificate_id: ?[]const u8 = null,
     /// A certificate's `force-command`.
     force_command: ?[]const u8 = null,
+    /// What the login may do: all of it, or what its certificate grants.
+    permits: certificate.Permits = .all,
     mux: connection.Mux,
     forwards: [max_forwards]?*Forward = @splat(null),
     agent: ?*AgentSocket = null,
@@ -431,6 +433,7 @@ const Connection = struct {
             conn.certificate_id = try conn.arena.dupe(u8, c.key_id);
             if (checked.force_command) |command|
                 conn.force_command = try conn.arena.dupe(u8, command);
+            conn.permits = checked.permits;
         }
         return true;
     }
@@ -457,7 +460,7 @@ const Connection = struct {
                     const name = try r.string();
                     const want_reply = try r.boolean();
                     const ok = if (std.mem.eql(u8, name, "tcpip-forward"))
-                        try conn.startForward(&r, want_reply)
+                        conn.permits.port_forwarding and try conn.startForward(&r, want_reply)
                     else if (std.mem.eql(u8, name, "cancel-tcpip-forward"))
                         try conn.stopForward(&r)
                     else
@@ -527,6 +530,7 @@ const Connection = struct {
             const asked = try r.int();
             const check = conn.config.direct_tcpip orelse
                 return conn.refuse(sender, 1, "forwarding is off");
+            if (!conn.permits.port_forwarding) return conn.refuse(sender, 1, "not allowed");
             if (asked > 65535 or !check(conn.config.context, conn.user, host, @intCast(asked)))
                 return conn.refuse(sender, 1, "not allowed");
             port = @intCast(asked);
@@ -604,7 +608,9 @@ const Connection = struct {
         const arena = s.arena.allocator();
         if (s.forward) {
             ok = false;
-        } else if (std.mem.eql(u8, kind, "pty-req") and s.session.pty == null) {
+        } else if (std.mem.eql(u8, kind, "pty-req") and s.session.pty == null and
+            conn.permits.pty)
+        {
             const term_name = try arena.dupe(u8, try r.string());
             const width = try r.int();
             const height = try r.int();
@@ -617,7 +623,8 @@ const Connection = struct {
                 try s.session.env.append(arena, pair);
             } else ok = false;
         } else if (std.mem.eql(u8, kind, "auth-agent-req@openssh.com")) {
-            ok = conn.config.agent_forwarding and conn.startAgent();
+            ok = conn.config.agent_forwarding and conn.permits.agent_forwarding and
+                conn.startAgent();
             if (ok) s.session.agent_path = conn.agent.?.path;
         } else if (std.mem.eql(u8, kind, "window-change")) {
             const size = sizeOf(try r.int(), try r.int());
@@ -640,11 +647,15 @@ const Connection = struct {
             std.mem.eql(u8, kind, "subsystem")) and !s.started)
         {
             if (std.mem.eql(u8, kind, "subsystem")) {
-                if (conn.config.sftp == null or !std.mem.eql(u8, try r.string(), "sftp")) {
+                const name = try r.string();
+                if (conn.config.sftp == null or !std.mem.eql(u8, name, "sftp")) {
                     if (want_reply) try conn.reply(c, false);
                     return;
                 }
-                s.subsystem = true;
+                // A certificate's forced command runs instead, as under sshd: the files
+                // are not for a key held to one command.
+                if (conn.force_command == null) s.subsystem = true;
+                s.session.command = try arena.dupe(u8, name);
             }
             if (std.mem.eql(u8, kind, "exec"))
                 s.session.command = try arena.dupe(u8, try r.string());

@@ -8,7 +8,9 @@
 //! verifies, but not itself a certificate), the CA's signature over the whole certificate,
 //! the user among its principals (an empty list is refused), the validity window, and its
 //! critical options: `force-command` (returned, for the server to run instead) and
-//! `source-address` (checked); any other critical option refuses the certificate.
+//! `source-address` (checked); any other critical option refuses the certificate. Its
+//! `permit-agent-forwarding`, `permit-port-forwarding`, and `permit-pty` extensions are
+//! returned as `Permits`, which `Server` holds the login to; other extensions are ignored.
 
 const std = @import("std");
 const Io = std.Io;
@@ -82,6 +84,15 @@ pub const Certificate = struct {
                 if (!addressListed(value, from)) return error.SourceAddressMismatch;
             } else return error.UnknownCriticalOption;
         }
+        var extensions: wire.Reader = .init(c.extensions);
+        while (!extensions.done()) {
+            const name = extensions.string() catch return error.Malformed;
+            _ = extensions.string() catch return error.Malformed;
+            const p = &checked.permits;
+            if (std.mem.eql(u8, name, "permit-agent-forwarding")) p.agent_forwarding = true;
+            if (std.mem.eql(u8, name, "permit-port-forwarding")) p.port_forwarding = true;
+            if (std.mem.eql(u8, name, "permit-pty")) p.pty = true;
+        }
         return checked;
     }
 };
@@ -111,6 +122,19 @@ pub const CheckOptions = struct {
 pub const Checked = struct {
     /// Run this instead of what they ask.
     force_command: ?[]const u8 = null,
+    /// The extensions it grants; anything it does not name is refused.
+    permits: Permits = .{},
+};
+
+/// What a login may do beyond running its command: what a certificate's `permit-*`
+/// extensions grant (`ssh-keygen -s` grants all by default; `-O clear` none). A login
+/// by a plain key may do all of it.
+pub const Permits = struct {
+    agent_forwarding: bool = false,
+    port_forwarding: bool = false,
+    pty: bool = false,
+
+    pub const all: Permits = .{ .agent_forwarding = true, .port_forwarding = true, .pty = true };
 };
 
 pub const CheckError = error{
@@ -225,6 +249,7 @@ pub fn buildForTest(
         valid_after: u64 = 0,
         valid_before: u64 = std.math.maxInt(u64),
         critical: []const [2][]const u8 = &.{},
+        extensions: []const []const u8 = &.{},
     },
 ) ![]u8 {
     var b: wire.Builder = .init(gpa);
@@ -252,7 +277,13 @@ pub fn buildForTest(
         try o.string(v.bytes());
     }
     try b.string(o.bytes());
-    try b.string(""); // extensions
+    var e: wire.Builder = .init(gpa);
+    defer e.deinit();
+    for (fields.extensions) |name| {
+        try e.string(name);
+        try e.string("");
+    }
+    try b.string(e.bytes());
     try b.string(""); // reserved
     try b.string(&ca.publicBlob());
     try b.string(&ca.sign(b.bytes()));
@@ -274,6 +305,7 @@ test "a user certificate: accepted for its principals, in its window, from its C
         .valid_after = 100,
         .valid_before = 200,
         .critical = &.{.{ "force-command", "uptime" }},
+        .extensions = &.{ "permit-pty", "permit-X11-forwarding" },
     });
     defer gpa.free(blob);
     const c = try parse(blob);
@@ -282,6 +314,8 @@ test "a user certificate: accepted for its principals, in its window, from its C
     try testing.expectEqual(7, c.serial);
     const checked = try c.check(.{ .trusted_cas = &trusted, .user = "alice", .now = 150 });
     try testing.expectEqualStrings("uptime", checked.force_command.?);
+    // Only what it names: a terminal, no forwarding.
+    try testing.expectEqual(Permits{ .pty = true }, checked.permits);
     try testing.expectError(error.PrincipalMismatch, c.check(.{
         .trusted_cas = &trusted,
         .user = "bob",

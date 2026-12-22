@@ -50,7 +50,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `Client` | host keys checked against `known_hosts`, Ed25519 keys from files or the ssh-agent, or passwords, commands and terminals, `ssh -L`, the agent forwarded on request; re-keys as `Server` does |
 | `Agent` | ssh-agent at `$SSH_AUTH_SOCK` |
 | `known_hosts` | |
-| `certificate` | `ssh-ed25519-cert-v01@openssh.com` user certificates: CA signature, principals, validity, `force-command`, `source-address`; other critical options refused |
+| `certificate` | `ssh-ed25519-cert-v01@openssh.com` user certificates: CA signature, principals, validity, `force-command`, `source-address`; other critical options refused; the `permit-*` extensions for agent and port forwarding and terminals, which `Server` enforces |
 | `sftp` | SFTP v3 server rooted at a directory (`..` stops at its `/`, symbolic links out refused), read-only on request |
 | `mnemonic` | BIP 39 words for a secret, as melt |
 
