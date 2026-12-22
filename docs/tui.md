@@ -118,6 +118,12 @@ A model may also have:
   however the view was joined, padded, or boxed. The marks take no room and never reach the
   terminal. `list`, `table`, `tabs`, and `split` mark their rows, titles, and panes. Zones
   are in frame rows, so they match the mouse in full-screen programs.
+- `tui.Drag` follows a drag in a zone: fed `.mouse` messages, it says when a press in a part
+  becomes motion with the button held (`start`, `move`) and where it is released (`drop`),
+  with the part pressed and the part under the pointer. `Options.mouse` already reports
+  motion while a button is held. A `reorderable` `list` moves items by dragging (and
+  alt+up, alt+down), and `split` resizes panes by dragging the border between them (and
+  alt+shift with the arrows).
 - `Options.queries` asks the terminal for its colors (dark or light, `Rgb.isDark`), whether it
   knows a mode, and the kitty keyboard protocol; replies arrive as `.report` messages.
 - `Program.Options.kitty_keyboard` asks the terminal for the kitty keyboard protocol, for
@@ -147,7 +153,8 @@ it owns its model.
 
 - It compares screens and output with golden files, and moves the clock until something
   shows (`advanceUntil`), as teatest does.
-- `click(zone_id, index)` clicks a zone's part wherever the frame put it.
+- `click(zone_id, index)` clicks a zone's part wherever the frame put it; `zoneAt` finds
+  it, `mouse` sends one event, and `drag(from, to)` presses, moves, and releases.
 - `testing.Screen.writeSvg` draws what a test's terminal shows as an SVG image.
 
 ## Components

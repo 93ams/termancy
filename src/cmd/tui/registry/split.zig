@@ -18,6 +18,11 @@
 //! place; scroll it with a `viewport`. Keys: tab and shift+tab move the focus, wrapping;
 //! a click in a pane focuses it (each pane is a part of the zone `zone`); the split never
 //! quits. Nest splits by drawing one into another's pane at `inner`'s size.
+//!
+//! Resizing: drag the border between two panes, or press alt+shift with an arrow along the
+//! direction to move the border after the focused pane (before it, for the last). Once
+//! resized, the panes keep their proportions when the terminal changes size; `reset`
+//! returns to the panes' own sizes.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -36,6 +41,11 @@ reserved: usize = 0,
 /// The zone the panes are marked in, for mouse clicks (`tui.zone`).
 zone: u32 = tui.zone.id("split"),
 styles: Styles = .{},
+/// After a resize, each pane's share of the area, in place of the panes' sizes.
+weights: ?[max_panes]u16 = null,
+/// The border being dragged: the pane before it, and that pane's size at the press.
+drag: tui.Drag = .{},
+divider: ?Divider = null,
 
 pub const Direction = enum {
     /// Side by side.
@@ -43,6 +53,8 @@ pub const Direction = enum {
     /// One above the other.
     vertical,
 };
+
+const Divider = struct { index: usize, origin: usize };
 
 pub const Pane = struct {
     title: []const u8 = "",
@@ -76,7 +88,10 @@ pub fn useTheme(split: *Split, theme: tui.Theme) void {
 pub fn update(split: *Split, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = split.handleKey(key),
-        .mouse => |mouse| _ = split.handleMouse(mouse),
+        .mouse => |mouse| {
+            _ = split.handleMouse(mouse);
+            split.dragDivider(mouse);
+        },
         .resize => |size| split.size = .{ .width = size.width, .height = @as(usize, size.height) -| split.reserved },
         else => {},
     }
@@ -91,8 +106,77 @@ pub fn handleKey(split: *Split, key: tui.input.Key) bool {
         split.focused = (split.focused + 1) % n;
     } else if (key.matches("shift+tab")) {
         split.focused = (split.focused + n - 1) % n;
-    } else return false;
+    } else {
+        const horizontal = split.direction == .horizontal;
+        const delta: isize = if (horizontal and key.matches("alt+shift+right") or
+            !horizontal and key.matches("alt+shift+down"))
+            1
+        else if (horizontal and key.matches("alt+shift+left") or
+            !horizontal and key.matches("alt+shift+up"))
+            -1
+        else
+            return false;
+        if (n < 2) return true;
+        const index = @min(split.focused, n - 2);
+        var buffer: [max_panes]tui.layout.Size = undefined;
+        const extent = split.extentOf(split.sizes(&buffer)[index]);
+        split.moveDivider(index, @intCast(@max(0, @as(isize, @intCast(extent)) + delta)));
+    }
     return true;
+}
+
+/// Goes back to the panes' own sizes after a resize.
+pub fn reset(split: *Split) void {
+    split.weights = null;
+}
+
+fn extentOf(split: *const Split, size: tui.layout.Size) usize {
+    return if (split.direction == .horizontal) size.width else size.height;
+}
+
+/// Gives pane `index` `extent` cells along the direction, taken from or given to the pane
+/// after it, each keeping room for its border.
+fn moveDivider(split: *Split, index: usize, extent: usize) void {
+    var buffer: [max_panes]tui.layout.Size = undefined;
+    const boxes = split.sizes(&buffer);
+    if (index + 1 >= boxes.len) return;
+    const pair = split.extentOf(boxes[index]) + split.extentOf(boxes[index + 1]);
+    if (pair < 4) return;
+    const first = std.math.clamp(extent, 2, pair - 2);
+    var weights: [max_panes]u16 = undefined;
+    for (boxes, weights[0..boxes.len]) |box, *weight| {
+        weight.* = @intCast(@min(split.extentOf(box), std.math.maxInt(u16)));
+    }
+    weights[index] = @intCast(@min(first, std.math.maxInt(u16)));
+    weights[index + 1] = @intCast(@min(pair - first, std.math.maxInt(u16)));
+    split.weights = weights;
+}
+
+/// Follows a drag that began on the border between two panes.
+fn dragDivider(split: *Split, mouse: tui.input.Mouse) void {
+    const event = split.drag.feed(mouse, split.zone) orelse return;
+    if (event.phase == .start) split.divider = split.dividerAt(event);
+    const divider = split.divider orelse return;
+    const moved = if (split.direction == .horizontal) event.dx else event.dy;
+    split.moveDivider(divider.index, @intCast(@max(0, @as(i64, @intCast(divider.origin)) + moved)));
+    if (event.phase == .drop) split.divider = null;
+}
+
+/// The border a drag began on: the last column (row) of a pane, or the first of the next.
+fn dividerAt(split: *const Split, event: tui.Drag.Event) ?Divider {
+    const n = @min(split.panes.len, max_panes);
+    const pane = event.from.index;
+    const horizontal = split.direction == .horizontal;
+    const at = if (horizontal) event.from.x else event.from.y;
+    const extent = if (horizontal) event.area.width else event.area.height;
+    const index = if (at + 1 == extent and pane + 1 < n)
+        pane
+    else if (at == 0 and pane > 0 and pane < n)
+        pane - 1
+    else
+        return null;
+    var buffer: [max_panes]tui.layout.Size = undefined;
+    return .{ .index = index, .origin = split.extentOf(split.sizes(&buffer)[index]) };
 }
 
 /// Focuses the pane a left click is in; whether it was in one.
@@ -108,7 +192,9 @@ pub fn handleMouse(split: *Split, mouse: tui.input.Mouse) bool {
 pub fn sizes(split: *const Split, buffer: *[max_panes]tui.layout.Size) []tui.layout.Size {
     const n = @min(split.panes.len, max_panes);
     var constraints: [max_panes]tui.layout.Constraint = undefined;
-    for (split.panes[0..n], constraints[0..n]) |pane, *c| c.* = pane.size;
+    for (split.panes[0..n], constraints[0..n], 0..) |pane, *c, i| {
+        c.* = if (split.weights) |weights| .{ .fill = @max(weights[i], 1) } else pane.size;
+    }
     var extents: [max_panes]usize = undefined;
     const along = if (split.direction == .horizontal) split.size.width else split.size.height;
     tui.layout.split(along, constraints[0..n], 0, extents[0..n]);
@@ -314,4 +400,53 @@ test "the mouse: a click in a pane focuses it, and reaches zones inside it" {
     try d.send(.{ .mouse = .{ .x = 20, .y = 3, .button = .left, .action = .press } });
     try testing.expectEqual(1, d.model().split.focused);
     try testing.expectEqual(null, d.model().clicked);
+}
+
+test "resizing: dragging the border between panes, and alt+shift with arrows" {
+    const Three = struct {
+        split: Split,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            return m.split.update(msg);
+        }
+
+        pub fn view(m: *const @This(), w: *Writer) Writer.Error!void {
+            try m.split.view(w, &.{});
+        }
+    };
+    var d: tui.testing.Driver(Three) = try .init(testing.allocator, .{ .split = .{
+        .panes = &.{ .{ .title = "A" }, .{ .title = "B" }, .{ .title = "C" } },
+        .styles = plain,
+    } }, .{ .program = .{ .size = .{ .width = 30, .height = 3 } } });
+    defer d.deinit();
+    const widths = struct {
+        fn of(three: *const Three) [3]usize {
+            const split = &three.split;
+            var buffer: [max_panes]tui.layout.Size = undefined;
+            const boxes = split.sizes(&buffer);
+            return .{ boxes[0].width, boxes[1].width, boxes[2].width };
+        }
+    };
+    try testing.expectEqual([3]usize{ 10, 10, 10 }, widths.of(d.model()));
+    // The right border of A, dragged 4 columns right: A grows, B shrinks, C stays.
+    try d.drag(.{ .x = 9, .y = 1 }, .{ .x = 13, .y = 1 });
+    try testing.expectEqual([3]usize{ 14, 6, 10 }, widths.of(d.model()));
+    // The left border of C, dragged far left: B keeps room for its border.
+    try d.drag(.{ .x = 20, .y = 0 }, .{ .x = 2, .y = 0 });
+    try testing.expectEqual([3]usize{ 14, 2, 14 }, widths.of(d.model()));
+    // A drag inside a pane moves no border.
+    try d.drag(.{ .x = 5, .y = 1 }, .{ .x = 8, .y = 1 });
+    try testing.expectEqual([3]usize{ 14, 2, 14 }, widths.of(d.model()));
+    // A is focused by the last press: alt+shift+left shrinks it into B.
+    try d.press("alt+shift+left");
+    try testing.expectEqual([3]usize{ 13, 3, 14 }, widths.of(d.model()));
+    // The last pane moves the border before it.
+    try d.press("shift+tab");
+    try d.press("alt+shift+right");
+    try testing.expectEqual([3]usize{ 13, 4, 13 }, widths.of(d.model()));
+    // Proportions hold as the terminal widens; reset restores the panes' own sizes.
+    try d.resize(.{ .width = 60, .height = 3 });
+    try testing.expectEqual([3]usize{ 26, 8, 26 }, widths.of(d.model()));
+    d.model().split.reset();
+    try testing.expectEqual([3]usize{ 20, 20, 20 }, widths.of(d.model()));
 }

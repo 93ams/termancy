@@ -17,6 +17,16 @@
 //! The mouse (with `Options.mouse` in a full-screen program): the wheel moves the cursor,
 //! and a click puts it on the item clicked: each row is part of the zone `zone`
 //! (`tui.zone`), so the list need not know where on screen it is drawn.
+//!
+//! Reordering, with `reorderable`: alt+up and alt+down move the highlighted item, and a row
+//! dragged onto another drops there (the target row shows `drop_prefix` meanwhile; Escape
+//! cancels). The items are the caller's, so `reorder` returns the move for the model to
+//! apply (`Reorder.apply`):
+//!
+//! ```zig
+//! _ = list.update(msg);
+//! if (list.reorder(msg)) |move| move.apply([]const u8, &items);
+//! ```
 
 const std = @import("std");
 const tui = @import("tui");
@@ -40,6 +50,13 @@ cursor_prefix: []const u8 = "> ",
 item_prefix: []const u8 = "  ",
 /// The zone the rows are marked in, for mouse clicks; give two lists in one view two.
 zone: u32 = tui.zone.id("list"),
+/// Items move with alt+up and alt+down, and by dragging (`reorder`).
+reorderable: bool = false,
+/// Written before the row a dragged item would drop on; as wide as `cursor_prefix`.
+drop_prefix: []const u8 = "» ",
+/// The drag under way, and the row it would drop on.
+drag: tui.Drag = .{},
+drop: ?usize = null,
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -112,6 +129,62 @@ pub fn handleMouse(list: *List, mouse: tui.input.Mouse) ?usize {
         else => {},
     }
     return null;
+}
+
+/// A move of one item: the item at `from` goes to `to`, the ones between shift over.
+pub const Reorder = struct {
+    from: usize,
+    to: usize,
+
+    /// Moves the item in `items`, as the list shows it after `reorder`.
+    pub fn apply(r: Reorder, comptime T: type, items: []T) void {
+        if (r.from < r.to) std.mem.rotate(T, items[r.from .. r.to + 1], 1);
+        if (r.to < r.from) std.mem.rotate(T, items[r.to .. r.from + 1], r.from - r.to);
+    }
+};
+
+/// For a `reorderable` list, the move `msg` asks for: alt+up or alt+down on the highlighted
+/// item, or a row dragged onto another. The cursor follows the item, so apply the move to
+/// the items (`Reorder.apply`) before the next view. Null for anything else.
+pub fn reorder(list: *List, msg: tui.Msg) ?Reorder {
+    if (!list.reorderable or list.items.len == 0) return null;
+    switch (msg) {
+        .key => |key| {
+            if (list.drag.dragging() and key.matches("esc")) {
+                list.drag.cancel();
+                list.drop = null;
+                return null;
+            }
+            const from = list.cursor;
+            const to = if (key.matches("alt+up") and from > 0)
+                from - 1
+            else if (key.matches("alt+down") and from + 1 < list.items.len)
+                from + 1
+            else
+                return null;
+            list.moveTo(to);
+            return .{ .from = from, .to = to };
+        },
+        .mouse => |mouse| {
+            // shortcut: the window does not scroll while dragging, so a drop lands on a
+            // row on screen; scroll at the edges when long lists need it.
+            const event = list.drag.feed(mouse, list.zone) orelse {
+                if (!list.drag.dragging()) list.drop = null;
+                return null;
+            };
+            if (event.over) |over| {
+                if (over.index < list.items.len) list.drop = over.index;
+            }
+            if (event.phase != .drop) return null;
+            const to = list.drop orelse return null;
+            list.drop = null;
+            const from = event.from.index;
+            if (from >= list.items.len or to == from) return null;
+            list.moveTo(to);
+            return .{ .from = from, .to = to };
+        },
+        else => return null,
+    }
 }
 
 /// Moves the cursor by `delta` items, stopping at either end.
@@ -192,8 +265,11 @@ pub fn writeRow(
 ) std.Io.Writer.Error!void {
     try tui.zone.begin(w, list.zone, @intCast(index));
     const is_cursor = index == list.cursor;
-    const prefix = if (is_cursor) list.cursor_prefix else list.item_prefix;
-    try (if (is_cursor) list.styles.cursor else list.styles.item).paint(w, prefix);
+    const is_drop = list.drop == index and !is_cursor;
+    const prefix = if (is_drop)
+        list.drop_prefix
+    else if (is_cursor) list.cursor_prefix else list.item_prefix;
+    try (if (is_cursor or is_drop) list.styles.cursor else list.styles.item).paint(w, prefix);
     const style = list.textStyle(index);
     try style.writeSgr(w);
     const room = if (list.width) |width| width -| tui.width.of(prefix) else null;
@@ -374,4 +450,61 @@ test "the mouse: a click on a row, wherever the list is drawn, moves the cursor 
     try d.send(.{ .mouse = .{ .x = 0, .y = 2, .button = .left, .action = .press } });
     try d.send(.{ .mouse = .{ .x = 5, .y = 1, .button = .left, .action = .press } });
     try testing.expectEqual(1, d.model().list.cursor);
+}
+
+test "reorderable: alt+up and alt+down move the item, a drag drops it on another row" {
+    const Ordered = struct {
+        items: [4][]const u8 = .{ "a", "b", "c", "d" },
+        list: List = .{ .items = &.{}, .reorderable = true },
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            m.list.items = &m.items;
+            _ = m.list.update(msg);
+            if (m.list.reorder(msg)) |move| move.apply([]const u8, &m.items);
+            return .none;
+        }
+
+        pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            var list = m.list;
+            list.items = &m.items;
+            try list.view(w);
+        }
+    };
+    var d: tui.testing.Driver(Ordered) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.press("alt+down");
+    try d.press("alt+down");
+    try d.expectFrame("  b\n  c\n> a\n  d");
+    try d.press("alt+up");
+    try d.expectFrame("  b\n> a\n  c\n  d");
+    try d.press("alt+up");
+    try d.press("alt+up");
+    try d.expectFrame("> a\n  b\n  c\n  d");
+    // Mid-drag the target row shows the drop prefix, and the release drops there.
+    const rows = tui.zone.id("list");
+    const from = try d.zoneAt(rows, 0);
+    try d.mouse(from.x, from.y, .left, .press);
+    try d.mouse(from.x, from.y + 2, .left, .motion);
+    try d.expectFrame("> a\n  b\n» c\n  d");
+    try d.mouse(from.x, from.y + 2, .left, .release);
+    try d.expectFrame("  b\n  c\n> a\n  d");
+    // From the last row to the first.
+    try d.drag(try d.zoneAt(rows, 3), try d.zoneAt(rows, 0));
+    try d.expectFrame("> d\n  b\n  c\n  a");
+    // Escape cancels a drag; a click is no move.
+    try d.mouse(from.x, from.y + 1, .left, .press);
+    try d.mouse(from.x, from.y + 3, .left, .motion);
+    try d.press("esc");
+    try d.mouse(from.x, from.y + 3, .left, .release);
+    try d.expectFrame("  d\n> b\n  c\n  a");
+}
+
+test "not reorderable: alt+arrows and drags move nothing" {
+    var list: List = .{ .items = fruits[0..3] };
+    try testing.expectEqual(null, list.reorder(.{ .key = try .parse("alt+down") }));
+    var items = [_]u8{ 1, 2, 3, 4, 5 };
+    (Reorder{ .from = 4, .to = 1 }).apply(u8, &items);
+    try testing.expectEqualSlices(u8, &.{ 1, 5, 2, 3, 4 }, &items);
+    (Reorder{ .from = 0, .to = 2 }).apply(u8, &items);
+    try testing.expectEqualSlices(u8, &.{ 5, 2, 1, 3, 4 }, &items);
 }

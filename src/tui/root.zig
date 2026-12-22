@@ -10,6 +10,7 @@
 //! | `run`, `runSession`, `RunOptions` | in one call: on the terminal (a snapshot without one), or remote |
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
+//! | `Drag` | press, motion, and release in a zone, for reordering and resizing |
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
 //! | `Messages`, `messages` | the components' sentences, English by default; other languages |
@@ -119,6 +120,7 @@ pub const zone = term.zone;
 
 pub const keymap = @import("keymap.zig");
 pub const focus = @import("focus.zig");
+pub const Drag = @import("Drag.zig");
 pub const motion = @import("motion.zig");
 pub const plain = @import("plain.zig");
 pub const Theme = @import("Theme.zig");
@@ -137,6 +139,7 @@ test {
     std.testing.refAllDecls(run_zig);
     std.testing.refAllDecls(keymap);
     std.testing.refAllDecls(focus);
+    std.testing.refAllDecls(Drag);
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);
     std.testing.refAllDecls(Theme);

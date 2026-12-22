@@ -241,15 +241,47 @@ pub fn Driver(comptime Model: type) type {
         /// Left-clicks the first cell of part `index` of zone `zone_id` (`term.zone`) in
         /// the frame on screen; `error.ZoneNotDrawn` when the frame has no such part.
         pub fn click(d: *Self, zone_id: u32, index: u32) (Error || error{ZoneNotDrawn})!void {
+            const at = try d.zoneAt(zone_id, index);
+            try d.mouse(at.x, at.y, .left, .press);
+        }
+
+        /// The first cell of part `index` of zone `zone_id` in the frame on screen.
+        pub fn zoneAt(d: *const Self, zone_id: u32, index: u32) error{ZoneNotDrawn}!Point {
             const span = for (d.program.cells.zones.spans.items) |s| {
                 if (s.id == zone_id and s.index == index and s.end > s.start) break s;
             } else return error.ZoneNotDrawn;
-            try d.send(.{ .mouse = .{
-                .x = @intCast(span.start),
-                .y = @intCast(span.row),
-                .button = .left,
-                .action = .press,
-            } });
+            return .{ .x = @intCast(span.start), .y = @intCast(span.row) };
+        }
+
+        /// A cell of the screen.
+        pub const Point = struct { x: u16, y: u16 };
+
+        /// Sends one mouse event at column `x`, row `y`.
+        pub fn mouse(
+            d: *Self,
+            x: u16,
+            y: u16,
+            button: input.Mouse.Button,
+            action: input.Mouse.Action,
+        ) Error!void {
+            try d.send(.{ .mouse = .{ .x = x, .y = y, .button = button, .action = action } });
+        }
+
+        /// Drags with the left button from `from` to `to`: a press, motion through each
+        /// cell on the way (columns first, then rows), and the release.
+        pub fn drag(d: *Self, from: Point, to: Point) Error!void {
+            var x = from.x;
+            var y = from.y;
+            try d.mouse(x, y, .left, .press);
+            while (x != to.x) {
+                x = if (x < to.x) x + 1 else x - 1;
+                try d.mouse(x, y, .left, .motion);
+            }
+            while (y != to.y) {
+                y = if (y < to.y) y + 1 else y - 1;
+                try d.mouse(x, y, .left, .motion);
+            }
+            try d.mouse(x, y, .left, .release);
         }
 
         /// Moves the virtual clock forward by `duration`, firing everything due on the way
