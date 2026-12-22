@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const cfg = @import("cfg");
 const cli = @import("cli");
 const field = @import("field");
 const sys = @import("sys");
@@ -11,12 +12,21 @@ const version = @import("../main.zig").version;
 
 const update = sys.update;
 
+/// Which releases to update to: `stable` ignores pre-releases, `beta` takes the newest of
+/// either.
+pub const Channel = enum { stable, beta };
+
 const UpdateFlags = struct {
     check: bool = false,
+    channel: ?Channel = null,
 };
 const update_flags = cli.flags(UpdateFlags, field.Set(.{field.Spec(UpdateFlags){ .fields = .{
     .check = .{ .help = "Only report whether a newer release exists" },
-} }}), .{});
+    .channel = .{ .help = "stable, or beta for pre-releases too (default: update.channel " ++
+        "in termancy's config.toml, else stable)" },
+} }}), .{ .fields = .{
+    .channel = .{ .env = "TERMANCY_CHANNEL" },
+} });
 
 pub const command = cli.command(.{
     .name = "update",
@@ -26,7 +36,13 @@ pub const command = cli.command(.{
     \\termancy, download the archive for this OS and architecture (.tar.gz; .zip on Windows),
     \\check it against the release's SHA-256 checksum and Ed25519 signature, unpack termancy
     \\from it, and replace the running executable (keeping a rollback copy until the new
-    \\one has run `--version`). Pre-releases and drafts are ignored.
+    \\one has run `--version`). When the release has a signed patch from this version, that
+    \\is downloaded instead and applied to this termancy, the result checked against the
+    \\release's checksums; if any of that fails, the archive is downloaded after all.
+    \\
+    \\The stable channel ignores pre-releases; --channel beta (or TERMANCY_CHANNEL=beta, or
+    \\update.channel = "beta" in termancy's config.toml, see termancy dirs) takes them too.
+    \\Drafts are always ignored.
     \\
     \\Without --yes, asks for confirmation on the terminal; without one (or under CI) it
     \\refuses instead, before any network access, so a script never waits on a prompt.
@@ -44,6 +60,7 @@ pub const command = cli.command(.{
     .examples =
     \\termancy update --check
     \\termancy update --yes
+    \\termancy update --channel beta
     ,
     .run = run,
 });
@@ -78,10 +95,38 @@ fn run(ctx: *cli.Context, flags: UpdateFlags) !void {
     };
     var download = lookup;
     download.timeout = download_timeout;
+    var options = defaultOptions();
+    const channel = try channelOf(ctx, flags);
+    options.allow_prerelease = channel == .beta;
+    ctx.log(.info, "{t} channel", .{channel});
     try runWith(ctx, flags, .{
         .lookup = lookup.transport(),
         .download = download.transport(),
-    }, defaultOptions(), null);
+    }, options, null);
+}
+
+/// `--channel` (or `$TERMANCY_CHANNEL`), else `update.channel` from termancy's config file
+/// (`$TERMANCY_CONFIG`, else config.toml in its configuration directory), else stable.
+fn channelOf(ctx: *cli.Context, flags: UpdateFlags) !Channel {
+    if (flags.channel) |channel| return channel;
+    var config: cfg.Config = .init(ctx.gpa);
+    defer config.deinit();
+    config.useEnv(ctx.environ);
+    var diag: cfg.Diagnostic = .{};
+    const options: cfg.Config.AppFileOptions = .{ .env = "TERMANCY_CONFIG" };
+    const file = config.loadAppFile(ctx.io, "termancy", options, &diag) catch |err| switch (err) {
+        error.NoConfigDir => return .stable,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return ctx.configError("cannot read termancy's configuration: {t}", .{err}),
+    };
+    if (!file.found) return .stable;
+    const text = config.getString("update.channel") catch
+        return ctx.configError("{s}: update.channel must be a string", .{file.path});
+    const name = text orelse return .stable;
+    return std.meta.stringToEnum(Channel, name) orelse
+        ctx.configError("{s}: update.channel is \"{s}\"; expected stable or beta", .{
+            file.path, name,
+        });
 }
 
 /// The update options for this build of termancy, without an install check.
@@ -150,21 +195,30 @@ fn runWith(
     try ctx.confirm("Replace {s} with termancy {f}?", .{ target.path, plan.latest });
     ctx.log(.info, "replacing {s}", .{target.path});
     update.removeLeftovers(ctx.io, target.dir, target.path) catch {};
-    phases[1].name = try std.fmt.allocPrint(ctx.arena, "download {s}", .{plan.binary.name});
+    const archive_step = try std.fmt.allocPrint(ctx.arena, "download {s}", .{plan.binary.name});
+    phases[1].name = if (plan.patch) |patch|
+        try std.fmt.allocPrint(ctx.arena, "download {s}", .{patch.name})
+    else
+        archive_step;
     var progress: Progress = try .init(ctx, phases[1..]);
     watched.inner = transports.download;
     watched.progress = &progress;
     watched.archive = plan.binary.url;
+    watched.archive_step = archive_step;
+    watched.patch = if (plan.patch) |patch| patch.url else "";
     try progress.advance(0, .running);
     const fetch = watched.transport();
-    update.apply(ctx.gpa, ctx.io, fetch, plan, opts, target.dir, target.path) catch |err| {
+    const dir = target.dir;
+    const applied = update.apply(ctx.gpa, ctx.io, fetch, plan, opts, dir, target.path) catch |err| {
         try progress.end(failedStep(err, progress.at), .failed);
         return applyFailed(ctx, plan, err);
     };
     try progress.end(2, .done);
-    if (signed) {
-        ctx.log(.info, "{s}: checksum and Ed25519 signature verified", .{plan.binary.name});
+    const used = if (applied.by == .patch) plan.patch.?.name else plan.binary.name;
+    if (applied.patch_failed) |err| {
+        ctx.log(.info, "{s} not used ({t}); downloaded {s}", .{ plan.patch.?.name, err, used });
     }
+    if (signed) ctx.log(.info, "{s}: checksum and Ed25519 signature verified", .{used});
     try ctx.out.print("updated {s} to termancy {f}\n", .{ target.path, plan.latest });
 }
 
@@ -203,10 +257,11 @@ const Progress = struct {
         return .{ .ctx = ctx, .steps = steps, .display = display };
     }
 
-    /// Moves step `i` to `state`, the steps before it done; a running step shows only
-    /// where lines are redrawn in place.
+    /// Moves step `i` to `state`, the steps before it done and those after it pending; a
+    /// running step shows only where lines are redrawn in place.
     fn advance(p: *Progress, i: usize, state: live.Steps.State) !void {
         for (p.steps.items[0..i]) |*step| step.state = .done;
+        for (p.steps.items[i + 1 ..]) |*step| step.state = .pending;
         p.steps.items[i].state = state;
         if (state == .running) p.at = i;
         if (state != .running or p.display.animate) try p.display.draw(now(p.ctx));
@@ -223,13 +278,16 @@ const Progress = struct {
     }
 };
 
-/// A transport that logs each request (`-v -v`) and, once `apply` asks for anything but
-/// the archive, moves `progress` from the download to the checks.
+/// A transport that logs each request (`-v -v`) and moves `progress` between the download
+/// (the patch or the archive) and the checks (anything else). The archive after a patch
+/// means the patch was not used: the download step is then named after the archive.
 const Watched = struct {
     inner: update.Transport,
     ctx: *cli.Context,
     progress: ?*Progress = null,
     archive: []const u8 = "",
+    archive_step: []const u8 = "",
+    patch: []const u8 = "",
 
     fn transport(w: *Watched) update.Transport {
         return .{ .context = w, .getFn = get };
@@ -243,9 +301,13 @@ const Watched = struct {
     ) update.Transport.Error![]u8 {
         const w: *Watched = @ptrCast(@alignCast(context));
         w.ctx.log(.debug, "GET {s}", .{url});
-        if (w.progress) |p| if (p.at == 0 and !std.mem.eql(u8, url, w.archive)) {
-            p.advance(1, .running) catch {};
-        };
+        if (w.progress) |p| {
+            const archive = std.mem.eql(u8, url, w.archive);
+            if (archive) p.steps.items[0].name = w.archive_step;
+            const download = archive or std.mem.eql(u8, url, w.patch);
+            if (download and p.at != 0) p.advance(0, .running) catch {};
+            if (!download and p.at == 0) p.advance(1, .running) catch {};
+        }
         return w.inner.get(gpa, url, limit);
     }
 };
@@ -574,4 +636,86 @@ test "a corrupted download is not installed" {
 
 test "the release key is a valid Ed25519 public key" {
     _ = try std.crypto.sign.Ed25519.PublicKey.fromBytes(defaultOptions().public_key.?);
+}
+
+test "a patch from this version is used, and the archive when the patch does not fit" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const archive = try testArchive(a);
+    const patch = try sys.delta.diff(a, "old termancy", new_binary);
+    const patch_name = asset_name ++ ".from-" ++ version ++ ".patch";
+    const json = "{\"tag_name\": \"v99.0.0\", \"assets\": [" ++
+        "{\"name\": \"" ++ asset_name ++ "\", \"browser_download_url\": \"https://dl/a\"}, " ++
+        "{\"name\": \"" ++ patch_name ++ "\", \"browser_download_url\": \"https://dl/p\"}, " ++
+        "{\"name\": \"SHA256SUMS\", \"browser_download_url\": \"https://dl/SHA256SUMS\"}]}";
+    const sums = try std.fmt.allocPrint(a, "{s}  {s}\n{s}  {s}.unpacked\n", .{
+        hexOf(archive), asset_name, hexOf(new_binary), asset_name,
+    });
+    const routes = [_][2][]const u8{
+        .{ latest_url, json },
+        .{ "https://dl/a", archive },
+        .{ "https://dl/p", patch },
+        .{ "https://dl/SHA256SUMS", sums },
+    };
+    const destination: Destination = .{ .dir = tmp.dir, .path = "termancy" };
+    var buffer: [64]u8 = undefined;
+    for ([_][]const u8{ "old termancy", "a local build" }) |installed| {
+        var t: TestContext = undefined;
+        t.init();
+        defer t.deinit();
+        t.ctx.yes = true;
+        t.ctx.log_level = .info;
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "termancy", .data = installed });
+        var memory: MemoryTransport = .{ .routes = &routes };
+        try runWith(&t.ctx, .{}, memory.both(), testOptions(), destination);
+        const got = try tmp.dir.readFile(testing.io, "termancy", &buffer);
+        try testing.expectEqualStrings(new_binary, got);
+        const patched = installed[0] == 'o';
+        const err = t.err.written();
+        if (patched) {
+            try testing.expect(std.mem.indexOf(u8, err, "✓ download " ++ patch_name) != null);
+            try testing.expectEqual(3, memory.requests);
+        } else {
+            const step = "✓ download " ++ asset_name ++ "\n";
+            try testing.expect(std.mem.indexOf(u8, err, step) != null);
+            try testing.expect(std.mem.indexOf(u8, err, "not used (OldMismatch)") != null);
+            try testing.expectEqual(4, memory.requests);
+        }
+    }
+}
+
+fn hexOf(bytes: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+test "the channel: the flag, else update.channel in the config file, else stable" {
+    var t: TestContext = undefined;
+    t.init();
+    defer t.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = path_buffer[0..try tmp.dir.realPath(testing.io, &path_buffer)];
+    // Never the real configuration directory.
+    try t.environ.put("HOME", dir);
+    try t.environ.put("XDG_CONFIG_HOME", dir);
+    try t.environ.put("APPDATA", dir);
+    try testing.expectEqual(.beta, try channelOf(&t.ctx, .{ .channel = .beta }));
+    try testing.expectEqual(.stable, try channelOf(&t.ctx, .{}));
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "u.toml",
+        .data = "[update]\nchannel = \"beta\"\n",
+    });
+    const file = try std.fmt.allocPrint(t.ctx.arena, "{s}/u.toml", .{dir});
+    try t.environ.put("TERMANCY_CONFIG", file);
+    try testing.expectEqual(.beta, try channelOf(&t.ctx, .{}));
+    try testing.expectEqual(.stable, try channelOf(&t.ctx, .{ .channel = .stable }));
+    const bad = "update.channel = \"nightly\"\n";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u.toml", .data = bad });
+    try testing.expectError(error.ConfigFailed, channelOf(&t.ctx, .{}));
 }

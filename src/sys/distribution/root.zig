@@ -11,6 +11,8 @@ const std = @import("std");
 pub const Version = @import("version.zig");
 /// Self-update: release lookup, checksum and signature verification, atomic install.
 pub const update = @import("update.zig");
+/// Binary patches between versions of a file, for updates that download less.
+pub const delta = @import("delta.zig");
 /// Homebrew, Scoop, PKGBUILD, and Debian control files from one package description.
 pub const manifests = @import("manifests.zig");
 /// A URL's body, revalidated with its ETag, and read from a cache when offline.
@@ -22,6 +24,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(Version);
     std.testing.refAllDecls(update);
+    std.testing.refAllDecls(delta);
     std.testing.refAllDecls(manifests);
     std.testing.refAllDecls(remote);
 }

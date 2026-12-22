@@ -218,12 +218,12 @@ the path can come from `TERMANCY_FILE_PATH`.
 |---|---|
 | `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
 | `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them |
-| `release keygen`, `sign`, `verify`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures and package manifests |
+| `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
 
 ## System
 
 | command | |
 |---|---|
-| `dirs`, `info`, `update` | standard directories, system facts, self-update |
+| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one) |
 | `service install -- args...`, `show`, `status`, `start`, `stop`, `uninstall` | termancy as a per-user background service: a systemd user unit, a launchd agent, or a Windows logon task, with a log in the state directory and a restart policy |
 | `version`, `help [command...]`, `help --search <words>` | |

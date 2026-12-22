@@ -65,6 +65,7 @@ an origin check, and an xterm.js page with a `title`. `handlerFor` makes a typed
 | | |
 |---|---|
 | `version` | semver |
-| `update` | release lookup with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, atomic swap with rollback |
+| `update` | release lookup with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, signed patches from the running version with a fallback to the whole asset, atomic swap with rollback |
+| `delta` | binary patches between versions of a file: rsync-style block matching grown bsdiff-style, gzip; `apply` checks the old and new files' hashes and bounds every copy |
 | `manifests` | Homebrew, Scoop, PKGBUILD, Debian control |
 | `remote` | a file over HTTP with an ETag cache that serves the last copy offline |

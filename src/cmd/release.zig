@@ -21,10 +21,10 @@ pub const command = cli.command(.{
     .summary = "Sign release assets and write package manifests",
     .description =
     \\Tools for publishing releases that sys.update installs: an Ed25519 signing key,
-    \\a signature beside each asset (<asset>.sig, base64), and Homebrew, Scoop, and Arch
-    \\Linux manifests generated from the release's SHA256SUMS.
+    \\a signature beside each asset (<asset>.sig, base64), patches from earlier versions,
+    \\and Homebrew, Scoop, and Arch Linux manifests generated from the release's SHA256SUMS.
     ,
-    .subcommands = .{ keygen, sign, verify, manifest },
+    .subcommands = .{ keygen, sign, verify, diff, manifest },
 });
 
 const keygen = cli.command(.{
@@ -124,6 +124,54 @@ fn parseSecretKey(text: []const u8) ?Ed25519.KeyPair {
     if (size != seed.len) return null;
     base64.Decoder.decode(&seed, trimmed) catch return null;
     return Ed25519.KeyPair.generateDeterministic(seed) catch null;
+}
+
+const DiffFlags = struct {
+    output: []const u8 = "",
+};
+const diff_flags = cli.flags(DiffFlags, field.Set(.{field.Spec(DiffFlags){ .fields = .{
+    .output = .{ .help = "Where to write the patch" },
+} }}), .{ .fields = .{
+    .output = .{ .short = 'o', .value_name = "file" },
+} });
+
+const diff = cli.command(.{
+    .name = "diff",
+    .summary = "Make a patch from one executable to the next",
+    .description =
+    \\Write a patch (sys.delta) that rebuilds <new> from <old>, for sys.update to download
+    \\instead of the whole asset. Publish it as <asset>.from-<old version>.patch, signed
+    \\like the asset, with a SHA256SUMS line for <new> named <asset>.unpacked (an archive's
+    \\executable; a bare asset's own line serves). The patch is applied once before it is
+    \\written, and refused if it does not rebuild <new>. Prints the patch's size and
+    \\<new>'s.
+    ,
+    .flags = diff_flags,
+    .args = .{ .min = 2, .max = 2, .usage = "<old> <new>" },
+    .examples =
+    \\termancy release diff old/termancy termancy \
+    \\    -o termancy-linux-x86_64.tar.gz.from-0.3.0.patch
+    ,
+    .run = runDiff,
+});
+
+fn runDiff(ctx: *cli.Context, flags: DiffFlags) !void {
+    if (flags.output.len == 0) return ctx.usageError("--output is required", .{});
+    const old = try readFile(ctx, ctx.args[0], .unlimited);
+    const new = try readFile(ctx, ctx.args[1], .unlimited);
+    const patch = try sys.delta.diff(ctx.gpa, old, new);
+    defer ctx.gpa.free(patch);
+    const rebuilt = sys.delta.apply(ctx.gpa, old, patch, new.len) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return ctx.fail("the patch does not rebuild {s}: {t}", .{ ctx.args[1], err }),
+    };
+    defer ctx.gpa.free(rebuilt);
+    if (!std.mem.eql(u8, rebuilt, new)) {
+        return ctx.fail("the patch does not rebuild {s}", .{ctx.args[1]});
+    }
+    const written = sys.files.writeAtomic(ctx.io, std.Io.Dir.cwd(), flags.output, patch, .{});
+    written catch |err| return ctx.fail("{s}: cannot write: {t}", .{ flags.output, err });
+    try ctx.out.print("{s}: {d} bytes, for {d}\n", .{ flags.output, patch.len, new.len });
 }
 
 const VerifyFlags = struct {
@@ -268,7 +316,8 @@ fn assetsFrom(
         var fields = std.mem.tokenizeAny(u8, line, " \t");
         const hex = fields.next() orelse continue;
         const file = std.mem.trimStart(u8, fields.rest(), "*");
-        if (file.len == 0) continue;
+        // Patches and the `.unpacked` lines for them are not what a package manager installs.
+        if (file.len == 0 or update.isSidecar(file)) continue;
         const os, const arch = targetOf(file) orelse continue;
         const archive = update.packagingOf(file) != .bare;
         const path = if (!archive)
@@ -411,6 +460,8 @@ test "assetsFrom reads OS, CPU, and the executable's path from names" {
         \\cccc  termancy-darwin-aarch64
         \\dddd  termancy-freebsd-x86_64.tar.gz
         \\eeee  SHA256SUMS.sig
+        \\ffff  termancy-linux-x86_64.tar.gz.unpacked
+        \\abcd  termancy-linux-x86_64.tar.gz.from-0.1.0.patch
         \\
     ;
     const assets = try assetsFrom(arena.allocator(), sums, "https://dl/v1/", "termancy");
@@ -423,4 +474,30 @@ test "assetsFrom reads OS, CPU, and the executable's path from names" {
     try testing.expectEqualStrings("bbbb", assets[1].sha256);
     try testing.expectEqual(manifests.Os.macos, assets[2].os);
     try testing.expectEqualStrings("termancy-darwin-aarch64", assets[2].path);
+}
+
+test "diff writes a patch that rebuilds the new file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gpa = testing.allocator;
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(dir);
+    const old_data = "the old executable, version one, and the rest of it that stays";
+    const new_data = "the old executable, version two, and the rest of it that stays";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "old", .data = old_data });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "new", .data = new_data });
+    const old = try std.fs.path.join(gpa, &.{ dir, "old" });
+    defer gpa.free(old);
+    const new = try std.fs.path.join(gpa, &.{ dir, "new" });
+    defer gpa.free(new);
+    const out = try std.fs.path.join(gpa, &.{ dir, "p.patch" });
+    defer gpa.free(out);
+    const made = try termancy(&.{ "release", "diff", old, new, "-o", out }, &.{});
+    defer made.deinit();
+    try testing.expectEqual(0, made.status);
+    const patch = try tmp.dir.readFileAlloc(testing.io, "p.patch", gpa, .unlimited);
+    defer gpa.free(patch);
+    const rebuilt = try sys.delta.apply(gpa, old_data, patch, 1 << 20);
+    defer gpa.free(rebuilt);
+    try testing.expectEqualStrings(new_data, rebuilt);
 }

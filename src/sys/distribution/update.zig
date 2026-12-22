@@ -21,6 +21,13 @@
 //! checksum and signature are of the asset as published. With `allow_prerelease`, `check`
 //! reads the list of releases (`/releases`), since `/releases/latest` never returns a
 //! pre-release.
+//!
+//! A release may also carry patches (`delta`) from earlier versions:
+//! `<asset>.from-<version>.patch`, signed like the asset, and a checksum-list line for the
+//! executable it makes, `<asset>.unpacked` (an archive's executable; a bare asset's own line
+//! serves). `apply` tries the patch from the running version first: verified before it is
+//! read, applied to the executable being replaced, its result checked against the patch
+//! and the checksum list. Any failure there falls back to downloading the whole asset.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -31,6 +38,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Ed25519 = std.crypto.sign.Ed25519;
 const Version = @import("version.zig");
 const system_files = @import("../system/files.zig");
+const delta = @import("delta.zig");
 
 // 1. Lookup.
 
@@ -247,9 +255,11 @@ fn namesFor(comptime Entry: type, entries: []const Entry, tag: anytype) ?[]const
     return null;
 }
 
-/// Checksums, signatures, and the like, which ride along with the binaries.
-fn isSidecar(name: []const u8) bool {
-    const suffixes = [_][]const u8{ ".sha256", ".sha256sum", ".sig", ".minisig", ".asc", ".pem" };
+/// Checksums, signatures, patches, and the like, which ride along with the binaries.
+pub fn isSidecar(name: []const u8) bool {
+    const suffixes = [_][]const u8{
+        ".sha256", ".sha256sum", ".sig", ".minisig", ".asc", ".pem", ".patch", ".unpacked",
+    };
     for (suffixes) |suffix| {
         if (endsWithIgnoreCase(name, suffix)) return true;
     }
@@ -296,6 +306,10 @@ pub const Plan = struct {
     checksum: Asset,
     /// `<binary>.sig`, when the release has one.
     signature: ?Asset,
+    /// `<binary>.from-<current>.patch`, when the release has one.
+    patch: ?Asset = null,
+    /// The patch's `.sig`.
+    patch_signature: ?Asset = null,
 };
 
 /// The result of `check`.
@@ -360,7 +374,11 @@ pub fn decide(
     const binary = try selectAsset(release, options.target, options.naming);
     const checksum_name = try std.fmt.allocPrint(arena, "{s}.sha256", .{binary.name});
     const signature_name = try std.fmt.allocPrint(arena, "{s}.sig", .{binary.name});
+    const patch_name = try patchName(arena, binary.name, options.current);
+    const patch_signature_name = try std.fmt.allocPrint(arena, "{s}.sig", .{patch_name});
     return .{ .available = .{
+        .patch = release.find(patch_name),
+        .patch_signature = release.find(patch_signature_name),
         .current = options.current,
         .latest = release.version,
         .tag = release.tag,
@@ -370,6 +388,18 @@ pub fn decide(
             return error.ChecksumMissing,
         .signature = release.find(signature_name),
     } };
+}
+
+/// The name of the patch to `binary` from version `from`: `<binary>.from-<from>.patch`.
+pub fn patchName(arena: Allocator, binary: []const u8, from: Version) Allocator.Error![]u8 {
+    return std.fmt.allocPrint(arena, "{s}.from-{f}.patch", .{ binary, from });
+}
+
+/// The checksum-list name of the executable in `binary`: `<binary>.unpacked` for an
+/// archive, `binary` itself for a bare executable.
+pub fn unpackedName(arena: Allocator, binary: []const u8) Allocator.Error![]const u8 {
+    if (packagingOf(binary) == .bare) return binary;
+    return std.fmt.allocPrint(arena, "{s}.unpacked", .{binary});
 }
 
 fn findChecksumList(release: Release, names: []const []const u8) ?Asset {
@@ -882,10 +912,85 @@ pub const ApplyError = Transport.Error || ChecksumError || SignatureError || Ins
         ExecutableMissing,
     };
 
-/// Downloads `plan.binary`, verifies its checksum (and signature, when
-/// `options.public_key` is set), then installs it at `exe_path` relative to `dir`.
-/// Nothing on disk changes unless every check passes.
+/// How `apply` got the new executable.
+pub const Applied = struct {
+    by: enum { patch, full },
+    /// Why the release's patch was not used, when it has one and `by` is `full`.
+    patch_failed: ?PatchError = null,
+};
+
+/// Why a patch was not used.
+pub const PatchError = Transport.Error || ChecksumError || SignatureError ||
+    delta.ApplyError || error{
+    /// The executable being replaced cannot be read.
+    ExecutableUnreadable,
+    SizeMismatch,
+};
+
+/// Builds the new executable from `plan.patch` and the one at `exe_path`, or else downloads
+/// `plan.binary`; verifies it (checksum, and signature when `options.public_key` is set),
+/// then installs it at `exe_path` relative to `dir`. Nothing on disk changes unless every
+/// check passes.
 pub fn apply(
+    gpa: Allocator,
+    io: Io,
+    transport: Transport,
+    plan: Plan,
+    options: Options,
+    dir: Io.Dir,
+    exe_path: []const u8,
+) ApplyError!Applied {
+    if (plan.patch != null) {
+        if (patched(gpa, io, transport, plan, options, dir, exe_path)) |executable| {
+            defer gpa.free(executable);
+            try install(io, dir, exe_path, executable, options.install);
+            return .{ .by = .patch };
+        } else |err| {
+            try applyFull(gpa, io, transport, plan, options, dir, exe_path);
+            return .{ .by = .full, .patch_failed = err };
+        }
+    }
+    try applyFull(gpa, io, transport, plan, options, dir, exe_path);
+    return .{ .by = .full };
+}
+
+/// The new executable, from `plan.patch`: its signature checked before it is read (when
+/// `options.public_key` is set), then its result against the checksum list. Caller owns it.
+fn patched(
+    gpa: Allocator,
+    io: Io,
+    transport: Transport,
+    plan: Plan,
+    options: Options,
+    dir: Io.Dir,
+    exe_path: []const u8,
+) PatchError![]u8 {
+    const asset = plan.patch.?;
+    const patch = try transport.get(gpa, asset.url, options.limits.binary);
+    defer gpa.free(patch);
+    if (asset.size != 0 and asset.size != patch.len) return error.SizeMismatch;
+    if (options.public_key) |key| {
+        const sig_asset = plan.patch_signature orelse return error.SignatureMissing;
+        const signature = try transport.get(gpa, sig_asset.url, options.limits.sidecar);
+        defer gpa.free(signature);
+        try verifySignature(key, signature, patch);
+    }
+    const old = dir.readFileAlloc(io, exe_path, gpa, .limited(options.limits.binary)) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.ExecutableUnreadable;
+    defer gpa.free(old);
+    const executable = try delta.apply(gpa, old, patch, options.limits.binary);
+    errdefer gpa.free(executable);
+    const sums = try transport.get(gpa, plan.checksum.url, options.limits.sidecar);
+    defer gpa.free(sums);
+    var name_buffer: [512]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&name_buffer);
+    const name = unpackedName(fixed.allocator(), plan.binary.name) catch
+        return error.ChecksumMissing;
+    try verifyChecksum(executable, try findChecksum(sums, name));
+    return executable;
+}
+
+fn applyFull(
     gpa: Allocator,
     io: Io,
     transport: Transport,
@@ -1231,7 +1336,7 @@ test "verifySignature: good, base64, tampered binary, tampered signature, missin
 }
 
 fn readFile(dir: Io.Dir, path: []const u8) ![]u8 {
-    return dir.readFileAlloc(testing.io, path, testing.allocator, .limited(1024));
+    return dir.readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 20));
 }
 
 fn expectFile(dir: Io.Dir, path: []const u8, expected: []const u8) !void {
@@ -1453,7 +1558,10 @@ fn checkAndApply(fake: *FakeTransport, options: Options, dir: Io.Dir) ApplyError
     // The fixture always describes an available update.
     const result = check(arena.allocator(), fake.transport(), options) catch unreachable;
     const plan = result.available;
-    try apply(testing.allocator, testing.io, fake.transport(), plan, options, dir, "app");
+    const t = fake.transport();
+    const applied = try apply(testing.allocator, testing.io, t, plan, options, dir, "app");
+    // These releases carry no patch.
+    assert(applied.by == .full);
 }
 
 test "check + apply: signed update installs" {
@@ -1705,6 +1813,147 @@ test "check + apply: an archive asset is verified as published, then unpacked" {
     };
     try checkAndApply(&fake, options, tmp.dir);
     try expectFile(tmp.dir, "app", "NEWAPP");
+}
+
+/// A release of `app-linux-x86_64.tar.gz` (holding `new`) with a signed patch to it from
+/// 1.0.0's `old`; `routes` are what a fake transport serves for it.
+const PatchFixture = struct {
+    arena: std.heap.ArenaAllocator,
+    pair: Ed25519.KeyPair,
+    old: []const u8,
+    new: []const u8,
+    patch: []u8,
+    patch_sig: [Ed25519.Signature.encoded_length]u8,
+    archive: []const u8,
+    archive_sig: [Ed25519.Signature.encoded_length]u8,
+    sums: []const u8,
+
+    const json =
+        \\{ "tag_name": "v1.4.0", "assets": [
+        \\  { "name": "app-linux-x86_64.tar.gz", "browser_download_url": "https://dl/a" },
+        \\  { "name": "app-linux-x86_64.tar.gz.sig", "browser_download_url": "https://dl/a.sig" },
+        \\  { "name": "app-linux-x86_64.tar.gz.from-1.0.0.patch",
+        \\    "browser_download_url": "https://dl/p" },
+        \\  { "name": "app-linux-x86_64.tar.gz.from-1.0.0.patch.sig",
+        \\    "browser_download_url": "https://dl/p.sig" },
+        \\  { "name": "SHA256SUMS", "browser_download_url": "https://dl/SHA256SUMS" } ] }
+    ;
+
+    fn init(f: *PatchFixture) !void {
+        f.arena = .init(testing.allocator);
+        const a = f.arena.allocator();
+        f.pair = Ed25519.KeyPair.generate(testing.io);
+        const old = try a.alloc(u8, 50_000);
+        var prng: std.Random.DefaultPrng = .init(3);
+        prng.random().bytes(old);
+        const new = try a.dupe(u8, old);
+        @memcpy(new[20_000..][0..10], "VERSION1.4");
+        f.old = old;
+        f.new = new;
+        f.patch = try delta.diff(a, old, new);
+        f.patch_sig = (try f.pair.sign(f.patch, null)).toBytes();
+        f.archive = try testTarGz(a, &.{.{ "app", new }});
+        f.archive_sig = (try f.pair.sign(f.archive, null)).toBytes();
+        f.sums = try std.fmt.allocPrint(a, "{s}  app-linux-x86_64.tar.gz\n" ++
+            "{s}  app-linux-x86_64.tar.gz.unpacked\n", .{ hexDigest(f.archive), hexDigest(new) });
+    }
+
+    fn routes(f: *const PatchFixture, patch: []const u8) [6]FakeTransport.Route {
+        return .{
+            .{ .url = "https://api.github.com/repos/o/r/releases/latest", .body = json },
+            .{ .url = "https://dl/a", .body = f.archive },
+            .{ .url = "https://dl/a.sig", .body = &f.archive_sig },
+            .{ .url = "https://dl/p", .body = patch },
+            .{ .url = "https://dl/p.sig", .body = &f.patch_sig },
+            .{ .url = "https://dl/SHA256SUMS", .body = f.sums },
+        };
+    }
+
+    fn options(f: *const PatchFixture) Options {
+        return .{
+            .source = .{ .owner = "o", .repo = "r" },
+            .current = Version.parse("1.0.0") catch unreachable, // A valid literal.
+            .target = .{ .os = .linux, .arch = .x86_64 },
+            .public_key = f.pair.public_key.toBytes(),
+        };
+    }
+
+    /// Installs over `installed` through `served`, and returns how.
+    fn run(f: *PatchFixture, served: []const FakeTransport.Route, installed: []const u8) !Applied {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "app", .data = installed });
+        var fake: FakeTransport = .{ .routes = served };
+        const a = f.arena.allocator();
+        const plan = (try check(a, fake.transport(), f.options())).available;
+        const t = fake.transport();
+        const gpa = testing.allocator;
+        const applied = try apply(gpa, testing.io, t, plan, f.options(), tmp.dir, "app");
+        try expectFile(tmp.dir, "app", f.new);
+        return applied;
+    }
+};
+
+test "check + apply: a signed patch from the running version, else the whole archive" {
+    var f: PatchFixture = undefined;
+    try f.init();
+    defer f.arena.deinit();
+    const a = f.arena.allocator();
+    try testing.expect(f.patch.len < f.archive.len / 10);
+
+    const good = f.routes(f.patch);
+    const by_patch = try f.run(&good, f.old);
+    try testing.expectEqual(.patch, by_patch.by);
+
+    // Another executable in place (a local build): the patch is for something else.
+    const local = try f.run(&good, "LOCALBUILD");
+    try testing.expectEqual(.full, local.by);
+    try testing.expectEqual(error.OldMismatch, local.patch_failed.?);
+
+    // A patch changed after signing is never read.
+    const tampered = try a.dupe(u8, f.patch);
+    tampered[tampered.len - 5] ^= 1;
+    const forged = f.routes(tampered);
+    const refused = try f.run(&forged, f.old);
+    try testing.expectEqual(error.SignatureInvalid, refused.patch_failed.?);
+
+    // A patch that is signed, but makes something else than the checksum list says.
+    var other = f.routes(f.patch);
+    other[5].body = try std.fmt.allocPrint(a, "{s}  app-linux-x86_64.tar.gz\n" ++
+        "{s}  app-linux-x86_64.tar.gz.unpacked\n", .{ hexDigest(f.archive), hexDigest("x") });
+    const mismatched = try f.run(&other, f.old);
+    try testing.expectEqual(error.ChecksumMismatch, mismatched.patch_failed.?);
+
+    // A patch that cannot be downloaded.
+    var gone = f.routes(f.patch);
+    gone[3].url = "https://elsewhere";
+    const fetched = try f.run(&gone, f.old);
+    try testing.expectEqual(error.FetchFailed, fetched.patch_failed.?);
+}
+
+test "selectAsset never picks a patch or an unpacked checksum name" {
+    const assets = [_]Asset{
+        .{ .name = "app-linux-x86_64.from-1.0.0.patch", .url = "p" },
+        .{ .name = "app-linux-x86_64", .url = "a" },
+        .{ .name = "app-linux-x86_64.tar.gz.unpacked", .url = "u" },
+    };
+    const release: Release = .{
+        .tag = "v1.1.0",
+        .version = try Version.parse("1.1.0"),
+        .assets = &assets,
+    };
+    const found = try selectAsset(release, .{ .os = .linux, .arch = .x86_64 }, .{});
+    try testing.expectEqualStrings("a", found.url);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("app.tar.gz.from-1.0.0-rc.1.patch", try patchName(
+        arena.allocator(),
+        "app.tar.gz",
+        try Version.parse("1.0.0-rc.1"),
+    ));
+    const unpacked = try unpackedName(arena.allocator(), "app.zip");
+    try testing.expectEqualStrings("app.zip.unpacked", unpacked);
+    try testing.expectEqualStrings("app", try unpackedName(arena.allocator(), "app"));
 }
 
 test "HttpTransport: 404 is NotFound, other failures are FetchFailed" {

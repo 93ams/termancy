@@ -2,7 +2,8 @@
 //! its transport (packets and the key exchange, from either side), public keys and
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
-//! reports and CTAP2 responses; and the WebAuthn JSON relying parties and browsers send.
+//! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
+//! certificates; and update patches.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -17,6 +18,8 @@ const keys = @import("ssh/keys.zig");
 const cbor = @import("security/cbor.zig");
 const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
+const certificate = @import("ssh/certificate.zig");
+const delta = @import("distribution/delta.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -605,3 +608,50 @@ const ctap_regressions = [_][]const u8{
     // getAssertion with the credential {1: "id", h'bb': 0}: h'bb' was taken for its ID.
     "\x01\x00\x00\x00\x00\x90\x00\x0d\x00\xa1\x01\xa2\x01\x62id\x41\xbb\x00\x00\x00",
 };
+
+/// A certificate either does not parse or parses into fields that lie inside the blob.
+fn fuzzCertificate(_: void, smith: *testing.Smith) anyerror!void {
+    const blob = try take(smith);
+    defer testing.allocator.free(blob);
+    const cert = certificate.parse(blob) catch return;
+    try testing.expect(cert.signed.len <= blob.len);
+    var principals = cert.principals();
+    while (principals.next() catch null) |_| {}
+}
+
+test "fuzz: OpenSSH certificates" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const seed = try certificate.buildForTest(a, hostKey(), .fromSeed(@splat(4)), .{
+        .critical = &.{.{ "force-command", "true" }},
+    });
+    try fuzzWith(fuzzCertificate, &.{seed});
+}
+
+/// The old file every patch below is applied to.
+const delta_old = "an executable of an earlier version, with code that the next keeps";
+
+/// A patch either is refused or makes a file of the length and hash its header says.
+fn fuzzDelta(_: void, smith: *testing.Smith) anyerror!void {
+    const patch = try take(smith);
+    defer testing.allocator.free(patch);
+    const made = delta.apply(testing.allocator, delta_old, patch, 1 << 16) catch |err|
+        switch (err) {
+            error.OutOfMemory => return err,
+            else => return,
+        };
+    defer testing.allocator.free(made);
+    const header = try delta.Header.parse(patch);
+    try testing.expectEqual(header.new_len, made.len);
+}
+
+test "fuzz: update patches" {
+    const gpa = testing.allocator;
+    const new = "an executable of a later version, with code that the next keeps, and more";
+    const patch = try delta.diff(gpa, delta_old, new);
+    defer gpa.free(patch);
+    const empty = try delta.diff(gpa, delta_old, "");
+    defer gpa.free(empty);
+    try fuzzWith(fuzzDelta, &.{ patch, empty });
+}

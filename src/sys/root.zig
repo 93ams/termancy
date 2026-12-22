@@ -50,6 +50,7 @@ pub const telemetry = observability.telemetry;
 pub const distribution = @import("distribution/root.zig");
 pub const Version = distribution.Version;
 pub const update = distribution.update;
+pub const delta = distribution.delta;
 pub const manifests = distribution.manifests;
 pub const remote = distribution.remote;
 
