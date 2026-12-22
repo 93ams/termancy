@@ -804,3 +804,36 @@ test "a packet split across messages, and one too long" {
     defer long.output.deinit(gpa);
     try testing.expectError(error.ProtocolError, serve(gpa, testing.io, &long, .{ .root = root }));
 }
+
+test "a dangling symbolic link out of the root is not followed to make a file" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(testing.io, "root", .default_dir);
+    try tmp.dir.symLink(testing.io, "../new", "root/dangle", .{});
+    try tmp.dir.symLink(testing.io, "..", "root/up", .{});
+    var root_buffer: [sandbox.max_path_bytes]u8 = undefined;
+    const root = root_buffer[0..try tmp.dir.realPathFile(testing.io, "root", &root_buffer)];
+    const dangle = try str("/dangle");
+    defer gpa.free(dangle);
+    const under = try str("/up/made");
+    defer gpa.free(under);
+    const dir = try str("/up/dir");
+    defer gpa.free(dir);
+    const create = open_write | open_creat | open_trunc;
+    var q: Requests = .{};
+    defer q.b.deinit();
+    try q.add(fxp.open, &.{ dangle, &u32be(create), &u32be(0) });
+    try q.add(fxp.open, &.{ under, &u32be(create), &u32be(0) });
+    try q.add(fxp.mkdir, &.{ dir, &u32be(0) });
+    var session: FakeSession = .{ .input = q.b.bytes() };
+    defer session.output.deinit(gpa);
+    try serve(gpa, testing.io, &session, .{ .root = root });
+    const got = try answers(session.output.items);
+    defer gpa.free(got);
+    for (got) |a| try testing.expectEqual(@backingInt(Status.permission_denied), a.code);
+    for ([_][]const u8{ "new", "made", "dir" }) |name| {
+        try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, name, .{}));
+    }
+}

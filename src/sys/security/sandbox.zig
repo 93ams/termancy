@@ -16,7 +16,7 @@
 //!    path's root is an error.
 //! 2. **On disk**: the path and every root are canonicalized with `realpath` (as far as
 //!    they exist; the missing rest is appended as written), so a symbolic link inside a
-//!    root that points outside it is caught.
+//!    root that points outside it is caught. A dangling symbolic link is refused.
 //!
 //! Windows semantics (`Style.windows`): `/` and `\` both separate, comparison ignores ASCII
 //! case, `C:\` and `\\server\share\` are absolute prefixes. Paths Windows would read
@@ -267,6 +267,11 @@ fn realish(io: Io, dir: Io.Dir, path: []const u8, out: *[max_path_bytes]u8) Erro
         if (dir.realPathFile(io, probe, &real_buf)) |n| break n else |err| switch (err) {
             error.FileNotFound => {
                 if (existing.len == 0) return error.Unresolvable;
+                // A dangling symbolic link: what a write through it would make is not
+                // known here, so it is refused rather than taken for a missing file.
+                if (dir.statFile(io, probe, .{ .follow_symlinks = false })) |_| {
+                    return error.Unresolvable;
+                } else |_| {}
                 const parent = std.fs.path.dirname(existing) orelse "";
                 // A missing file system root has no parent to fall back on.
                 if (parent.len == 0 and std.fs.path.isAbsolute(existing)) {
@@ -405,6 +410,10 @@ test "check follows symbolic links" {
     try e(error.SymlinkEscape, policy.check(io, tmp.dir, "root/escape"));
     try e(error.Traversal, policy.check(io, tmp.dir, "root/../outside/x"));
     try e(error.OutsideRoots, policy.check(io, tmp.dir, "outside/x"));
+    // A dangling link, out or in: a write through it would make a file the check never saw.
+    try tmp.dir.symLink(io, "../../outside/made", "root/sub/dangle", .{});
+    try e(error.Unresolvable, policy.check(io, tmp.dir, "root/sub/dangle"));
+    try e(error.Unresolvable, policy.check(io, tmp.dir, "root/sub/dangle/x"));
 
     // An absolute root admits the same files, written either way.
     var root_buf: [max_path_bytes]u8 = undefined;
