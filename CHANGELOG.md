@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`term.graphics.writeKittyDelete` takes a placement** (`?u32`), and `term.Buffer` keeps
+  `graphics.place` marks in `graphics` and `graphic_bytes` instead of dropping them.
 - **`sys.update.apply` returns `Applied`** (which path ran, and why a patch failed);
   `Plan` gains `patch` and `patch_signature`.
 - **`cfg.Format` has `.csv`, `.tsv`, and `.plist`:** exhaustive switches over it need
@@ -226,6 +228,22 @@ git history.
 
 ### Added
 
+- **New tui components:**
+  - `calendar` and `datepicker`: month and year views, marked days and ranges, min and max,
+    keyboard and mouse, and a plain-mode date prompt;
+  - `colorpicker`: 16 colors, 256 colors, and HSV or hex, limited by the color level;
+  - `diffview`: split or unified, word-level highlights, line numbers, next and previous
+    hunk;
+  - `logview`, with `examples/logs`: levels detected and coloured, a typed filter, the
+    lowest level shown, following the tail, and a cap on lines kept;
+  - `image`: fill, contain, or cover in a box of cells, with alt text when there is no
+    graphics protocol.
+- **`table` sorts and resizes columns:** `sortable` (s or a click on a title, `compare`,
+  `Source.sort`) and `resizable` (`<` and `>`, or dragging the line after a title).
+- **Images in frames:** `term.graphics.place` puts a picture in a frame; the Renderer draws
+  it again only when it moves or changes and takes it away when it goes (kitty by image
+  and placement id, sixel and iTerm2 by rewriting their cells). `markdown`'s `images`
+  option draws local pictures on paragraphs of their own.
 - **`sys.service`** writes and manages a per-user background service (a systemd user unit,
   a launchd LaunchAgent, a Windows logon Scheduled Task) with environment, log file, and
   restart policy; `termancy service install|show|uninstall|start|stop|status`.
