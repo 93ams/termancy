@@ -198,19 +198,33 @@ const story =
 ;
 
 fn chart(r: *Runner) !void {
-    var model: Quittable(Static) = .{ .inner = .{ .draw = struct {
-        fn draw(w: *std.Io.Writer) std.Io.Writer.Error!void {
-            try w.writeAll("requests  ");
-            try registry.chart.sparkline(w, &.{ 3, 5, 4, 8, 12, 9, 14, 11, 7, 10, 15, 13 }, .{});
-            try w.writeAll("\n\n");
-            try registry.chart.bars(w, &.{
-                .{ .label = "zig", .value = 42 },
-                .{ .label = "rust", .value = 35.5 },
-                .{ .label = "go", .value = 27 },
-                .{ .label = "c", .value = 12.25 },
-            }, .{ .width = 30 });
-        }
-    }.draw } };
+    var model: Quittable(Static) = .{
+        .inner = .{
+            .draw = struct {
+                fn draw(w: *std.Io.Writer) std.Io.Writer.Error!void {
+                    try w.writeAll("requests  ");
+                    try registry.chart.sparkline(w, &.{ 3, 5, 4, 8, 12, 9, 14, 11, 7, 10, 15, 13 }, .{});
+                    try w.writeAll("\n\n");
+                    try registry.chart.bars(w, &.{
+                        .{ .label = "zig", .value = 42 },
+                        .{ .label = "rust", .value = 35.5 },
+                        .{ .label = "go", .value = 27 },
+                        .{ .label = "c", .value = 12.25 },
+                    }, .{ .width = 30 });
+                    try w.writeAll("\n\n");
+                    var memory: [4096]u8 = undefined;
+                    var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+                    registry.chart.plot(w, fixed.allocator(), &.{
+                        .{ .name = "p50", .ys = &.{ 12, 14, 13, 18, 22, 19, 25, 24, 21, 27 } },
+                        .{ .name = "p99", .ys = &.{ 30, 34, 31, 45, 52, 47, 60, 55, 49, 66 } },
+                    }, .{ .width = 40, .height = 6, .color = .ansi256 }) catch |err| switch (err) {
+                        error.OutOfMemory => unreachable, // a 40×6 grid needs 720 bytes
+                        error.WriteFailed => return error.WriteFailed,
+                    };
+                }
+            }.draw,
+        },
+    };
     try r.show(@TypeOf(model), &model, .{});
 }
 

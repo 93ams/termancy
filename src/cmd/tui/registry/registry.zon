@@ -116,7 +116,7 @@
             .requires = .{"progress"},
         },
         .chart = .{
-            .summary = "A sparkline and horizontal bars, in block characters",
+            .summary = "Sparklines, bars, braille line and scatter charts, and heatmaps",
             .files = .{"chart.zig"},
             .requires = .{},
         },

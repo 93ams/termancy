@@ -185,7 +185,7 @@ it.
 | `list`, `select`, `multiselect`, `filter` | choosing from items; mouse clicks and the wheel |
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
-| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s) and resizes columns (< and >, or a drag); sparklines and bars in `chart` |
+| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s) and resizes columns (< and >, or a drag); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
 | `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
