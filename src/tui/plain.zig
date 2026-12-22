@@ -1,8 +1,8 @@
 //! Plain prompts, for screen readers and terminals that cannot redraw (huh's accessible
 //! mode): a question is a line of text, choices are numbered, and the answer is a typed
 //! line. Nothing is redrawn, erased, or colored, so every line can be read aloud as it
-//! comes. `termancy ui` asks this way with `ACCESSIBLE` set, and so do the `form` and
-//! `prompts` components.
+//! comes. `termancy ui` asks this way with `ACCESSIBLE` set, and so do the `prompts`
+//! component and `tui.run`, for a model with `askPlainly`.
 //!
 //! ```zig
 //! if (tui.plain.wanted(environ)) {

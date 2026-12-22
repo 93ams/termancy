@@ -110,7 +110,11 @@ A model may also have:
 
 `tui.plain` asks questions as plain lines instead, for screen readers: numbered choices, y or
 n, typed answers, nothing redrawn or colored. `tui.plain.wanted` reads `ACCESSIBLE`, the
-variable `termancy ui` and the `form` and `prompts` components follow.
+variable `termancy ui` and the `prompts` component follow. `tui.run` follows it too
+(`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
+*tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
+`filter`, `confirm`, `input`, `textarea`, `table` (a row by number), `filepicker` (a typed
+path), and `form` have it; a model of your own can forward it to the component it wraps.
 
 ## Serving over SSH or the browser
 

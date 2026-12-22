@@ -65,6 +65,20 @@ pub fn highlight(model: *Select, item: []const u8) void {
     }
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): the items
+/// numbered under the header, an empty answer for the highlighted one. Sets `status` and
+/// the highlight; false (canceled) at the end of input or with no items.
+pub fn askPlainly(model: *Select, lines: *tui.plain.Lines) !bool {
+    model.status = .canceled;
+    if (model.list.items.len == 0) return false;
+    const preset: []const usize = &.{model.list.cursor};
+    const chosen = try lines.choose(model.header, model.list.items, .{ .preset = preset }) orelse
+        return false;
+    model.list.moveTo(chosen[0]);
+    model.status = .submitted;
+    return true;
+}
+
 pub fn view(model: *const Select, w: *std.Io.Writer) std.Io.Writer.Error!void {
     if (model.header.len > 0) {
         try model.styles.header.paint(w, model.header);
@@ -113,6 +127,23 @@ test "highlight starts on a given item" {
     try testing.expectEqual(2, model.list.offset);
     model.highlight("missing");
     try testing.expectEqualStrings("c", model.selected().?);
+}
+
+test "asked plainly: a number chooses, the end of input cancels" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("3\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var model: Select = .{ .header = "Fruit?", .list = .{ .items = &.{ "apple", "pear", "fig" } } };
+    try testing.expect(try model.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, model.status);
+    try testing.expectEqualStrings("fig", model.selected().?);
+    try testing.expect(!try model.askPlainly(&lines));
+    try testing.expectEqualStrings("Fruit?\n1) apple\n2) pear\n3) fig\n" ++
+        "Number (1-3, enter for 1): " ++
+        "Fruit?\n1) apple\n2) pear\n3) fig\nNumber (1-3, enter for 3): ", out.written());
+    try testing.expectEqual(Status.canceled, model.status);
 }
 
 test "the mouse: the wheel moves, a click chooses" {

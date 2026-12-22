@@ -101,6 +101,16 @@ fn answer(model: *Confirm, value: bool) tui.Cmd {
     return .quit;
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): the prompt,
+/// answered y or n, an empty answer taking the highlighted button. Sets `value` and
+/// `status`; false (canceled) at the end of input.
+pub fn askPlainly(model: *Confirm, lines: *tui.plain.Lines) !bool {
+    model.status = .canceled;
+    model.value = try lines.confirm(model.prompt, model.value) orelse return false;
+    model.status = .submitted;
+    return true;
+}
+
 pub fn view(model: *const Confirm, w: *std.Io.Writer) std.Io.Writer.Error!void {
     try model.styles.prompt.render(w, model.prompt);
     try w.writeAll("\n\n");
@@ -189,6 +199,23 @@ test "the highlighted button is styled" {
     } };
     try model.view(&w);
     try testing.expectEqualStrings("Are you sure?\n\n\x1b[7mYes\x1b[0m  No", w.buffered());
+}
+
+test "asked plainly: y or n, or the highlighted button" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("n\n\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var model: Confirm = .{ .prompt = "Deploy?" };
+    try testing.expect(try model.askPlainly(&lines));
+    try testing.expect(!model.value);
+    try testing.expect(try model.askPlainly(&lines));
+    try testing.expect(!model.value);
+    try testing.expectEqual(Status.submitted, model.status);
+    try testing.expect(!try model.askPlainly(&lines));
+    try testing.expectEqual(Status.canceled, model.status);
+    try testing.expectEqualStrings("Deploy? (Y/n): Deploy? (y/N): Deploy? (y/N): ", out.written());
 }
 
 test "the mouse: a click on a button answers" {

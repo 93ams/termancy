@@ -286,6 +286,33 @@ fn handleKey(filter: *Filter, key: tui.input.Key) tui.Cmd {
     return .none;
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): a typed query,
+/// asked again while nothing matches, then its matches numbered under the header, up to
+/// the limit, an empty answer for the best one. Sets the query, the choice, the highlight
+/// (the first chosen row), and `status`; false (canceled) at the end of input or with no
+/// items. With `strict` off, the query is a row of its own, chosen as the text itself.
+pub fn askPlainly(filter: *Filter, lines: *tui.plain.Lines) !bool {
+    filter.status = .canceled;
+    if (filter.items.len == 0 and filter.strict) return false;
+    while (true) {
+        const query = try lines.ask("Filter", null, false) orelse return false;
+        try filter.query.setValue(query);
+        try filter.refilter();
+        if (filter.list.items.len > 0) break;
+        try lines.out.writeAll("No match.\n");
+    }
+    const rows = filter.list.items;
+    const chosen = try lines.choose(filter.header, rows, .{
+        .limit = filter.limit orelse rows.len,
+        .preset = &.{0},
+    }) orelse return false;
+    @memset(filter.chosen, false);
+    for (chosen) |row| if (filter.itemAt(row)) |index| filter.toggle(index);
+    filter.list.moveTo(chosen[0]);
+    filter.status = .submitted;
+    return true;
+}
+
 pub fn view(filter: *const Filter, w: *Writer) Writer.Error!void {
     var row: Writer.Allocating = .init(filter.gpa);
     defer row.deinit();
@@ -496,6 +523,23 @@ fn isWordStart(text: []const u8, at: usize) bool {
 }
 
 const testing = std.testing;
+
+test "asked plainly: a query, asked again while nothing matches, then a number" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("xyz\nzig\n2\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var filter: Filter = try .init(testing.allocator, &.{ "README.md", "build.zig", "main.zig" });
+    defer filter.deinit();
+    try testing.expect(try filter.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, filter.status);
+    try testing.expectEqualStrings("zig", filter.query.value());
+    try testing.expectEqual(1, filter.count());
+    try testing.expectEqualStrings("build.zig", filter.items[filter.current().?]);
+    try testing.expectEqualStrings("Filter: No match.\nFilter: 1) main.zig\n2) build.zig\n" ++
+        "Number (1-2, enter for 1): ", out.written());
+}
 
 test "score: subsequences match, in order" {
     try testing.expect(score("abc", "a-b-c", null) != null);

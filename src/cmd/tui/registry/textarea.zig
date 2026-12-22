@@ -123,6 +123,17 @@ pub fn setValue(area: *Textarea, text: []const u8) Allocator.Error!void {
     try area.insertAs(text, .none);
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): lines typed
+/// until an empty line twice or the end of input; with nothing typed, the text stays.
+/// Sets `status` to submitted and returns true.
+pub fn askPlainly(area: *Textarea, lines: *tui.plain.Lines) !bool {
+    // A copy: `setValue` clears the text before copying what `text` answers with.
+    const kept = try lines.arena.dupe(u8, area.value());
+    try area.setValue(try lines.text("", area.placeholder, kept));
+    area.status = .submitted;
+    return true;
+}
+
 /// Inserts `text` at the cursor, as much as `char_limit` allows. `\r\n` and `\r` become
 /// line breaks, a tab four spaces; other control characters and escapes are dropped.
 pub fn insert(area: *Textarea, text: []const u8) Allocator.Error!void {
@@ -625,6 +636,19 @@ fn startArea(d: *Driver, area: Textarea) !void {
 
 fn finish(d: *Driver) void {
     d.deinit();
+}
+
+test "asked plainly: lines until an empty line twice" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("one\ntwo\n\n\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var area: Textarea = .{ .gpa = testing.allocator };
+    defer area.deinit();
+    try testing.expect(try area.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, area.status);
+    try testing.expectEqualStrings("one\ntwo", area.value());
 }
 
 test "typing lines and submitting with ctrl+d" {

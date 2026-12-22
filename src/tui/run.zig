@@ -19,6 +19,7 @@ const term = @import("term");
 const Terminal = term.Terminal;
 const program_zig = @import("Program.zig");
 const testing_zig = @import("testing.zig");
+const plain = @import("plain.zig");
 const Options = program_zig.Options;
 const Size = program_zig.Size;
 
@@ -39,12 +40,21 @@ pub const RunOptions = struct {
     snapshot: bool = false,
     /// The size of the virtual terminal the snapshot is drawn on.
     snapshot_size: Size = .{ .width = 80, .height = 24 },
+    /// Ask in plain lines instead of drawing, for a model with `askPlainly`; null
+    /// follows `ACCESSIBLE` in `environ` (`plain.wanted`).
+    accessible: ?bool = null,
 };
 
 /// Runs `model` (a pointer to a model, which stays the caller's) on the terminal until it
 /// quits, and returns the exit status: 0, or `interrupted_status` after Ctrl-C. Without a
 /// terminal, or with `options.snapshot`, draws the first frame on a virtual terminal and
 /// writes it to `options.snapshot_out` as text (lines without trailing spaces), returning 0.
+///
+/// A model with `pub fn askPlainly(*Model, *tui.plain.Lines) !bool` (or `!void`) is asked
+/// that way instead, on the terminal, when `options.accessible` (or `ACCESSIBLE`) says so:
+/// numbered choices and typed answers, nothing drawn, for screen readers. It sets the
+/// model as an interactive run would (canceled at the end of input) and returns 0. The
+/// answers it reads live in an arena freed when `run` returns, so it copies what it keeps.
 pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
     const Model = @typeInfo(@TypeOf(model)).pointer.child;
     var buffer: [4096]u8 = undefined;
@@ -59,12 +69,43 @@ pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
         return 0;
     };
     defer terminal.close();
+    const accessible = options.accessible orelse plain.wanted(options.environ);
+    if (@hasDecl(Model, "askPlainly") and accessible) {
+        var in_buffer: [1024]u8 = undefined;
+        var reader = terminal.input.readerStreaming(io, &in_buffer);
+        try askPlainly(gpa, model, &reader.interface, terminal.writer(), .{
+            .io = io,
+            .input = terminal.input,
+        });
+        return 0;
+    }
     var program_options = options.program;
     program_options.capability = terminal.capabilityIn(options.environ);
     var program: program_zig.Program(Model) = .init(gpa, model, terminal.writer(), program_options);
     defer program.deinit();
     const outcome = try program.run(terminal);
     return if (outcome.interrupted) interrupted_status else 0;
+}
+
+/// Asks `model` plainly, questions to `out` and answers from `in` (the terminal's, which
+/// `secret` answers are hidden on; null echoes them).
+fn askPlainly(
+    gpa: Allocator,
+    model: anytype,
+    in: *Io.Reader,
+    out: *Io.Writer,
+    secret: ?plain.Lines.Terminal,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var lines: plain.Lines = .{
+        .arena = arena.allocator(),
+        .in = in,
+        .out = out,
+        .terminal = secret,
+    };
+    _ = try model.askPlainly(&lines);
+    try out.flush();
 }
 
 /// The first frame of `model` at `options.snapshot_size`, as text, to `out`.
@@ -157,6 +198,30 @@ test "run without a terminal and nowhere for a snapshot fails" {
     try testing.expectError(error.NotATerminal, run(testing.allocator, testing.io, &counter, .{
         .environ = &environ,
     }));
+}
+
+test "a model with askPlainly is asked in plain lines" {
+    const Asked = struct {
+        answer: []const u8 = "",
+        answer_buffer: [16]u8 = undefined,
+        pub fn update(_: *@This(), _: program_zig.Msg) program_zig.Cmd {
+            return .quit;
+        }
+        pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+        pub fn askPlainly(m: *@This(), lines: *plain.Lines) !bool {
+            const typed = try lines.input("Name", "", false) orelse return false;
+            m.answer = m.answer_buffer[0..typed.len];
+            @memcpy(m.answer_buffer[0..typed.len], typed);
+            return true;
+        }
+    };
+    var model: Asked = .{};
+    var in: Io.Reader = .fixed("ada\n");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try askPlainly(testing.allocator, &model, &in, &out.writer, null);
+    try testing.expectEqualStrings("ada", model.answer);
+    try testing.expectEqualStrings("Name: ", out.written());
 }
 
 /// A remote session from a script, with a size and a writer, as a web session has.

@@ -598,13 +598,12 @@ fn focusOn(form: *Form, index: usize) void {
 /// text lines until an empty line twice, a file a typed path; notes and page titles are
 /// printed as text. An empty answer keeps the field's value. An answer the field refuses
 /// is asked again after its message. Sets `status`: submitted, or canceled (returning
-/// false) at the end of input. Run it in place of the program when `tui.plain.wanted`:
+/// false) at the end of input. `tui.run` asks this way when `ACCESSIBLE` is set; over
+/// other streams, call it yourself:
 ///
 /// ```zig
-/// if (tui.plain.wanted(environ)) {
-///     var lines: tui.plain.Lines = .{ .arena = arena, .in = in, .out = out };
-///     _ = try form.askPlainly(&lines);
-/// } else _ = try tui.run(gpa, io, &form, .{ .environ = environ });
+/// var lines: tui.plain.Lines = .{ .arena = arena, .in = in, .out = out };
+/// _ = try form.askPlainly(&lines);
 /// ```
 pub fn askPlainly(form: *Form, lines: *tui.plain.Lines) !bool {
     form.status = .canceled;

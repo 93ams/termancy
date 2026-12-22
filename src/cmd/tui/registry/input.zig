@@ -326,6 +326,28 @@ pub fn check(input: *Input) bool {
     return input.message == null;
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): a typed line,
+/// hidden when `password` or `hidden`, labeled by the prompt (or the placeholder, or
+/// "Text"); an empty answer keeps the text. An answer `validate` refuses is asked again
+/// after its message. Sets `status`; false (canceled) at the end of input.
+pub fn askPlainly(input: *Input, lines: *tui.plain.Lines) !bool {
+    input.status = .canceled;
+    const prompt = std.mem.trim(u8, input.prompt, " >");
+    const label = if (prompt.len > 0) prompt else if (input.placeholder.len > 0)
+        input.placeholder
+    else
+        "Text";
+    var problem: ?[]const u8 = null;
+    while (true) : (problem = input.message) {
+        const secret = input.password or input.hidden;
+        const answer = try lines.ask(label, problem, secret) orelse return false;
+        if (answer.len > 0) try input.setValue(answer);
+        if (input.check()) break;
+    }
+    input.status = .submitted;
+    return true;
+}
+
 /// Applies an editing or movement key; returns whether the key was one. Enter and esc
 /// are not: the caller decides what they mean.
 pub fn handleKey(input: *Input, key: tui.input.Key) bool {
@@ -510,6 +532,27 @@ pub fn wordEnd(text: []const u8, index: usize) usize {
 
 const testing = std.testing;
 const Driver = tui.testing.Driver(Input);
+
+test "asked plainly: a typed line, asked again until it is valid" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("a b\nada\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    const noSpaces = struct {
+        fn check(text: []const u8) ?[]const u8 {
+            return if (std.mem.indexOfScalar(u8, text, ' ') != null) "no spaces" else null;
+        }
+    }.check;
+    var input: Input = .{ .gpa = testing.allocator, .placeholder = "Name", .validate = noSpaces };
+    defer input.deinit();
+    try testing.expect(try input.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, input.status);
+    try testing.expectEqualStrings("ada", input.value());
+    try testing.expectEqualStrings("Name: no spaces\nName: ", out.written());
+    try testing.expect(!try input.askPlainly(&lines));
+    try testing.expectEqual(Status.canceled, input.status);
+}
 
 test "suggestions show, cycle, and are taken with tab" {
     var d: Driver = try .init(testing.allocator, .{

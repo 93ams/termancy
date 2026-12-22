@@ -174,6 +174,37 @@ pub fn currentEntry(picker: *const FilePicker) ?Entry {
     return picker.entries.items[picker.list.cursor];
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): the directory,
+/// then a typed path, relative to it or absolute, asked again until it names something
+/// that may be chosen (a file with one of the `extensions`, or with `allow_directories` a
+/// directory). Sets `chosen` and `status`; false (canceled) at the end of input.
+pub fn askPlainly(picker: *FilePicker, lines: *tui.plain.Lines) !bool {
+    picker.status = .canceled;
+    if (picker.header.len > 0) try lines.out.print("{s}\n", .{picker.header});
+    try lines.out.print("{s}\n", .{picker.dir.items});
+    var problem: ?[]const u8 = null;
+    while (true) {
+        const answer = try lines.ask("Path", problem, false) orelse return false;
+        problem = "Type the path of something to choose.";
+        if (answer.len == 0) continue;
+        const parts: []const []const u8 = &.{ picker.dir.items, answer };
+        const path = try std.fs.path.resolve(picker.gpa, parts);
+        const stat = Io.Dir.cwd().statFile(picker.io, path, .{}) catch null;
+        const allowed = if (stat) |found| if (found.kind == .directory)
+            picker.allow_directories
+        else
+            picker.allow_files and picker.wanted(std.fs.path.basename(path)) else false;
+        if (!allowed) {
+            picker.gpa.free(path);
+            continue;
+        }
+        if (picker.chosen) |old| picker.gpa.free(old);
+        picker.chosen = path;
+        picker.status = .submitted;
+        return true;
+    }
+}
+
 /// Chooses the highlighted entry if its kind may be chosen, or else opens it.
 fn choose(picker: *FilePicker) !tui.Cmd {
     const entry = picker.currentEntry() orelse return .none;
@@ -480,6 +511,26 @@ fn styledPickerWith(io: Io, path: []const u8, options: FilePicker.Options) !File
     picker.styles = plain;
     picker.list.styles = .{ .cursor = .{}, .item = .{} };
     return picker;
+}
+
+test "asked plainly: a typed path, asked again until it may be chosen" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("missing.zig\nsrc\nsrc/main.zig\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var picker: FilePicker = try .init(testing.allocator, testing.io, f.root, .{});
+    defer picker.deinit();
+    try testing.expect(try picker.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, picker.status);
+    try testing.expect(std.mem.endsWith(u8, picker.chosen.?, "main.zig"));
+    const again = "Type the path of something to choose.\nPath: ";
+    const expected = try std.fmt.allocPrint(arena.allocator(), "{s}\nPath: {s}{s}", .{
+        f.root, again, again,
+    });
+    try testing.expectEqualStrings(expected, out.written());
 }
 
 test "directories first, into a directory and back out, then choosing a file" {

@@ -264,6 +264,40 @@ pub fn rowAt(table: *const Table, i: usize) []const []const u8 {
     return table.rowOf(table.rowIndex(i));
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): the rows shown
+/// numbered, each as its cells after their column titles (`Name: Ada, Age: 36`), then the
+/// number of a row, an empty answer for the highlighted one. Sets the highlight and
+/// `status`; false (canceled) at the end of input or with no rows. A table that is not
+/// `selectable` only lists its rows.
+// shortcut: every row is listed, so a table of millions reads out for a long time; ask
+// for a filter query first if such tables are run plainly.
+pub fn askPlainly(table: *Table, lines: *tui.plain.Lines) !bool {
+    const arena = lines.arena;
+    const labels = try arena.alloc([]const u8, table.count());
+    for (labels, 0..) |*label, i| {
+        var text: std.Io.Writer.Allocating = .init(arena);
+        const cells = table.rowAt(i);
+        for (table.columns, 0..) |column, c| {
+            if (c > 0) try text.writer.writeAll(", ");
+            const cell = if (c < cells.len) cells[c] else "";
+            if (column.title.len > 0) try text.writer.print("{s}: ", .{column.title});
+            try text.writer.writeAll(cell);
+        }
+        label.* = text.written();
+    }
+    if (!table.selectable) {
+        for (labels) |label| try lines.out.print("{s}\n", .{label});
+        return true;
+    }
+    table.status = .canceled;
+    if (labels.len == 0) return false;
+    const preset: []const usize = &.{table.cursor};
+    const chosen = try lines.choose("", labels, .{ .preset = preset }) orelse return false;
+    table.moveTo(chosen[0]);
+    table.status = .submitted;
+    return true;
+}
+
 /// Shows only the rows with a cell containing `query`, ignoring ASCII case; an empty
 /// query shows them all. The highlight stays on its row when that still matches.
 pub fn filterRows(table: *Table, gpa: std.mem.Allocator, query: []const u8) std.mem.Allocator.Error!void {
@@ -492,6 +526,23 @@ fn expectView(table: Table, expected: []const u8) !void {
     defer plain.deinit();
     try tui.ansi.strip(&plain.writer, out.written());
     try testing.expectEqualStrings(expected, plain.written());
+}
+
+test "asked plainly: rows by number, each cell after its title" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("2\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var table: Table = .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Age" } },
+        .rows = &.{ &.{ "Ada", "36" }, &.{"Grace"} },
+    };
+    try testing.expect(try table.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, table.status);
+    try testing.expectEqualStrings("Grace", table.selected().?[0]);
+    try testing.expectEqualStrings("1) Name: Ada, Age: 36\n2) Name: Grace, Age: \n" ++
+        "Number (1-2, enter for 1): ", out.written());
 }
 
 test "a bordered table, aligned and padded" {

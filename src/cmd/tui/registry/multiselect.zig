@@ -147,6 +147,25 @@ fn writeItem(
     if (model.styles.chosen.hasSgr()) try w.writeAll(tui.ansi.reset);
 }
 
+/// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): the items
+/// numbered under the header, then the numbers of those to choose, up to the limit; an
+/// empty answer keeps those already chosen. Sets the choice and `status`; false (canceled)
+/// at the end of input or with no items.
+pub fn askPlainly(model: *MultiSelect, lines: *tui.plain.Lines) !bool {
+    model.status = .canceled;
+    const items = model.list.items;
+    if (items.len == 0) return false;
+    const chosen = try lines.choose(model.header, items, .{
+        .limit = model.limit orelse items.len,
+        .preset = model.order.items,
+    }) orelse return false;
+    @memset(model.chosen, false);
+    model.order.clearRetainingCapacity();
+    for (chosen) |i| model.toggle(i);
+    model.status = .submitted;
+    return true;
+}
+
 pub fn view(model: *const MultiSelect, w: *std.Io.Writer) std.Io.Writer.Error!void {
     if (model.header.len > 0) {
         try model.styles.header.paint(w, model.header);
@@ -274,6 +293,22 @@ test "a chooses all that fit, then clears" {
     try testing.expectEqual(0, d.model().order.items.len);
     try d.press("esc");
     try testing.expectEqual(Status.canceled, d.model().status);
+}
+
+test "asked plainly: the numbers typed are chosen, in the order typed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("1 2 3\n4, 2\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var model: MultiSelect = try .init(testing.allocator, .{ .items = &letters });
+    defer model.deinit();
+    model.limit = 2;
+    try testing.expect(try model.askPlainly(&lines));
+    try testing.expectEqual(Status.submitted, model.status);
+    try testing.expectEqualSlices(usize, &.{ 3, 1 }, model.order.items);
+    try testing.expect(model.isChosen(3) and !model.isChosen(0));
+    try testing.expect(std.mem.endsWith(u8, out.written(), "Numbers (1-4, up to 2): "));
 }
 
 test "the mouse: a click toggles the item clicked" {
