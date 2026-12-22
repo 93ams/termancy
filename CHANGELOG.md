@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`sys.update.apply` returns `Applied`** (which path ran, and why a patch failed);
+  `Plan` gains `patch` and `patch_signature`.
 - **`cfg.Format` has `.csv`, `.tsv`, and `.plist`:** exhaustive switches over it need
   branches.
 - **tui components take text from `Messages`:** `confirm.prompt`, `affirmative`, and
@@ -224,6 +226,23 @@ git history.
 
 ### Added
 
+- **`sys.service`** writes and manages a per-user background service (a systemd user unit,
+  a launchd LaunchAgent, a Windows logon Scheduled Task) with environment, log file, and
+  restart policy; `termancy service install|show|uninstall|start|stop|status`.
+- **SSH:**
+  - agent forwarding on the server (`Config.agent_forwarding`, `Session.agent_path`,
+    `serve --agent-forwarding`) and the client (`Config.agent_socket`,
+    `Session.forwardAgent`);
+  - an SFTP v3 server, `sys.ssh.sftp`, rooted at a directory, sandboxed, read-only on
+    request (`serve --sftp DIR [--sftp-read-only]`);
+  - OpenSSH user certificates (`sys.ssh.certificate`, `Config.trusted_user_cas`,
+    `serve --trusted-user-ca`): CA signature, principals, validity, `force-command`,
+    `source-address`, and the `permit-*` extensions.
+- **Update channels and patches:** `termancy update --channel stable|beta`
+  (`TERMANCY_CHANNEL`, `update.channel`). `sys.delta` makes and applies binary patches;
+  `sys.update.apply` tries a signed patch from the running version and falls back to the
+  whole archive; `termancy release diff` makes patches, and release builds publish them
+  signed, with `<archive>.unpacked` lines in SHA256SUMS.
 - **Drag and drop:** `tui.Drag` follows a press, motion with the button held, and the
   release in a zone. `list` is `reorderable` by dragging or alt+up and alt+down, returning
   a `Reorder` to apply; `split` panes resize by dragging their border or alt+shift+arrows,
@@ -788,6 +807,9 @@ Each keeps working until the next major version (see [docs/stability.md](docs/st
 
 ### Security
 
+- **`sys.sandbox.Policy.check` refuses a dangling symbolic link** (`error.Unresolvable`),
+  which could otherwise create a file outside the root.
+- **`termancy serve` no longer passes its own `SSH_AUTH_SOCK`** to the served command.
 From a review before the repository went public:
 
 - **ssh:** a packet longer than 64 KiB, sent before login, crashed the server (and a
