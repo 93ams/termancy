@@ -34,6 +34,10 @@ pub const Styles = struct {
     active: tui.Style = .{},
     inactive: tui.Style = .{ .dim = true },
     arabic: tui.Style = .{},
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .active = theme.text, .inactive = theme.muted, .arabic = theme.text };
+    }
 };
 
 /// Sets `pages` for `items` items, keeping the page on the last one at most.
@@ -63,6 +67,11 @@ pub fn nextPage(p: *Paginator) void {
 
 pub fn previousPage(p: *Paginator) void {
     if (!p.onFirstPage()) p.page -= 1;
+}
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(p: *Paginator, theme: tui.Theme) void {
+    p.styles = .fromTheme(theme);
 }
 
 pub fn update(p: *Paginator, msg: tui.Msg) tui.Cmd {

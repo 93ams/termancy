@@ -97,7 +97,26 @@ pub const Styles = struct {
     symlink: tui.Style = .{ .fg = .{ .indexed = 36 } },
     permissions: tui.Style = .{ .fg = .{ .indexed = 244 } },
     size: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    /// Directories in the title's color, links in their own.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{
+            .path = theme.muted,
+            .message = theme.@"error",
+            .selected = theme.selected,
+            .directory = tui.Theme.colorOf(theme.title),
+            .file = theme.text,
+            .permissions = theme.subtle,
+            .size = theme.muted,
+        };
+    }
 };
+
+/// Takes its styles, and the list's, from `theme`.
+pub fn useTheme(picker: *FilePicker, theme: tui.Theme) void {
+    picker.styles = .fromTheme(theme);
+    picker.list.useTheme(theme);
+}
 
 /// A picker listing `path` (relative to the working directory, or absolute).
 pub fn init(gpa: Allocator, io: Io, path: []const u8, options: Options) !FilePicker {

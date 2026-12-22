@@ -29,7 +29,17 @@ styles: Styles = .{},
 
 pub const Styles = struct {
     header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .header = theme.title };
+    }
 };
+
+/// Takes its styles, and the list's, from `theme`.
+pub fn useTheme(model: *Select, theme: tui.Theme) void {
+    model.styles = .fromTheme(theme);
+    model.list.useTheme(theme);
+}
 
 pub fn update(model: *Select, msg: tui.Msg) tui.Cmd {
     if (msg == .mouse) {

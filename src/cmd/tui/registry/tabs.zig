@@ -41,7 +41,25 @@ pub const Styles = struct {
         .border_fg = .{ .indexed = 238 },
         .padding = .symmetric(0, 1),
     },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        var active = theme.selected;
+        active.underline = true;
+        var content: tui.Style = (Styles{}).content;
+        content.border_fg = theme.border.fg;
+        return .{
+            .active = active,
+            .inactive = theme.subtle,
+            .separator = theme.border,
+            .content = content,
+        };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(tabs: *Tabs, theme: tui.Theme) void {
+    tabs.styles = .fromTheme(theme);
+}
 
 pub fn update(tabs: *Tabs, msg: tui.Msg) tui.Cmd {
     const key = switch (msg) {

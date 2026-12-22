@@ -77,6 +77,11 @@ pub fn Palette(comptime Action: type) type {
             return .{ .filter = filter, .actions = owned_actions, .rows = owned_rows };
         }
 
+        /// Takes its styles from `theme`, as its filter does.
+        pub fn useTheme(p: *Self, theme: tui.Theme) void {
+            p.filter.useTheme(theme);
+        }
+
         pub fn deinit(p: *Self) void {
             const gpa = p.filter.gpa;
             p.filter.deinit();

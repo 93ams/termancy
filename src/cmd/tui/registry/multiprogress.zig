@@ -32,10 +32,20 @@ pub const Task = struct {
 pub const Styles = struct {
     label: tui.Style = .{ .bold = true },
     done: tui.Style = .{ .fg = .{ .indexed = 78 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .label = tui.Theme.bolded(theme.text), .done = theme.success };
+    }
 };
 
 /// Progress of one task.
 pub const Message = struct { task: usize, sample: Progress.Sample };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(multi: *MultiProgress, theme: tui.Theme) void {
+    multi.styles = .fromTheme(theme);
+    for (multi.tasks) |*task| task.bar.useTheme(theme);
+}
 
 pub fn update(multi: *MultiProgress, msg: tui.Message(Message)) tui.Cmd {
     switch (msg) {

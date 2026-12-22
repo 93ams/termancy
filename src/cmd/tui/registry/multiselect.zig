@@ -49,7 +49,17 @@ pub const Styles = struct {
     header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true },
     chosen: tui.Style = .{ .fg = .{ .indexed = 212 } },
     count: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .header = theme.title, .chosen = theme.accent, .count = theme.muted };
+    }
 };
+
+/// Takes its styles, and the list's, from `theme`.
+pub fn useTheme(model: *MultiSelect, theme: tui.Theme) void {
+    model.styles = .fromTheme(theme);
+    model.list.useTheme(theme);
+}
 
 /// A multi-select over `list`'s items, none chosen.
 pub fn init(gpa: Allocator, list: List) Allocator.Error!MultiSelect {

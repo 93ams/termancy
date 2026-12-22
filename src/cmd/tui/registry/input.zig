@@ -99,7 +99,23 @@ pub const Styles = struct {
     cursor: tui.Style = .{ .reverse = true },
     message: tui.Style = .{ .fg = .{ .indexed = 203 } },
     suggestion: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{
+            .prompt = theme.accent,
+            .text = theme.text,
+            .placeholder = theme.muted,
+            .cursor = theme.cursor,
+            .message = theme.@"error",
+            .suggestion = theme.muted,
+        };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(input: *Input, theme: tui.Theme) void {
+    input.styles = .fromTheme(theme);
+}
 
 /// The suggestion on offer, whole, or null when none matches what was typed.
 pub fn offered(input: *const Input) ?[]const u8 {

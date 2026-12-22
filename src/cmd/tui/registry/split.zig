@@ -53,6 +53,14 @@ pub const Styles = struct {
     focused: tui.Style = .{ .fg = .{ .indexed = 212 } },
     blurred: tui.Style = .{ .fg = .{ .indexed = 240 } },
     title: tui.Style = .{ .bold = true },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{
+            .focused = theme.accent,
+            .blurred = theme.muted,
+            .title = tui.Theme.bolded(theme.text),
+        };
+    }
 };
 
 /// The most panes one split lays out.
@@ -60,6 +68,11 @@ pub const max_panes = 16;
 
 /// Moves the focus on tab and shift+tab or a click, and fits the terminal on a resize.
 /// Never quits.
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(split: *Split, theme: tui.Theme) void {
+    split.styles = .fromTheme(theme);
+}
+
 pub fn update(split: *Split, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = split.handleKey(key),

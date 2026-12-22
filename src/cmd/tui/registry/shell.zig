@@ -60,6 +60,10 @@ styles: Styles = .{},
 
 pub const Styles = struct {
     choices: tui.Style = .{ .fg = .{ .indexed = 244 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .choices = theme.subtle };
+    }
 };
 
 pub fn deinit(shell: *Shell) void {
@@ -77,6 +81,12 @@ pub fn value(shell: *const Shell) []const u8 {
 
 fn gpa(shell: *const Shell) Allocator {
     return shell.input.gpa;
+}
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(shell: *Shell, theme: tui.Theme) void {
+    shell.styles = .fromTheme(theme);
+    shell.input.useTheme(theme);
 }
 
 pub fn update(shell: *Shell, msg: tui.Msg) tui.Cmd {

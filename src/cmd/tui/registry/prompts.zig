@@ -41,6 +41,9 @@ height: usize = 8,
 styles: Styles = .{},
 /// What a typed answer that `accepts` refuses says, in a form.
 invalid_message: []const u8 = "Not a valid answer",
+/// The theme the questions' components take (`tui.Options.theme`); null keeps their own
+/// styles. `styles` are the answered lines': `Styles.fromTheme` sets them.
+theme: ?tui.Theme.Pair = null,
 /// Whether to ask with plain lines (accessible mode); null follows `ACCESSIBLE`.
 accessible: ?bool = null,
 /// Opened by the first question, closed by `deinit`.
@@ -55,6 +58,10 @@ reader: Io.File.Reader = undefined,
 pub const Styles = struct {
     mark: tui.Style = .{ .fg = .{ .indexed = 212 }, .bold = true },
     answer: tui.Style = .{ .fg = .{ .indexed = 245 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .mark = theme.selected, .answer = theme.subtle };
+    }
 };
 
 /// Closes the terminal, if a question opened it.
@@ -311,6 +318,7 @@ fn run(prompts: *Prompts, comptime Model: type, model: *Model) !bool {
     const options: tui.Options = .{
         .clear_on_quit = true,
         .capability = terminal.capabilityIn(prompts.environ),
+        .theme = prompts.theme,
     };
     var program: tui.Program(Model) = .init(prompts.gpa, model, terminal.writer(), options);
     defer program.deinit();

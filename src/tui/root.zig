@@ -11,6 +11,7 @@
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
+//! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
@@ -119,6 +120,7 @@ pub const keymap = @import("keymap.zig");
 pub const focus = @import("focus.zig");
 pub const motion = @import("motion.zig");
 pub const plain = @import("plain.zig");
+pub const Theme = @import("Theme.zig");
 pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
@@ -134,6 +136,7 @@ test {
     std.testing.refAllDecls(focus);
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);
+    std.testing.refAllDecls(Theme);
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(sources);
 }

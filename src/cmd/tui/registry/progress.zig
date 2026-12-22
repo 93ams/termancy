@@ -67,6 +67,10 @@ pub const Styles = struct {
     full: tui.Style = .{ .fg = .{ .indexed = 212 } },
     empty: tui.Style = .{ .fg = .{ .indexed = 238 } },
     text: tui.Style = .{},
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .full = theme.accent, .empty = theme.border, .text = theme.text };
+    }
 };
 
 /// The application messages a bar run as a program receives.
@@ -115,6 +119,11 @@ pub fn setAnimated(bar: *Progress, current: u64, at: Io.Timestamp) tui.Cmd {
 /// The fraction the bar draws: where the spring is, or where the work is.
 pub fn drawn(bar: *const Progress) f64 {
     return if (bar.animate) std.math.clamp(bar.motion.value, 0, 1) else bar.fraction();
+}
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(bar: *Progress, theme: tui.Theme) void {
+    bar.styles = .fromTheme(theme);
 }
 
 pub fn update(bar: *Progress, msg: tui.Message(Sample)) tui.Cmd {

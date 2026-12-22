@@ -35,7 +35,17 @@ pub fn Help(comptime Action: type) type {
             key: tui.Style = .{},
             description: tui.Style = .{ .dim = true },
             separator: tui.Style = .{ .dim = true },
+
+            /// Keys in `text`, the rest in `muted`.
+            pub fn fromTheme(theme: tui.Theme) Styles {
+                return .{ .key = theme.text, .description = theme.muted, .separator = theme.muted };
+            }
         };
+
+        /// Takes its styles from `theme` (`Styles.fromTheme`).
+        pub fn useTheme(h: *Self, theme: tui.Theme) void {
+            h.styles = .fromTheme(theme);
+        }
 
         pub fn update(h: *Self, msg: tui.Msg) tui.Cmd {
             switch (msg) {

@@ -42,6 +42,7 @@
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
 //! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
 //! | `pub fn dropped(Allocator, Message) void` | frees an `.app` message that is never delivered |
+//! | `pub fn useTheme(*Model, Theme) void` | restyles the model, with `Options.theme` |
 //!
 //! Who frees a message's payload: the model, once `update` receives it (or `filter`
 //! returns null for it). A message posted from another thread (`post`, a stream's sink) or
@@ -83,6 +84,7 @@ const input = @import("term").input;
 const width = @import("term").width;
 const Terminal = @import("term").Terminal;
 const term = @import("term");
+const Theme = @import("Theme.zig");
 
 /// A size in cells.
 pub const Size = Terminal.Size;
@@ -349,6 +351,10 @@ pub const Options = struct {
     /// `Outcome.timed_out` set (as for a `--timeout`). A deadline like any other, so it needs
     /// no signals.
     timeout: ?Io.Duration = null,
+    /// For a model with `useTheme`: given `theme.dark` at `start` (`Theme.base` when the
+    /// output has no colors), then the light or dark one once the terminal answers the
+    /// background query this adds to `queries`. Null leaves the model's styles alone.
+    theme: ?Theme.Pair = null,
 };
 
 /// A desktop notification (`Model.notification`, `Cmd.notify`).
@@ -587,9 +593,16 @@ pub fn Program(comptime Model: type) type {
             assert(p.state == .ready);
             p.state = .running;
             if (p.options.timeout) |timeout| p.timeout_at = p.now.addDuration(timeout);
+            // shortcut: the first frame is drawn in the dark theme before the terminal's
+            // reply; ask synchronously before `start` (or read COLORFGBG) if the flash shows.
+            const themed = @hasDecl(Model, "useTheme") and p.options.theme != null;
+            const colored = p.options.capability.color != .none;
+            if (themed) p.model.useTheme(if (colored) p.options.theme.?.dark else Theme.base);
             if (p.options.capability.escapes) {
                 try p.writeModesOn();
-                try p.options.queries.write(p.out);
+                var queries = p.options.queries;
+                if (themed and colored) queries.background = true;
+                try queries.write(p.out);
             }
             if (@hasDecl(Model, "start")) try p.execute(p.model.start());
             try p.apply(.{ .resize = p.size });
@@ -902,6 +915,12 @@ pub fn Program(comptime Model: type) type {
             var event = msg;
             // A click is mapped against the frame on screen: its zones, as last laid out.
             if (event == .mouse and event.mouse.zones == null) event.mouse.zones = &p.cells.zones;
+            if (@hasDecl(Model, "useTheme") and event == .report and event.report == .background) {
+                const pair = p.options.theme;
+                if (pair != null and p.options.capability.color != .none) {
+                    p.model.useTheme(pair.?.pick(event.report.background.isDark()));
+                }
+            }
             const delivered = if (@hasDecl(Model, "filter"))
                 p.model.filter(event) orelse return
             else
@@ -2118,4 +2137,32 @@ test "a stream's messages arrive in order while it runs, and quitting cancels it
     // Still running, blocked; the program's end cancels it (and the test would hang if not).
     if (jobs.running.items.len > 0) try std.testing.expect(!jobs.running.items[0].done.load(.acquire));
     jobs.cancelAll(&p);
+}
+
+test "Options.theme: the dark theme at start, then the one for the background reported" {
+    const Themed = struct {
+        theme: ?Theme = null,
+        pub fn update(_: *@This(), _: Msg) Cmd {
+            return .none;
+        }
+        pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+        pub fn useTheme(m: *@This(), theme: Theme) void {
+            m.theme = theme;
+        }
+    };
+    const Driver = @import("testing.zig").Driver(Themed);
+    var d: Driver = try .init(std.testing.allocator, .{}, .{ .program = .{ .theme = .charm } });
+    defer d.deinit();
+    try std.testing.expectEqual(Theme.charm_dark.title, d.model().theme.?.title);
+    const white: ansi.Color.Rgb = .{ .r = 0xff, .g = 0xff, .b = 0xff };
+    try d.send(.{ .report = .{ .background = white } });
+    try std.testing.expectEqual(Theme.charm_light.title, d.model().theme.?.title);
+
+    var plain: Driver = try .init(std.testing.allocator, .{}, .{ .program = .{
+        .theme = .charm,
+        .capability = .plain,
+    } });
+    defer plain.deinit();
+    try plain.send(.{ .report = .{ .background = white } });
+    try std.testing.expectEqual(Theme.base.title, plain.model().theme.?.title);
 }

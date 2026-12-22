@@ -61,6 +61,10 @@ pub const Styles = struct {
     node: tui.Style = .{},
     /// The expand and collapse markers.
     marker: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .cursor = theme.accent, .node = theme.text, .marker = theme.muted };
+    }
 };
 
 /// A visible row: the node, its depth, and the row of its parent.
@@ -71,6 +75,11 @@ pub const Row = struct {
 };
 
 /// Moves and toggles on navigation keys; records the terminal width. Never quits.
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(tree: *Tree, theme: tui.Theme) void {
+    tree.styles = .fromTheme(theme);
+}
+
 pub fn update(tree: *Tree, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = tree.handleKey(key),

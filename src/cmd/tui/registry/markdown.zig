@@ -36,6 +36,11 @@ styles: Styles = .{},
 pub const Styles = struct {
     status: tui.Style = .{ .fg = .{ .indexed = 241 } },
     title: tui.Style = .{ .fg = .{ .indexed = 230 }, .bg = .{ .indexed = 62 } },
+
+    /// The status line in `muted`; the title bar keeps its own colors.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .status = theme.muted };
+    }
 };
 
 pub fn deinit(doc: *Markdown) void {
@@ -58,6 +63,11 @@ pub fn layout(doc: *Markdown, width: usize) Allocator.Error!void {
     const first = doc.viewport.content.len == 0;
     doc.viewport.setContent(doc.rendered.items);
     if (first) doc.viewport.offset = 0;
+}
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(doc: *Markdown, theme: tui.Theme) void {
+    doc.styles = .fromTheme(theme);
 }
 
 pub fn update(doc: *Markdown, msg: tui.Msg) tui.Cmd {

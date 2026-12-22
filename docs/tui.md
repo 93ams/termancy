@@ -88,6 +88,15 @@ A model may also have:
 - Colors are written at full fidelity and lowered to what the terminal supports (`NO_COLOR`,
   `FORCE_COLOR`, `TERM`, `COLORTERM`).
 - `Style` has curly, dotted, dashed, and double underlines, and underline colors.
+- `tui.Theme` is the styles of a few roles (`title`, `text`, `accent`, `selected`, `muted`,
+  `subtle`, `border`, `cursor`, `button`, `error`, `warning`, `success`, `info`), in
+  `charm_dark` (the components' own look, `Theme.default`), `charm_light`, `dracula`,
+  `catppuccin`, `base16`, and `base` (attributes only). Each component's
+  `Styles.fromTheme(theme)` maps them onto its parts, and its `useTheme(theme)` sets them,
+  on the components inside it too. `Options.theme = .charm` (a `Theme.Pair`) gives a model
+  with `useTheme` the dark theme at start, `base` without colors (`NO_COLOR`), and the light
+  one if the terminal reports a light background; a model of your own forwards `useTheme`
+  to its components. Without `Options.theme`, styles stay as set.
 - `layout.split` divides rows or columns by lengths, percentages, and fills.
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.

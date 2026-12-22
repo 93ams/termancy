@@ -96,7 +96,23 @@ pub const Styles = struct {
     /// The number of the line the cursor is on; null: as the others.
     cursor_line_number: ?tui.Style = null,
     end_of_buffer: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{
+            .prompt = theme.border,
+            .text = theme.text,
+            .placeholder = theme.muted,
+            .cursor = theme.cursor,
+            .line_number = theme.muted,
+            .end_of_buffer = theme.muted,
+        };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(area: *Textarea, theme: tui.Theme) void {
+    area.styles = .fromTheme(theme);
+}
 
 /// Frees the text and the undo history.
 pub fn deinit(area: *Textarea) void {

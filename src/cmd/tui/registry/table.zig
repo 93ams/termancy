@@ -106,7 +106,21 @@ pub const Styles = struct {
     /// The highlighted row: bold as well as colored, so it shows under `NO_COLOR`.
     selected: tui.Style = .{ .fg = .{ .indexed = 212 }, .bold = true },
     border: tui.Style = .{ .fg = .{ .indexed = 238 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{
+            .header = theme.title,
+            .cell = theme.text,
+            .selected = theme.selected,
+            .border = theme.border,
+        };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(table: *Table, theme: tui.Theme) void {
+    table.styles = .fromTheme(theme);
+}
 
 /// The glyphs of a table's lines. Each must be one column wide.
 pub const Border = struct {

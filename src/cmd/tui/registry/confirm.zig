@@ -45,7 +45,27 @@ pub const Styles = struct {
         .bg = .{ .indexed = 235 },
         .padding = .symmetric(0, 3),
     },
+
+    /// The prompt in bold `text`, the buttons in `button` and `button_blurred`; the
+    /// highlighted one bold and underlined as well.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        var selected = tui.Theme.bolded(theme.button);
+        selected.underline = true;
+        selected.padding = .symmetric(0, 3);
+        var unselected = theme.button_blurred;
+        unselected.padding = .symmetric(0, 3);
+        return .{
+            .prompt = tui.Theme.bolded(theme.text),
+            .selected = selected,
+            .unselected = unselected,
+        };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(model: *Confirm, theme: tui.Theme) void {
+    model.styles = .fromTheme(theme);
+}
 
 pub fn update(model: *Confirm, msg: tui.Msg) tui.Cmd {
     const key = switch (msg) {

@@ -114,6 +114,48 @@ test {
 const testing = std.testing;
 const Zoir = std.zig.Zoir;
 
+test "each component's look is its styles from tui.Theme.default" {
+    const tui = @import("tui");
+    const Action = enum { go };
+    // Styles whose defaults are a shade off the theme's roles, kept so the components look
+    // as they did: named here instead of checked.
+    const own = .{
+        .{ @import("confirm.zig"), "unselected" },
+        .{ @import("filepicker.zig"), "permissions" },
+        .{ @import("multiprogress.zig"), "done" },
+        .{ @import("markdown.zig"), "status" },
+        .{ @import("paginator.zig"), "inactive" },
+        .{ @import("shell.zig"), "choices" },
+        .{ @import("toast.zig"), "error" },
+        .{ @import("help.zig").Help(Action), "description" },
+        .{ @import("help.zig").Help(Action), "separator" },
+    };
+    const components = .{
+        @import("confirm.zig"),           @import("filepicker.zig"),  @import("filter.zig"),
+        @import("input.zig"),             @import("list.zig"),        @import("markdown.zig"),
+        @import("multiprogress.zig"),     @import("multiselect.zig"), @import("pager.zig"),
+        @import("paginator.zig"),         @import("progress.zig"),    @import("prompts.zig"),
+        @import("select.zig"),            @import("shell.zig"),       @import("spinner.zig"),
+        @import("split.zig"),             @import("table.zig"),       @import("tabs.zig"),
+        @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
+        @import("help.zig").Help(Action),
+    };
+    inline for (components) |Component| {
+        const themed = Component.Styles.fromTheme(tui.Theme.default);
+        const plain: Component.Styles = .{};
+        inline for (@typeInfo(Component.Styles).@"struct".field_names) |name| {
+            const kept = comptime for (own) |entry| {
+                if (entry[0] == Component and std.mem.eql(u8, entry[1], name)) break true;
+            } else false;
+            if (!kept) try testing.expectEqualDeep(@field(plain, name), @field(themed, name));
+        }
+    }
+    try testing.expectEqualDeep(Form.Styles.charm, Form.Styles.fromTheme(tui.Theme.default));
+    // Without colors the focused label still differs; base16's focus bar stays gray.
+    try testing.expect(!std.meta.eql(Form.Styles.base.label, Form.Styles.base.focused_label));
+    try testing.expectEqual(tui.Color.bright_black, Form.Styles.base16.focus_bar.fg);
+}
+
 test "registry.zon names every file once, and each imports only what it requires" {
     const gpa = testing.allocator;
     const source = try gpa.dupeSentinel(u8, manifest, 0);

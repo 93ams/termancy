@@ -32,6 +32,10 @@ styles: Styles = .{},
 pub const Styles = struct {
     spinner: tui.Style = .{ .fg = .{ .indexed = 212 } },
     title: tui.Style = .{},
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .spinner = theme.accent, .title = theme.text };
+    }
 };
 
 /// Sets the first timer.
@@ -40,6 +44,11 @@ pub fn start(spinner: *Spinner) tui.Cmd {
 }
 
 /// Advances on this spinner's ticks; ignores everything else.
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(spinner: *Spinner, theme: tui.Theme) void {
+    spinner.styles = .fromTheme(theme);
+}
+
 pub fn update(spinner: *Spinner, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .tick => |id| if (id == spinner.tick_id) {

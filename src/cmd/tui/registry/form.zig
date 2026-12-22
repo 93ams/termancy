@@ -35,7 +35,8 @@
 //! a time; `layout` shows them stacked or in columns instead. A field's `hide` decides,
 //! from the form, whether it is asked at all (huh's `WithHideFunc`): a follow-up only for
 //! some answers. Styles come in themes: `Styles.charm` (the default), `dracula`,
-//! `catppuccin`, `base16`, and `base`.
+//! `catppuccin`, `base16`, and `base`, each `Styles.fromTheme` of the `tui.Theme` of that
+//! name; `useTheme` gives the form and its inputs, texts, and file pickers any theme.
 //!
 //! The fields are borrowed: the form points at the caller's array, which must outlive it.
 
@@ -294,83 +295,54 @@ pub const Styles = struct {
     focus_bar: tui.Style,
 
     /// Charm's colors: pink, purple, and gray (huh's default).
-    pub const charm: Styles = .{
-        .title = .{ .fg = .{ .indexed = 99 }, .bold = true },
-        .label = .{ .bold = true },
-        .focused_label = .{ .fg = .{ .indexed = 212 }, .bold = true },
-        .description = .{ .fg = .{ .indexed = 240 } },
-        .chosen = .{ .fg = .{ .indexed = 212 }, .bold = true },
-        .option = .{ .fg = .{ .indexed = 245 } },
-        .cursor = .{ .fg = .{ .indexed = 212 } },
-        .button = .{ .fg = .{ .indexed = 230 }, .bg = .{ .indexed = 212 } },
-        .blurred_button = .{ .fg = .{ .indexed = 252 }, .bg = .{ .indexed = 237 } },
-        .@"error" = .{ .fg = .{ .indexed = 203 } },
-        .help = .{ .fg = .{ .indexed = 240 } },
-        .focus_bar = .{ .fg = .{ .indexed = 99 } },
-    };
+    pub const charm: Styles = .fromTheme(.charm_dark);
     /// Dracula's palette.
-    pub const dracula: Styles = .{
-        .title = .{ .fg = .hex(0xbd93f9), .bold = true },
-        .label = .{ .fg = .hex(0xf8f8f2), .bold = true },
-        .focused_label = .{ .fg = .hex(0xf1fa8c), .bold = true },
-        .description = .{ .fg = .hex(0x6272a4) },
-        .chosen = .{ .fg = .hex(0xf1fa8c), .bold = true },
-        .option = .{ .fg = .hex(0xf8f8f2) },
-        .cursor = .{ .fg = .hex(0xf1fa8c) },
-        .button = .{ .fg = .hex(0x282a36), .bg = .hex(0xbd93f9) },
-        .blurred_button = .{ .fg = .hex(0xf8f8f2), .bg = .hex(0x44475a) },
-        .@"error" = .{ .fg = .hex(0xff5555) },
-        .help = .{ .fg = .hex(0x6272a4) },
-        .focus_bar = .{ .fg = .hex(0xbd93f9) },
-    };
+    pub const dracula: Styles = .fromTheme(.dracula);
     /// Catppuccin Mocha.
-    pub const catppuccin: Styles = .{
-        .title = .{ .fg = .hex(0xcba6f7), .bold = true },
-        .label = .{ .fg = .hex(0xcdd6f4), .bold = true },
-        .focused_label = .{ .fg = .hex(0xf5c2e7), .bold = true },
-        .description = .{ .fg = .hex(0x6c7086) },
-        .chosen = .{ .fg = .hex(0xf5c2e7), .bold = true },
-        .option = .{ .fg = .hex(0xcdd6f4) },
-        .cursor = .{ .fg = .hex(0xf5c2e7) },
-        .button = .{ .fg = .hex(0x1e1e2e), .bg = .hex(0xcba6f7) },
-        .blurred_button = .{ .fg = .hex(0xcdd6f4), .bg = .hex(0x313244) },
-        .@"error" = .{ .fg = .hex(0xf38ba8) },
-        .help = .{ .fg = .hex(0x6c7086) },
-        .focus_bar = .{ .fg = .hex(0xcba6f7) },
-    };
+    pub const catppuccin: Styles = .fromTheme(.catppuccin);
     /// The terminal's own 16 colors, so its theme decides.
-    pub const base16: Styles = .{
-        .title = .{ .fg = .blue, .bold = true },
-        .label = .{ .bold = true },
-        .focused_label = .{ .fg = .magenta, .bold = true },
-        .description = .{ .fg = .bright_black },
-        .chosen = .{ .fg = .magenta, .bold = true },
-        .option = .{},
-        .cursor = .{ .fg = .yellow },
-        .button = .{ .fg = .black, .bg = .magenta },
-        .blurred_button = .{ .bg = .bright_black },
-        .@"error" = .{ .fg = .red },
-        .help = .{ .fg = .bright_black },
-        .focus_bar = .{ .fg = .bright_black },
+    pub const base16: Styles = styles: {
+        var styles: Styles = .fromTheme(.base16);
+        styles.focus_bar = .{ .fg = .bright_black };
+        break :styles styles;
     };
     /// No colors: bold labels and reverse buttons, for any terminal.
-    pub const base: Styles = .{
-        .title = .{ .bold = true },
-        .label = .{},
-        .focused_label = .{ .bold = true },
-        .description = .{ .dim = true },
-        .chosen = .{ .bold = true },
-        .option = .{},
-        .cursor = .{ .bold = true },
-        .button = .{ .reverse = true },
-        .blurred_button = .{},
-        .@"error" = .{ .bold = true },
-        .help = .{ .dim = true },
-        .focus_bar = .{},
-    };
+    pub const base: Styles = .fromTheme(.base);
+
+    /// Labels in bold `text` (plain when that is `selected`, so the focused one still
+    /// stands out), the focused one and the chosen options in `selected`, the select's
+    /// cursor in `accent`, the focus bar in the title's color.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        const bold_text = tui.Theme.bolded(theme.text);
+        return .{
+            .title = theme.title,
+            .label = if (std.meta.eql(bold_text, theme.selected)) theme.text else bold_text,
+            .focused_label = theme.selected,
+            .description = theme.muted,
+            .chosen = theme.selected,
+            .option = theme.subtle,
+            .cursor = theme.accent,
+            .button = theme.button,
+            .blurred_button = theme.button_blurred,
+            .@"error" = theme.@"error",
+            .help = theme.muted,
+            .focus_bar = tui.Theme.colorOf(theme.title),
+        };
+    }
 };
 
 /// Shows the cursor in the focused field only.
+/// Takes its styles from `theme`, and so do its inputs, texts, and file pickers.
+pub fn useTheme(form: *Form, theme: tui.Theme) void {
+    form.styles = .fromTheme(theme);
+    for (form.fields) |*field| switch (field.kind) {
+        .input => |*input| input.useTheme(theme),
+        .text => |*area| area.useTheme(theme),
+        .file => |picker| picker.useTheme(theme),
+        else => {},
+    };
+}
+
 pub fn start(form: *Form) tui.Cmd {
     if (!form.askable(form.focus)) {
         form.focus = form.nextField(form.focus, true) orelse form.focus;

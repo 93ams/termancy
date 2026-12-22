@@ -96,6 +96,19 @@ pub const Styles = struct {
     line_number: tui.Style = .{ .fg = .{ .indexed = 240 } },
     status: tui.Style = .{ .fg = .{ .indexed = 240 } },
     message: tui.Style = .{ .fg = .{ .indexed = 203 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        var current = theme.accent;
+        current.reverse = true;
+        return .{
+            .text = theme.text,
+            .match = theme.selected,
+            .current_match = current,
+            .line_number = theme.muted,
+            .status = theme.muted,
+            .message = theme.@"error",
+        };
+    }
 };
 
 /// Columns a sideways scroll moves.
@@ -227,6 +240,12 @@ fn scrollBy(pager: *Pager, delta: isize) void {
 /// Whether a search has been made, so n and N have something to go to.
 pub fn searched(pager: *const Pager) bool {
     return !pager.searching and pager.search.value().len > 0;
+}
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(pager: *Pager, theme: tui.Theme) void {
+    pager.styles = .fromTheme(theme);
+    pager.search.useTheme(theme);
 }
 
 pub fn update(pager: *Pager, msg: tui.Msg) tui.Cmd {

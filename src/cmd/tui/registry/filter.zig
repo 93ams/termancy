@@ -81,7 +81,26 @@ pub const Styles = struct {
     chosen: tui.Style = .{ .fg = .{ .indexed = 212 } },
     unchosen: tui.Style = .{},
     count: tui.Style = .{ .fg = .{ .indexed = 240 } },
+
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        var match = theme.accent;
+        match.underline = true;
+        return .{
+            .header = theme.title,
+            .match = match,
+            .chosen = theme.accent,
+            .unchosen = theme.text,
+            .count = theme.muted,
+        };
+    }
 };
+
+/// Takes its styles, the query's, and the list's from `theme`.
+pub fn useTheme(filter: *Filter, theme: tui.Theme) void {
+    filter.styles = .fromTheme(theme);
+    filter.query.useTheme(theme);
+    filter.list.useTheme(theme);
+}
 
 /// An item that matches the query.
 pub const Match = struct {

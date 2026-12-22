@@ -48,7 +48,17 @@ pub const Styles = struct {
     /// The highlighted item's text, when it differs from its prefix.
     cursor_text: ?tui.Style = null,
     item: tui.Style = .{},
+
+    /// The roles of `theme`: the cursor in `accent`, items in `text`.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        return .{ .cursor = theme.accent, .item = theme.text };
+    }
 };
+
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(list: *List, theme: tui.Theme) void {
+    list.styles = .fromTheme(theme);
+}
 
 /// The first and one-past-the-last index of the items on screen.
 pub const Window = struct { start: usize, end: usize };

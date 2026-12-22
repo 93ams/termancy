@@ -69,6 +69,17 @@ pub const Styles = struct {
             inline else => |tag| @field(styles, @tagName(tag)),
         };
     }
+
+    /// Each level in its role, the marks as they are; errors bold as well.
+    pub fn fromTheme(theme: tui.Theme) Styles {
+        const marks: Styles = .{};
+        return .{
+            .info = .{ .mark = marks.info.mark, .style = theme.info },
+            .success = .{ .mark = marks.success.mark, .style = theme.success },
+            .warning = .{ .mark = marks.warning.mark, .style = theme.warning },
+            .@"error" = .{ .mark = marks.@"error".mark, .style = tui.Theme.bolded(theme.@"error") },
+        };
+    }
 };
 
 pub fn deinit(t: *Toast) void {
@@ -89,6 +100,11 @@ pub fn push(t: *Toast, level: Level, text: []const u8) Allocator.Error!tui.Cmd {
 }
 
 /// Removes the toast whose time is up. Never quits.
+/// Takes its styles from `theme` (`Styles.fromTheme`).
+pub fn useTheme(t: *Toast, theme: tui.Theme) void {
+    t.styles = .fromTheme(theme);
+}
+
 pub fn update(t: *Toast, msg: tui.Msg) tui.Cmd {
     if (msg != .tick) return .none;
     for (t.notes.items, 0..) |note, i| {
