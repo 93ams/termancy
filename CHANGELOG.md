@@ -224,6 +224,17 @@ git history.
 
 ### Added
 
+- **Drag and drop:** `tui.Drag` follows a press, motion with the button held, and the
+  release in a zone. `list` is `reorderable` by dragging or alt+up and alt+down, returning
+  a `Reorder` to apply; `split` panes resize by dragging their border or alt+shift+arrows,
+  keeping proportions on resize (`reset()`). `testing.Driver` gains `zoneAt`, `mouse`, and
+  `drag`.
+- **Text selection in full-screen programs:** `Program.Options.selection` (`tui.Selection`)
+  selects screen text with the mouse (alt for a rectangle, double click for a word, triple
+  for a line), drawn in reverse video and copied with OSC 52 on release or `y`.
+- **`layout.flex`:** flexbox layout in whole cells (basis, grow, shrink, min, max, gap,
+  padding, justify, alignment, wrap) with `layout.Rect`; `layout.compose` writes blocks into
+  rects and keeps zone marks.
 - **Keychain secrets:** `${secret:keychain:<service>/<account>}` reads the system keychain
   (macOS `security`, Windows Credential Manager, the Secret Service through `secret-tool`);
   `cfg.keychain`, and `termancy cfg secret set|get|delete`.
