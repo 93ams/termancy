@@ -37,6 +37,7 @@ pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
+pub const ColorPicker = @import("colorpicker.zig");
 pub const DatePicker = @import("datepicker.zig");
 pub const Calendar = @import("calendar.zig");
 
@@ -53,6 +54,7 @@ pub const File = struct {
 pub const files = [_]File{
     .{ .name = "calendar.zig", .source = @embedFile("calendar.zig") },
     .{ .name = "chart.zig", .source = @embedFile("chart.zig") },
+    .{ .name = "colorpicker.zig", .source = @embedFile("colorpicker.zig") },
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
     .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
@@ -87,6 +89,7 @@ test {
     // `refAllDecls` is shallow, so every component is named here.
     std.testing.refAllDecls(@import("calendar.zig"));
     std.testing.refAllDecls(@import("chart.zig"));
+    std.testing.refAllDecls(@import("colorpicker.zig"));
     std.testing.refAllDecls(@import("confirm.zig"));
     std.testing.refAllDecls(@import("datepicker.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));

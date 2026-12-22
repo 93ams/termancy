@@ -96,6 +96,11 @@ date_label: []const u8 = "Date",
 date_again: []const u8 = "Type a date as YYYY-MM-DD.",
 /// {0} the earliest date that may be chosen, {1} the latest.
 date_between: []const u8 = "Choose a date from {0} to {1}.",
+/// The label of a typed color, asked plainly (`colorpicker`).
+color_label: []const u8 = "Color",
+color_again: []const u8 = "Type a color as #rrggbb, a number from 0 to 255, or a name.",
+/// `colorpicker`'s views: the 16 colors, the 256, and any color, separated by `|`.
+color_modes: []const u8 = "16 colors|256 colors|RGB",
 /// `form`'s key hints, by the kind of the focused field.
 form_keys: []const u8 = "tab next • shift+tab back • ←/→ choose • enter submit • esc cancel",
 form_keys_select: []const u8 = "↑/↓ move • / filter • enter next • esc cancel",

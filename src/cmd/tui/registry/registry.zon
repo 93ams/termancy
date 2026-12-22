@@ -150,5 +150,10 @@
             .files = .{"datepicker.zig"},
             .requires = .{"calendar"},
         },
+        .colorpicker = .{
+            .summary = "Choose a color: the 16, the 256, or any by hue, saturation, value, or hex",
+            .files = .{"colorpicker.zig"},
+            .requires = .{},
+        },
     },
 }

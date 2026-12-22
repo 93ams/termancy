@@ -50,6 +50,9 @@ pub const german: Messages = .{
     .date_label = "Datum",
     .date_again = "Ein Datum als JJJJ-MM-TT eingeben.",
     .date_between = "Ein Datum von {0} bis {1} wählen.",
+    .color_label = "Farbe",
+    .color_again = "Eine Farbe als #rrggbb, als Zahl von 0 bis 255 oder mit Namen eingeben.",
+    .color_modes = "16 Farben|256 Farben|RGB",
     .form_keys = "Tab weiter • Umschalt+Tab zurück • ←/→ wählen • Eingabe absenden • " ++
         "Esc abbrechen",
     .form_keys_select = "↑/↓ bewegen • / filtern • Eingabe weiter • Esc abbrechen",

@@ -146,7 +146,7 @@ variable `termancy ui` and the `prompts` component follow. `tui.run` follows it 
 (`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
 *tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
 `filter`, `confirm`, `input`, `textarea`, `table` (a row by number), `filepicker` (a typed
-path), `datepicker` (a typed `YYYY-MM-DD`), `calendar` (its marked dates read out), and
+path), `datepicker` (a typed `YYYY-MM-DD`), `colorpicker` (a typed color), `calendar` (its marked dates read out), and
 `form` have it; a model of your own can forward it to the component it wraps.
 
 ## Serving over SSH or the browser
@@ -196,3 +196,4 @@ it.
 | `toast` | notifications with a level, stacked in a corner, each expiring on its own tick |
 | `palette` | a command palette over a `tui.Keymap`: fuzzy-find an action, see its keys, enter picks it |
 | `calendar`, `datepicker` | a month or a year with marked dates, ranges, and today, month and weekday names from `tui.Messages`; `datepicker` chooses a date between a `min` and a `max`, by keys or a click |
+| `colorpicker` | the 16 colors, the 256, or any color by hue, saturation, and value or typed hex; the views follow the terminal's colors (`level`) |
