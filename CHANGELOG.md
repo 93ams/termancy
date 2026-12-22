@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **tui:** `progress` and `notification` are reserved `Model` declaration names, and
+  `Cmd.Item` has a `.notify` variant (exhaustive switches over it need a branch).
 - **`cfg.ini.write` takes a third argument, `WriteOptions`** (empty for now), as the other
   formats' `write` do: `ini.write(writer, value, .{})`. `kdl.write` has the same shape.
 - **`cfg.encrypted.encrypt` and `decrypt` take `io` first:** `encrypt(io, arena, ...)`,
@@ -216,6 +218,26 @@ git history.
 
 ### Added
 
+- **Taskbar progress and notifications:** `term.capability` reports which terminals show
+  taskbar or tab progress (OSC 9;4) and desktop notifications. `term.live` and `ctx.live`
+  report their progress there and clear it on finish, clear, and a terminating signal;
+  `tui.Program` sets `Model.progress` and clears it on quit; `Cmd.notify` shows
+  `Model.notification` while the terminal is unfocused. The `spinner`, `progress`, and
+  `multiprogress` components and `examples/buildlog` use them.
+- **`cli.repl` shell integration:** prompts, commands, and their exit status are marked for
+  terminals that understand OSC 133; `Options.shell_integration`.
+- **`App.autocorrect`** (`.prompt`, `.run`) runs the command a typo is close to, in
+  interactive runs.
+- **`App.usage_stats`** keeps local counts of the commands and flags used (never values) in
+  the app's state directory; `<app> __usage` prints them.
+- **`ctx.lock(name, .{ .wait })`:** a single-instance file lock naming the process that
+  holds it.
+- **`cli.Complete.settings(T, Specs)`** completes `key=value` for a `--set` flag from a
+  settings type.
+- **Checked help examples:** `$ ` examples carry their expected output, checked by
+  `cli.testing.checkExamples(app)`; `App.markdown_help = cli.help.markdown` renders
+  descriptions and topics as Markdown with hyperlinks at a terminal (about 136 KB, so
+  opt-in).
 - **`cfg.DecodeOptions.unknown`:** `.ignore` (the default), `.warn`, or `.reject`, for keys
   no field claims, in one option.
 - **`Config.useIni(options)`** says how INI is read, as the other `use*` methods do; the
