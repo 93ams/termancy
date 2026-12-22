@@ -44,6 +44,12 @@ pub const german: Messages = .{
     .required_label = "{0} (Pflicht)",
     .none = "keine",
     .invalid_answer = "Keine gültige Antwort",
+    .month_names = "Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|" ++
+        "November|Dezember",
+    .weekday_names = "Mo|Di|Mi|Do|Fr|Sa|So",
+    .date_label = "Datum",
+    .date_again = "Ein Datum als JJJJ-MM-TT eingeben.",
+    .date_between = "Ein Datum von {0} bis {1} wählen.",
     .form_keys = "Tab weiter • Umschalt+Tab zurück • ←/→ wählen • Eingabe absenden • " ++
         "Esc abbrechen",
     .form_keys_select = "↑/↓ bewegen • / filtern • Eingabe weiter • Esc abbrechen",

@@ -140,5 +140,15 @@
             .files = .{"palette.zig"},
             .requires = .{ "filter", "input", "list" },
         },
+        .calendar = .{
+            .summary = "A month or a year of dates: marks, ranges, today, a cursor",
+            .files = .{"calendar.zig"},
+            .requires = .{},
+        },
+        .datepicker = .{
+            .summary = "Choose a date on a month grid, between a min and a max",
+            .files = .{"datepicker.zig"},
+            .requires = .{"calendar"},
+        },
     },
 }

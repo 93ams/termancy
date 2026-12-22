@@ -86,6 +86,16 @@ required_label: []const u8 = "{0} (required)",
 none: []const u8 = "none",
 /// What a typed answer a check refuses says (`prompts`).
 invalid_answer: []const u8 = "Not a valid answer",
+/// The months, January first, and the days of the week as short as a calendar column
+/// (two cells), Monday first, separated by `|` (`calendar`).
+month_names: []const u8 = "January|February|March|April|May|June|July|August|September|" ++
+    "October|November|December",
+weekday_names: []const u8 = "Mo|Tu|We|Th|Fr|Sa|Su",
+/// The label of a typed date, asked plainly (`datepicker`).
+date_label: []const u8 = "Date",
+date_again: []const u8 = "Type a date as YYYY-MM-DD.",
+/// {0} the earliest date that may be chosen, {1} the latest.
+date_between: []const u8 = "Choose a date from {0} to {1}.",
 /// `form`'s key hints, by the kind of the focused field.
 form_keys: []const u8 = "tab next • shift+tab back • ←/→ choose • enter submit • esc cancel",
 form_keys_select: []const u8 = "↑/↓ move • / filter • enter next • esc cancel",

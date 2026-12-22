@@ -37,6 +37,8 @@ pub const Filter = @import("filter.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
+pub const DatePicker = @import("datepicker.zig");
+pub const Calendar = @import("calendar.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -49,8 +51,10 @@ pub const File = struct {
 
 /// Every component source file, by name.
 pub const files = [_]File{
+    .{ .name = "calendar.zig", .source = @embedFile("calendar.zig") },
     .{ .name = "chart.zig", .source = @embedFile("chart.zig") },
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
+    .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
@@ -61,8 +65,8 @@ pub const files = [_]File{
     .{ .name = "multiprogress.zig", .source = @embedFile("multiprogress.zig") },
     .{ .name = "multiselect.zig", .source = @embedFile("multiselect.zig") },
     .{ .name = "pager.zig", .source = @embedFile("pager.zig") },
-    .{ .name = "palette.zig", .source = @embedFile("palette.zig") },
     .{ .name = "paginator.zig", .source = @embedFile("paginator.zig") },
+    .{ .name = "palette.zig", .source = @embedFile("palette.zig") },
     .{ .name = "progress.zig", .source = @embedFile("progress.zig") },
     .{ .name = "prompts.zig", .source = @embedFile("prompts.zig") },
     .{ .name = "select.zig", .source = @embedFile("select.zig") },
@@ -81,8 +85,10 @@ pub const files = [_]File{
 
 test {
     // `refAllDecls` is shallow, so every component is named here.
+    std.testing.refAllDecls(@import("calendar.zig"));
     std.testing.refAllDecls(@import("chart.zig"));
     std.testing.refAllDecls(@import("confirm.zig"));
+    std.testing.refAllDecls(@import("datepicker.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));
     std.testing.refAllDecls(@import("filter.zig"));
     std.testing.refAllDecls(@import("form.zig"));
@@ -93,16 +99,16 @@ test {
     std.testing.refAllDecls(@import("multiprogress.zig"));
     std.testing.refAllDecls(@import("multiselect.zig"));
     std.testing.refAllDecls(@import("pager.zig"));
-    std.testing.refAllDecls(@import("palette.zig"));
     std.testing.refAllDecls(@import("paginator.zig"));
+    std.testing.refAllDecls(@import("palette.zig"));
     std.testing.refAllDecls(@import("progress.zig"));
     std.testing.refAllDecls(@import("prompts.zig"));
     std.testing.refAllDecls(@import("select.zig"));
     std.testing.refAllDecls(@import("shell.zig"));
     std.testing.refAllDecls(@import("spinner.zig"));
+    std.testing.refAllDecls(@import("split.zig"));
     std.testing.refAllDecls(@import("stopwatch.zig"));
     std.testing.refAllDecls(@import("table.zig"));
-    std.testing.refAllDecls(@import("split.zig"));
     std.testing.refAllDecls(@import("tabs.zig"));
     std.testing.refAllDecls(@import("textarea.zig"));
     std.testing.refAllDecls(@import("timer.zig"));
@@ -115,6 +121,7 @@ const testing = std.testing;
 const Zoir = std.zig.Zoir;
 
 test "each component's look is its styles from tui.Theme.default" {
+    @setEvalBranchQuota(10_000);
     const tui = @import("tui");
     const Action = enum { go };
     // Styles whose defaults are a shade off the theme's roles, kept so the components look
@@ -131,14 +138,14 @@ test "each component's look is its styles from tui.Theme.default" {
         .{ @import("help.zig").Help(Action), "separator" },
     };
     const components = .{
-        @import("confirm.zig"),           @import("filepicker.zig"),  @import("filter.zig"),
-        @import("input.zig"),             @import("list.zig"),        @import("markdown.zig"),
-        @import("multiprogress.zig"),     @import("multiselect.zig"), @import("pager.zig"),
-        @import("paginator.zig"),         @import("progress.zig"),    @import("prompts.zig"),
-        @import("select.zig"),            @import("shell.zig"),       @import("spinner.zig"),
-        @import("split.zig"),             @import("table.zig"),       @import("tabs.zig"),
-        @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
-        @import("help.zig").Help(Action),
+        @import("confirm.zig"),       @import("filepicker.zig"),  @import("filter.zig"),
+        @import("input.zig"),         @import("list.zig"),        @import("markdown.zig"),
+        @import("multiprogress.zig"), @import("multiselect.zig"), @import("pager.zig"),
+        @import("paginator.zig"),     @import("progress.zig"),    @import("prompts.zig"),
+        @import("select.zig"),        @import("shell.zig"),       @import("spinner.zig"),
+        @import("split.zig"),         @import("table.zig"),       @import("tabs.zig"),
+        @import("textarea.zig"),      @import("toast.zig"),       @import("tree.zig"),
+        @import("calendar.zig"),      @import("datepicker.zig"),  @import("help.zig").Help(Action),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
