@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`term.Regex` refuses patterns it cannot run:** a construct it does not support
+  (`\p{..}`, `\g<name>`, conditionals, `\K`, unknown escapes) is `error.InvalidPattern`.
 - **`term.graphics.writeKittyDelete` takes a placement** (`?u32`), and `term.Buffer` keeps
   `graphics.place` marks in `graphics` and `graphic_bytes` instead of dropping them.
 - **`sys.update.apply` returns `Applied`** (which path ran, and why a patch failed);
@@ -228,6 +230,18 @@ git history.
 
 ### Added
 
+- **`term.bidi`:** right-to-left text (Hebrew, Arabic) in visual order by the full Unicode
+  Bidirectional Algorithm (all 91,707 cases of BidiCharacterTest.txt pass), wrapped before
+  reordering, colors kept, with optional Arabic joining; opt-in for tables through
+  `Table.bidi`. About 47 KB, only in programs that call it.
+- **Charts:** the `chart` component draws braille line charts with several series, axes,
+  ticks, legends, and auto or fixed ranges; scatter plots; and heatmaps with a scale
+  legend, all with monochrome fallbacks.
+- **TextMate grammars:** `highlight.Grammar` highlights any language from a
+  `.tmLanguage.json`, styled by kind or by a scope theme; `Regex` understands the
+  Oniguruma syntax grammars use (lookaround, atomic and possessive groups, backreferences,
+  named groups, inline flags); `termancy md --grammars DIR` highlights code blocks with
+  them.
 - **New tui components:**
   - `calendar` and `datepicker`: month and year views, marked days and ranges, min and max,
     keyboard and mouse, and a plain-mode date prompt;
