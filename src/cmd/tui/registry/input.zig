@@ -86,6 +86,7 @@ redo_steps: std.ArrayList(Snapshot) = .empty,
 last_edit: Edit = .none,
 edit_end: usize = 0,
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Snapshot = struct { text: std.ArrayList(u8), cursor: usize };
 
@@ -346,13 +347,18 @@ pub fn check(input: *Input) bool {
 /// hidden when `password` or `hidden`, labeled by the prompt (or the placeholder, or
 /// "Text"); an empty answer keeps the text. An answer `validate` refuses is asked again
 /// after its message. Sets `status`; false (canceled) at the end of input.
+/// Takes its words from `messages`.
+pub fn useMessages(input: *Input, messages: *const tui.Messages) void {
+    input.messages = messages;
+}
+
 pub fn askPlainly(input: *Input, lines: *tui.plain.Lines) !bool {
     input.status = .canceled;
     const prompt = std.mem.trim(u8, input.prompt, " >");
     const label = if (prompt.len > 0) prompt else if (input.placeholder.len > 0)
         input.placeholder
     else
-        "Text";
+        input.messages.text_label;
     var problem: ?[]const u8 = null;
     while (true) : (problem = input.message) {
         const secret = input.password or input.hidden;

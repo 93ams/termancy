@@ -43,6 +43,7 @@
 //! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
 //! | `pub fn dropped(Allocator, Message) void` | frees an `.app` message that is never delivered |
 //! | `pub fn useTheme(*Model, Theme) void` | restyles the model, with `Options.theme` |
+//! | `pub fn useMessages(*Model, *const Messages) void` | its words, with `Options.messages` |
 //!
 //! Who frees a message's payload: the model, once `update` receives it (or `filter`
 //! returns null for it). A message posted from another thread (`post`, a stream's sink) or
@@ -85,6 +86,7 @@ const width = @import("term").width;
 const Terminal = @import("term").Terminal;
 const term = @import("term");
 const Theme = @import("Theme.zig");
+const Messages = @import("Messages.zig");
 
 /// A size in cells.
 pub const Size = Terminal.Size;
@@ -355,6 +357,9 @@ pub const Options = struct {
     /// output has no colors), then the light or dark one once the terminal answers the
     /// background query this adds to `queries`. Null leaves the model's styles alone.
     theme: ?Theme.Pair = null,
+    /// For a model with `useMessages`: given at `start`, for the words its components
+    /// show. Null leaves them as they are (English, unless set by hand).
+    messages: ?*const Messages = null,
 };
 
 /// A desktop notification (`Model.notification`, `Cmd.notify`).
@@ -597,6 +602,9 @@ pub fn Program(comptime Model: type) type {
             // reply; ask synchronously before `start` (or read COLORFGBG) if the flash shows.
             const themed = @hasDecl(Model, "useTheme") and p.options.theme != null;
             const colored = p.options.capability.color != .none;
+            if (@hasDecl(Model, "useMessages")) {
+                if (p.options.messages) |m| p.model.useMessages(m);
+            }
             if (themed) p.model.useTheme(if (colored) p.options.theme.?.dark else Theme.base);
             if (p.options.capability.escapes) {
                 try p.writeModesOn();

@@ -220,8 +220,9 @@ pub const MultiSelect = struct {
 /// Yes or no, as two buttons.
 pub const Confirm = struct {
     value: bool = false,
-    affirmative: []const u8 = "Yes",
-    negative: []const u8 = "No",
+    /// Null takes them from the form's `messages`.
+    affirmative: ?[]const u8 = null,
+    negative: ?[]const u8 = null,
 
     fn handleKey(c: *Confirm, key: tui.input.Key) bool {
         if (key.matches("left") or key.matches("h") or key.matches("right") or key.matches("l")) {
@@ -263,10 +264,12 @@ title: []const u8 = "",
 /// Groups of fields; empty puts every field on one page.
 pages: []const Page = &.{},
 layout: Layout = .pages,
-/// What a required field that is empty says.
-required_message: []const u8 = "This field is required",
-/// What a multi-select with too few options says.
-too_few_message: []const u8 = "Choose more",
+/// What a required field that is empty says; null takes it from `messages`.
+required_message: ?[]const u8 = null,
+/// What a multi-select with too few options says; null takes it from `messages`.
+too_few_message: ?[]const u8 = null,
+/// The words the form shows, but for those given here and in the fields.
+messages: *const tui.Messages = &.english,
 /// A line of key hints below the fields.
 show_help: bool = true,
 /// Columns a page takes in the `columns` layout.
@@ -332,6 +335,16 @@ pub const Styles = struct {
 };
 
 /// Shows the cursor in the focused field only.
+/// Takes its words from `messages`, and so do its inputs and file pickers.
+pub fn useMessages(form: *Form, messages: *const tui.Messages) void {
+    form.messages = messages;
+    for (form.fields) |*field| switch (field.kind) {
+        .input => |*input| input.useMessages(messages),
+        .file => |picker| picker.useMessages(messages),
+        else => {},
+    };
+}
+
 /// Takes its styles from `theme`, and so do its inputs, texts, and file pickers.
 pub fn useTheme(form: *Form, theme: tui.Theme) void {
     form.styles = .fromTheme(theme);
@@ -530,8 +543,8 @@ fn validField(form: *Form, index: usize) bool {
     const ok = form.check(index);
     if (index == form.focus) {
         const counted = form.fields[index].kind == .multi_select;
-        form.problem = if (ok or !counted) null else form.too_few_message;
-        if (!ok and form.fields[index].kind == .text) form.problem = form.required_message;
+        form.problem = if (ok or !counted) null else form.tooFew();
+        if (!ok and form.fields[index].kind == .text) form.problem = form.required();
     }
     return ok;
 }
@@ -542,7 +555,7 @@ pub fn check(form: *Form, index: usize) bool {
     switch (field.kind) {
         .input => |*input| {
             if (field.required and input.value().len == 0) {
-                input.message = form.required_message;
+                input.message = form.required();
                 return false;
             }
             return input.check();
@@ -608,7 +621,7 @@ pub fn askPlainly(form: *Form, lines: *tui.plain.Lines) !bool {
 fn askField(form: *Form, lines: *tui.plain.Lines, i: usize) !bool {
     const field = &form.fields[i];
     const label = if (field.required)
-        try std.fmt.allocPrint(lines.arena, "{s} (required)", .{field.label})
+        try tui.Messages.text(lines.arena, form.messages.required_label, .{field.label})
     else
         field.label;
     var problem: ?[]const u8 = null;
@@ -677,9 +690,9 @@ fn pickOne(
 /// What field `i` says about why it is not valid, after `check`.
 fn problemOf(form: *const Form, i: usize) []const u8 {
     return switch (form.fields[i].kind) {
-        .input => |*input| input.message orelse form.required_message,
-        .multi_select => form.too_few_message,
-        else => form.required_message,
+        .input => |*input| input.message orelse form.required(),
+        .multi_select => form.tooFew(),
+        else => form.required(),
     };
 }
 
@@ -708,14 +721,23 @@ pub fn view(form: *const Form, w: *Writer) Writer.Error!void {
 }
 
 fn helpLine(form: *const Form) []const u8 {
+    const m = form.messages;
     return switch (form.fields[form.focus].kind) {
-        .select => "↑/↓ move • / filter • enter next • esc cancel",
-        .multi_select => "↑/↓ move • space toggle • enter next • esc cancel",
-        .text => "alt+enter new line • enter next • esc cancel",
-        .confirm => "←/→ yes or no • enter next • esc cancel",
-        .file => "↑/↓ move • enter open • ← parent • esc cancel",
-        else => "tab next • shift+tab back • ←/→ choose • enter submit • esc cancel",
+        .select => m.form_keys_select,
+        .multi_select => m.form_keys_multi_select,
+        .text => m.form_keys_text,
+        .confirm => m.form_keys_confirm,
+        .file => m.form_keys_file,
+        else => m.form_keys,
     };
+}
+
+fn required(form: *const Form) []const u8 {
+    return form.required_message orelse form.messages.required;
+}
+
+fn tooFew(form: *const Form) []const u8 {
+    return form.too_few_message orelse form.messages.too_few;
 }
 
 fn viewPage(form: *const Form, w: *Writer, page: usize) Writer.Error!void {
@@ -859,7 +881,7 @@ fn viewMultiSelect(
             any = true;
             try form.styles.chosen.paint(w, option);
         };
-        if (!any) try form.styles.description.paint(w, "none");
+        if (!any) try form.styles.description.paint(w, form.messages.none);
         return;
     }
     for (m.options[0..@min(m.options.len, 64)], 0..) |option, i| {
@@ -879,11 +901,11 @@ fn viewConfirm(form: *const Form, w: *Writer, c: Confirm, focused: bool) Writer.
     const on = if (focused) form.styles.button else form.styles.chosen;
     const off = form.styles.blurred_button;
     try (if (c.value) on else off).paint(w, " ");
-    try (if (c.value) on else off).paint(w, c.affirmative);
+    try (if (c.value) on else off).paint(w, c.affirmative orelse form.messages.yes);
     try (if (c.value) on else off).paint(w, " ");
     try w.writeByte(' ');
     try (if (!c.value) on else off).paint(w, " ");
-    try (if (!c.value) on else off).paint(w, c.negative);
+    try (if (!c.value) on else off).paint(w, c.negative orelse form.messages.no);
     try (if (!c.value) on else off).paint(w, " ");
 }
 

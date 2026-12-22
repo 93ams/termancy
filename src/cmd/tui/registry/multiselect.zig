@@ -44,6 +44,7 @@ cursor_mark: []const u8 = "• ",
 unchosen_mark: []const u8 = "• ",
 status: Status = .active,
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Styles = struct {
     header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true },
@@ -161,6 +162,11 @@ fn writeItem(
 /// numbered under the header, then the numbers of those to choose, up to the limit; an
 /// empty answer keeps those already chosen. Sets the choice and `status`; false (canceled)
 /// at the end of input or with no items.
+/// Takes its words from `messages`.
+pub fn useMessages(model: *MultiSelect, messages: *const tui.Messages) void {
+    model.messages = messages;
+}
+
 pub fn askPlainly(model: *MultiSelect, lines: *tui.plain.Lines) !bool {
     model.status = .canceled;
     const items = model.list.items;
@@ -193,7 +199,7 @@ pub fn view(model: *const MultiSelect, w: *std.Io.Writer) std.Io.Writer.Error!vo
     if (model.limit) |limit| {
         try w.writeByte('\n');
         try model.styles.count.writeSgr(w);
-        try w.print("{d}/{d} chosen", .{ model.count(), limit });
+        try tui.Messages.print(w, model.messages.chosen_of, .{ model.count(), limit });
         if (model.styles.count.hasSgr()) try w.writeAll(tui.ansi.reset);
     }
 }

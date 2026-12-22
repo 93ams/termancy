@@ -64,6 +64,7 @@ status: Status = .active,
 /// Why the last move failed, until the next key.
 message: []const u8 = "",
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Entry = struct {
     name: []const u8,
@@ -197,14 +198,20 @@ pub fn currentEntry(picker: *const FilePicker) ?Entry {
 /// then a typed path, relative to it or absolute, asked again until it names something
 /// that may be chosen (a file with one of the `extensions`, or with `allow_directories` a
 /// directory). Sets `chosen` and `status`; false (canceled) at the end of input.
+/// Takes its words from `messages`.
+pub fn useMessages(picker: *FilePicker, messages: *const tui.Messages) void {
+    picker.messages = messages;
+}
+
 pub fn askPlainly(picker: *FilePicker, lines: *tui.plain.Lines) !bool {
     picker.status = .canceled;
     if (picker.header.len > 0) try lines.out.print("{s}\n", .{picker.header});
     try lines.out.print("{s}\n", .{picker.dir.items});
     var problem: ?[]const u8 = null;
     while (true) {
-        const answer = try lines.ask("Path", problem, false) orelse return false;
-        problem = "Type the path of something to choose.";
+        const answer = try lines.ask(picker.messages.path_label, problem, false) orelse
+            return false;
+        problem = picker.messages.path_again;
         if (answer.len == 0) continue;
         const parts: []const []const u8 = &.{ picker.dir.items, answer };
         const path = try std.fs.path.resolve(picker.gpa, parts);
@@ -407,7 +414,8 @@ pub fn view(picker: *const FilePicker, w: *Writer) Writer.Error!void {
     try picker.writeDirectory(w);
     try w.writeByte('\n');
     if (picker.entries.items.len == 0) {
-        try picker.styles.path.paint(w, "  (empty)");
+        try w.writeAll("  ");
+        try picker.styles.path.paint(w, picker.messages.empty_directory);
     } else {
         const shown = picker.list.window();
         for (shown.start..shown.end) |i| {

@@ -62,6 +62,7 @@ motion: tui.motion.Animation = .{
     .id = 0x5052_4f47, // "PROG"
 },
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Styles = struct {
     full: tui.Style = .{ .fg = .{ .indexed = 212 } },
@@ -122,6 +123,11 @@ pub fn drawn(bar: *const Progress) f64 {
 }
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
+/// Takes its words from `messages`.
+pub fn useMessages(bar: *Progress, messages: *const tui.Messages) void {
+    bar.messages = messages;
+}
+
 pub fn useTheme(bar: *Progress, theme: tui.Theme) void {
     bar.styles = .fromTheme(theme);
 }
@@ -165,7 +171,7 @@ pub fn view(bar: *const Progress, w: *Writer) Writer.Error!void {
     }
     if (bar.show_eta) {
         if (bar.eta()) |left| {
-            try w.writeAll(" ETA ");
+            try w.print(" {s} ", .{bar.messages.eta});
             try writeDuration(w, left);
         }
     }

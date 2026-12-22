@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const term = @import("term");
+const Messages = @import("Messages.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -46,6 +47,8 @@ pub const Lines = struct {
     terminal: ?Terminal = null,
     /// Whether the last `text` ran to the end of input.
     ended: bool = false,
+    /// The words of the questions and of asking again.
+    messages: *const Messages = &.english,
 
     pub const Terminal = struct { io: Io, input: Io.File };
 
@@ -94,18 +97,23 @@ pub const Lines = struct {
         const w = lines.out;
         if (header.len > 0) try w.print("{s}\n", .{header});
         for (items, 1..) |item, n| try w.print("{d}) {s}\n", .{ n, item });
+        const m = lines.messages;
         var label: Io.Writer.Allocating = .init(arena);
-        if (choice.limit == 1) {
-            try label.writer.print("Number (1-{d}", .{items.len});
-        } else {
-            try label.writer.print("Numbers (1-{d}, up to {d}", .{ items.len, choice.limit });
+        const several = choice.limit != 1;
+        try label.writer.print("{s} (1-{d}", .{ if (several) m.numbers else m.number, items.len });
+        if (several) {
+            try label.writer.writeAll(", ");
+            try Messages.print(&label.writer, m.up_to, .{choice.limit});
         }
-        for (choice.preset, 0..) |i, n| try label.writer.print("{s}{d}", .{
-            if (n == 0) ", enter for " else " ",
-            i + 1,
-        });
-        if (choice.preset.len == 0 and choice.min == 0) {
-            try label.writer.writeAll(", enter for none");
+        if (choice.preset.len > 0) {
+            var preset: Io.Writer.Allocating = .init(arena);
+            for (choice.preset, 0..) |i, n| {
+                try preset.writer.print("{s}{d}", .{ if (n == 0) "" else " ", i + 1 });
+            }
+            try label.writer.writeAll(", ");
+            try Messages.print(&label.writer, m.enter_for, .{preset.written()});
+        } else if (choice.min == 0) {
+            try label.writer.print(", {s}", .{m.enter_for_none});
         }
         try label.writer.writeByte(')');
         var problem: ?[]const u8 = null;
@@ -115,7 +123,7 @@ pub const Lines = struct {
                 if (choice.preset.len > 0) return try arena.dupe(usize, choice.preset);
                 if (choice.min == 0) return &.{};
             }
-            problem = "Type the numbers of items in the list.";
+            problem = lines.messages.choose_again;
             var chosen: std.ArrayList(usize) = .empty;
             var words = std.mem.tokenizeAny(u8, answer, " ,");
             const valid = while (words.next()) |word| {
@@ -133,18 +141,19 @@ pub const Lines = struct {
     /// Yes or no, as `question (y/N): `; an empty answer is `default`. Null at the end of
     /// input.
     pub fn confirm(lines: *Lines, question: []const u8, default: bool) !?bool {
+        const m = lines.messages;
         const label = try std.fmt.allocPrint(lines.arena, "{s} ({s})", .{
             question,
-            if (default) "Y/n" else "y/N",
+            if (default) m.default_yes else m.default_no,
         });
         var problem: ?[]const u8 = null;
         while (true) {
             const answer = try lines.ask(label, problem, false) orelse return null;
             if (answer.len == 0) return default;
+            if (Messages.isOneOf(m.yes_words, answer)) return true;
+            if (Messages.isOneOf(m.no_words, answer)) return false;
             if (parseBool(answer)) |yes| return yes;
-            if (std.ascii.eqlIgnoreCase(answer, "y")) return true;
-            if (std.ascii.eqlIgnoreCase(answer, "n")) return false;
-            problem = "Answer yes or no.";
+            problem = m.answer_yes_no;
         }
     }
 
@@ -167,8 +176,8 @@ pub const Lines = struct {
         const w = lines.out;
         if (header.len > 0) try w.print("{s}\n", .{header});
         if (placeholder.len > 0) try w.print("({s})\n", .{placeholder});
-        try w.writeAll("Type the text; an empty line twice, or Ctrl-D, ends it.\n");
-        if (value.len > 0) try w.print("With nothing typed, it is:\n{s}\n", .{value});
+        try w.print("{s}\n", .{lines.messages.text_how});
+        if (value.len > 0) try w.print("{s}\n{s}\n", .{ lines.messages.text_kept, value });
         try w.flush();
         var typed: std.ArrayList(u8) = .empty;
         var empty_before = false;
@@ -256,6 +265,27 @@ test "input and text take typed lines, or the value given" {
     try testing.expectEqualStrings("x", (try lines.input("Name", "x", false)).?);
     try testing.expectEqualStrings("one\n\ntwo", try lines.text("Notes", "", ""));
     try testing.expectEqualStrings("kept", try lines.text("", "", "kept"));
+}
+
+test "in another language" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: Io.Writer.Allocating = .init(arena.allocator());
+    var in: Io.Reader = .fixed("vielleicht\nja\n7\n2\n");
+    var lines: Lines = .{
+        .arena = arena.allocator(),
+        .in = &in,
+        .out = &out.writer,
+        .messages = &@import("messages.zig").german,
+    };
+    try testing.expectEqual(true, try lines.confirm("Weiter?", false));
+    try testing.expectEqualSlices(usize, &.{1}, (try lines.choose("", &.{ "a", "b" }, .{
+        .preset = &.{0},
+    })).?);
+    const expected = "Weiter? (j/N): Mit ja oder nein antworten.\n" ++
+        "Weiter? (j/N): 1) a\n2) b\nNummer (1-2, Eingabe für 1): " ++
+        "Die Nummern von Einträgen der Liste eingeben.\nNummer (1-2, Eingabe für 1): ";
+    try testing.expectEqualStrings(expected, out.written());
 }
 
 test wanted {

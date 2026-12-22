@@ -97,6 +97,12 @@ A model may also have:
   with `useTheme` the dark theme at start, `base` without colors (`NO_COLOR`), and the light
   one if the terminal reports a light background; a model of your own forwards `useTheme`
   to its components. Without `Options.theme`, styles stay as set.
+- `tui.Messages` holds every sentence the components and `tui.plain` show ("enter for
+  none", Yes and No, the filter's placeholder, form's reasons and key hints, ...), English
+  by default, as `cli.Messages` does for `cli`; `tui.messages.german` is another.
+  `RunOptions.languages = &tui.messages.all` picks one by `LC_ALL`, `LC_MESSAGES`, or
+  `LANG`, and `Options.messages` sets one; a model with `useMessages` takes it, as do the
+  components inside it. Text a program sets itself (a confirm's `prompt`) stays.
 - `layout.split` divides rows or columns by lengths, percentages, and fills.
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.

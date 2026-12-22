@@ -73,8 +73,17 @@ pub fn Palette(comptime Action: type) type {
             const owned_actions = try actions.toOwnedSlice(gpa);
             errdefer gpa.free(owned_actions);
             var filter: Filter = try .init(gpa, @ptrCast(owned_rows));
-            filter.query.placeholder = "Type a command...";
+            filter.query.placeholder = tui.Messages.english.palette_placeholder;
             return .{ .filter = filter, .actions = owned_actions, .rows = owned_rows };
+        }
+
+        /// Takes its words from `messages`, the placeholder too unless it was changed.
+        pub fn useMessages(p: *Self, messages: *const tui.Messages) void {
+            const query = &p.filter.query;
+            if (query.placeholder.ptr == p.filter.messages.palette_placeholder.ptr) {
+                query.placeholder = messages.palette_placeholder;
+            }
+            p.filter.useMessages(messages);
         }
 
         /// Takes its styles from `theme`, as its filter does.

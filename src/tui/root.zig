@@ -12,6 +12,7 @@
 //! | `focus` | focus rings and grids for moving between components |
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
+//! | `Messages`, `messages` | the components' sentences, English by default; other languages |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
@@ -121,6 +122,8 @@ pub const focus = @import("focus.zig");
 pub const motion = @import("motion.zig");
 pub const plain = @import("plain.zig");
 pub const Theme = @import("Theme.zig");
+pub const Messages = @import("Messages.zig");
+pub const messages = @import("messages.zig");
 pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
@@ -137,6 +140,8 @@ test {
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);
     std.testing.refAllDecls(Theme);
+    std.testing.refAllDecls(Messages);
+    std.testing.refAllDecls(messages);
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(sources);
 }

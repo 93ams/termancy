@@ -33,6 +33,7 @@
 //! | `Regex` | regular expressions for waiting on screens and matching lines |
 //! | `markdown` | Markdown rendered for the terminal, as glamour: style sheets, highlighting |
 //! | `live` | spinners, progress bars, step lists: redrawn in place, or a line per change |
+//! | `i18n` | the user's locale, plural rules, choosing a translation, filling in templates |
 //! | `Terminal`, `Size` | raw mode, size, the controlling terminal, restore on panic |
 //!
 //! ```zig
@@ -76,6 +77,7 @@ pub const raster = @import("raster.zig");
 pub const fonts = @import("fonts.zig");
 pub const Regex = @import("Regex.zig");
 pub const layout = @import("layout.zig");
+pub const i18n = @import("i18n.zig");
 pub const Style = @import("Style.zig");
 pub const live = @import("live.zig");
 pub const Color = ansi.Color;
@@ -88,6 +90,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(ansi);
     std.testing.refAllDecls(capability);
+    std.testing.refAllDecls(i18n);
     std.testing.refAllDecls(width);
     std.testing.refAllDecls(input);
     std.testing.refAllDecls(Parser);

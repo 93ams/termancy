@@ -69,6 +69,7 @@ gutter: usize = 0,
 message: []const u8 = "",
 status: Status = .active,
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 /// An SGR sequence of the text: its parameters, before the character at `at` in `plain`.
 pub const Escape = struct { at: usize, params: []const u8 };
@@ -243,6 +244,12 @@ pub fn searched(pager: *const Pager) bool {
 }
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
+/// Takes its words from `messages`.
+pub fn useMessages(pager: *Pager, messages: *const tui.Messages) void {
+    pager.messages = messages;
+    pager.search.useMessages(messages);
+}
+
 pub fn useTheme(pager: *Pager, theme: tui.Theme) void {
     pager.styles = .fromTheme(theme);
     pager.search.useTheme(theme);
@@ -336,7 +343,7 @@ fn findAll(pager: *Pager) void {
     if (pattern.len == 0) return;
     pager.collect(pattern) catch {
         pager.matches.clearRetainingCapacity();
-        pager.message = "Out of memory";
+        pager.message = pager.messages.pager_out_of_memory;
     };
 }
 
@@ -345,7 +352,7 @@ fn collect(pager: *Pager, pattern: []const u8) Allocator.Error!void {
     var re = Regex.compile(gpa, pattern) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidPattern => literal: {
-            pager.message = "Not a regular expression: searching for the text";
+            pager.message = pager.messages.pager_not_a_pattern;
             const quoted = try quote(gpa, pattern);
             defer gpa.free(quoted);
             break :literal Regex.compile(gpa, quoted) catch |e| switch (e) {
@@ -413,7 +420,7 @@ fn step(pager: *Pager, direction: Direction) void {
     if (pager.search.value().len == 0) return;
     const matches = pager.matches.items;
     if (matches.len == 0) {
-        if (pager.message.len == 0) pager.message = "Pattern not found";
+        if (pager.message.len == 0) pager.message = pager.messages.pager_not_found;
         return;
     }
     const index = if (pager.current) |at| switch (direction) {

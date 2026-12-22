@@ -20,6 +20,7 @@ const Terminal = term.Terminal;
 const program_zig = @import("Program.zig");
 const testing_zig = @import("testing.zig");
 const plain = @import("plain.zig");
+const Messages = @import("Messages.zig");
 const Options = program_zig.Options;
 const Size = program_zig.Size;
 
@@ -43,6 +44,10 @@ pub const RunOptions = struct {
     /// Ask in plain lines instead of drawing, for a model with `askPlainly`; null
     /// follows `ACCESSIBLE` in `environ` (`plain.wanted`).
     accessible: ?bool = null,
+    /// Tables of the components' words to choose from by the user's locale
+    /// (`Messages.forLocale`), when `program.messages` is null; such as
+    /// `&tui.messages.all`. The plain lines take them too.
+    languages: []const Messages.Language = &.{},
 };
 
 /// Runs `model` (a pointer to a model, which stays the caller's) on the terminal until it
@@ -65,10 +70,14 @@ pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
         };
     const terminal = if (opened) |*t| t else {
         const out = options.snapshot_out orelse return error.NotATerminal;
-        try snapshot(Model, gpa, model, options, out);
+        var with = options;
+        with.program.messages = messagesOf(options);
+        try snapshot(Model, gpa, model, with, out);
         return 0;
     };
     defer terminal.close();
+    var program_options = options.program;
+    program_options.messages = messagesOf(options);
     const accessible = options.accessible orelse plain.wanted(options.environ);
     if (@hasDecl(Model, "askPlainly") and accessible) {
         var in_buffer: [1024]u8 = undefined;
@@ -76,15 +85,21 @@ pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
         try askPlainly(gpa, model, &reader.interface, terminal.writer(), .{
             .io = io,
             .input = terminal.input,
-        });
+        }, program_options.messages);
         return 0;
     }
-    var program_options = options.program;
     program_options.capability = terminal.capabilityIn(options.environ);
     var program: program_zig.Program(Model) = .init(gpa, model, terminal.writer(), program_options);
     defer program.deinit();
     const outcome = try program.run(terminal);
     return if (outcome.interrupted) interrupted_status else 0;
+}
+
+/// `program.messages`, else the table of `languages` for the user's locale.
+fn messagesOf(options: RunOptions) ?*const Messages {
+    if (options.program.messages) |m| return m;
+    if (options.languages.len == 0) return null;
+    return Messages.forLocale(options.languages, options.environ);
 }
 
 /// Asks `model` plainly, questions to `out` and answers from `in` (the terminal's, which
@@ -95,7 +110,12 @@ fn askPlainly(
     in: *Io.Reader,
     out: *Io.Writer,
     secret: ?plain.Lines.Terminal,
+    messages: ?*const Messages,
 ) !void {
+    const Model = @typeInfo(@TypeOf(model)).pointer.child;
+    if (@hasDecl(Model, "useMessages")) {
+        if (messages) |m| model.useMessages(m);
+    }
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var lines: plain.Lines = .{
@@ -103,6 +123,7 @@ fn askPlainly(
         .in = in,
         .out = out,
         .terminal = secret,
+        .messages = messages orelse &.english,
     };
     _ = try model.askPlainly(&lines);
     try out.flush();
@@ -219,7 +240,7 @@ test "a model with askPlainly is asked in plain lines" {
     var in: Io.Reader = .fixed("ada\n");
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try askPlainly(testing.allocator, &model, &in, &out.writer, null);
+    try askPlainly(testing.allocator, &model, &in, &out.writer, null, null);
     try testing.expectEqualStrings("ada", model.answer);
     try testing.expectEqualStrings("Name: ", out.written());
 }

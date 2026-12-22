@@ -23,6 +23,7 @@ const MultiProgress = @This();
 tasks: []Task,
 quit_when_done: bool = false,
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Task = struct {
     label: []const u8,
@@ -42,6 +43,12 @@ pub const Styles = struct {
 pub const Message = struct { task: usize, sample: Progress.Sample };
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
+/// Takes its words from `messages`.
+pub fn useMessages(multi: *MultiProgress, messages: *const tui.Messages) void {
+    multi.messages = messages;
+    for (multi.tasks) |*task| task.bar.useMessages(messages);
+}
+
 pub fn useTheme(multi: *MultiProgress, theme: tui.Theme) void {
     multi.styles = .fromTheme(theme);
     for (multi.tasks) |*task| task.bar.useTheme(theme);
@@ -92,7 +99,7 @@ pub fn view(multi: *const MultiProgress, w: *Writer) Writer.Error!void {
         try bar.view(w);
         if (finished) {
             try w.writeByte(' ');
-            try multi.styles.done.paint(w, "done");
+            try multi.styles.done.paint(w, multi.messages.done);
         }
     }
 }

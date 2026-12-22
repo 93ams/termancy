@@ -39,8 +39,11 @@ environ: *const std.process.Environ.Map,
 /// Choices shown at once before the list scrolls.
 height: usize = 8,
 styles: Styles = .{},
-/// What a typed answer that `accepts` refuses says, in a form.
-invalid_message: []const u8 = "Not a valid answer",
+/// What a typed answer that `accepts` refuses says, in a form; null takes it from
+/// `messages`.
+invalid_message: ?[]const u8 = null,
+/// The words of the questions, plain lines and components alike.
+messages: *const tui.Messages = &.english,
 /// The theme the questions' components take (`tui.Options.theme`); null keeps their own
 /// styles. `styles` are the answered lines': `Styles.fromTheme` sets them.
 theme: ?tui.Theme.Pair = null,
@@ -101,6 +104,7 @@ fn plainLines(prompts: *Prompts, arena: Allocator) !?*tui.plain.Lines {
     }
     const lines = &prompts.lines.?;
     lines.arena = arena;
+    lines.messages = prompts.messages;
     return lines;
 }
 
@@ -113,12 +117,12 @@ fn plainText(
     secret: bool,
     accepts: ?*const fn ([]const u8) bool,
 ) !?[]const u8 {
-    const shown = if (default.len > 0 and !secret)
-        try std.fmt.allocPrint(lines.arena, "{s} (enter for {s})", .{ label, default })
-    else
-        label;
+    const shown = if (default.len > 0 and !secret) shown: {
+        const hint = try tui.Messages.text(lines.arena, prompts.messages.enter_for, .{default});
+        break :shown try std.fmt.allocPrint(lines.arena, "{s} ({s})", .{ label, hint });
+    } else label;
     var problem: ?[]const u8 = null;
-    while (true) : (problem = prompts.invalid_message) {
+    while (true) : (problem = prompts.invalidMessage()) {
         const typed_text = try lines.ask(shown, problem, secret) orelse return null;
         const answer = if (typed_text.len == 0) default else typed_text;
         if (accepts) |ok| if (!ok(answer)) continue;
@@ -190,7 +194,10 @@ fn askForm(
             .label = q.label,
             .kind = switch (q.answer) {
                 .confirm => |yes| .{ .choice = .{
-                    .options = &.{ "yes", "no" },
+                    .options = try arena.dupe([]const u8, &.{
+                        prompts.messages.answered_yes,
+                        prompts.messages.answered_no,
+                    }),
                     .index = @intFromBool(!yes),
                 } },
                 .select => |index| .{ .choice = .{ .options = q.choices, .index = index } },
@@ -214,7 +221,7 @@ fn askForm(
             const accepts = q.accepts orelse continue;
             if (field.kind != .input) continue;
             if (accepts(typed(&field.kind.input, q.answer.text))) continue;
-            field.kind.input.message = prompts.invalid_message;
+            field.kind.input.message = prompts.invalidMessage();
             break i;
         } else null;
         const index = refused orelse break;
@@ -249,7 +256,8 @@ pub fn confirm(context: ?*anyopaque, label: []const u8, default: bool) anyerror!
     var model: Confirm = .{ .prompt = label, .value = default };
     if (!try prompts.run(Confirm, &model)) return null;
     if (model.status != .submitted) return null;
-    try prompts.answered(label, if (model.value) "yes" else "no", false);
+    const m = prompts.messages;
+    try prompts.answered(label, if (model.value) m.answered_yes else m.answered_no, false);
     return model.value;
 }
 
@@ -319,11 +327,16 @@ fn run(prompts: *Prompts, comptime Model: type, model: *Model) !bool {
         .clear_on_quit = true,
         .capability = terminal.capabilityIn(prompts.environ),
         .theme = prompts.theme,
+        .messages = prompts.messages,
     };
     var program: tui.Program(Model) = .init(prompts.gpa, model, terminal.writer(), options);
     defer program.deinit();
     const outcome = try program.run(terminal);
     return !outcome.interrupted;
+}
+
+fn invalidMessage(prompts: *const Prompts) []const u8 {
+    return prompts.invalid_message orelse prompts.messages.invalid_answer;
 }
 
 /// Leaves `? label answer` on the terminal.

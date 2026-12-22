@@ -73,6 +73,7 @@ fill: bool = false,
 offers_query: bool = false,
 status: Status = .active,
 styles: Styles = .{},
+messages: *const tui.Messages = &.english,
 
 pub const Styles = struct {
     header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true },
@@ -116,7 +117,7 @@ pub fn init(gpa: Allocator, items: []const []const u8) Allocator.Error!Filter {
     var filter: Filter = .{
         .gpa = gpa,
         .items = items,
-        .query = .{ .gpa = gpa, .placeholder = "Filter..." },
+        .query = .{ .gpa = gpa, .placeholder = tui.Messages.english.filter_placeholder },
         .list = .{ .items = &.{} },
         .chosen = chosen,
     };
@@ -310,15 +311,24 @@ fn handleKey(filter: *Filter, key: tui.input.Key) tui.Cmd {
 /// the limit, an empty answer for the best one. Sets the query, the choice, the highlight
 /// (the first chosen row), and `status`; false (canceled) at the end of input or with no
 /// items. With `strict` off, the query is a row of its own, chosen as the text itself.
+/// Takes its words from `messages`, the query's placeholder too unless it was changed.
+pub fn useMessages(filter: *Filter, messages: *const tui.Messages) void {
+    if (filter.query.placeholder.ptr == filter.messages.filter_placeholder.ptr) {
+        filter.query.placeholder = messages.filter_placeholder;
+    }
+    filter.messages = messages;
+}
+
 pub fn askPlainly(filter: *Filter, lines: *tui.plain.Lines) !bool {
     filter.status = .canceled;
     if (filter.items.len == 0 and filter.strict) return false;
     while (true) {
-        const query = try lines.ask("Filter", null, false) orelse return false;
+        const query = try lines.ask(filter.messages.filter_label, null, false) orelse
+            return false;
         try filter.query.setValue(query);
         try filter.refilter();
         if (filter.list.items.len > 0) break;
-        try lines.out.writeAll("No match.\n");
+        try lines.out.print("{s}\n", .{filter.messages.no_match});
     }
     const rows = filter.list.items;
     const chosen = try lines.choose(filter.header, rows, .{
@@ -369,7 +379,10 @@ fn writeHeader(filter: *const Filter, w: *Writer) Writer.Error!void {
 fn writeCount(filter: *const Filter, w: *Writer) Writer.Error!void {
     try filter.styles.count.writeSgr(w);
     try w.print("{d}/{d}", .{ filter.matches.items.len, filter.items.len });
-    if (filter.limit != 1) try w.print(", {d} chosen", .{filter.count()});
+    if (filter.limit != 1) {
+        try w.writeAll(", ");
+        try tui.Messages.print(w, filter.messages.chosen_count, .{filter.count()});
+    }
     if (filter.styles.count.hasSgr()) try w.writeAll(tui.ansi.reset);
 }
 
@@ -558,6 +571,22 @@ test "asked plainly: a query, asked again while nothing matches, then a number" 
     try testing.expectEqualStrings("build.zig", filter.items[filter.current().?]);
     try testing.expectEqualStrings("Filter: No match.\nFilter: 1) main.zig\n2) build.zig\n" ++
         "Number (1-2, enter for 1): ", out.written());
+}
+
+test "useMessages replaces the placeholder it set, not one given" {
+    var filter: Filter = try .init(testing.allocator, &.{ "a", "b" });
+    defer filter.deinit();
+    filter.limit = 2;
+    filter.useMessages(&tui.messages.german);
+    try testing.expectEqualStrings("Filtern...", filter.query.placeholder);
+    filter.query.placeholder = "Suche";
+    filter.useMessages(&tui.Messages.english);
+    try testing.expectEqualStrings("Suche", filter.query.placeholder);
+    filter.useMessages(&tui.messages.german);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try filter.view(&out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "0 gewählt") != null);
 }
 
 test "score: subsequences match, in order" {
