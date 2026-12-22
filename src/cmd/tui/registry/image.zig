@@ -310,13 +310,13 @@ test "kitty: placed by id, centered, and drawn once by the program" {
     try d.advance(.fromMilliseconds(100)); // past the frame rate's wait
     const first = d.outputBytes();
     // Two columns in, on the first row.
-    try testing.expect(std.mem.indexOf(u8, first, "\x1b[2C\x1b7\x1b_Ga=T,f=100,q=2,i=") != null);
-    try testing.expect(std.mem.indexOf(u8, first, ",C=1,c=4,r=2,") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "\x1b[2C\x1b7\x1b_Ga=t,f=100,q=2,i=") != null);
+    try testing.expect(std.mem.indexOf(u8, first, ",c=4,r=2,C=1,q=2") != null);
     // A frame that changes nothing draws nothing again.
     const before = d.outputBytes().len;
     try d.send(.{ .focus = true });
     try d.advance(.fromMilliseconds(100)); // past the frame rate's wait
-    try testing.expect(std.mem.indexOf(u8, d.outputBytes()[before..], "\x1b_Ga=T") == null);
+    try testing.expect(std.mem.indexOf(u8, d.outputBytes()[before..], "\x1b_G") == null);
     // A click changes the fit: the old one deleted, the new one placed.
     const at = d.outputBytes().len;
     try d.click(zone_id, 0);
@@ -324,9 +324,9 @@ test "kitty: placed by id, centered, and drawn once by the program" {
     try testing.expectEqual(.cover, d.model().fit);
     const after = d.outputBytes()[at..];
     const deleted = std.mem.indexOf(u8, after, "\x1b_Ga=d,d=I,i=").?;
-    const placed = std.mem.indexOf(u8, after, "\x1b_Ga=T").?;
+    const placed = std.mem.indexOf(u8, after, "\x1b_Ga=t").?;
     try testing.expect(deleted < placed);
-    try testing.expect(std.mem.indexOf(u8, after, ",C=1,c=8,r=2,") != null);
+    try testing.expect(std.mem.indexOf(u8, after, ",c=8,r=2,C=1,q=2") != null);
 }
 
 test "sixel and iTerm: placed at the box's corner" {

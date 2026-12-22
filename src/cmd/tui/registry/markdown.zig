@@ -276,7 +276,7 @@ test "a picture on a paragraph of its own, from a local file" {
     try d.expectFrameContains("After.");
     // Through the viewport and the renderer, to the terminal, where its cell is.
     try d.advance(.fromMilliseconds(100));
-    try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b7\x1b_Ga=T") != null);
+    try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b7\x1b_Ga=t") != null);
 }
 
 test localImage {

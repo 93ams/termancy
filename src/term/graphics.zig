@@ -247,9 +247,9 @@ pub fn place(
     switch (options.protocol) {
         .kitty => {
             var params: [32]u8 = undefined;
-            // C=1: the cursor stays where the image starts.
-            const extra = std.fmt.bufPrint(&params, "i={d},C=1,", .{id}) catch unreachable;
-            try writeKittyWith(gpa, w, img, columns, rows, extra);
+            const extra = std.fmt.bufPrint(&params, "i={d},", .{id}) catch unreachable;
+            // Sent only (a=t): `Renderer` puts it where it goes (`writeKittyPlace`).
+            try writeKittyWith(gpa, w, img, columns, rows, 't', extra);
         },
         .iterm => try writeIterm(gpa, w, img, columns, rows),
         .sixel => {
@@ -276,8 +276,27 @@ fn idOf(img: *const Image, columns: usize, rows: usize) u32 {
     return @as(u32, @truncate(hash.final())) | 1;
 }
 
-/// What deletes kitty image `id`'s placements (keeping nothing of it).
-pub fn writeKittyDelete(w: *Writer, id: u32) Writer.Error!void {
+/// Shows kitty image `id`, already sent, at the cursor as placement `placement`, `columns`
+/// by `rows` cells, leaving the cursor where it is.
+pub fn writeKittyPlace(
+    w: *Writer,
+    id: u32,
+    placement: u32,
+    columns: usize,
+    rows: usize,
+) Writer.Error!void {
+    try w.print("\x1b_Ga=p,i={d},p={d},c={d},r={d},C=1,q=2\x1b\\", .{
+        id,
+        placement,
+        columns,
+        rows,
+    });
+}
+
+/// Takes kitty image `id`'s placement `placement` away, or with null every placement and
+/// the image itself.
+pub fn writeKittyDelete(w: *Writer, id: u32, placement: ?u32) Writer.Error!void {
+    if (placement) |p| return w.print("\x1b_Ga=d,d=i,i={d},p={d},q=2\x1b\\", .{ id, p });
     try w.print("\x1b_Ga=d,d=I,i={d},q=2\x1b\\", .{id});
 }
 
@@ -301,16 +320,18 @@ pub fn writeKitty(
     columns: usize,
     rows: usize,
 ) (Writer.Error || Allocator.Error)!void {
-    return writeKittyWith(gpa, w, img, columns, rows, "");
+    return writeKittyWith(gpa, w, img, columns, rows, 'T', "");
 }
 
-/// `writeKitty`, with `extra` keys (each ending in a comma) in the first chunk.
+/// `writeKitty`, with the action `action` (T sends and shows, t only sends) and `extra`
+/// keys (each ending in a comma) in the first chunk.
 fn writeKittyWith(
     gpa: Allocator,
     w: *Writer,
     img: *const Image,
     columns: usize,
     rows: usize,
+    action: u8,
     extra: []const u8,
 ) (Writer.Error || Allocator.Error)!void {
     const data = try base64Png(gpa, img);
@@ -321,7 +342,8 @@ fn writeKittyWith(
         const end = @min(data.len, offset + 4096);
         const more: u8 = if (end < data.len) 1 else 0;
         if (first) {
-            try w.print("\x1b_Ga=T,f=100,q=2,{s}c={d},r={d},m={d};", .{
+            try w.print("\x1b_Ga={c},f=100,q=2,{s}c={d},r={d},m={d};", .{
+                action,
                 extra,
                 columns,
                 rows,
