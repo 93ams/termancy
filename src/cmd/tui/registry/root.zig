@@ -43,6 +43,7 @@ pub const DiffView = @import("diffview.zig");
 pub const ColorPicker = @import("colorpicker.zig");
 pub const DatePicker = @import("datepicker.zig");
 pub const Calendar = @import("calendar.zig");
+pub const Settings = @import("settings.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -78,6 +79,7 @@ pub const files = [_]File{
     .{ .name = "progress.zig", .source = @embedFile("progress.zig") },
     .{ .name = "prompts.zig", .source = @embedFile("prompts.zig") },
     .{ .name = "select.zig", .source = @embedFile("select.zig") },
+    .{ .name = "settings.zig", .source = @embedFile("settings.zig") },
     .{ .name = "shell.zig", .source = @embedFile("shell.zig") },
     .{ .name = "spinner.zig", .source = @embedFile("spinner.zig") },
     .{ .name = "split.zig", .source = @embedFile("split.zig") },
@@ -116,6 +118,7 @@ test {
     std.testing.refAllDecls(@import("progress.zig"));
     std.testing.refAllDecls(@import("prompts.zig"));
     std.testing.refAllDecls(@import("select.zig"));
+    std.testing.refAllDecls(@import("settings.zig"));
     std.testing.refAllDecls(@import("shell.zig"));
     std.testing.refAllDecls(@import("spinner.zig"));
     std.testing.refAllDecls(@import("split.zig"));

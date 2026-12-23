@@ -170,5 +170,10 @@
             .files = .{"image.zig"},
             .requires = .{},
         },
+        .settings = .{
+            .summary = "A form over an application's settings: current values, groups, changes saved",
+            .files = .{"settings.zig"},
+            .requires = .{ "form", "input" },
+        },
     },
 }

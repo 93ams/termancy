@@ -191,6 +191,7 @@ it.
 | `stopwatch`, `timer` | |
 | `filepicker` | permissions and sizes; files, directories, or both to choose |
 | `form` | huh: inputs, texts, selects with filtering, multi-selects, confirms, files, notes, pages, conditions, and themes; `askPlainly` asks line by line for screen readers |
+| `settings` | a `form` over an application's settings: a field per setting by its kind (text, number, toggle, choice; secrets masked), help, defaults as placeholders, groups as pages, current values filled in; only changes go to a save callback, whose refusal shows on the field. `examples/settings` builds it from a `cfg` settings type and saves with `Config.setInFile` |
 | `prompts` | questions for a `cli.Flow`, asked with the components, or as plain lines with `ACCESSIBLE=1` |
 | `shell` | a line editor with history and tab completion, for `cli.repl` |
 | `toast` | notifications with a level, stacked in a corner, each expiring on its own tick |

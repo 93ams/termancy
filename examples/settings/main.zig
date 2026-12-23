@@ -8,6 +8,8 @@
 //!   the typed decode and from the JSON Schema the struct generates;
 //! - `set`: changes one key in place, keeping comments and layout, refusing a value the
 //!   struct would reject; `--dry-run` prints what would change;
+//! - `edit`: every setting in a form (the `settings` component), filled in from the file,
+//!   with each change checked and saved into it, keeping its comments;
 //! - `diff`, `migrate` (upgrades a version 1 file), `schema`, and `seal` (encrypts a file).
 //!
 //!     zig build examples
@@ -22,6 +24,8 @@ const cli = @import("cli");
 const cfg = @import("cfg");
 const field = @import("field");
 const sys = @import("sys");
+const tui = @import("tui");
+const SettingsForm = @import("components").Settings;
 
 const LogLevel = enum { debug, info, warn, @"error" };
 
@@ -309,6 +313,133 @@ fn migrate(ctx: *cli.Context) !void {
     try ctx.out.print("{s}: version {d} -> {d}\n", .{ global.file, result.from, result.to });
 }
 
+// -- edit --------------------------------------------------------------------------------
+
+/// Every setting the form shows, from the settings type's JSON Schema: each property that
+/// is not an object, its kind from its type (`enum` a choice), grouped by its table.
+fn formSettings(
+    arena: std.mem.Allocator,
+    node: cfg.Value,
+    key: []const u8,
+    out: *std.ArrayList(SettingsForm.Setting),
+) !void {
+    if (node != .table) return;
+    const t = node.table;
+    if (t.get("properties")) |properties| {
+        var it = properties.table.iterator();
+        while (it.next()) |entry| {
+            const sub = try cfg.path.join(arena, key, entry.key_ptr.*);
+            try formSettings(arena, entry.value_ptr.*, sub, out);
+        }
+        return;
+    }
+    const type_name = if (t.get("type")) |v| if (v == .string) v.string else "" else "";
+    const kind: SettingsForm.Setting.Kind = if (t.get("enum")) |choices| kind: {
+        var options: std.ArrayList([]const u8) = .empty;
+        for (choices.array.items) |choice| try options.append(arena, choice.string);
+        break :kind .{ .choice = options.items };
+    } else if (std.mem.eql(u8, type_name, "boolean"))
+        .toggle
+    else if (std.mem.eql(u8, type_name, "integer") or std.mem.eql(u8, type_name, "number"))
+        .number
+    else if (std.mem.eql(u8, type_name, "string"))
+        .text
+    else
+        return; // shortcut: lists and tables are left to the file; add kinds for them here.
+    const dot = std.mem.lastIndexOfScalar(u8, key, '.');
+    try out.append(arena, .{
+        .key = key,
+        .group = if (dot) |d| key[0..d] else "",
+        .kind = kind,
+        .help = if (t.get("description")) |d| d.string else "",
+        .default = if (t.get("default")) |d| try std.fmt.allocPrint(arena, "{f}", .{d}) else "",
+        .secret = if (t.get("writeOnly")) |w| w.bool else false,
+    });
+}
+
+/// Saves the form's changes into one file with `Config.setInFile`, which checks each.
+const Store = struct {
+    config: *cfg.Config,
+    io: std.Io,
+    file: []const u8,
+    diag: cfg.Diagnostic = .{},
+
+    fn save(context: ?*anyopaque, changes: []const SettingsForm.Change) ?SettingsForm.Failure {
+        const store: *Store = @ptrCast(@alignCast(context.?));
+        // shortcut: the changes before a refused one stay saved; check them all first
+        // (one `setInFile` per change on a copy) to save all or none.
+        for (changes) |change| store.apply(change) catch |err| return .{
+            .key = change.key,
+            .message = switch (err) {
+                error.InvalidValue, error.NotEditable => store.diag.message,
+                else => @errorName(err),
+            },
+        };
+        return null;
+    }
+
+    fn apply(store: *Store, change: SettingsForm.Change) !void {
+        const options: cfg.Config.FileEditOptions = .{ .file = store.file };
+        const text = change.text orelse {
+            _ = try store.config.unsetInFile(store.io, shop, change.key, options, &store.diag);
+            return;
+        };
+        const value: cfg.Value = switch (change.kind) {
+            .text, .choice => .{ .string = text },
+            .number => cfg.infer(text),
+            .toggle => .{ .bool = std.mem.eql(u8, text, "true") },
+        };
+        try store.config.setInFile(store.io, shop, change.key, value, options, &store.diag);
+    }
+};
+
+/// The form for the settings `config` holds, each filled in with what a file sets.
+fn settingsForm(
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    config: *cfg.Config,
+    store: *Store,
+) !SettingsForm {
+    var list: std.ArrayList(SettingsForm.Setting) = .empty;
+    try formSettings(arena, try cfg.schema.build(shop, arena), "", &list);
+    const current = try arena.alloc(?[]const u8, list.items.len);
+    for (list.items, current) |setting, *text| {
+        const origin = (try config.explain(setting.key)) orelse {
+            text.* = null;
+            continue;
+        };
+        const value = (try config.get(setting.key)) orelse .null;
+        text.* = if (origin.layer == .default or value == .null)
+            null
+        else
+            try std.fmt.allocPrint(arena, "{f}", .{value});
+    }
+    return .init(gpa, list.items, current, .{ .context = store, .save = Store.save });
+}
+
+fn edit(ctx: *cli.Context) !void {
+    const global = try ctx.flags(Global);
+    var config: cfg.Config = try .initFor(shop, ctx.gpa);
+    defer config.deinit();
+    var diag: cfg.Diagnostic = .{};
+    config.loadFile(ctx.io, .cwd(), global.file, null, &diag) catch |err| switch (err) {
+        error.SyntaxError => return ctx.fail("{f}", .{diag}),
+        else => return ctx.fail("{s}: {t}", .{ global.file, err }),
+    };
+    var store: Store = .{ .config = &config, .io = ctx.io, .file = global.file };
+    var form = try settingsForm(ctx.arena, ctx.gpa, &config, &store);
+    defer form.deinit();
+    form.form.title = "Shop settings";
+    const status = tui.run(ctx.gpa, ctx.io, &form, .{
+        .environ = ctx.environ,
+        .languages = &tui.messages.all,
+    }) catch |err| switch (err) {
+        error.NotATerminal => return ctx.fail("edit needs a terminal; set changes one key", .{}),
+        else => return err,
+    };
+    if (status != 0) return ctx.exit(status);
+}
+
 // -- schema, seal ------------------------------------------------------------------------
 
 fn schema(ctx: *cli.Context) !void {
@@ -375,6 +506,11 @@ pub const root = cli.command(.{
             .summary = "Upgrade a file to the current version",
             .dry_run = true,
             .run = migrate,
+        }),
+        cli.command(.{
+            .name = "edit",
+            .summary = "Change settings in a form, saving them into the file",
+            .run = edit,
         }),
         cli.command(.{ .name = "schema", .summary = "Print the JSON Schema", .run = schema }),
         cli.command(.{
@@ -503,4 +639,46 @@ test "seal makes an envelope show can open" {
     const envelope = try cfg.encrypted.encrypt(testing.io, a, "x = 1\n", "pw", .toml, .{ .m = 8 });
     const opened = try cfg.encrypted.decrypt(testing.io, a, envelope, "pw");
     try testing.expectEqualStrings("x = 1\n", opened.plaintext);
+}
+
+test "edit fills a form from the file, refuses a bad port, and saves into the file" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const original = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        "examples/settings/app.toml",
+        arena.allocator(),
+        .unlimited,
+    );
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = original });
+    var config: cfg.Config = try .initFor(shop, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    var store: Store = .{ .config = &config, .io = io, .file = "app.toml" };
+    const form = try settingsForm(arena.allocator(), testing.allocator, &config, &store);
+    var d: tui.testing.Driver(SettingsForm) = try .init(testing.allocator, form, .{});
+    defer d.deinit();
+    const model = d.model();
+    const port = for (model.settings, 0..) |setting, i| {
+        if (std.mem.eql(u8, setting.key, "server.port")) break i;
+    } else unreachable;
+    try testing.expectEqualStrings("8080", model.fields[port].kind.input.value());
+    try testing.expectEqualStrings("Where the shop listens", model.fields[port].description);
+    try model.fields[port].kind.input.setValue("0");
+    for (1..model.fields.len) |_| try d.press("tab");
+    try d.press("enter");
+    try testing.expect(!d.done());
+    try testing.expectEqual(port, model.form.focus);
+    try d.expectFrameContains("must be at least 1");
+    try model.fields[port].kind.input.setValue("9090");
+    for (port + 1..model.fields.len) |_| try d.press("tab");
+    try d.press("enter");
+    try testing.expect(d.done());
+    const saved = try tmp.dir.readFileAlloc(io, "app.toml", arena.allocator(), .unlimited);
+    const line = "port = 9090 # where the shop listens\n";
+    try testing.expect(std.mem.indexOf(u8, saved, line) != null);
+    try testing.expectEqual(original.len, saved.len);
 }
