@@ -39,6 +39,7 @@ const Ed25519 = std.crypto.sign.Ed25519;
 const Version = @import("version.zig");
 const system_files = @import("../system/files.zig");
 const delta = @import("delta.zig");
+const download = @import("download.zig");
 
 // 1. Lookup.
 
@@ -813,21 +814,16 @@ pub const HttpTransport = struct {
         url: []const u8,
         limit: usize,
     ) Transport.Error![]u8 {
-        const uri = std.Uri.parse(url) catch return error.FetchFailed;
-        if (!isHttps(uri)) return error.FetchFailed;
-        var request = http.client.request(.GET, uri, .{
-            .redirect_behavior = .init(http.max_redirects),
-            .headers = .{
-                .user_agent = .{ .override = http.user_agent },
-                .accept_encoding = .omit,
-            },
-        }) catch |err| return failure(err);
+        const how: download.Request = .{
+            .max_redirects = http.max_redirects,
+            .user_agent = http.user_agent,
+        };
+        var request = download.open(http.client, url, how, &.{}) catch |err|
+            return failure(err);
         defer request.deinit();
-        request.sendBodiless() catch return error.FetchFailed;
         var redirect_buffer: [8 * 1024]u8 = undefined;
-        var response = request.receiveHead(&redirect_buffer) catch |err| return failure(err);
-        // std follows a redirect to plain http too: such a body is never read.
-        if (!isHttps(request.uri)) return error.FetchFailed;
+        var response = download.receive(&request, &redirect_buffer, how) catch |err|
+            return failure(err);
         if (statusError(response.head.status)) |err| return err;
         if (response.head.content_length) |length| {
             if (length > limit) return error.TooLarge;
@@ -850,25 +846,17 @@ pub const HttpTransport = struct {
         duration: Io.Duration,
     ) Transport.Error![]u8 {
         const io = http.client.io;
-        const Race = union(enum) { body: Transport.Error![]u8, expired: Io.Cancelable!void };
-        var slots: [2]Race = undefined;
-        var select: Io.Select(Race) = .init(io, &slots);
-        defer while (select.cancel()) |left| switch (left) {
-            .body => |result| if (result) |bytes| gpa.free(bytes) else |_| {},
-            .expired => {},
-        };
-        select.concurrent(.body, fetch, .{ http, gpa, url, limit }) catch
-            return error.FetchFailed;
-        select.async(.expired, Io.sleep, .{ io, duration, .awake });
-        const first = select.await() catch return error.Timeout;
-        return switch (first) {
-            .body => |result| result,
-            .expired => error.Timeout,
+        const args = .{ http, gpa, url, limit };
+        const body = download.withTimeout(io, duration, fetch, args, gpa, free);
+        return body catch |err| switch (err) {
+            error.ConcurrencyUnavailable => error.FetchFailed,
+            error.Timeout, error.Canceled => error.Timeout,
+            else => |e| e,
         };
     }
 
-    fn isHttps(uri: std.Uri) bool {
-        return std.ascii.eqlIgnoreCase(uri.scheme, "https");
+    fn free(gpa: Allocator, bytes: []u8) void {
+        gpa.free(bytes);
     }
 
     /// The error for a response with `status`, or null for success.
@@ -877,7 +865,7 @@ pub const HttpTransport = struct {
         return if (status == .not_found) error.NotFound else error.FetchFailed;
     }
 
-    fn failure(err: anyerror) Transport.Error {
+    fn failure(err: download.RequestError) Transport.Error {
         return if (err == error.OutOfMemory) error.OutOfMemory else error.FetchFailed;
     }
 };

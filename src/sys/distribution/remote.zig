@@ -19,6 +19,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const download = @import("download.zig");
 
 pub const Error = error{ FetchFailed, NotFound, TooLarge } || Allocator.Error;
 
@@ -160,22 +161,21 @@ pub const HttpFetcher = struct {
         etag: ?[]const u8,
         limit: usize,
     ) Error!Response {
-        const uri = std.Uri.parse(url) catch return error.FetchFailed;
         const conditional = [_]std.http.Header{
             .{ .name = "if-none-match", .value = etag orelse "" },
         };
-        var request = http.client.request(.GET, uri, .{
-            .redirect_behavior = .init(http.max_redirects),
-            .headers = .{
-                .user_agent = .{ .override = http.user_agent },
-                .accept_encoding = .omit,
-            },
-            .extra_headers = if (etag != null) &conditional else &.{},
-        }) catch |err| return failure(err);
+        const how: download.Request = .{
+            .max_redirects = http.max_redirects,
+            .user_agent = http.user_agent,
+            .https_only = false,
+        };
+        const extra: []const std.http.Header = if (etag != null) &conditional else &.{};
+        var request = download.open(http.client, url, how, extra) catch |err|
+            return failure(err);
         defer request.deinit();
-        request.sendBodiless() catch return error.FetchFailed;
         var redirect_buffer: [8 * 1024]u8 = undefined;
-        var response = request.receiveHead(&redirect_buffer) catch |err| return failure(err);
+        var response = download.receive(&request, &redirect_buffer, how) catch |err|
+            return failure(err);
         switch (response.head.status) {
             .not_modified => return .not_modified,
             .not_found => return error.NotFound,

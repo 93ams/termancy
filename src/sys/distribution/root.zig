@@ -3,7 +3,8 @@
 //! files fetched from a URL with a cache (remote configuration).
 //!
 //! Nothing here touches the network or the filesystem unless the caller calls a function
-//! that says it does (`update.apply`, `update.install`, `update.HttpTransport.fetch`).
+//! that says it does (`update.apply`, `update.install`, `update.HttpTransport.fetch`,
+//! `download.download`).
 
 const std = @import("std");
 
@@ -17,6 +18,8 @@ pub const delta = @import("delta.zig");
 pub const manifests = @import("manifests.zig");
 /// A URL's body, revalidated with its ETag, and read from a cache when offline.
 pub const remote = @import("remote.zig");
+/// A URL to a file: resumed, retried, checked, renamed into place.
+pub const download = @import("download.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -27,4 +30,5 @@ test {
     std.testing.refAllDecls(delta);
     std.testing.refAllDecls(manifests);
     std.testing.refAllDecls(remote);
+    std.testing.refAllDecls(download);
 }
