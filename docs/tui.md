@@ -202,4 +202,5 @@ it.
 | `diffview` | two texts compared side by side or unified (`term.diff`): changed words highlighted, line numbers, n/N between hunks |
 | `image` | a picture in a box of cells, to fill, contain, or cover it: kitty (by id), iTerm2, sixel, or half blocks, or its alt text without a protocol; drawn again only when it moves |
 | `logview` | a log fed line by line (`tui.sources.follow`): levels detected and colored, a typed filter, a lowest level, following the tail, a cap on lines kept |
+| `terminal` | a program in a pane on a pseudo-terminal (`term.Pty`, ConPTY on Windows) drawn by `term.vt`: colors, wide characters, the cursor; keys, pastes, and the mouse go to it while focused (ctrl+] releases it), the wheel scrolls back, resizes reach it, and how it ended shows and arrives as a message |
 | `colorpicker` | the 16 colors, the 256, or any color by hue, saturation, and value or typed hex; the views follow the terminal's colors (`level`) |

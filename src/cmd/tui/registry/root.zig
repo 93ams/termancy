@@ -44,6 +44,7 @@ pub const ColorPicker = @import("colorpicker.zig");
 pub const DatePicker = @import("datepicker.zig");
 pub const Calendar = @import("calendar.zig");
 pub const Settings = @import("settings.zig");
+pub const Terminal = @import("terminal.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -86,6 +87,7 @@ pub const files = [_]File{
     .{ .name = "stopwatch.zig", .source = @embedFile("stopwatch.zig") },
     .{ .name = "table.zig", .source = @embedFile("table.zig") },
     .{ .name = "tabs.zig", .source = @embedFile("tabs.zig") },
+    .{ .name = "terminal.zig", .source = @embedFile("terminal.zig") },
     .{ .name = "textarea.zig", .source = @embedFile("textarea.zig") },
     .{ .name = "timer.zig", .source = @embedFile("timer.zig") },
     .{ .name = "toast.zig", .source = @embedFile("toast.zig") },
@@ -125,6 +127,7 @@ test {
     std.testing.refAllDecls(@import("stopwatch.zig"));
     std.testing.refAllDecls(@import("table.zig"));
     std.testing.refAllDecls(@import("tabs.zig"));
+    std.testing.refAllDecls(@import("terminal.zig"));
     std.testing.refAllDecls(@import("textarea.zig"));
     std.testing.refAllDecls(@import("timer.zig"));
     std.testing.refAllDecls(@import("toast.zig"));
@@ -162,7 +165,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
         @import("calendar.zig"),          @import("datepicker.zig"),  @import("colorpicker.zig"),
         @import("diffview.zig"),          @import("logview.zig"),     @import("image.zig"),
-        @import("help.zig").Help(Action),
+        @import("terminal.zig"),          @import("help.zig").Help(Action),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);

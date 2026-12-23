@@ -109,6 +109,8 @@ image_label: []const u8 = "Image: {0}",
 lines_of: []const u8 = "{0} of {1} lines",
 /// A log view that follows its newest line (`logview`).
 following: []const u8 = "following",
+/// {0} the exit status of the program a `terminal` ran.
+terminal_exited: []const u8 = "[exited with status {0}]",
 /// `form`'s key hints, by the kind of the focused field.
 form_keys: []const u8 = "tab next • shift+tab back • ←/→ choose • enter submit • esc cancel",
 form_keys_select: []const u8 = "↑/↓ move • / filter • enter next • esc cancel",

@@ -175,5 +175,10 @@
             .files = .{"settings.zig"},
             .requires = .{ "form", "input" },
         },
+        .terminal = .{
+            .summary = "A program in a pane, on a pseudo-terminal: colors, the cursor, scrollback, the mouse",
+            .files = .{"terminal.zig"},
+            .requires = .{},
+        },
     },
 }

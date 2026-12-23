@@ -30,6 +30,8 @@ const registry = struct {
     const chart = @import("../tui/registry/chart.zig");
     const Markdown = @import("../tui/registry/markdown.zig");
     const Prompts = @import("../tui/registry/prompts.zig");
+    const Split = @import("../tui/registry/split.zig");
+    const Terminal = @import("../tui/registry/terminal.zig");
 };
 
 const Flags = struct {
@@ -85,6 +87,7 @@ const demos = [_]Demo{
     .{ .name = "spinner", .run = spinner },
     .{ .name = "table", .run = table },
     .{ .name = "tabs", .run = tabs },
+    .{ .name = "terminal", .run = terminalDemo },
     .{ .name = "textarea", .run = textarea },
     .{ .name = "tree", .run = tree },
     .{ .name = "viewport", .run = viewport },
@@ -429,6 +432,84 @@ fn tabs(r: *Runner) !void {
     try r.show(@TypeOf(model), &model, term.inline_options);
 }
 
+/// A shell in the left pane of a split, notes in the right.
+const ShellDemo = struct {
+    gpa: std.mem.Allocator,
+    split: registry.Split = .{ .panes = &.{ .{ .title = "Shell" }, .{ .title = "Keys" } } },
+    /// Null for `--svg`, which draws the first frame without running a shell.
+    shell: ?registry.Terminal,
+
+    pub const Message = registry.Terminal.Message;
+    const notes =
+        \\Keys go to the shell.
+        \\ctrl+] gives them back:
+        \\then tab moves between
+        \\panes, enter or a click
+        \\on the shell focuses it,
+        \\and q quits.
+    ;
+
+    pub fn start(d: *ShellDemo) tui.Cmd {
+        const shell = if (d.shell) |*shell| shell else return .none;
+        return shell.start();
+    }
+
+    pub fn update(d: *ShellDemo, msg: tui.Message(Message)) tui.Cmd {
+        const shell = if (d.shell) |*shell| shell else return .none;
+        switch (msg) {
+            .key => |key| if (!shell.focused) {
+                if (key.matches("q") or key.matches("esc")) return .quit;
+                if (key.matches("enter") and d.split.focused == 0) shell.focused = true;
+                return d.split.update(.{ .key = key });
+            },
+            .resize => {
+                _ = d.split.update(msg.base().?);
+                shell.resize(d.split.inner(0));
+                return .none;
+            },
+            .mouse => _ = d.split.update(msg.base().?),
+            else => {},
+        }
+        return shell.update(msg);
+    }
+
+    pub fn stream(
+        io: std.Io,
+        gpa: std.mem.Allocator,
+        id: u32,
+        arg: u64,
+        sink: tui.Sink(Message),
+    ) void {
+        registry.Terminal.stream(io, gpa, id, arg, sink);
+    }
+
+    pub fn dropped(gpa: std.mem.Allocator, msg: Message) void {
+        registry.Terminal.dropped(gpa, msg);
+    }
+
+    pub fn view(d: *const ShellDemo, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        var left: std.Io.Writer.Allocating = .init(d.gpa);
+        defer left.deinit();
+        if (d.shell) |*shell| try shell.view(&left.writer) else try left.writer.writeAll("$ ");
+        try d.split.view(w, &.{ left.written(), notes });
+    }
+};
+
+fn terminalDemo(r: *Runner) !void {
+    const gpa = r.ctx.gpa;
+    var model: ShellDemo = .{ .gpa = gpa, .shell = null };
+    if (!r.flags.svg) {
+        const shell = r.ctx.environ.get("SHELL") orelse
+            if (@import("builtin").os.tag == .windows) "cmd.exe" else "sh";
+        model.shell = registry.Terminal.init(gpa, r.ctx.io, .{
+            .argv = &.{shell},
+            .environ = r.ctx.environ,
+        }) catch |err| return r.ctx.fail("cannot start {s}: {t}", .{ shell, err });
+    }
+    defer if (model.shell) |*shell| shell.deinit();
+    try r.show(ShellDemo, &model, .{ .alt_screen = true, .mouse = true, .interrupt = false });
+}
+
 fn textarea(r: *Runner) !void {
     var model: registry.Textarea = .{
         .gpa = r.ctx.gpa,
@@ -481,4 +562,33 @@ test "every demo draws a first frame" {
     const unknown = try cli.testing.run(app, &.{ "demo", "nope" }, .{});
     defer unknown.deinit();
     try testing.expectEqual(2, unknown.status);
+}
+
+test "terminal demo: the shell's rows stay clickable inside the split" {
+    if (!tui.term.Pty.supported) return error.SkipZigTest;
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("PATH", "/usr/bin:/bin");
+    const shell = registry.Terminal.init(testing.allocator, testing.io, .{
+        .argv = &.{ "sh", "-c", "printf hi" },
+        .environ = &environ,
+    }) catch |err| switch (err) {
+        error.PtyUnavailable, error.SpawnFailed => return error.SkipZigTest,
+        else => return err,
+    };
+    var d: tui.testing.Driver(ShellDemo) = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .shell = shell,
+    }, .{ .program = .{ .size = .{ .width = 60, .height = 10 } } });
+    defer {
+        d.model().shell.?.deinit();
+        d.deinit();
+    }
+    const t = &d.model().shell.?;
+    try testing.expectEqual(d.model().split.inner(0).width, t.screen.size.width);
+    try d.expectFrameContains("│hi");
+    try d.press("ctrl+]");
+    try testing.expect(!t.focused);
+    try d.click(t.zone, 0);
+    try testing.expect(t.focused);
 }

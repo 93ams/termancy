@@ -57,6 +57,7 @@ pub const german: Messages = .{
     .image_label = "Bild: {0}",
     .lines_of = "{0} von {1} Zeilen",
     .following = "folgt",
+    .terminal_exited = "[beendet mit Status {0}]",
     .form_keys = "Tab weiter • Umschalt+Tab zurück • ←/→ wählen • Eingabe absenden • " ++
         "Esc abbrechen",
     .form_keys_select = "↑/↓ bewegen • / filtern • Eingabe weiter • Esc abbrechen",
