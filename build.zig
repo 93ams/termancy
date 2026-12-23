@@ -289,6 +289,10 @@ const console_cases = [_]ConsoleCase{
             "exit:0",
         },
     },
+    .{
+        .args = &.{"parallel"},
+        .steps = &.{ "expect:b broke here", "expect:1 failed", "forbid:a broke here", "exit:1" },
+    },
     .{ .args = &.{"query"}, .steps = &.{ "expect:protocol ", "exit:0" } },
     .{
         .args = &.{"utf8"},

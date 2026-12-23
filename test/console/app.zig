@@ -228,6 +228,26 @@ fn streamKeys(ctx: *cli.Context) !void {
     try ctx.out.print("quit with sum {d}\n", .{streamer.sum});
 }
 
+/// A task for `parallel`: says its name; "b" fails.
+fn sayTask(context: ?*anyopaque, io: std.Io, out: *std.Io.Writer) anyerror!void {
+    const name: *const []const u8 = @ptrCast(@alignCast(context.?));
+    try io.sleep(.fromMilliseconds(200), .awake);
+    try out.print("{s} broke here\n", .{name.*});
+    if (std.mem.eql(u8, name.*, "b")) return error.Broken;
+}
+
+/// `ctx.parallel` at the console: three tasks at once, live lines, the failed one's output.
+fn parallel(ctx: *cli.Context) !void {
+    const names = [_][]const u8{ "a", "b", "c" };
+    var tasks: [names.len]cli.parallel.Task = undefined;
+    for (&tasks, &names) |*task, *name| {
+        task.* = .{ .name = name.*, .run = sayTask, .context = @ptrCast(@constCast(name)) };
+    }
+    const report = try ctx.parallel(&tasks, .{ .jobs = 3 });
+    try ctx.out.print("{d} failed\n", .{report.failed});
+    return ctx.exit(report.status);
+}
+
 /// How many lines `say` has run, so that a line run again from the history shows anew.
 var said: u32 = 0;
 
@@ -296,6 +316,7 @@ pub const root = cli.command(.{
             .run = streamKeys,
         }),
         cli.command(.{ .name = "shell", .summary = "Type into a shell", .run = shell }),
+        cli.command(.{ .name = "parallel", .summary = "Run tasks at once", .run = parallel }),
         cli.command(.{ .name = "query", .summary = "Ask for the image protocol", .run = query }),
         cli.command(.{ .name = "utf8", .summary = "Print text outside ASCII", .run = utf8 }),
         cli.command(.{

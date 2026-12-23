@@ -155,6 +155,8 @@ flow_undo_failed: []const u8 = "✗ {0}: undo failed: {1}",
 /// {0} the question, {1} the flag that answers it.
 flow_unanswered: []const u8 = "{0}: no answer; pass --{1}",
 flow_canceled: []const u8 = "canceled; nothing more was done",
+/// After a task `Context.parallel` canceled, or never started.
+task_canceled: []const u8 = "canceled",
 /// {0} an answer a flow's question refused, {1} what it takes (`int`, `list of int`).
 flow_rejected: []const u8 = "invalid answer \"{0}\": expected {1}",
 

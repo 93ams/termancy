@@ -82,6 +82,7 @@ persistent_pre_run (root first) → pre_run → run → post_run → persistent_
 | `ctx.configError(fmt, args)` | fail with exit 78: the configuration cannot be used |
 | `ctx.exit(status)` | any other status |
 | `ctx.warn` | a warning, silenced by `-q` |
+| `ctx.parallel(tasks, .{ .jobs = 4 })` | runs tasks at once, each with a line on standard error (a spinner, then ✓ or ✗ and how long it took) and its output kept apart: the failed ones' written in full at the end, or each after its line where nothing is redrawn (a pipe, CI). `-q` writes only the failed ones, `-v` every one; Ctrl-C under `cancel_on_interrupt` cancels the rest. Returns each task's outcome, error, output, and duration, and a status (0, 1, or 130) |
 | `ctx.lock(name, .{ .wait = false })` | one process at a time from here to the command's end: a file lock in the app's runtime directory; another process holding it fails the command, naming its process id |
 
 ## Flags

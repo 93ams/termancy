@@ -19,6 +19,7 @@ const flow = @import("flow.zig");
 const Theme = @import("Theme.zig");
 const term = @import("term");
 const dirs = @import("dirs.zig");
+const parallel_zig = @import("parallel.zig");
 
 const Context = @This();
 
@@ -140,6 +141,19 @@ pub fn live(ctx: *Context, items: []const term.live.Item) term.live.Live {
     display.progress = display.progress and display.animate;
     if (ctx.quiet) display.items = &.{};
     return display;
+}
+
+/// Runs `tasks` at once, `options.jobs` at most, each with a line on standard error (a
+/// spinner, then ✓ or ✗ and how long it took) and its output kept apart: written in full for
+/// the failed ones once all have finished, or, where nothing is redrawn, after each line as
+/// it finishes. Ctrl-C (with `App.cancel_on_interrupt`) cancels the rest. One after another
+/// where `std.Io` has no concurrency. See `parallel.zig`.
+pub fn parallel(
+    ctx: *Context,
+    tasks: []const parallel_zig.Task,
+    options: parallel_zig.Options,
+) Allocator.Error!parallel_zig.Report {
+    return parallel_zig.run(ctx, tasks, options);
 }
 
 /// Returned by `fail`. The runner maps it to exit status 1 without printing anything more.

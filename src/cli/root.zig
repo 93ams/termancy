@@ -95,6 +95,8 @@ pub const terminal = @import("terminal.zig");
 pub const interrupt = @import("interrupt.zig");
 /// Asking for missing flags: `App.prompter`.
 pub const prompt = @import("prompt.zig");
+/// Tasks run at once, each with a live line and its output kept apart: `Context.parallel`.
+pub const parallel = @import("parallel.zig");
 /// Running a command tree as an interactive shell.
 pub const repl = @import("repl.zig");
 pub const LineEditor = @import("LineEditor.zig");
@@ -156,6 +158,7 @@ test {
     std.testing.refAllDecls(interrupt);
     std.testing.refAllDecls(prompt);
     std.testing.refAllDecls(repl);
+    std.testing.refAllDecls(parallel);
     std.testing.refAllDecls(plugins);
     std.testing.refAllDecls(pager);
     std.testing.refAllDecls(i18n);
