@@ -2457,6 +2457,41 @@ pub fn keys(config: *Config) Allocator.Error![]const []const u8 {
     return leaves.items;
 }
 
+/// The strings of the table at `section`, as `{ key, value }` pairs in its order, copied
+/// into `arena`; values of other kinds are left out. `cli.App.aliases` takes them:
+/// `config.pairs(arena, "alias")` reads `[alias] co = "checkout -b"`, as git's `alias.*`.
+pub fn pairs(
+    config: *Config,
+    arena: Allocator,
+    section: []const u8,
+) Allocator.Error![]const [2][]const u8 {
+    const found = try config.get(section) orelse return &.{};
+    if (found != .table) return &.{};
+    var out: std.ArrayList([2][]const u8) = .empty;
+    var it = found.table.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr.* != .string) continue;
+        const key = try arena.dupe(u8, entry.key_ptr.*);
+        try out.append(arena, .{ key, try arena.dupe(u8, entry.value_ptr.string) });
+    }
+    return out.items;
+}
+
+test pairs {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    const text = "[alias]\nco = \"checkout -b\"\nn = 3\nst = \"status\"\n";
+    try config.loadText("a.toml", text, .toml, null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const got = try config.pairs(arena.allocator(), "alias");
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("co", got[0][0]);
+    try testing.expectEqualStrings("checkout -b", got[0][1]);
+    try testing.expectEqualStrings("st", got[1][0]);
+    try testing.expectEqual(0, (try config.pairs(arena.allocator(), "none")).len);
+}
+
 /// `base` and `name` joined with the separator `base` already uses, so a source reads the
 /// way it was written: `./termancy.toml`, `conf/shared/base.yaml`, `C:\x\termancy.toml`. As
 /// `sys.files.join`, which `cfg` does not import.

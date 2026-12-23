@@ -259,7 +259,7 @@ All off by default.
 | `markdown_help = cli.help.markdown` | descriptions and help topics rendered as Markdown (headings, lists, emphasis, code, hyperlinks) where help takes color; as written elsewhere. About 130 KB, linked only by apps that name it |
 | `color_flag` | `--color auto\|always\|never` over the environment's choice |
 | `defaults = .from(&config, .{})` | flag defaults from a `cfg.Config` (or anything with `flagText(key)`), after the command line and the environment; `examples/tasks` reads them with `cfg` |
-| `aliases` | the user's own commands, as git's `alias.*`: `.{ "co", "checkout -b" }` |
+| `aliases` | the user's own commands, as git's `alias.*`: `.{ "co", "checkout -b" }`, usually from a file's `[alias]` table (`config.pairs(arena, "alias")` with `cfg`). An alias may name another; one that comes back to itself is a usage error. A command or built-in of the same name wins, with a warning. Root help lists them under "Aliases", and completion offers them and completes after one as after what it runs |
 | `middleware` | code around every command: timing, logging, errors |
 | `feature_enabled` | where `.feature` is decided: by default an environment variable; point it at `cfg` for feature flags in a file |
 

@@ -4,7 +4,8 @@
 //!   chosen by `LANG` (try `LANG=de_DE.UTF-8`);
 //! - `.confirm` (`--yes`), `.dry_run` (`--dry-run`), and `.output` (`-o json`);
 //! - flag defaults from a configuration file, `App.defaults = .from(&config, .{})`;
-//! - a user alias (`ls` for `list`), as git's `alias.*`.
+//! - user aliases, as git's `alias.*`: `ls` for `list`, and any in the file's `[alias]`
+//!   table (`config.pairs`).
 //!
 //!     zig build examples
 //!     LANG=de_DE.UTF-8 zig-out/bin/tasks clear --dry-run --config examples/tasks/tasks.toml
@@ -120,10 +121,15 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         };
     }
+    // `[alias] done = "clear --yes"` in the file, beside the built-in `ls`.
+    const from_file = try config.pairs(init.arena.allocator(), "alias");
+    const aliases = try std.mem.concat(init.arena.allocator(), [2][]const u8, &.{
+        &.{.{ "ls", "list" }}, from_file,
+    });
     const app: cli.App = .{
         .root = &root,
         .translations = &.{german},
-        .aliases = &.{.{ "ls", "list" }},
+        .aliases = aliases,
         // A flag's default from the file: `[clear] older-than = 7` for `tasks clear`.
         .defaults = .from(&config, .{ .name = "the config file" }),
     };

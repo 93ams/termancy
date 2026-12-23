@@ -121,6 +121,10 @@ run_help: []const u8 = "Run '{0} --help' for usage.",
 warning: []const u8 = "warning: {0}",
 out_of_memory: []const u8 = "out of memory",
 unterminated_quote: []const u8 = "unterminated quote",
+/// {0} the alias typed.
+alias_loop: []const u8 = "alias \"{0}\" expands to itself",
+/// {0} the alias, which a command of the same name replaces.
+alias_shadowed: []const u8 = "alias \"{0}\" is ignored: a command has that name",
 trailing_backslash: []const u8 = "line ends with a backslash",
 /// {0} the response file argument (`@args.txt`), {1} the reason.
 response_file: []const u8 = "{0}: {1}",

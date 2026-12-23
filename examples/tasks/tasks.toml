@@ -1,3 +1,7 @@
 # Defaults for flags, read through `App.defaults`: [<command>] then the flag's name.
 [clear]
 older-than = 7
+
+# Aliases, read with `config.pairs(arena, "alias")` into `App.aliases`, as git's `alias.*`.
+[alias]
+wipe = "clear --yes"

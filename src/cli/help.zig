@@ -33,6 +33,9 @@ pub const Options = struct {
     sections: Sections = .{},
     /// External subcommands found on `PATH`, listed on the root under "Plugins".
     plugins: []const []const u8 = &.{},
+    /// The user's aliases (`App.aliases`), listed on the root under "Aliases" with what
+    /// each runs.
+    aliases: []const [2][]const u8 = &.{},
     /// Headings and the other words help writes.
     messages: *const Messages = &Messages.english,
     /// Translates summaries, descriptions, group headings, flag help, and examples.
@@ -218,6 +221,7 @@ pub fn write(writer: *Writer, path: []const *const Command, options: Options) Wr
 fn noPlugins(options: Options) Options {
     var copy = options;
     copy.plugins = &.{};
+    copy.aliases = &.{};
     return copy;
 }
 
@@ -336,6 +340,7 @@ fn writeCommands(
         if (advertised(sub)) width = @max(width, display.of(sub.name));
     }
     if (with_help) width = @max(width, display.of(help_command[0]));
+    for (options.aliases) |alias| width = @max(width, display.of(alias[0]));
     if (hasUngrouped(cmd)) {
         try heading(writer, options, options.messages.heading_commands);
         for (cmd.subcommands) |sub| {
@@ -374,6 +379,15 @@ fn writeCommands(
     if (options.plugins.len > 0) {
         try heading(writer, options, options.messages.heading_plugins);
         for (options.plugins) |name| try writeCommandLine(writer, name, "", width, options);
+    }
+    var headed = false;
+    for (options.aliases) |alias| {
+        // One a command replaces never runs (`App.aliases`).
+        if (cmd.findSubcommand(alias[0]) != null) continue;
+        if (with_help and std.mem.eql(u8, alias[0], help_command[0])) continue;
+        if (!headed) try heading(writer, options, options.messages.heading_aliases);
+        headed = true;
+        try writeCommandLine(writer, alias[0], alias[1], width, options);
     }
     if (any_topic) {
         try heading(writer, options, options.messages.heading_topics);

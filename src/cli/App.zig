@@ -388,6 +388,12 @@ fn executeIn(
             try env.err.print("{s}: {s}\n", .{ args[0], app.messages.unterminated_quote });
             return exit_usage;
         },
+        error.AliasLoop => {
+            try app.theme.writePrefix(env.err, env.err_color, app.displayName(), .@"error");
+            try Messages.render(env.err, app.messages.alias_loop, &.{args[0]});
+            try env.err.writeByte('\n');
+            return exit_usage;
+        },
     };
     const expanded = aliased orelse args;
     var effective = if (app.response_files)
@@ -400,7 +406,15 @@ fn executeIn(
     if (args.len > 0 and root.findSubcommand(args[0]) == null) {
         const directives = std.mem.eql(u8, args[0], "__complete2");
         if (directives or std.mem.eql(u8, args[0], "__complete")) {
-            try complete.candidates(env.out, root, args[1..], .{
+            // Words after an alias complete as the words it expands to.
+            const words = if (args.len > 2)
+                app.expandAlias(arena, root, args[1..]) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => null,
+                } orelse args[1..]
+            else
+                args[1..];
+            try complete.candidates(env.out, root, words, .{
                 .help_command = app.help_command,
                 .quiet = app.quiet_flag,
                 .messages = app.messages,
@@ -422,6 +436,11 @@ fn executeIn(
                     },
                 },
             });
+            if (args.len == 2) for (app.aliases) |alias| {
+                if (app.isCommand(root, alias[0])) continue;
+                if (!std.mem.startsWith(u8, alias[0], args[1])) continue;
+                try env.out.print("{s}\t{s}\n", .{ alias[0], alias[1] });
+            };
             if (app.pluginPrefix()) |prefix| if (args.len == 2) {
                 const names = plugin.list(arena, env.io, env.environ, prefix) catch |err| {
                     if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -491,6 +510,14 @@ fn executeIn(
             try Messages.render(env.err, app.messages.warning, &.{warning});
             try env.err.writeByte('\n');
         }
+        // An alias named as a command never runs: say so, rather than run the command
+        // silently.
+        if (args.len > 0 and app.aliasOf(args[0]) != null and app.isCommand(root, args[0])) {
+            const said = try Messages.text(arena, app.messages.alias_shadowed, &.{args[0]});
+            try app.theme.writePrefix(env.err, env.err_color, app.displayName(), .warning);
+            try Messages.render(env.err, app.messages.warning, &.{said});
+            try env.err.writeByte('\n');
+        }
     }
 
     var occurrences = result.occurrences;
@@ -557,6 +584,7 @@ fn executeIn(
         // Rendered only for a terminal: hyperlinks and styles have no place in a pipe or a
         // CI log, even one that takes color.
         .render_text = if (env.rows != null) app.markdown_help else null,
+        .aliases = if (result.path.len == 1) app.aliases else &.{},
         .plugins = if (app.pluginPrefix() != null and result.path.len == 1)
             try app.pluginNames(arena, env, root)
         else
@@ -1050,26 +1078,44 @@ fn enabledFlags(
     return kept.items;
 }
 
-/// `args` with a user alias in the first word expanded; an error for an alias whose
-/// expansion cannot be split.
+/// `args` with a user alias in the first word expanded, again while the expansion starts
+/// with another alias, as git expands them: `error.BadAlias` for an expansion that cannot
+/// be split, `error.AliasLoop` for one that comes back to an alias already expanded.
 fn expandAlias(
     app: App,
     arena: Allocator,
     root: *const Command,
     args: []const []const u8,
-) error{ OutOfMemory, BadAlias }!?[]const []const u8 {
-    if (args.len == 0 or root.findSubcommand(args[0]) != null) return null;
-    for (app.aliases) |alias| {
-        if (!std.mem.eql(u8, alias[0], args[0])) continue;
-        const words = shell.tokenize(arena, alias[1]) catch |err| return switch (err) {
+) error{ OutOfMemory, BadAlias, AliasLoop }!?[]const []const u8 {
+    var words = args;
+    var expansions: usize = 0;
+    while (words.len > 0 and !app.isCommand(root, words[0])) {
+        const expansion = app.aliasOf(words[0]) orelse break;
+        // More expansions than aliases: one of them came back.
+        if (expansions == app.aliases.len) return error.AliasLoop;
+        expansions += 1;
+        const split = shell.tokenize(arena, expansion) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.BadAlias,
         };
-        const out = try arena.alloc([]const u8, words.len + args.len - 1);
-        @memcpy(out[0..words.len], words);
-        @memcpy(out[words.len..], args[1..]);
-        return out;
+        const out = try arena.alloc([]const u8, split.len + words.len - 1);
+        @memcpy(out[0..split.len], split);
+        @memcpy(out[split.len..], words[1..]);
+        words = out;
     }
+    return if (expansions > 0) words else null;
+}
+
+/// Whether `name` runs a command, which no alias can replace: the tree's, or a built-in.
+fn isCommand(app: App, root: *const Command, name: []const u8) bool {
+    if (root.findSubcommand(name) != null) return true;
+    if (std.mem.startsWith(u8, name, "__")) return true;
+    return app.help_command and std.mem.eql(u8, name, "help");
+}
+
+/// What the user alias `name` runs.
+fn aliasOf(app: App, name: []const u8) ?[]const u8 {
+    for (app.aliases) |alias| if (std.mem.eql(u8, alias[0], name)) return alias[1];
     return null;
 }
 
@@ -2572,16 +2618,55 @@ test "user aliases expand, and a command of the same name wins" {
         .{ "w", "wipe --yes --name 'ab'" },
         .{ "list", "wipe" },
         .{ "bad", "wipe 'open" },
+        .{ "ww", "w" },
+        .{ "loop", "again" },
+        .{ "again", "loop -y" },
+        .{ "help", "wipe" },
     } };
     const w = try cli_testing.run(app, &.{ "w", "--dry-run" }, .{});
     defer w.deinit();
     try w.expect(0, "would wipe ab\n", "");
+    // An alias of an alias expands again.
+    const ww = try cli_testing.run(app, &.{ "ww", "--dry-run" }, .{});
+    defer ww.deinit();
+    try ww.expect(0, "would wipe ab\n", "");
     const list = try cli_testing.run(app, &.{"list"}, .{});
     defer list.deinit();
     try testing.expect(std.mem.startsWith(u8, list.out, "NAME"));
+    try testing.expectEqualStrings(
+        "tool: warning: alias \"list\" is ignored: a command has that name\n",
+        list.err,
+    );
+    const quiet = try cli_testing.run(app, &.{ "list", "-q" }, .{});
+    defer quiet.deinit();
+    try testing.expectEqualStrings("", quiet.err);
     const bad = try cli_testing.run(app, &.{"bad"}, .{});
     defer bad.deinit();
     try testing.expectEqual(exit_usage, bad.status);
+    const loop = try cli_testing.run(app, &.{"loop"}, .{});
+    defer loop.deinit();
+    try loop.expect(exit_usage, "", "tool: alias \"loop\" expands to itself\n");
+
+    // Help lists the aliases that run; completion offers them, and completes after one as
+    // after what it expands to.
+    const help_page = try cli_testing.run(app, &.{"--help"}, .{});
+    defer help_page.deinit();
+    try testing.expect(std.mem.indexOf(u8, help_page.out, "\nAliases:\n  w ") != null);
+    try testing.expect(std.mem.indexOf(u8, help_page.out, "wipe --yes --name 'ab'\n") != null);
+    try testing.expect(std.mem.indexOf(u8, help_page.out, "  list  ") != null);
+    try testing.expect(std.mem.indexOf(u8, help_page.out, "  help  wipe") == null);
+    const first = try cli_testing.run(app, &.{ "__complete", "w" }, .{});
+    defer first.deinit();
+    try first.expect(0, "wipe\tWipe it\nw\twipe --yes --name 'ab'\nww\tw\n", "");
+    const after = try cli_testing.run(app, &.{ "__complete", "w", "--dry" }, .{});
+    defer after.deinit();
+    try after.expect(0, "--dry-run\tShow what would change, without changing anything\n", "");
+
+    // No heading when a command replaces every alias.
+    const shadowed: App = .{ .root = &tool_root, .aliases = &.{.{ "list", "wipe" }} };
+    const bare_help = try cli_testing.run(shadowed, &.{"--help"}, .{});
+    defer bare_help.deinit();
+    try testing.expect(std.mem.indexOf(u8, bare_help.out, "Aliases:") == null);
 }
 
 fn fileDefaults(_: ?*anyopaque, path: []const *const Command, flag: *const Flag) ?[]const u8 {
