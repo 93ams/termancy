@@ -80,10 +80,8 @@ status: Status = .active,
 // shortcut: each step copies the whole text, so memory is undo_limit times its size;
 // store the edits instead if texts grow to megabytes.
 undo_limit: usize = 100,
-/// The text and cursor before each edit that can be undone, the oldest first.
-undo_steps: std.ArrayList(Snapshot) = .empty,
-/// The states undone, the latest undone last.
-redo_steps: std.ArrayList(Snapshot) = .empty,
+/// The text and cursor before each edit that can be undone, and those undone.
+history: tui.History(Snapshot) = .{},
 /// The last edit and where it left the cursor: another like it there joins its step.
 last_edit: Edit = .none,
 edit_end: usize = 0,
@@ -96,7 +94,18 @@ search: ?Search = null,
 theme: ?tui.Theme = null,
 messages: *const tui.Messages = &.english,
 
-pub const Snapshot = struct { text: std.ArrayList(u8), cursor: usize };
+pub const Snapshot = struct {
+    text: std.ArrayList(u8),
+    cursor: usize,
+
+    pub fn clone(s: *const Snapshot, gpa: Allocator) Allocator.Error!Snapshot {
+        return .{ .text = .fromOwnedSlice(try gpa.dupe(u8, s.text.items)), .cursor = s.cursor };
+    }
+
+    pub fn deinit(s: *Snapshot, gpa: Allocator) void {
+        s.text.deinit(gpa);
+    }
+};
 
 /// What an edit was, for joining edits into one undo step.
 pub const Edit = enum { none, typing, erasing, other };
@@ -141,10 +150,7 @@ pub fn useMessages(area: *Textarea, messages: *const tui.Messages) void {
 /// Frees the text and the undo history.
 pub fn deinit(area: *Textarea) void {
     area.text.deinit(area.gpa);
-    for (area.undo_steps.items) |*step| step.text.deinit(area.gpa);
-    for (area.redo_steps.items) |*step| step.text.deinit(area.gpa);
-    area.undo_steps.deinit(area.gpa);
-    area.redo_steps.deinit(area.gpa);
+    area.history.deinit(area.gpa);
     if (area.search) |*search| search.deinit();
     area.* = undefined;
 }
@@ -219,45 +225,35 @@ fn insertAs(area: *Textarea, text: []const u8, kind: Edit) Allocator.Error!void 
 /// same kind of typing or erasing, where that one left the cursor). A new step
 /// forgets what was undone. Without memory for it, the edit goes unrecorded.
 fn remember(area: *Textarea, kind: Edit) void {
-    if (kind == .none or area.undo_limit == 0) return;
+    if (kind == .none) return;
     const joins = kind != .other and kind == area.last_edit and
         area.cursor == area.edit_end;
     area.last_edit = kind;
     if (joins) return;
-    for (area.redo_steps.items) |*step| step.text.deinit(area.gpa);
-    area.redo_steps.clearRetainingCapacity();
-    area.undo_steps.ensureUnusedCapacity(area.gpa, 1) catch return;
-    const copy = area.gpa.dupe(u8, area.value()) catch return;
-    if (area.undo_steps.items.len >= area.undo_limit) {
-        var oldest = area.undo_steps.orderedRemove(0);
-        oldest.text.deinit(area.gpa);
-    }
-    const step: Snapshot = .{ .text = .fromOwnedSlice(copy), .cursor = area.cursor };
-    area.undo_steps.appendAssumeCapacity(step);
+    area.history.limit = area.undo_limit;
+    _ = area.history.record(area.gpa, &.{ .text = area.text, .cursor = area.cursor }, null);
 }
 
 /// Takes back the last edit step; returns whether there was one.
 pub fn undo(area: *Textarea) bool {
-    return area.swapStep(&area.undo_steps, &area.redo_steps);
+    return area.swapStep(.undo);
 }
 
 /// Makes again the last step undone; returns whether there was one.
 pub fn redo(area: *Textarea) bool {
-    return area.swapStep(&area.redo_steps, &area.undo_steps);
+    return area.swapStep(.redo);
 }
 
-/// Restores the last state in `from`, keeping the current one in `to`.
-fn swapStep(
-    area: *Textarea,
-    from: *std.ArrayList(Snapshot),
-    to: *std.ArrayList(Snapshot),
-) bool {
-    if (from.items.len == 0) return false;
-    to.ensureUnusedCapacity(area.gpa, 1) catch return false;
-    const step = from.pop().?;
-    to.appendAssumeCapacity(.{ .text = area.text, .cursor = area.cursor });
-    area.text = step.text;
-    area.cursor = step.cursor;
+/// Swaps the text and cursor with the history's, undone or redone.
+fn swapStep(area: *Textarea, way: enum { undo, redo }) bool {
+    var state: Snapshot = .{ .text = area.text, .cursor = area.cursor };
+    const swapped = switch (way) {
+        .undo => area.history.undo(area.gpa, &state),
+        .redo => area.history.redo(area.gpa, &state),
+    };
+    if (!swapped) return false;
+    area.text = state.text;
+    area.cursor = state.cursor;
     area.last_edit = .none;
     area.goal = null;
     area.scroll();

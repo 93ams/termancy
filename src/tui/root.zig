@@ -17,6 +17,7 @@
 //! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
 //! | `Messages`, `messages` | the components' sentences, English by default; other languages |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
+//! | `History(T)` | undo and redo for a model, by snapshots or commands, grouped and joined |
 //! | `state` | what users adjust (split sizes, sort, tab, ...), saved as ZON and read back |
 //! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
@@ -136,6 +137,7 @@ pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
 pub const sources = @import("sources.zig");
 pub const state = @import("state.zig");
+pub const History = @import("History.zig").History;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -148,6 +150,7 @@ test {
     std.testing.refAllDecls(Drag);
     std.testing.refAllDecls(Hover);
     std.testing.refAllDecls(Selection);
+    std.testing.refAllDecls(@import("History.zig"));
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);
     std.testing.refAllDecls(Theme);

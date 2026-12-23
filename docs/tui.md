@@ -115,6 +115,11 @@ A model may also have:
   path it picks (in its state directory, from `sys.system.dirs`), or `write`s it anywhere;
   `load` and `read` give null for a file that is missing or damaged, and a state for other
   panes or columns is ignored.
+- `tui.History(T)` is undo and redo for a model: snapshots of the state before each change
+  (copied with `T.clone`, freed with `T.deinit`, or as plain values), or commands pushed
+  as they are done and handed back to undo; steps between `beginGroup` and `endGroup`, or
+  with the same key close together in time (typing), undo as one, and at most `limit` are
+  kept. `textarea` keeps its undo in one, and `table` its edits.
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.
 - `ansi.notify` and `ansi.setProgress` reach the desktop and the taskbar.
