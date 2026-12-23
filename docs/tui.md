@@ -164,7 +164,9 @@ session's size:
 it owns its model.
 
 - It compares screens and output with golden files, and moves the clock until something
-  shows (`advanceUntil`), as teatest does.
+  shows (`advanceUntil`), as teatest does. `TERMANCY_UPDATE_GOLDEN=1` rewrites the files
+  that differ, with a diff of each, and prints a frame that `expectFrame` or `expectScreen`
+  did not expect as a literal to paste ([Snapshots](development.md#snapshots)).
 - `click(zone_id, index)` clicks a zone's part wherever the frame put it; `zoneAt` finds
   it, `mouse` sends one event, and `drag(from, to)` presses, moves, and releases.
 - `testing.Screen.writeSvg` draws what a test's terminal shows as an SVG image.

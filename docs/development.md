@@ -42,6 +42,31 @@ On WSL with the repository on a Windows drive (`/mnt/c/...`), Zig cannot rename 
 local cache there (`AccessDenied`). Keep the cache on the Linux filesystem:
 `zig build test --cache-dir ~/.cache/zig-termancy` (or set `ZIG_LOCAL_CACHE_DIR`).
 
+## Snapshots
+
+Tests compare output with golden files (`term.golden.expect`, and the `Driver`'s
+`expectScreenGolden` and `expectOutputGolden`) and with strings written in the test
+(`Driver.expectFrame` and `expectScreen`, `cli.testing.Run.expect`). After a change to
+what something draws, update them instead of editing each by hand:
+
+```sh
+TERMANCY_UPDATE_GOLDEN=1 zig build test --cache-dir ~/.cache/zig-termancy
+```
+
+- Each golden file that differs is rewritten, and its diff printed (`golden: updated
+  path:` and the lines that changed); a missing one is written. Read the diffs before
+  committing them: they are the change in behaviour.
+- A string in a test cannot be rewritten: the test still fails, and prints the new text as
+  a Zig literal to paste over the old one (`golden: an inline expectation differs`).
+- The output the `build.zig` cases expect of the examples and of `termancy` (`stdout` and
+  `stderr` in `build.zig` and `test/e2e*.zig`) is checked by the build, not by a test, and
+  is not covered: the build prints what differed.
+- The build runs a test again only when its code changed or it failed last time, so run
+  this after the change that alters the output; a golden file edited by hand is checked
+  again with the test's next change.
+- With `CI` set (to anything but `false` or `0`) nothing is rewritten, and a golden file
+  that differs fails as usual.
+
 ## Third-party data
 
 Three data files are generated from upstream sources by a tool in `tools/`, and the output is

@@ -192,5 +192,5 @@ try std.testing.expect(std.mem.indexOf(u8, shown, "count: 1") != null);
 ```
 
 `expectScreenGolden` compares it with a file instead (`TERMANCY_UPDATE_GOLDEN=1` rewrites
-it). Example: the tests in [`lobby`](../examples/lobby/main.zig) and
+it, and prints a diff; see [Snapshots](development.md#snapshots)). Example: the tests in [`lobby`](../examples/lobby/main.zig) and
 [`monitor`](../examples/monitor/main.zig).

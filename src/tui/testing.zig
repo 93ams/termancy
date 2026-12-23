@@ -353,11 +353,13 @@ pub fn Driver(comptime Model: type) type {
             return out.toOwnedSlice();
         }
 
-        /// Fails unless the frame, as plain text, is `expected`.
+        /// Fails unless the frame, as plain text, is `expected`; with
+        /// `TERMANCY_UPDATE_GOLDEN=1`, it prints the frame as a literal to paste
+        /// (`golden.expectInline`).
         pub fn expectFrame(d: *const Self, expected: []const u8) !void {
             const text = try d.frameText(d.gpa);
             defer d.gpa.free(text);
-            try std.testing.expectEqualStrings(expected, text);
+            try golden.expectInline(expected, text);
         }
 
         /// Fails unless the frame, as plain text, contains `needle`.
@@ -371,7 +373,7 @@ pub fn Driver(comptime Model: type) type {
         }
 
         /// Checks the screen's text against the golden file at `path` (see `term.golden`;
-        /// `TERMANCY_UPDATE_GOLDEN=1` rewrites it).
+        /// `TERMANCY_UPDATE_GOLDEN=1` rewrites it, printing a diff).
         pub fn expectScreenGolden(d: *Self, path: []const u8) !void {
             const text = try d.screenText(d.gpa);
             defer d.gpa.free(text);
@@ -402,11 +404,11 @@ pub fn Driver(comptime Model: type) type {
             }
         }
 
-        /// Fails unless the virtual terminal shows `expected`.
+        /// Fails unless the virtual terminal shows `expected`, as `expectFrame` does.
         pub fn expectScreen(d: *Self, expected: []const u8) !void {
             const text = try d.screenText(d.gpa);
             defer d.gpa.free(text);
-            try std.testing.expectEqualStrings(expected, text);
+            try golden.expectInline(expected, text);
         }
     };
 }

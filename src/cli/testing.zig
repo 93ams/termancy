@@ -23,6 +23,7 @@ const builtin = @import("builtin");
 const posix = std.posix;
 const sets = @import("sets.zig");
 const field = @import("field");
+const golden = @import("term").golden;
 const App = @import("App.zig");
 const shell = @import("shell.zig");
 
@@ -54,10 +55,11 @@ pub const Run = struct {
 
     /// Fails unless the run printed exactly `out` and `err` and exited with `status`.
     /// Standard error is compared first: when a run fails unexpectedly, the message there
-    /// says why.
+    /// says why. With `TERMANCY_UPDATE_GOLDEN=1`, what differs is printed as a literal to
+    /// paste (`term.golden.expectInline`).
     pub fn expect(r: Run, status: u8, out: []const u8, err: []const u8) !void {
-        try std.testing.expectEqualStrings(err, r.err);
-        try std.testing.expectEqualStrings(out, r.out);
+        try golden.expectInline(err, r.err);
+        try golden.expectInline(out, r.out);
         try std.testing.expectEqual(status, r.status);
     }
 };
