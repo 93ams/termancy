@@ -230,6 +230,21 @@ git history.
 
 ### Added
 
+- **The `terminal` component:** a program in a pane on a pseudo-terminal (`term.Pty`,
+  ConPTY on Windows) drawn by `term.vt`: colors, wide characters, the cursor, scrollback
+  with the wheel, keys, pastes, and the mouse while focused (ctrl+] releases), resizes,
+  and its exit as a message; `termancy ui demo terminal`.
+- **Hover, tooltips, and menus:** `tui.Hover` gives the zone part under the pointer,
+  opt-in through `Cmd.mouse(.motion)`; `list` (so `select`, `multiselect`, `filter`) and
+  `table` draw the hovered row in `styles.hover`. The `tooltip` component shows a note
+  after a delay; `menu` is a context menu opened by a right click or shift+f10.
+  `tui.layout.overlay` draws a block over a screen, keeping its zones.
+- **Saved UI state:** `tui.state` saves what users adjust as ZON and reads it back;
+  `split`, `table`, `tabs`, `filter`, and `palette` have `State`, `saveState`, and
+  `restoreState`. `palette` lists the actions picked last first.
+- **Rebindable keys:** `tui.keymap.parseOverrides` reads `"quit = ctrl+q, q"`,
+  `checkOverrides` reports unknown actions and bad keys with suggestions, and `useKeys`
+  applies them so help shows the new keys.
 - **`Config.setInFile` and `unsetInFile`** write one setting into the file that sets it
   (or a given one, created when missing), keeping its comments. A value the settings type
   refuses is refused and nothing is written; a format that cannot make the change in place
