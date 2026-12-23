@@ -230,6 +230,11 @@ and `ctx.configError` reports a configuration that cannot be used with exit stat
   .sections = &.{.{ .title = "Configuration", .write = f }} })` adds the app's own sections,
   such as `cfg.Config.writeExplained` (each key, its value, and where it came from, secrets
   redacted). A copy of the command can be renamed or hidden.
+- **Crash reports:** `pub const panic = cli.crash.handler(.{ .issues_url = "..." })` in the
+  root source file puts the terminal back on a panic, saves a report (the version, the
+  system, the command line with secret flags' values redacted, the message, and the stack
+  trace) to `crash-<seconds>.txt` in the app's state directory, prints its path and where
+  to report it, and exits with status 70.
 - **Exit statuses:** 0 success, 1 failure, 2 usage error, 78 configuration error
   (`ctx.configError`), 141 when stdout closes early (`app | head`). `App.error_status` can map
   errors to others.

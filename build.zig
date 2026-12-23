@@ -615,6 +615,27 @@ pub fn build(b: *std.Build) void {
     e2e_tui_registry.addCases(b, exe, end_to_end);
     e2e_ssh.addCases(b, exe, host.libs[library("sys")], end_to_end);
     e2e_web.addCases(b, exe, host.libs[library("sys")], end_to_end);
+    // `cli.crash`: an app that panics, and a check of its message and its report.
+    const crash_app = b.addExecutable(.{ .name = "crash-app", .root_module = b.createModule(.{
+        .root_source_file = b.path("test/crash/app.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "cli", .module = host.libs[library("cli")] },
+            .{ .name = "field", .module = host.libs[library("field")] },
+        },
+    }) });
+    const crash_check = b.addRunArtifact(b.addExecutable(.{
+        .name = "crash-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/crash/check.zig"),
+            .target = b.graph.host,
+        }),
+    }));
+    _ = crash_check.addOutputDirectoryArg("state");
+    crash_check.addArtifactArg(crash_app);
+    crash_check.expectExitCode(0);
+    end_to_end.dependOn(&crash_check.step);
 
     const rejected = b.step("compile-errors", "Check that cli rejects bad commands when compiling");
     compile_errors.addCases(b, rejected);

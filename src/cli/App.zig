@@ -34,6 +34,7 @@ const interrupt = @import("interrupt.zig");
 const prompt = @import("prompt.zig");
 const paging = @import("pager.zig");
 const stats = @import("usage.zig");
+const crash = @import("crash.zig");
 const repl = @import("repl.zig");
 const i18n = @import("i18n.zig");
 const flow = @import("flow.zig");
@@ -660,6 +661,8 @@ fn executeIn(
         };
     }
     defer ctx.releaseLocks();
+    const crash_previous = if (comptime crash.wanted) try crash.remember(&ctx, args) else null;
+    defer if (comptime crash.wanted) crash.forget(crash_previous);
     app.runCommand(&ctx) catch |err| {
         if (err == error.Exit) return ctx.exit_status;
         if (err == error.Canceled) return exit_interrupted;

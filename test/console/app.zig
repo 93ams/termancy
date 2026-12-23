@@ -334,6 +334,9 @@ fn utf8(ctx: *cli.Context) !void {
     try ctx.out.writeAll("value: çà ✓\n");
 }
 
+/// The crash handler, so that it is built for Windows and every case runs under it.
+pub const panic = cli.crash.handler(.{});
+
 pub fn main(init: std.process.Init) u8 {
     const app: cli.App = .{ .root = &root, .cancel_on_interrupt = true };
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 1;

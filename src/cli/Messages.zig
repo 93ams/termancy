@@ -155,6 +155,14 @@ flow_undo_failed: []const u8 = "✗ {0}: undo failed: {1}",
 /// {0} the question, {1} the flag that answers it.
 flow_unanswered: []const u8 = "{0}: no answer; pass --{1}",
 flow_canceled: []const u8 = "canceled; nothing more was done",
+/// {0} the app, {1} the panic message (`crash.handler`).
+crashed: []const u8 = "{0} crashed: {1}",
+/// {0} the crash report's path.
+crash_report: []const u8 = "A report is in {0}",
+/// {0} the app; the report follows.
+crash_no_report: []const u8 = "{0} crashed, and the report could not be saved; here it is:",
+/// {0} where to report it.
+crash_issues: []const u8 = "Please report it at {0}",
 /// After a task `Context.parallel` canceled, or never started.
 task_canceled: []const u8 = "canceled",
 /// {0} an answer a flow's question refused, {1} what it takes (`int`, `list of int`).

@@ -905,6 +905,22 @@ pub const Live = struct {
     }
 };
 
+/// Shows the cursor an animating `Live` hid, for a panic handler, which skips `finish`:
+/// ends the synchronized update, resets the style, clears the taskbar, and leaves the
+/// line, written straight to the terminal. Does nothing when no `Live` is animating.
+pub fn restoreOnPanic() void {
+    const out = restore.toWrite();
+    if (comptime builtin.os.tag == .windows) {
+        const terminal = restore.console.swap(null, .acq_rel) orelse return;
+        var written: std.os.windows.DWORD = 0;
+        _ = restore.win32.WriteFile(terminal, out.ptr, @intCast(out.len), &written, null);
+        return;
+    }
+    if (comptime !restore.supported) return;
+    const terminal = restore.fd.swap(-1, .acq_rel);
+    if (terminal >= 0) _ = std.posix.system.write(terminal, out.ptr, out.len);
+}
+
 /// Shows the cursor on a terminating signal while a `Live` animates. Process-global, as
 /// signal dispositions are: one `Live` at a time arms it.
 const restore = struct {

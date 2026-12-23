@@ -99,6 +99,8 @@ pub const prompt = @import("prompt.zig");
 pub const parallel = @import("parallel.zig");
 /// A report on the app and where it runs, to paste into an issue: `debug.command`.
 pub const debug = @import("debug.zig");
+/// A panic handler that saves a crash report: `pub const panic = cli.crash.handler(.{})`.
+pub const crash = @import("crash.zig");
 /// Running a command tree as an interactive shell.
 pub const repl = @import("repl.zig");
 pub const LineEditor = @import("LineEditor.zig");
@@ -162,6 +164,7 @@ test {
     std.testing.refAllDecls(repl);
     std.testing.refAllDecls(parallel);
     std.testing.refAllDecls(debug);
+    std.testing.refAllDecls(crash);
     std.testing.refAllDecls(plugins);
     std.testing.refAllDecls(pager);
     std.testing.refAllDecls(i18n);

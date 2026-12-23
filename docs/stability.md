@@ -55,8 +55,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
   `toml.inlineTables`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
-- `Context.parallel` and `cli.parallel`, `cli.debug`, and `Context.version`: new, they stay
-  outside until they have been used for a release.
+- `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, and `Context.version`:
+  new, they stay outside until they have been used for a release.
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
   `field.isString`, helpers `cli` and `cfg` share.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,
