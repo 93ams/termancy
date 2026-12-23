@@ -598,7 +598,10 @@ fn executeIn(
     // Only the command's own name (`app db`): nothing else was asked of it.
     const bare = effective.len + 1 == result.path.len;
     if (bare and leaf.repl and leaf.run == null and env.interactive and env.in != null) {
-        return app.shellIn(arena, env, result.path);
+        if (leaf.shell) |start| {
+            const shell_in: *const @TypeOf(shellIn) = @ptrCast(@alignCast(start));
+            return shell_in(app, arena, env, result.path);
+        }
     }
     if (result.help or leaf.run == null) {
         const rows = if (app.pager) env.rows orelse 0 else 0;
@@ -721,8 +724,8 @@ fn ask(
 }
 
 /// A shell on the subcommands of the last command of `path` (`Command.repl`), prompting
-/// with the path: `app db> `.
-fn shellIn(
+/// with the path: `app db> `. Internal: `Command.shell` points here.
+pub fn shellIn(
     app: App,
     arena: Allocator,
     env: Environment,

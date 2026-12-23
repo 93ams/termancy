@@ -131,6 +131,7 @@ pub fn command(comptime spec: anytype) Command {
         for (plain) |field| {
             if (@hasField(S, field)) @field(result, field) = @field(spec, field);
         }
+        if (result.repl) result.shell = @ptrCast(&@import("App.zig").shellIn);
         if (@hasField(S, "exit_statuses")) {
             const given = spec.exit_statuses;
             var statuses: [given.len]Command.ExitStatus = undefined;

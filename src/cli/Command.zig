@@ -148,7 +148,12 @@ output: bool = false,
 /// Run without arguments at an interactive terminal, a command without a handler starts a
 /// shell (`repl.run`) on its subcommands instead of printing its help: `app` alone, or
 /// `app db`, then lines such as `migrate --dry-run`. Anywhere else, the help as before.
+/// Set through `cli.command`, which also fills in `shell`.
 repl: bool = false,
+/// Internal: what starts the shell `repl` asks for (`App.shellIn`), filled in by
+/// `cli.command` so that only an app with a shell links the line editor. Not covered by
+/// docs/stability.md.
+shell: ?*const anyopaque = null,
 /// The command exists only when this feature is on (see `App.feature_enabled`): until then
 /// it is not run, listed, completed, or suggested.
 feature: ?[]const u8 = null,
