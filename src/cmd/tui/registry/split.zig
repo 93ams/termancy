@@ -130,6 +130,25 @@ pub fn reset(split: *Split) void {
     split.weights = null;
 }
 
+/// What the user adjusted, to keep between runs (`tui.state`): each pane's share after a
+/// resize, empty when none happened.
+pub const State = struct { weights: []const u16 = &.{} };
+
+/// The panes' shares; valid while the split is.
+pub fn saveState(split: *const Split) State {
+    const n = @min(split.panes.len, max_panes);
+    return .{ .weights = if (split.weights) |*weights| weights[0..n] else &.{} };
+}
+
+/// Takes the shares back, when they are for as many panes as there are now.
+pub fn restoreState(split: *Split, state: State) void {
+    const n = @min(split.panes.len, max_panes);
+    if (state.weights.len != n or n == 0) return split.reset();
+    var weights: [max_panes]u16 = @splat(1);
+    for (weights[0..n], state.weights) |*to, from| to.* = @max(from, 1);
+    split.weights = weights;
+}
+
 fn extentOf(split: *const Split, size: tui.layout.Size) usize {
     return if (split.direction == .horizontal) size.width else size.height;
 }
@@ -449,4 +468,20 @@ test "resizing: dragging the border between panes, and alt+shift with arrows" {
     try testing.expectEqual([3]usize{ 26, 8, 26 }, widths.of(d.model()));
     d.model().split.reset();
     try testing.expectEqual([3]usize{ 20, 20, 20 }, widths.of(d.model()));
+}
+
+test "the panes' shares are kept between runs, for as many panes" {
+    var split: Split = .{ .panes = &.{ .{}, .{} }, .size = .{ .width = 40, .height = 10 } };
+    try testing.expectEqual(0, split.saveState().weights.len);
+    _ = split.handleKey(try .parse("alt+shift+right"));
+    const state = split.saveState();
+    try testing.expectEqual(2, state.weights.len);
+    var again: Split = .{ .panes = &.{ .{}, .{} }, .size = .{ .width = 40, .height = 10 } };
+    again.restoreState(state);
+    var a: [max_panes]tui.layout.Size = undefined;
+    var b: [max_panes]tui.layout.Size = undefined;
+    try testing.expectEqualDeep(split.sizes(&a), again.sizes(&b));
+    var three: Split = .{ .panes = &.{ .{}, .{}, .{} } };
+    three.restoreState(state);
+    try testing.expectEqual(null, three.weights);
 }

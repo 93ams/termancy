@@ -108,6 +108,13 @@ A model may also have:
   basis, grow and shrink weights, a min and a max, and a size across; gap, padding,
   `justify`, alignment, and wrapping. Rounding goes to the earliest items, so a layout is
   the same every time. `layout.compose` writes blocks into the rects it gives, zones kept.
+- `tui.state` keeps what users adjust between runs: `split`'s pane sizes, `table`'s sort
+  and column widths, the tab `tabs` shows, `filter`'s text, and `palette`'s recent actions
+  (which it lists first) are each a component's `State`, from `saveState` and back with
+  `restoreState`. A program gathers them in a struct of its own and `save`s it as ZON to a
+  path it picks (in its state directory, from `sys.system.dirs`), or `write`s it anywhere;
+  `load` and `read` give null for a file that is missing or damaged, and a state for other
+  panes or columns is ignored.
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.
 - `ansi.notify` and `ansi.setProgress` reach the desktop and the taskbar.

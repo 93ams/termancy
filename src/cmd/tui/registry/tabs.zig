@@ -61,6 +61,18 @@ pub fn useTheme(tabs: *Tabs, theme: tui.Theme) void {
     tabs.styles = .fromTheme(theme);
 }
 
+/// What the user chose, to keep between runs (`tui.state`): the tab shown.
+pub const State = struct { active: usize = 0 };
+
+pub fn saveState(tabs: *const Tabs) State {
+    return .{ .active = tabs.active };
+}
+
+/// Shows the tab again, if there still is one at that index.
+pub fn restoreState(tabs: *Tabs, state: State) void {
+    if (state.active < tabs.titles.len) tabs.active = state.active;
+}
+
 pub fn update(tabs: *Tabs, msg: tui.Msg) tui.Cmd {
     const key = switch (msg) {
         .key => |key| key,
@@ -167,4 +179,16 @@ test "the mouse: a click on a title switches to its tab" {
     // The separator is no title.
     try d.send(.{ .mouse = .{ .x = 3, .y = 0, .button = .left, .action = .press } });
     try testing.expectEqual(2, d.model().active);
+}
+
+test "the tab shown is kept between runs, while it is there" {
+    var tabs: Tabs = .{ .titles = &.{ "a", "b", "c" } };
+    tabs.active = 2;
+    const state = tabs.saveState();
+    var again: Tabs = .{ .titles = &.{ "a", "b", "c" } };
+    again.restoreState(state);
+    try std.testing.expectEqual(2, again.active);
+    var fewer: Tabs = .{ .titles = &.{"a"} };
+    fewer.restoreState(state);
+    try std.testing.expectEqual(0, fewer.active);
 }

@@ -135,6 +135,20 @@ pub fn deinit(filter: *Filter) void {
     filter.* = undefined;
 }
 
+/// What the user typed, to keep between runs (`tui.state`).
+pub const State = struct { query: []const u8 = "" };
+
+/// The query; valid until it changes.
+pub fn saveState(filter: *const Filter) State {
+    return .{ .query = filter.query.value() };
+}
+
+/// Types the query again and filters by it.
+pub fn restoreState(filter: *Filter, state: State) Allocator.Error!void {
+    try filter.query.setValue(state.query);
+    try filter.refilter();
+}
+
 /// Matches every item against the query again and sorts the matches.
 pub fn refilter(filter: *Filter) Allocator.Error!void {
     const pattern = filter.query.value();

@@ -319,6 +319,27 @@ pub fn cycleSort(table: *Table, column: usize) void {
     table.sortBy(next) catch {};
 }
 
+/// What the user adjusted, to keep between runs (`tui.state`): the order and the widths
+/// set by resizing, by column.
+pub const State = struct {
+    sort: ?Sort = null,
+    widths: []const ?usize = &.{},
+};
+
+/// The order and the widths; valid while the table is.
+pub fn saveState(table: *const Table) State {
+    return .{ .sort = table.sort, .widths = table.sized[0..@min(table.columns.len, max_columns)] };
+}
+
+/// Sorts and sizes the columns again, the parts that still fit its columns.
+pub fn restoreState(table: *Table, state: State) void {
+    const n = @min(table.columns.len, max_columns);
+    if (state.widths.len == n) for (table.sized[0..n], state.widths) |*to, from| {
+        to.* = if (from) |cells| @max(cells, 1) else null;
+    };
+    if (state.sort) |sort| if (sort.column < n) table.sortBy(sort) catch {};
+}
+
 /// Orders the rows by `sort` (null: their own order), keeping the highlight on its row.
 /// Rows from a `source` are left to `Source.sort`.
 pub fn sortBy(table: *Table, sort: ?Sort) std.mem.Allocator.Error!void {
@@ -1210,4 +1231,33 @@ test "< and > resize the focused column; dragging the line after a title does to
     try testing.expectEqual(null, d.model().drag);
     try d.expectFrameContains("│ Name │ A… │");
     try testing.expectEqual(4, d.model().sized[0].?);
+}
+
+test "the order and the widths are kept between runs" {
+    var table: Table = .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Year" } },
+        .rows = &.{ &.{ "Zig", "2016" }, &.{ "C", "1972" } },
+        .gpa = testing.allocator,
+        .sortable = true,
+    };
+    defer table.freeFilter(testing.allocator);
+    try table.sortBy(.{ .column = 1, .order = .descending });
+    table.sized[0] = 7;
+    const state = table.saveState();
+    var again: Table = .{
+        .columns = table.columns,
+        .rows = table.rows,
+        .gpa = testing.allocator,
+        .sortable = true,
+    };
+    defer again.freeFilter(testing.allocator);
+    again.restoreState(state);
+    try testing.expectEqual(7, again.sized[0].?);
+    try testing.expectEqualStrings("Zig", again.selected().?[0]);
+    try testing.expectEqual(Sort.Order.descending, again.sort.?.order);
+    // A state for other columns is left alone.
+    var other: Table = .{ .columns = &.{.{ .title = "Only" }}, .gpa = testing.allocator };
+    defer other.freeFilter(testing.allocator);
+    other.restoreState(state);
+    try testing.expectEqual(null, other.sort);
 }

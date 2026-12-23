@@ -17,6 +17,7 @@
 //! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
 //! | `Messages`, `messages` | the components' sentences, English by default; other languages |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
+//! | `state` | what users adjust (split sizes, sort, tab, ...), saved as ZON and read back |
 //! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
 //! | `zone` | clickable regions: mark parts of a view, ask which one a mouse event hit |
@@ -134,6 +135,7 @@ pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
 pub const sources = @import("sources.zig");
+pub const state = @import("state.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -153,6 +155,7 @@ test {
     std.testing.refAllDecls(messages);
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(sources);
+    std.testing.refAllDecls(state);
 }
 
 test "the example component in the header" {

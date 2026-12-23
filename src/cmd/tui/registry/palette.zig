@@ -15,9 +15,10 @@
 //! ```
 //!
 //! The rows are the enabled bindings that have help: the help, then the keys (as the help
-//! line labels them), so typing matches either. Keys: those of `filter`; enter picks the
-//! highlighted action, esc cancels. `handle` never quits, for a palette inside a larger
-//! model; `update`, for one run as a program, quits on either.
+//! line labels them), so typing matches either; the actions picked last come first. Keys:
+//! those of `filter`; enter picks the highlighted action, esc cancels. `handle` never
+//! quits, for a palette inside a larger model; `update`, for one run as a program, quits on
+//! either.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -34,9 +35,59 @@ pub fn Palette(comptime Action: type) type {
         rows: [][]u8,
         /// The action picked, once it is.
         picked: ?Action = null,
+        /// The names of the actions picked last, newest first, which lead the rows.
+        recent: [max_recent][]const u8 = undefined,
+        recent_len: usize = 0,
 
         const Self = @This();
         pub const Keymap = tui.Keymap(Action);
+
+        /// The most recent actions kept.
+        pub const max_recent = 8;
+
+        /// What the user did, to keep between runs (`tui.state`): the actions picked last,
+        /// by name, newest first.
+        pub const State = struct { recent: []const []const u8 = &.{} };
+
+        /// The recent actions; valid while the palette is.
+        pub fn saveState(p: *const Self) State {
+            return .{ .recent = p.recent[0..p.recent_len] };
+        }
+
+        /// Puts the actions picked last first again, those that are still there.
+        pub fn restoreState(p: *Self, state: State) void {
+            var i = @min(state.recent.len, max_recent);
+            while (i > 0) {
+                i -= 1;
+                for (p.actions, 0..) |action, row| {
+                    if (!std.mem.eql(u8, nameOf(action), state.recent[i])) continue;
+                    p.promote(row);
+                    break;
+                }
+            }
+            p.filter.refilter() catch {};
+            p.filter.list.moveTo(0);
+        }
+
+        fn nameOf(action: Action) []const u8 {
+            return if (@typeInfo(Action) == .@"enum") @tagName(action) else "";
+        }
+
+        /// Moves row `index` to the top and its action to the front of `recent`.
+        fn promote(p: *Self, index: usize) void {
+            std.mem.rotate(Action, p.actions[0 .. index + 1], index);
+            std.mem.rotate([]u8, p.rows[0 .. index + 1], index);
+            const name = nameOf(p.actions[0]);
+            if (name.len == 0) return;
+            // The entries that move down one: those before the name's old place, or all
+            // that fit.
+            const len = for (p.recent[0..p.recent_len], 0..) |seen, j| {
+                if (std.mem.eql(u8, seen, name)) break j;
+            } else @min(p.recent_len, max_recent - 1);
+            std.mem.copyBackwards([]const u8, p.recent[1 .. len + 1], p.recent[0..len]);
+            p.recent[0] = name;
+            p.recent_len = @max(p.recent_len, len + 1);
+        }
 
         /// A palette of `keymap`'s actions, with an empty query.
         pub fn init(gpa: Allocator, keymap: Keymap) Allocator.Error!Self {
@@ -118,6 +169,8 @@ pub fn Palette(comptime Action: type) type {
                     const index = p.filter.current() orelse return null;
                     p.filter.status = .submitted;
                     p.picked = p.actions[index];
+                    p.promote(index);
+                    p.filter.refilter() catch {};
                     return p.picked;
                 }
                 if (key.matches("esc")) {
@@ -184,4 +237,26 @@ test "embedded: handle returns the pick and never quits; esc cancels; reset reop
     try testing.expectEqual(null, palette.handle(.{ .key = .{ .code = .escape } }));
     try testing.expectEqual(Filter.Status.canceled, palette.filter.status);
     try testing.expectEqual(tui.Cmd.quit.len, palette.update(.{ .key = .{ .code = .escape } }).len);
+}
+
+test "the actions picked last come first, and are kept between runs" {
+    var palette: Palette(Command) = try .init(testing.allocator, keys);
+    defer palette.deinit();
+    _ = palette.handle(.{ .key = .{ .code = .down } });
+    _ = palette.handle(.{ .key = .{ .code = .down } });
+    try testing.expectEqual(Command.save_as, palette.handle(.{ .key = .{ .code = .enter } }).?);
+    try testing.expectEqual(Command.save_as, palette.actions[0]);
+    try palette.reset();
+    _ = palette.handle(.{ .key = .{ .code = .down } });
+    try testing.expectEqual(Command.open, palette.handle(.{ .key = .{ .code = .enter } }).?);
+    const state = palette.saveState();
+    try testing.expectEqual(2, state.recent.len);
+    try testing.expectEqualStrings("open", state.recent[0]);
+    try testing.expectEqualStrings("save_as", state.recent[1]);
+
+    var again: Palette(Command) = try .init(testing.allocator, keys);
+    defer again.deinit();
+    again.restoreState(.{ .recent = &.{ "open", "gone", "save_as" } });
+    try testing.expectEqualSlices(Command, &.{ .open, .save_as, .save }, again.actions);
+    try testing.expectEqual(0, again.filter.current().?);
 }
