@@ -24,6 +24,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Sink = @import("Program.zig").Sink;
+const watch = @import("watch");
 
 /// The longest line sent whole; longer ones arrive in pieces this long.
 pub const max_line = 4096;
@@ -132,10 +133,16 @@ pub fn lines(
 pub const Follow = struct {
     /// Send the lines already in the file first, rather than only those added.
     existing: bool = false,
-    /// How long to wait at the end of the file before looking for more: the most a new
-    /// line waits, and how often an idle follower stats the file.
+    /// Where the kernel cannot report changes to the file's directory (see `watch`), how
+    /// long to wait at the end of the file before looking for more: the most a new line
+    /// waits, and how often an idle follower stats the file. Where it can, a new line is
+    /// read as soon as it is written, and the file is stat'ed every `backstop` besides.
     poll: Io.Duration = .fromMilliseconds(200),
 };
+
+/// How often a follower whose directory the kernel watches stats the file anyway. A path
+/// that is a symbolic link is polled every `Follow.poll` instead.
+pub const backstop: Io.Duration = .fromSeconds(5);
 
 /// Follows the file at `path` in `dir`, as `tail -f` does: sends each line added to it,
 /// never returning until canceled. A last line without its newline waits for it. When
@@ -155,6 +162,13 @@ pub fn follow(
 ) !void {
     var file = try dir.openFile(io, path, .{});
     defer file.close(io);
+    const watched = [_]watch.Path{.{ .dir = dir, .sub_path = path }};
+    // A symbolic link's target changes without the link's directory knowing: poll it.
+    const self = try dir.statFile(io, path, .{ .follow_symlinks = false });
+    const native = self.kind != .sym_link;
+    const how: watch.Options = .{ .poll = options.poll, .native = native };
+    var watcher: watch.Watcher = try .init(io, gpa, &watched, how);
+    defer watcher.deinit(io);
     var inode = (try file.stat(io)).inode;
     var offset: u64 = if (options.existing) 0 else try file.length(io);
     var buffer: [max_line]u8 = undefined;
@@ -173,7 +187,7 @@ pub fn follow(
             if (held > 0) try sendLine(App, gpa, buffer[0..held], sink, wrap);
             const next = dir.openFile(io, path, .{}) catch |err| switch (err) {
                 error.FileNotFound => {
-                    try io.sleep(options.poll, .awake);
+                    try idle(io, &watcher);
                     continue;
                 },
                 else => |e| return e,
@@ -186,7 +200,7 @@ pub fn follow(
             rotated = false;
             continue;
         }
-        try io.sleep(options.poll, .awake);
+        try idle(io, &watcher);
         const now = dir.statFile(io, path, .{}) catch |err| switch (err) {
             // Moved away, and the new one not made yet.
             error.FileNotFound => {
@@ -204,6 +218,12 @@ pub fn follow(
             held = 0;
         }
     }
+}
+
+/// Waits for the followed file's directory to change, or for the time to look anyway.
+fn idle(io: Io, watcher: *watch.Watcher) Io.Cancelable!void {
+    const timeout = if (watcher.isNative()) backstop else watcher.options.poll;
+    _ = try watcher.wait(io, timeout);
 }
 
 /// Sends the complete lines in `bytes` and moves what follows the last newline to the
@@ -472,6 +492,63 @@ test "following a file: appends, a held partial line, truncation, and rotation" 
     try testing.expectError(error.Canceled, future.cancel(io));
     const want = [_][]const u8{ "old", "a", "b", "c", "end", "d" };
     for (want, c.items.items) |expected, actual| try expectLine(expected, actual);
+}
+
+test "on Linux a follower reads a new line without waiting out its poll" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "" });
+    var c: Collector([]u8) = .{};
+    defer c.deinit();
+    const Run = struct {
+        fn run(dir: Io.Dir, sink: Sink([]u8)) !void {
+            const options: Follow = .{ .poll = .fromSeconds(60) };
+            const gpa = testing.allocator;
+            return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
+        }
+    };
+    var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });
+    defer _ = future.cancel(io) catch {};
+    try io.sleep(.fromMilliseconds(20), .awake); // at the end of the file, waiting
+    try append(tmp.dir, "now\n");
+    try c.wait(1);
+    // Rotated: the new file is found as soon as it is made.
+    try tmp.dir.rename("log", tmp.dir, "log.1", io);
+    try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "next\n" });
+    try c.wait(2);
+    try testing.expectError(error.Canceled, future.cancel(io));
+    try expectLine("now", c.items.items[0]);
+    try expectLine("next", c.items.items[1]);
+}
+
+test "a followed symbolic link is polled, so its target's lines arrive" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDir(io, "real", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/app.log", .data = "" });
+    try tmp.dir.symLink(io, "real/app.log", "log", .{});
+    var c: Collector([]u8) = .{};
+    defer c.deinit();
+    const Run = struct {
+        fn run(dir: Io.Dir, sink: Sink([]u8)) !void {
+            const options: Follow = .{ .poll = .fromMilliseconds(2) };
+            const gpa = testing.allocator;
+            return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
+        }
+    };
+    var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });
+    defer _ = future.cancel(io) catch {};
+    try io.sleep(.fromMilliseconds(20), .awake);
+    const start = Io.Clock.awake.now(io);
+    try append(tmp.dir, "via link\n");
+    try c.wait(1);
+    try testing.expect(start.durationTo(Io.Clock.awake.now(io)).toMilliseconds() < 2000);
+    try testing.expectError(error.Canceled, future.cancel(io));
+    try expectLine("via link", c.items.items[0]);
 }
 
 fn append(dir: Io.Dir, bytes: []const u8) !void {

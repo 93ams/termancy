@@ -2,7 +2,8 @@
 //! concern: `system`, `security`, `observability`, `distribution`. Every file is also
 //! re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
-//! The module imports only `std`. Nothing here starts a thread, opens a socket, or writes a
+//! The module imports only `std` and `watch`, the file watcher it shares with `cfg` and
+//! `tui` (`sys.watch`). Nothing here starts a thread, opens a socket, or writes a
 //! file unless the caller calls a function that says it does.
 
 const std = @import("std");
@@ -21,6 +22,8 @@ pub const proctitle = system.proctitle;
 pub const dynlib = system.dynlib;
 pub const timezone = system.timezone;
 pub const event = system.event;
+/// Waiting until files change: inotify, kqueue, Windows change notifications, or polling.
+pub const watch = @import("watch");
 
 /// Secure memory, path sandboxing, OAuth, WebAuthn.
 pub const security = @import("security/root.zig");

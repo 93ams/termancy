@@ -123,7 +123,10 @@ Reloading:
   then a new one with what changed, or a failure (the error, its diagnostic, and the last
   good value, which stays in force), or null when nothing changed. A failure is reported
   once, not on every poll while the file stays broken. `run(io, interval, sink)` polls
-  until its `Io` cancels it, handing each update to `sink.send(update)`.
+  until its `Io` cancels it, handing each update to `sink.send(update)`: as soon as the
+  kernel reports a change to a loaded file's directory (inotify, kqueue, or Windows change
+  notifications; `sys.watch`), and every `interval` besides, for sources it cannot watch
+  (HTTP, network file systems, files behind symbolic links).
 
 ```zig
 var watch: cfg.Watch(app) = .init(gpa, &config, .{});

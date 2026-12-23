@@ -346,12 +346,21 @@ fn library(comptime name: []const u8) usize {
 const Modules = struct {
     /// One per entry of `libraries`, in the same order.
     libs: [libraries.len]*std.Build.Module,
+    /// `src/watch`: the file watcher `cfg`, `tui`, and `sys` share. Not a library of its
+    /// own (`sys.watch` is its public name), so it is not exported.
+    watch: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 1]*std.Build.Module {
-        return m.libs ++ [_]*std.Build.Module{m.termancy};
+    fn all(m: Modules) [libraries.len + 2]*std.Build.Module {
+        return m.libs ++ [_]*std.Build.Module{ m.watch, m.termancy };
     }
 };
+
+/// The libraries that import `watch`.
+fn importsWatch(comptime name: []const u8) bool {
+    return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "tui") or
+        std.mem.eql(u8, name, "sys");
+}
 
 /// The modules for one target. `exported` registers the libraries as modules other
 /// packages can depend on; that is done once, for the host target.
@@ -364,6 +373,11 @@ fn modules(
 ) Modules {
     var libs: [libraries.len]*std.Build.Module = undefined;
     var imports: [libraries.len]std.Build.Module.Import = undefined;
+    const watch = b.createModule(.{
+        .root_source_file = b.path("src/watch/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -374,6 +388,7 @@ fn modules(
         inline for (comptime libraryImports(name)) |dependency| {
             lib.*.addImport(dependency, libs[library(dependency)]);
         }
+        if (importsWatch(name)) lib.*.addImport("watch", watch);
         import.* = .{ .name = name, .module = lib.* };
     }
     const termancy = b.createModule(.{
@@ -383,7 +398,7 @@ fn modules(
         .imports = b.allocator.dupe(std.Build.Module.Import, &imports) catch @panic("OOM"),
     });
     termancy.addImport("build_options", build_options);
-    return .{ .libs = libs, .termancy = termancy };
+    return .{ .libs = libs, .watch = watch, .termancy = termancy };
 }
 
 pub fn build(b: *std.Build) void {
@@ -678,6 +693,8 @@ pub fn build(b: *std.Build) void {
         if (!isWasiLibrary(name)) continue;
         check.dependOn(&b.addTest(.{ .root_module = module }).step);
     }
+    // `cfg` watches files there too, by polling.
+    check.dependOn(&b.addTest(.{ .root_module = wasi.watch }).step);
 }
 
 const Site = struct {

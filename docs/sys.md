@@ -19,6 +19,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `service` | a per-user background service: systemd user unit, launchd agent, or Windows logon task (a `.cmd` script for its variables, log, and restarts); written, started, stopped, queried, removed without administrator rights |
 | `proctitle` | hide secret arguments from `ps`, Task Manager included |
 | `dynlib` | hot reload |
+| `watch` | wait until one of a set of files changes, or a timeout passes: inotify, kqueue, or Windows change notifications on each file's directory (so a rename over the file is seen), polling on WASI, network file systems, or when the kernel refuses; cancelable through `Io`. Its own module (`src/watch`), which `cfg.Watch` and `tui.sources.follow` use too |
 
 ## Security
 

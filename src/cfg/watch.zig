@@ -9,6 +9,9 @@
 //! try watch.run(io, .fromSeconds(2), sink); // sink.send(update) for each update
 //! ```
 //!
+//! `run` wakes when the kernel reports a change to a loaded file's directory (see the
+//! `watch` module), and every `interval` besides.
+//!
 //! A tui program runs the same loop in `Model.stream`, with a sink that wraps each update in
 //! the model's message (see docs/cfg.md). `poll` is one step of it, for a loop of your own.
 //!
@@ -26,6 +29,7 @@ const Diagnostic = @import("Diagnostic.zig");
 const decoding = @import("decode.zig");
 const settings = @import("settings.zig");
 const Change = @import("diff.zig").Change;
+const fswatch = @import("watch");
 
 /// A watch over `config` for the settings type `X` (or a plain struct).
 pub fn Watch(comptime X: type) type {
@@ -112,17 +116,44 @@ pub fn Watch(comptime X: type) type {
             return .{ .failed = .{ .err = err, .diag = diag, .last = w.last } };
         }
 
-        /// Polls now and then every `interval`, handing each update to `sink.send(update)`,
-        /// until the `Io` cancels it (it then returns) or `send` fails.
+        /// Polls now, then whenever a loaded file's directory reports a change (`watch`:
+        /// inotify, kqueue, or Windows' notifications) and at least every `interval`, for
+        /// sources the kernel cannot watch, handing each update to `sink.send(update)`,
+        /// until the `Io` cancels it (it then returns) or `send` fails. After a change it
+        /// waits for the files to stay as they are for `settle` (up to ten times).
         pub fn run(w: *W, io: Io, interval: Io.Duration, sink: anytype) !void {
             while (true) {
+                // Armed before the poll reads the files, so a change while it does is seen.
+                var watcher = try w.watchFiles(io, interval);
+                defer watcher.deinit(io);
                 const update = w.poll(io) catch |err| switch (err) {
                     error.Canceled => return,
                     error.OutOfMemory => |e| return e,
                 };
                 if (update) |u| try sink.send(u);
-                io.sleep(interval, .awake) catch return;
+                const woken = watcher.wait(io, interval) catch return;
+                // An editor that truncates the file and then writes it changes it twice:
+                // let it settle, so the empty file in between is not decoded.
+                var waits: u8 = 0;
+                while (woken and waits < 10) : (waits += 1) {
+                    if (!(watcher.wait(io, settle) catch return)) break;
+                }
             }
+        }
+
+        /// How long a changed file must stay as it is before it is read again.
+        pub const settle: Io.Duration = .fromMilliseconds(20);
+
+        /// A watcher over the files loaded now, includes too.
+        fn watchFiles(w: *W, io: Io, interval: Io.Duration) Allocator.Error!fswatch.Watcher {
+            const gpa = w.arena.child_allocator;
+            var paths: std.ArrayList(fswatch.Path) = .empty;
+            defer paths.deinit(gpa);
+            for (w.config.files.items) |file| switch (file.from) {
+                .file => |dir| try paths.append(gpa, .{ .dir = dir, .sub_path = file.name }),
+                .text, .source => {},
+            };
+            return .init(io, gpa, paths.items, .{ .poll = interval });
         }
     };
 }
@@ -193,4 +224,84 @@ test "run hands updates to the sink and stops when it fails" {
     var got: []const u8 = "";
     try testing.expectError(error.Done, watch.run(io, .fromMilliseconds(1), Sink{ .got = &got }));
     try testing.expectEqualStrings("x", got);
+}
+
+test "run does not report the empty file an in-place save passes through" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 1\n" });
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    var w: Watch(Settings) = .init(testing.allocator, &config, .{});
+    defer w.deinit();
+    const Sink = struct {
+        ports: *std.ArrayList(u16),
+        lock: *std.atomic.Mutex,
+        pub fn send(s: @This(), update: Watch(Settings).Update) error{ Done, OutOfMemory }!void {
+            const port = update.value.value.port;
+            while (!s.lock.tryLock()) std.atomic.spinLoopHint();
+            defer s.lock.unlock();
+            try s.ports.append(testing.allocator, port);
+            if (port == 2) return error.Done;
+        }
+    };
+    var ports: std.ArrayList(u16) = .empty;
+    defer ports.deinit(testing.allocator);
+    var lock: std.atomic.Mutex = .unlocked;
+    const Run = struct {
+        fn run(x: *Watch(Settings), sink: Sink) !void {
+            return x.run(testing.io, .fromSeconds(60), sink);
+        }
+    };
+    var future = try io.concurrent(Run.run, .{ &w, Sink{ .ports = &ports, .lock = &lock } });
+    defer future.cancel(io) catch {};
+    while (true) {
+        while (!lock.tryLock()) std.atomic.spinLoopHint();
+        const n = ports.items.len;
+        lock.unlock();
+        if (n == 1) break;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    const file = try tmp.dir.createFile(io, "app.toml", .{}); // truncates
+    try io.sleep(.fromMilliseconds(10), .awake);
+    try file.writePositionalAll(io, "port = 2\n", 0);
+    file.close(io);
+    try testing.expectError(error.Done, future.await(io));
+    try testing.expectEqualSlices(u16, &.{ 1, 2 }, ports.items);
+}
+
+test "run reports a change before its interval passes" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 1\n" });
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    var w: Watch(Settings) = .init(testing.allocator, &config, .{});
+    defer w.deinit();
+    const Sink = struct {
+        seen: *std.atomic.Value(u16),
+        pub fn send(s: @This(), update: Watch(Settings).Update) error{Done}!void {
+            const port = update.value.value.port;
+            s.seen.store(port, .release);
+            if (port == 2) return error.Done;
+        }
+    };
+    var seen: std.atomic.Value(u16) = .init(0);
+    const Run = struct {
+        fn run(x: *Watch(Settings), sink: Sink) !void {
+            return x.run(testing.io, .fromSeconds(60), sink);
+        }
+    };
+    var future = try io.concurrent(Run.run, .{ &w, Sink{ .seen = &seen } });
+    defer future.cancel(io) catch {};
+    while (seen.load(.acquire) != 1) try io.sleep(.fromMilliseconds(1), .awake);
+    // A new file renamed over the old one, as editors save; a second apart in mtime terms
+    // does not matter, the inode changes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml.new", .data = "port = 2\n" });
+    try tmp.dir.rename("app.toml.new", tmp.dir, "app.toml", io);
+    try testing.expectError(error.Done, future.await(io));
 }
