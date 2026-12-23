@@ -122,6 +122,13 @@ A model may also have:
 ## Input and the terminal
 
 - `tui.Keymap` declares key bindings once, for matching keys and for the help line.
+  Users rebind them: `keymap.parseOverrides` reads `quit = ctrl+q, q` entries (by line or
+  `;`) from a program's configuration, `keymap.checkOverrides` reports unknown actions
+  (with the closest one), keys that are not keys, and entries without keys, across every
+  keymap the program has, and `keymap.useKeys` (`Keymap.rebind`) gives a component its
+  new keys, which its help line then shows; a key an override takes leaves the other
+  actions. The components with a `keys` keymap: `calendar`, `colorpicker`, `diffview`,
+  `image`, `logview`, `menu`, and `terminal`.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
 - `tui.zone` maps mouse clicks, as bubblezone does: a view marks parts of its text
   (`zone.begin(w, id, index)` ... `zone.end(w)`, or `zone.block` for each line of a block),
