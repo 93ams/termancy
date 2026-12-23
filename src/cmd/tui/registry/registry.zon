@@ -175,6 +175,16 @@
             .files = .{"settings.zig"},
             .requires = .{ "form", "input" },
         },
+        .tooltip = .{
+            .summary = "A note beside the part of a zone the pointer rests on, after a delay",
+            .files = .{"tooltip.zig"},
+            .requires = .{},
+        },
+        .menu = .{
+            .summary = "A context menu: a right click or a key opens it; separators, disabled items, shortcuts",
+            .files = .{"menu.zig"},
+            .requires = .{},
+        },
         .terminal = .{
             .summary = "A program in a pane, on a pseudo-terminal: colors, the cursor, scrollback, the mouse",
             .files = .{"terminal.zig"},

@@ -11,6 +11,7 @@
 //! | `Keymap`, `keymap` | key bindings declared once, matched in `update`, listed as help |
 //! | `focus` | focus rings and grids for moving between components |
 //! | `Drag` | press, motion, and release in a zone, for reordering and resizing |
+//! | `Hover` | the part of a zone under the pointer, for hover styles and tooltips |
 //! | `Selection` | selecting and copying screen text, full screen (`Options.selection`) |
 //! | `motion` | `Spring`, `Projectile`, and `Animation` (a value moved over frames), as harmonica |
 //! | `Theme` | the styles of a few roles (accent, muted, selected, ...) every component takes |
@@ -122,6 +123,7 @@ pub const zone = term.zone;
 pub const keymap = @import("keymap.zig");
 pub const focus = @import("focus.zig");
 pub const Drag = @import("Drag.zig");
+pub const Hover = @import("Hover.zig");
 pub const Selection = @import("Selection.zig");
 pub const motion = @import("motion.zig");
 pub const plain = @import("plain.zig");
@@ -142,6 +144,7 @@ test {
     std.testing.refAllDecls(keymap);
     std.testing.refAllDecls(focus);
     std.testing.refAllDecls(Drag);
+    std.testing.refAllDecls(Hover);
     std.testing.refAllDecls(Selection);
     std.testing.refAllDecls(motion);
     std.testing.refAllDecls(plain);

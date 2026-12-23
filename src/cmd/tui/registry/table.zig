@@ -102,6 +102,8 @@ gpa: ?std.mem.Allocator = null,
 sized: [max_columns]?usize = @splat(null),
 /// A column line being dragged.
 drag: ?Drag = null,
+/// The row under the pointer (`tui.Hover`), drawn in `styles.hover`.
+hover: tui.Hover = .{},
 /// Whether `matches` comes from `filterRows` rather than only from sorting.
 filtered: bool = false,
 status: Status = .active,
@@ -153,11 +155,16 @@ pub const Styles = struct {
     border: tui.Style = .{ .fg = .{ .indexed = 238 } },
     /// The focused column's title, when the table sorts or resizes: underlined as well.
     focused_header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true, .underline = true },
+    /// The row under the pointer, unless it is highlighted.
+    hover: tui.Style = .{ .underline = true },
 
     pub fn fromTheme(theme: tui.Theme) Styles {
         var focused = theme.title;
         focused.underline = true;
+        var hover = theme.text;
+        hover.underline = true;
         return .{
+            .hover = hover,
             .focused_header = focused,
             .header = theme.title,
             .cell = theme.text,
@@ -540,6 +547,7 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
 
 /// The wheel moves the cursor; a left click on a row chooses it.
 fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
+    _ = table.hover.feed(mouse, table.zone);
     if (table.handleHeaderMouse(mouse)) return .none;
     if (!table.selectable) return .none;
     switch (mouse.button) {
@@ -608,7 +616,9 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         const row = table.rowAt(i);
         try w.writeByte('\n');
         const highlighted = table.selectable and i == table.cursor;
-        const style = if (highlighted) table.styles.selected else table.styles.cell;
+        const style = if (highlighted)
+            table.styles.selected
+        else if (table.hover.index() == i) table.styles.hover else table.styles.cell;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
         try table.writeRow(w, columns, row, style, false);
         if (table.selectable) try tui.zone.end(w);

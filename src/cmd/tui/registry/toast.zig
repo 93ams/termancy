@@ -152,24 +152,7 @@ pub fn over(
     const bottom = t.corner == .bottom_left or t.corner == .bottom_right;
     const x = if (right) size.width -| block.width else 0;
     const y = if (bottom) size.height -| block.height else 0;
-    var lines = std.mem.splitScalar(u8, screen, '\n');
-    var stack_lines = std.mem.splitScalar(u8, stack.written(), '\n');
-    const rows = @max(size.height, std.mem.count(u8, screen, "\n") + 1);
-    for (0..rows) |row| {
-        if (row > 0) try w.writeByte('\n');
-        const line = lines.next() orelse "";
-        if (row < y or row >= y + block.height) {
-            try w.writeAll(line);
-            continue;
-        }
-        // The screen's columns left of the stack, the stack's row, then the rest.
-        try tui.width.cut(w, line, 0, x);
-        try w.splatByteAll(' ', x -| tui.width.of(line));
-        try w.writeAll(tui.ansi.reset);
-        try tui.layout.writePadded(w, stack_lines.next() orelse "", block.width, .start);
-        try w.writeAll(tui.ansi.reset);
-        try tui.width.cut(w, line, x + block.width, std.math.maxInt(usize));
-    }
+    try tui.layout.overlay(w, screen, stack.written(), x, y);
 }
 
 const testing = std.testing;

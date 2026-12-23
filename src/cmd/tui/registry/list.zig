@@ -16,7 +16,8 @@
 //!
 //! The mouse (with `Options.mouse` in a full-screen program): the wheel moves the cursor,
 //! and a click puts it on the item clicked: each row is part of the zone `zone`
-//! (`tui.zone`), so the list need not know where on screen it is drawn.
+//! (`tui.zone`), so the list need not know where on screen it is drawn. The row under the
+//! pointer shows in `styles.hover` (`tui.Hover`; every movement with `Cmd.mouse(.motion)`).
 //!
 //! Reordering, with `reorderable`: alt+up and alt+down move the highlighted item, and a row
 //! dragged onto another drops there (the target row shows `drop_prefix` meanwhile; Escape
@@ -57,6 +58,8 @@ drop_prefix: []const u8 = "» ",
 /// The drag under way, and the row it would drop on.
 drag: tui.Drag = .{},
 drop: ?usize = null,
+/// The row under the pointer.
+hover: tui.Hover = .{},
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -65,10 +68,15 @@ pub const Styles = struct {
     /// The highlighted item's text, when it differs from its prefix.
     cursor_text: ?tui.Style = null,
     item: tui.Style = .{},
+    /// The item under the pointer, unless it is highlighted.
+    hover: tui.Style = .{ .underline = true },
 
-    /// The roles of `theme`: the cursor in `accent`, items in `text`.
+    /// The roles of `theme`: the cursor in `accent`, items in `text`, the hovered one
+    /// underlined.
     pub fn fromTheme(theme: tui.Theme) Styles {
-        return .{ .cursor = theme.accent, .item = theme.text };
+        var hover = theme.text;
+        hover.underline = true;
+        return .{ .cursor = theme.accent, .item = theme.text, .hover = hover };
     }
 };
 
@@ -116,6 +124,7 @@ pub fn handleKey(list: *List, key: tui.input.Key) bool {
 /// Applies a mouse event: the wheel moves the cursor; a left click on a row puts the
 /// cursor on its item and returns that item's index.
 pub fn handleMouse(list: *List, mouse: tui.input.Mouse) ?usize {
+    _ = list.hover.feed(mouse, list.zone);
     switch (mouse.button) {
         .wheel_up => list.moveBy(-1),
         .wheel_down => list.moveBy(1),
@@ -251,7 +260,9 @@ pub fn view(list: *const List, w: *std.Io.Writer) std.Io.Writer.Error!void {
 /// The style item `index`'s text is drawn in, for models that restart it after a style of
 /// their own within the row.
 pub fn textStyle(list: *const List, index: usize) tui.Style {
-    if (index != list.cursor) return list.styles.item;
+    if (index != list.cursor) {
+        return if (list.hover.index() == index) list.styles.hover else list.styles.item;
+    }
     return list.styles.cursor_text orelse list.styles.cursor;
 }
 
@@ -543,4 +554,17 @@ test "with the program's text selection on, a drag selects instead of moving the
     try d.drag(try d.zoneAt(rows, 0), try d.zoneAt(rows, 2));
     try testing.expect(!d.program.selection.shown);
     try d.expectFrame("  b\n  c\n> a");
+}
+
+test "the row under the pointer is drawn in styles.hover, with motion only" {
+    var d: tui.testing.Driver(List) = undefined;
+    try startList(&d, .{ .items = fruits[0..3], .styles = .{ .cursor = .{}, .hover = .{ .bold = true } } });
+    defer d.deinit();
+    const banana = try d.zoneAt(tui.zone.id("list"), 1);
+    try d.mouse(banana.x, banana.y, .wheel_down, .press);
+    try d.mouse(banana.x, banana.y, .wheel_up, .press);
+    try testing.expectEqual(null, d.model().hover.index());
+    try d.mouse(banana.x, banana.y, .none, .motion);
+    try testing.expectEqual(1, d.model().hover.index());
+    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "\x1b[1mbanana") != null);
 }

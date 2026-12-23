@@ -45,6 +45,8 @@ pub const DatePicker = @import("datepicker.zig");
 pub const Calendar = @import("calendar.zig");
 pub const Settings = @import("settings.zig");
 pub const Terminal = @import("terminal.zig");
+pub const Tooltip = @import("tooltip.zig");
+pub const Menu = @import("menu.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -72,6 +74,7 @@ pub const files = [_]File{
     .{ .name = "list.zig", .source = @embedFile("list.zig") },
     .{ .name = "logview.zig", .source = @embedFile("logview.zig") },
     .{ .name = "markdown.zig", .source = @embedFile("markdown.zig") },
+    .{ .name = "menu.zig", .source = @embedFile("menu.zig") },
     .{ .name = "multiprogress.zig", .source = @embedFile("multiprogress.zig") },
     .{ .name = "multiselect.zig", .source = @embedFile("multiselect.zig") },
     .{ .name = "pager.zig", .source = @embedFile("pager.zig") },
@@ -91,6 +94,7 @@ pub const files = [_]File{
     .{ .name = "textarea.zig", .source = @embedFile("textarea.zig") },
     .{ .name = "timer.zig", .source = @embedFile("timer.zig") },
     .{ .name = "toast.zig", .source = @embedFile("toast.zig") },
+    .{ .name = "tooltip.zig", .source = @embedFile("tooltip.zig") },
     .{ .name = "tree.zig", .source = @embedFile("tree.zig") },
     .{ .name = "viewport.zig", .source = @embedFile("viewport.zig") },
 };
@@ -112,6 +116,7 @@ test {
     std.testing.refAllDecls(@import("list.zig"));
     std.testing.refAllDecls(@import("logview.zig"));
     std.testing.refAllDecls(@import("markdown.zig"));
+    std.testing.refAllDecls(@import("menu.zig"));
     std.testing.refAllDecls(@import("multiprogress.zig"));
     std.testing.refAllDecls(@import("multiselect.zig"));
     std.testing.refAllDecls(@import("pager.zig"));
@@ -131,6 +136,7 @@ test {
     std.testing.refAllDecls(@import("textarea.zig"));
     std.testing.refAllDecls(@import("timer.zig"));
     std.testing.refAllDecls(@import("toast.zig"));
+    std.testing.refAllDecls(@import("tooltip.zig"));
     std.testing.refAllDecls(@import("tree.zig"));
     std.testing.refAllDecls(@import("viewport.zig"));
 }
@@ -165,7 +171,8 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
         @import("calendar.zig"),          @import("datepicker.zig"),  @import("colorpicker.zig"),
         @import("diffview.zig"),          @import("logview.zig"),     @import("image.zig"),
-        @import("terminal.zig"),          @import("help.zig").Help(Action),
+        @import("terminal.zig"),          @import("tooltip.zig"),     @import("menu.zig"),
+        @import("help.zig").Help(Action),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);

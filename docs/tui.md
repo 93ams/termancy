@@ -128,6 +128,13 @@ A model may also have:
   motion while a button is held. A `reorderable` `list` moves items by dragging (and
   alt+up, alt+down), and `split` resizes panes by dragging the border between them (and
   alt+shift with the arrows).
+- `tui.Hover` follows the part of a zone under the pointer, for hover styles and tooltips:
+  fed `.mouse` messages, it says which part the pointer is over and that part's
+  rectangle. Hovering is opt-in: a pointer moving with no button held is reported only
+  after `Cmd.mouse(.motion)` (any-event tracking, mode 1003). `list` (and so `select`,
+  `multiselect`, `filter`) and `table` draw the row under the pointer in `styles.hover`.
+- `tui.layout.overlay` writes a block over a screen at a column and row, the screen's zones
+  kept beside it: how `toast`, `tooltip`, and `menu` draw over a view.
 - `Options.selection` selects text on the screen of a full-screen program with the mouse,
   whose capture takes the terminal's own selection (most terminals give it back while
   shift is held): a left drag selects cells in reading order, or a rectangle with alt; a
@@ -202,5 +209,6 @@ it.
 | `diffview` | two texts compared side by side or unified (`term.diff`): changed words highlighted, line numbers, n/N between hunks |
 | `image` | a picture in a box of cells, to fill, contain, or cover it: kitty (by id), iTerm2, sixel, or half blocks, or its alt text without a protocol; drawn again only when it moves |
 | `logview` | a log fed line by line (`tui.sources.follow`): levels detected and colored, a typed filter, a lowest level, following the tail, a cap on lines kept |
+| `tooltip`, `menu` | a note beside the part the pointer rests on, after a delay; a context menu opened by a right click or shift+f10, with separators, disabled items, and shortcuts, chosen by keys, a click, or the pointer, closed by esc or a click outside |
 | `terminal` | a program in a pane on a pseudo-terminal (`term.Pty`, ConPTY on Windows) drawn by `term.vt`: colors, wide characters, the cursor; keys, pastes, and the mouse go to it while focused (ctrl+] releases it), the wheel scrolls back, resizes reach it, and how it ended shows and arrives as a message |
 | `colorpicker` | the 16 colors, the 256, or any color by hue, saturation, and value or typed hex; the views follow the terminal's colors (`level`) |

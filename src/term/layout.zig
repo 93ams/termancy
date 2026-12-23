@@ -489,6 +489,39 @@ pub fn compose(
     }
 }
 
+/// Writes `base` with `block` over it, the block's top left at column `x` of line `y`: a
+/// menu, a tooltip, a toast. The base's escapes, zone marks among them, are kept, so what
+/// is beside the block keeps its colors and stays clickable; lines are added below the
+/// base when the block reaches past it.
+pub fn overlay(
+    w: *Writer,
+    base: []const u8,
+    block: []const u8,
+    x: usize,
+    y: usize,
+) Writer.Error!void {
+    const block_size = size(block);
+    var lines = std.mem.splitScalar(u8, base, '\n');
+    var block_lines = std.mem.splitScalar(u8, block, '\n');
+    const rows = @max(std.mem.count(u8, base, "\n") + 1, y + block_size.height);
+    const reset = "\x1b[0m";
+    for (0..rows) |row| {
+        if (row > 0) try w.writeByte('\n');
+        const line = lines.next() orelse "";
+        if (row < y or row >= y + block_size.height) {
+            try w.writeAll(line);
+            continue;
+        }
+        // The base's columns left of the block, the block's row, then the rest.
+        try width.cut(w, line, 0, x);
+        try w.splatByteAll(' ', x -| width.of(line));
+        try w.writeAll(reset);
+        try writePadded(w, block_lines.next() orelse "", block_size.width, .start);
+        try w.writeAll(reset);
+        try width.cut(w, line, x + block_size.width, std.math.maxInt(usize));
+    }
+}
+
 const testing = std.testing;
 
 fn expectJoin(
@@ -759,4 +792,12 @@ test "compose keeps zone marks, so clicks find the blocks" {
     try b.layout(out.written(), .{ .width = 10 });
     const found = b.zones.find(7, 0).?;
     try testing.expectEqual(zone.Rect{ .x = 0, .y = 0, .width = 4, .height = 1 }, found);
+}
+
+test overlay {
+    var buffer: [256]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    try overlay(&w, "abcdef\nghijkl", "XY\nZ", 2, 1);
+    const expected = "abcdef\ngh\x1b[0mXY\x1b[0mkl\n  \x1b[0mZ \x1b[0m";
+    try testing.expectEqualStrings(expected, w.buffered());
 }
