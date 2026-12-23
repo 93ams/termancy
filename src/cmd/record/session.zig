@@ -126,6 +126,8 @@ pub fn run(
     try env.put("PS1", "> ");
     try env.put("PROMPT", "> ");
     try env.put("TERMANCY_RECORDING", "1");
+    // A recording is the same every time: no "new version available" line in it.
+    try env.put("NO_UPDATE_NOTIFIER", "1");
     var argv_buffer: [8][]const u8 = undefined;
     const argv = shellArgv(config.shell, &argv_buffer);
     var pty = term.Pty.spawn(

@@ -66,8 +66,9 @@ an origin check, and an xterm.js page with a `title`. `handlerFor` makes a typed
 | | |
 |---|---|
 | `version` | semver |
-| `update` | release lookup with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, signed patches from the running version with a fallback to the whole asset, atomic swap with rollback |
+| `update` | release lookup (`latest`) with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, signed patches from the running version with a fallback to the whole asset, atomic swap with rollback |
 | `delta` | binary patches between versions of a file: rsync-style block matching grown bsdiff-style, gzip; `apply` checks the old and new files' hashes and bounds every copy |
 | `manifests` | Homebrew, Scoop, PKGBUILD, Debian control |
 | `remote` | a file over HTTP with an ETag cache that serves the last copy offline |
+| `update_notice` | "brew 1.3.0 is available" on standard error after a command: a lookup at most once per `interval` (a day), concurrent with the command and never waited for, its result cached in the state directory for the next run; only at a terminal, never in CI, off with `<APP>_NO_UPDATE_NOTICE` or `NO_UPDATE_NOTIFIER` ([cookbook](cookbook.md#telling-users-a-new-version-is-out)) |
 | `download` | `sys.download(client, url, dir, path, .{ .sha256, .progress, .@"resume", .retries, .timeout, .max_size })`: a URL to `<path>.part`, renamed into place once whole and matching its SHA-256; resumed with `Range` and `If-Range` (a strong `ETag` or `Last-Modified`, kept in `<path>.part.meta`) after a dropped connection or an earlier run, from zero when the file changed; retried with doubling backoff on network errors, timeouts, and 5xx; progress through a callback (`term.live` can draw it). `update` and `remote` make their requests through it |

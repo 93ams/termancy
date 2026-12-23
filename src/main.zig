@@ -78,8 +78,13 @@ pub fn main(init: std.process.Init) u8 {
         .pager = true,
         .color_flag = true,
     };
+    var notice: update_command.Notice = undefined;
+    notice.start(init);
+    defer notice.finish(init.io);
     return app.run(init);
 }
+
+const update_command = @import("cmd/update.zig");
 
 /// Deletes the `termancy.exe.old` that `termancy update` leaves on Windows, which cannot
 /// delete a running executable: the update's own process still runs the old one.

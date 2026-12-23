@@ -47,6 +47,11 @@ pub const command = cli.command(.{
     \\Without --yes, asks for confirmation on the terminal; without one (or under CI) it
     \\refuses instead, before any network access, so a script never waits on a prompt.
     \\-v logs the URLs, the archive chosen, and the checks made.
+    \\
+    \\At a terminal, termancy says after any command when a newer release is out, from a
+    \\lookup made at most once a day while a command runs (never waited for, so a quick
+    \\command may cancel it). update.notice = false in config.toml, or
+    \\TERMANCY_NO_UPDATE_NOTICE=1 or NO_UPDATE_NOTIFIER=1, turns that off; CI never sees it.
     ,
     .flags = update_flags,
     .confirm = true,
@@ -429,6 +434,79 @@ fn applyFailed(ctx: *cli.Context, plan: update.Plan, err: update.ApplyError) Rep
         => |e| ctx.fail("cannot install the update: {t}; nothing was changed", .{e}),
         error.OutOfMemory => error.OutOfMemory,
     };
+}
+
+/// The line after a command at a terminal, "termancy 1.3.0 is available (this is 1.2.0);
+/// run `termancy update`", from a lookup made at most once a day while a command runs
+/// (`sys.update_notice`). Off with `update.notice = false` in termancy's config.toml,
+/// `TERMANCY_NO_UPDATE_NOTICE`, `NO_UPDATE_NOTIFIER`, or under CI; `update.channel` (and
+/// `TERMANCY_CHANNEL`) says whether pre-releases count. `main` starts and finishes it.
+pub const Notice = struct {
+    client: std.http.Client = undefined,
+    http: update.HttpTransport = undefined,
+    inner: sys.update_notice.Notice = undefined,
+    started: bool = false,
+
+    pub fn start(n: *Notice, init: std.process.Init) void {
+        n.* = .{};
+        const io = init.io;
+        const interactive = std.Io.File.stderr().isTty(io) catch false;
+        // The cheap checks first: nothing else runs off a terminal, so scripts and tests
+        // never read the config or the cache for it.
+        if (!sys.update_notice.enabled(init.environ_map, "termancy", interactive)) return;
+        const args = init.minimal.args.toSlice(init.arena.allocator()) catch return;
+        if (args.len > 1 and std.mem.eql(u8, args[1], "update")) return;
+        const channel = noticeChannel(io, init.gpa, init.environ_map) orelse return;
+        n.client = .{ .allocator = init.gpa, .io = io };
+        n.http = .{
+            .client = &n.client,
+            .timeout = timeout,
+            .user_agent = "termancy/" ++ version,
+        };
+        n.inner.start(io, init.gpa, init.environ_map, interactive, n.http.transport(), .{
+            .app = "termancy",
+            .current = comptime sys.Version.parse(version) catch unreachable,
+            .source = source,
+            .allow_prerelease = channel == .beta,
+            .command = "termancy update",
+        });
+        n.started = true;
+    }
+
+    pub fn finish(n: *Notice, io: std.Io) void {
+        if (!n.started) return;
+        var buffer: [256]u8 = undefined;
+        var stderr = std.Io.File.stderr().writer(io, &buffer);
+        n.inner.finish(&stderr.interface);
+        n.client.deinit();
+        n.started = false;
+    }
+};
+
+/// The channel for the notice, or null when termancy's config turns it off. A config that
+/// cannot be read leaves the notice on, on the stable channel: the command itself reports
+/// the config's errors.
+fn noticeChannel(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+) ?Channel {
+    var config: cfg.Config = .init(gpa);
+    defer config.deinit();
+    config.useEnv(environ);
+    const env_channel: ?Channel = if (environ.get("TERMANCY_CHANNEL")) |name|
+        std.meta.stringToEnum(Channel, name)
+    else
+        null;
+    const options: cfg.Config.AppFileOptions = .{ .env = "TERMANCY_CONFIG" };
+    var diag: cfg.Diagnostic = .{};
+    const file = config.loadAppFile(io, "termancy", options, &diag) catch
+        return env_channel orelse .stable;
+    if (!file.found) return env_channel orelse .stable;
+    if ((config.getBool("update.notice") catch null) == false) return null;
+    if (env_channel) |channel| return channel;
+    const name = (config.getString("update.channel") catch null) orelse return .stable;
+    return std.meta.stringToEnum(Channel, name) orelse .stable;
 }
 
 // Tests: the whole flow over an in-memory transport, so nothing touches the network.

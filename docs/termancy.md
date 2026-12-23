@@ -224,6 +224,6 @@ the path can come from `TERMANCY_FILE_PATH`.
 
 | command | |
 |---|---|
-| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one) |
+| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one). At a terminal, termancy says after a command when a newer release is out, from a lookup made at most once a day while a command runs; `update.notice = false` in its config.toml, `TERMANCY_NO_UPDATE_NOTICE=1`, or `NO_UPDATE_NOTIFIER=1` turns that off |
 | `service install -- args...`, `show`, `status`, `start`, `stop`, `uninstall` | termancy as a per-user background service: a systemd user unit, a launchd agent, or a Windows logon task, with a log in the state directory and a restart policy |
 | `version`, `help [command...]`, `help --search <words>` | |

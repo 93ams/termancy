@@ -20,6 +20,8 @@ pub const manifests = @import("manifests.zig");
 pub const remote = @import("remote.zig");
 /// A URL to a file: resumed, retried, checked, renamed into place.
 pub const download = @import("download.zig");
+/// A "new version available" line after a command, from a cached, concurrent lookup.
+pub const update_notice = @import("update_notice.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -31,4 +33,5 @@ test {
     std.testing.refAllDecls(manifests);
     std.testing.refAllDecls(remote);
     std.testing.refAllDecls(download);
+    std.testing.refAllDecls(update_notice);
 }

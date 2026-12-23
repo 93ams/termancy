@@ -32,6 +32,39 @@ Follow a file as `tail -f` does and browse it full screen:
 
 Example: [`logs`](../examples/logs/main.zig) (`zig-out/bin/logs app.log`, or `--demo`).
 
+## Telling users a new version is out
+
+An app on `cli` and `sys` prints "brew 1.3.0 is available (this is 1.2.0); run `brew
+update`" after a command, at most one lookup a day, never waiting for it:
+
+```zig
+pub fn main(init: std.process.Init) u8 {
+    var client: std.http.Client = .{ .allocator = init.gpa, .io = init.io };
+    defer client.deinit();
+    var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(10) };
+    var notice: sys.update_notice.Notice = undefined;
+    const interactive = std.Io.File.stderr().isTty(init.io) catch false;
+    notice.start(init.io, init.gpa, init.environ_map, interactive, http.transport(), .{
+        .app = "brew",
+        .current = comptime sys.Version.parse(version) catch unreachable,
+        .source = .{ .owner = "acme", .repo = "brew" },
+        .command = "brew update",
+    });
+    var buffer: [256]u8 = undefined;
+    var stderr = std.Io.File.stderr().writer(init.io, &buffer);
+    defer notice.finish(&stderr.interface);
+    return app.run(init);
+}
+```
+
+- the lookup (`sys.update.latest`) runs while the command does, when the last one is a
+  day old (`interval`); a command that ends first cancels it;
+- the line shows what an earlier lookup found, cached in `update-check` in the app's state
+  directory;
+- nothing runs off a terminal, in CI, or with `BREW_NO_UPDATE_NOTICE` or
+  `NO_UPDATE_NOTIFIER` set; give users a config setting too, as `termancy` does
+  (`update.notice = false`).
+
 ## A REPL with history and completion
 
 `cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line

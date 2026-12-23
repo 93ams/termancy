@@ -876,17 +876,40 @@ pub const CheckError = Transport.Error || ParseError || DecideError || error{Inv
 /// Looks up the latest release and decides whether it is an update. Results live in
 /// `arena`.
 pub fn check(arena: Allocator, transport: Transport, options: Options) CheckError!Check {
-    if (options.allow_prerelease) {
-        const url = try releasesUrl(arena, options.source);
-        const body = try transport.get(arena, url, options.limits.metadata);
-        const release = newest(try parseReleases(arena, body), true) orelse
-            return .{ .up_to_date = options.current };
-        return decide(arena, release, options);
-    }
-    const url = try latestReleaseUrl(arena, options.source);
-    const body = try transport.get(arena, url, options.limits.metadata);
-    const release = try parseRelease(arena, body);
+    const release = try latest(arena, transport, options.source, .{
+        .allow_prerelease = options.allow_prerelease,
+        .limit = options.limits.metadata,
+    }) orelse return .{ .up_to_date = options.current };
     return decide(arena, release, options);
+}
+
+/// What `latest` looks for.
+pub const Discover = struct {
+    /// Take the newest release of the list, pre-releases too, rather than the latest.
+    allow_prerelease: bool = false,
+    /// The JSON's size limit.
+    limit: usize = (Limits{}).metadata,
+};
+
+/// Everything `latest` can fail with.
+pub const LatestError = Transport.Error || ParseError || error{InvalidSource};
+
+/// The latest release at `source` (`/releases/latest`), or with `allow_prerelease` the
+/// newest of the list (`/releases`, null when it has none). Results live in `arena`.
+pub fn latest(
+    arena: Allocator,
+    transport: Transport,
+    source: Source,
+    discover: Discover,
+) LatestError!?Release {
+    if (discover.allow_prerelease) {
+        const url = try releasesUrl(arena, source);
+        const body = try transport.get(arena, url, discover.limit);
+        return newest(try parseReleases(arena, body), true);
+    }
+    const url = try latestReleaseUrl(arena, source);
+    const body = try transport.get(arena, url, discover.limit);
+    return try parseRelease(arena, body);
 }
 
 /// Everything `apply` can fail with.
