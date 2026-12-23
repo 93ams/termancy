@@ -59,11 +59,30 @@ pub const Options = struct {
     /// (`LineEditor.historyHint`). Suggestions show only where standard error takes color,
     /// since without it they would look typed.
     hints: bool = true,
+    /// The editor's keys: readline's, or vi's (see `LineEditor`). Null: vi's when the
+    /// environment variable `<APP>_EDITING_MODE` (the app's name in SCREAMING_SNAKE) is
+    /// `vi`, else readline's.
+    editing_mode: ?EditingMode = null,
     /// Mark prompts and command output for the terminal (OSC 133, see the top of the
     /// file). Null marks them where the default reader edits lines at a terminal that takes
     /// escapes (`TERM` is not `dumb`); not for lines read from `env.in` or by `read_line`.
     shell_integration: ?bool = null,
 };
+
+/// The keys the line editor takes.
+pub const EditingMode = enum { emacs, vi };
+
+/// The editing mode `options` asks for, or the environment.
+fn editingMode(app: App, env: App.Environment, options: Options) EditingMode {
+    if (options.editing_mode) |mode| return mode;
+    var name: [64]u8 = undefined;
+    var w: Io.Writer = .fixed(&name);
+    for (app.displayName()) |c| w.writeByte(if (c == '-') '_' else std.ascii.toUpper(c)) catch
+        return .emacs;
+    w.writeAll("_EDITING_MODE") catch return .emacs;
+    const value = env.environ.get(w.buffered()) orelse return .emacs;
+    return if (std.mem.eql(u8, value, "vi")) .vi else .emacs;
+}
 
 // shortcut: no OSC 7 (the current directory): commands run in the process's directory,
 // which the shell the REPL was started from already reported; add it with a hostname once
@@ -207,6 +226,7 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
             .continues = options.continues,
             .continuation = options.continuation_prompt,
             .hint = if (options.hints and env.err_color != .none) LineEditor.historyHint else null,
+            .vi = if (editingMode(app, env, options) == .vi) .{} else null,
         };
     }
     const marking = marks(options, env, repl.editor != null);
@@ -382,6 +402,26 @@ test "at a terminal, prompts, commands, and their output are marked (OSC 133)" {
     try testing.expectEqual(0, term.width.of(mark_prompt ++ mark_input ++ mark_output));
     try environ.put("TERM", "dumb");
     try testing.expect(!marks(.{}, env, true));
+}
+
+test "the editing mode: the option, else <APP>_EDITING_MODE" {
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var sink: Io.Writer.Discarding = .init(&.{});
+    const env: App.Environment = .{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .environ = &environ,
+        .out = &sink.writer,
+        .err = &sink.writer,
+    };
+    const app: App = .{ .root = &root, .name = "my-app" };
+    try testing.expectEqual(.emacs, editingMode(app, env, .{}));
+    try environ.put("MY_APP_EDITING_MODE", "vi");
+    try testing.expectEqual(.vi, editingMode(app, env, .{}));
+    try testing.expectEqual(.emacs, editingMode(app, env, .{ .editing_mode = .emacs }));
+    try environ.put("MY_APP_EDITING_MODE", "emacs");
+    try testing.expectEqual(.vi, editingMode(app, env, .{ .editing_mode = .vi }));
 }
 
 test "the end of input ends the shell with the last status" {

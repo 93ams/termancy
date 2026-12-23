@@ -1,7 +1,13 @@
 //! The line editor `cli.repl` reads with at a terminal, with readline's keys: left and
-//! right (ctrl+b, ctrl+f), home and end (ctrl+a, ctrl+e), backspace and delete, ctrl+w
-//! (the word before the cursor), ctrl+u and ctrl+k (the line before and after it). Up and
-//! down (ctrl+p, ctrl+n) walk the history, keeping the line being typed. Tab completes the
+//! right (ctrl+b, ctrl+f), alt+b and alt+f by words, home and end (ctrl+a, ctrl+e),
+//! backspace and delete. Up and down (ctrl+p, ctrl+n) walk the history, keeping the line
+//! being typed.
+//!
+//! Ctrl+w kills the word before the cursor, alt+d the word after it, ctrl+u and ctrl+k the
+//! line before and after it: killed text goes on a kill ring (kills in a row join into
+//! one), ctrl+y yanks the newest back, and alt+y right after a yank swaps it for the one
+//! before. Ctrl+_ (also ctrl+/, which most terminals send as the same key) undoes the last
+//! edit; typed text is undone a word at a time, as readline does. Tab completes the
 //! word before the cursor: one match is filled in, several fill in what they share and are
 //! listed. Enter submits; ctrl+d on an empty line ends the input; ctrl+c drops the line.
 //!
@@ -13,6 +19,13 @@
 //! suggests the rest of the line, drawn dimmed after the cursor; right or end (ctrl+f,
 //! ctrl+e) at the end of the line takes it. A line wider than the terminal wraps, and is
 //! redrawn from its first row.
+//!
+//! With `vi` set, vi's keys: the line starts in insert mode, where readline's keys work;
+//! esc goes to normal mode, which moves with h l w b e 0 $ and f t F T (a character),
+//! edits with x D C p P, d and c before a motion (dw, cw, d$, df,, ...) or doubled (dd,
+//! cc), goes back to insert with i a I A, undoes with u, repeats the last change with `.`,
+//! and walks the history with k and j. The cursor is a bar in insert mode and a block in
+//! normal mode (`DECSCUSR`), and is put back to the terminal's own when the line ends.
 //!
 //! `key` edits; `draw` shows the line; `readLine` runs both on a terminal in raw mode.
 
@@ -58,9 +71,50 @@ search: ?Search = null,
 query: std.ArrayList(u8) = .empty,
 /// The line and cursor before the search began, put back when it is canceled.
 saved: std.ArrayList(u8) = .empty,
+/// Killed text, oldest first: ctrl+y yanks the newest. Kept from line to line.
+kills: std.ArrayList([]u8) = .empty,
+/// The line before each edit, oldest first, for ctrl+_.
+undos: std.ArrayList(Snapshot) = .empty,
+/// What the last key did: kills in a row join, alt+y follows a yank, typing groups.
+last: Last = .other,
+/// Where the last yank put its text, and the kill it was, for alt+y.
+yanked: struct { start: usize = 0, end: usize = 0, index: usize = 0 } = .{},
+/// Vi's keys, and where they are; null for readline's alone.
+vi: ?Vi = null,
+
+/// Vi's state: the mode, a command waiting for more keys, the last change for `.`.
+pub const Vi = struct {
+    mode: enum { insert, normal } = .insert,
+    /// `d` or `c` waiting for a motion.
+    operator: ?u8 = null,
+    /// `f`, `t`, `F`, or `T` waiting for its character.
+    find: ?u8 = null,
+    /// The keys of the last change, which `.` types again.
+    change: std.ArrayList(Key) = .empty,
+    /// The keys of the change being made, while one is.
+    recording: ?std.ArrayList(Key) = null,
+    /// `.` is typing `change`.
+    replaying: bool = false,
+
+    fn deinit(v: *Vi, gpa: Allocator) void {
+        v.change.deinit(gpa);
+        if (v.recording) |*r| r.deinit(gpa);
+    }
+};
 
 /// What a key did.
 pub const Outcome = enum { editing, submitted, ended, canceled, complete };
+
+/// The line and cursor before an edit.
+pub const Snapshot = struct { text: []u8, cursor: usize };
+
+/// What a key did, as far as the next key cares.
+pub const Last = enum { other, typing, kill, yank };
+
+/// The most kills kept; older ones are dropped.
+pub const max_kills = 16;
+/// The most edits that can be undone.
+pub const max_undos = 100;
 
 pub const Search = struct {
     /// The history entry the query was found in; null before it is found.
@@ -76,19 +130,44 @@ pub fn deinit(e: *LineEditor) void {
     e.draft.deinit(e.gpa);
     e.query.deinit(e.gpa);
     e.saved.deinit(e.gpa);
+    for (e.kills.items) |text| e.gpa.free(text);
+    e.kills.deinit(e.gpa);
+    e.forgetUndos();
+    e.undos.deinit(e.gpa);
+    if (e.vi) |*v| v.deinit(e.gpa);
     if (e.decoder) |*d| d.deinit();
+}
+
+/// Drops the edits to undo, as a new line starts.
+fn forgetUndos(e: *LineEditor) void {
+    for (e.undos.items) |snapshot| e.gpa.free(snapshot.text);
+    e.undos.clearRetainingCapacity();
 }
 
 /// Applies `k`. `.complete` asks the caller for the completions of `beforeCursor` (see
 /// `complete`).
 pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
+    const last = e.last;
+    e.last = .other;
     if (e.search != null) if (try e.searchKey(k)) |outcome| return outcome;
+    if (e.vi != null) if (try e.viKey(k)) |outcome| return outcome;
     if (k.code == .enter and k.mods.alt) {
-        try e.insert('\n');
+        try e.typeChar('\n', last);
         return .editing;
     }
+    if (k.mods.alt and !k.mods.ctrl and !k.mods.super) switch (k.code) {
+        .char => |c| switch (c) {
+            'b' => e.cursor = e.wordStart(),
+            'f' => e.cursor = e.wordEnd(),
+            'd' => try e.kill(e.cursor, e.wordEnd(), last),
+            'y' => if (last == .yank) try e.yankPop(),
+            else => {},
+        },
+        else => {},
+    };
     if (k.mods.alt or k.mods.super) return .editing;
     if (e.currentHint()) |rest| if (takesHint(k)) {
+        try e.remember();
         try e.line.appendSlice(e.gpa, rest);
         e.cursor = e.line.items.len;
         return .editing;
@@ -98,11 +177,11 @@ pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
             const f = e.continues orelse return .submitted;
             if (!f(e.line.items)) return .submitted;
             e.cursor = e.line.items.len;
-            try e.insert('\n');
+            try e.typeChar('\n', last);
         },
         .tab => return .complete,
-        .backspace => e.deleteBack(),
-        .delete => e.deleteForward(),
+        .backspace => try e.edit(e.previous(e.cursor), e.cursor),
+        .delete => try e.edit(e.cursor, e.following(e.cursor)),
         .left => e.cursor = e.previous(e.cursor),
         .right => e.cursor = e.following(e.cursor),
         .home => e.cursor = 0,
@@ -116,19 +195,283 @@ pub fn key(e: *LineEditor, k: Key) Allocator.Error!Outcome {
             'f' => e.cursor = e.following(e.cursor),
             'p' => try e.walk(.older),
             'n' => try e.walk(.newer),
-            'k' => e.line.shrinkRetainingCapacity(e.cursor),
-            'u' => e.cut(0, e.cursor),
-            'w' => e.cut(e.wordStart(), e.cursor),
+            'k' => try e.kill(e.cursor, e.line.items.len, last),
+            'u' => try e.kill(0, e.cursor, last),
+            'w' => try e.kill(e.wordStart(), e.cursor, last),
+            'y' => try e.yank(),
+            '_', '/' => try e.undo(),
             'r' => try e.startSearch(),
             'c' => return .canceled,
             // A line typed while the terminal was not raw ends in LF, which reads as ctrl+j.
             'j' => return .submitted,
-            'd' => if (e.line.items.len == 0) return .ended else e.deleteForward(),
+            'd' => if (e.line.items.len == 0) return .ended else {
+                try e.edit(e.cursor, e.following(e.cursor));
+            },
             else => {},
-        } else try e.insert(c),
+        } else try e.typeChar(c, last),
         else => {},
     }
     return .editing;
+}
+
+/// Inserts `c` as typed: undone with the rest of its word.
+fn typeChar(e: *LineEditor, c: u21, last: Last) Allocator.Error!void {
+    const word_starts = c != ' ' and e.cursor > 0 and e.line.items[e.cursor - 1] == ' ';
+    if (last != .typing or word_starts or c == '\n') try e.remember();
+    try e.insert(c);
+    e.last = .typing;
+}
+
+/// Records the line before an edit, for `undo`.
+fn remember(e: *LineEditor) Allocator.Error!void {
+    if (e.undos.items.len == max_undos) e.gpa.free(e.undos.orderedRemove(0).text);
+    try e.undos.ensureUnusedCapacity(e.gpa, 1);
+    const text = try e.gpa.dupe(u8, e.line.items);
+    e.undos.appendAssumeCapacity(.{ .text = text, .cursor = e.cursor });
+}
+
+/// Puts back the line before the last edit.
+pub fn undo(e: *LineEditor) Allocator.Error!void {
+    const snapshot = e.undos.pop() orelse return;
+    defer e.gpa.free(snapshot.text);
+    e.line.clearRetainingCapacity();
+    try e.line.appendSlice(e.gpa, snapshot.text);
+    e.cursor = snapshot.cursor;
+}
+
+/// Deletes `start..end`, as one edit to undo.
+fn edit(e: *LineEditor, start: usize, end: usize) Allocator.Error!void {
+    if (start == end) return;
+    try e.remember();
+    e.cut(start, end);
+}
+
+/// Cuts `start..end` onto the kill ring: joined to the newest kill after another kill, in
+/// front of it when `start..end` was before the cursor.
+fn kill(e: *LineEditor, start: usize, end: usize, last: Last) Allocator.Error!void {
+    e.last = .kill;
+    if (start == end) return;
+    try e.remember();
+    const text = e.line.items[start..end];
+    if (last == .kill and e.kills.items.len > 0) {
+        const newest = &e.kills.items[e.kills.items.len - 1];
+        const parts: [2][]const u8 = if (end <= e.cursor and start < e.cursor)
+            .{ text, newest.* }
+        else
+            .{ newest.*, text };
+        const joined = try std.mem.concat(e.gpa, u8, &parts);
+        e.gpa.free(newest.*);
+        newest.* = joined;
+    } else {
+        try e.kills.ensureUnusedCapacity(e.gpa, 1);
+        const copy = try e.gpa.dupe(u8, text);
+        if (e.kills.items.len == max_kills) e.gpa.free(e.kills.orderedRemove(0));
+        e.kills.appendAssumeCapacity(copy);
+    }
+    e.cut(start, end);
+}
+
+/// Puts the newest kill in at the cursor.
+fn yank(e: *LineEditor) Allocator.Error!void {
+    const count = e.kills.items.len;
+    if (count == 0) return;
+    try e.remember();
+    try e.putKill(e.cursor, e.cursor, count - 1);
+}
+
+/// Swaps the text the last yank put in for the kill before it.
+fn yankPop(e: *LineEditor) Allocator.Error!void {
+    const count = e.kills.items.len;
+    try e.putKill(e.yanked.start, e.yanked.end, (e.yanked.index + count - 1) % count);
+}
+
+fn putKill(e: *LineEditor, start: usize, end: usize, index: usize) Allocator.Error!void {
+    const text = e.kills.items[index];
+    try e.line.replaceRange(e.gpa, start, end - start, text);
+    e.cursor = start + text.len;
+    e.yanked = .{ .start = start, .end = e.cursor, .index = index };
+    e.last = .yank;
+}
+
+/// Applies `k` as vi does; null for a key readline's handling takes: any in insert mode
+/// but esc, and keys with ctrl or that are not characters in normal mode.
+fn viKey(e: *LineEditor, k: Key) Allocator.Error!?Outcome {
+    const v = &e.vi.?;
+    if (v.mode == .insert) {
+        // Esc and a key typed quickly after it arrive as one alt+key: both, as vi takes them.
+        const quick = k.mods.alt and !k.mods.ctrl and !k.mods.super and k.code == .char;
+        if (k.code != .escape and !quick) {
+            if (v.recording) |*r| try r.append(e.gpa, k);
+            return null;
+        }
+        if (v.recording) |*r| try r.append(e.gpa, .{ .code = .escape });
+        v.mode = .normal;
+        e.cursor = e.previous(e.cursor);
+        try e.endChange();
+        if (!quick) return .editing;
+        var plain = k;
+        plain.mods.alt = false;
+        return e.viKey(plain);
+    }
+    if (k.code == .escape) {
+        v.operator = null;
+        v.find = null;
+        try e.endChange();
+        return .editing;
+    }
+    const c = switch (k.code) {
+        .char => |c| if (k.mods.ctrl or k.mods.alt or k.mods.super) {
+            return null;
+        } else if (c > 0x7f) return .editing else @as(u8, @intCast(c)),
+        else => return null,
+    };
+    const idle = v.operator == null and v.find == null;
+    if (idle and !v.replaying and std.mem.indexOfScalar(u8, "xdcDCiaAIpP", c) != null) {
+        v.recording = .empty;
+    }
+    if (v.recording) |*r| try r.append(e.gpa, k);
+    try e.normalKey(c);
+    const items = e.line.items;
+    if (v.mode == .normal and e.cursor == items.len and items.len > 0) {
+        e.cursor = e.previous(items.len);
+    }
+    if (v.mode == .normal and v.operator == null and v.find == null) try e.endChange();
+    return .editing;
+}
+
+/// Keeps the change just made for `.`, once its keys have all been typed.
+fn endChange(e: *LineEditor) Allocator.Error!void {
+    const v = &e.vi.?;
+    const recording = v.recording orelse return;
+    v.recording = null;
+    v.change.deinit(e.gpa);
+    v.change = recording;
+}
+
+fn normalKey(e: *LineEditor, c: u8) Allocator.Error!void {
+    const v = &e.vi.?;
+    const items = e.line.items;
+    if (v.find) |command| {
+        v.find = null;
+        const target = e.findChar(command, c) orelse return e.cancelOperator();
+        return e.motion(target, command == 'f' or command == 't');
+    }
+    switch (c) {
+        'h' => try e.motion(e.previous(e.cursor), false),
+        'l' => try e.motion(e.following(e.cursor), false),
+        '0' => try e.motion(0, false),
+        '$' => try e.motion(items.len, false),
+        'w' => if (v.operator == 'c' and e.cursor < items.len and items[e.cursor] != ' ') {
+            // `cw` changes to the end of the word, as `ce`.
+            try e.motion(e.wordLast(), true);
+        } else try e.motion(e.nextWordStart(), false),
+        'b' => try e.motion(e.wordStart(), false),
+        'e' => try e.motion(e.wordLast(), true),
+        'f', 't', 'F', 'T' => v.find = c,
+        'd', 'c' => if (v.operator == c) {
+            v.operator = null;
+            try e.kill(0, items.len, .other);
+            if (c == 'c') v.mode = .insert;
+        } else {
+            v.operator = c;
+        },
+        'x' => try e.edit(e.cursor, e.following(e.cursor)),
+        'D', 'C' => {
+            try e.kill(e.cursor, items.len, .other);
+            if (c == 'C') v.mode = .insert;
+        },
+        'i' => v.mode = .insert,
+        'a' => {
+            e.cursor = e.following(e.cursor);
+            v.mode = .insert;
+        },
+        'I' => {
+            e.cursor = 0;
+            v.mode = .insert;
+        },
+        'A' => {
+            e.cursor = items.len;
+            v.mode = .insert;
+        },
+        'p', 'P' => if (e.kills.items.len > 0) {
+            if (c == 'p') e.cursor = e.following(e.cursor);
+            try e.yank();
+            e.cursor = e.previous(e.cursor);
+        },
+        'u' => try e.undo(),
+        '.' => if (v.replaying or v.operator != null) e.cancelOperator() else {
+            v.replaying = true;
+            defer v.replaying = false;
+            for (v.change.items) |key_| _ = try e.key(key_);
+        },
+        'k' => try e.walk(.older),
+        'j' => try e.walk(.newer),
+        else => e.cancelOperator(),
+    }
+}
+
+/// Drops a command waiting for more keys: it is not a change for `.`.
+fn cancelOperator(e: *LineEditor) void {
+    const v = &e.vi.?;
+    v.operator = null;
+    if (v.recording) |*r| r.deinit(e.gpa);
+    v.recording = null;
+}
+
+/// Moves the cursor to `target`, or, after `d` or `c`, cuts from the cursor to it (to
+/// the character after it when `inclusive`).
+fn motion(e: *LineEditor, target: usize, inclusive: bool) Allocator.Error!void {
+    const v = &e.vi.?;
+    const operator = v.operator orelse {
+        e.cursor = target;
+        return;
+    };
+    v.operator = null;
+    const start = @min(e.cursor, target);
+    const end = if (inclusive) e.following(@max(e.cursor, target)) else @max(e.cursor, target);
+    try e.kill(start, end, .other);
+    if (operator == 'c') v.mode = .insert;
+}
+
+/// Where `f`, `t`, `F`, or `T` and `c` go: the next `c` after the cursor (`f`), the
+/// character before it (`t`), the previous `c` (`F`), or the character after that (`T`).
+fn findChar(e: *const LineEditor, command: u8, c: u8) ?usize {
+    const items = e.line.items;
+    switch (command) {
+        'f', 't' => {
+            const at = std.mem.indexOfScalarPos(u8, items, e.following(e.cursor), c) orelse
+                return null;
+            return if (command == 't') e.previous(at) else at;
+        },
+        else => {
+            const at = std.mem.lastIndexOfScalar(u8, items[0..e.cursor], c) orelse return null;
+            return if (command == 'T') e.following(at) else at;
+        },
+    }
+}
+
+// shortcut: vi's words are runs of anything but spaces (its WORDs), not its words, which
+// also end at punctuation; split by character class if users miss it.
+
+/// The start of the next word after the cursor.
+fn nextWordStart(e: *const LineEditor) usize {
+    const items = e.line.items;
+    var i = e.cursor;
+    while (i < items.len and items[i] != ' ') i += 1;
+    while (i < items.len and items[i] == ' ') i += 1;
+    return i;
+}
+
+/// The last character of the word the cursor is in, or of the next one when it is at the
+/// end of a word already.
+fn wordLast(e: *const LineEditor) usize {
+    const items = e.line.items;
+    var i = e.following(e.cursor);
+    while (i < items.len and items[i] == ' ') i += 1;
+    while (i < items.len and e.following(i) < items.len and items[e.following(i)] != ' ') {
+        i = e.following(i);
+    }
+    return @min(i, e.previous(items.len));
 }
 
 fn takesHint(k: Key) bool {
@@ -252,6 +595,7 @@ pub fn beforeCursor(e: *const LineEditor) []const u8 {
 /// whether the caller should list them (several, sharing nothing more than typed).
 pub fn complete(e: *LineEditor, matches: []const []const u8) Allocator.Error!bool {
     if (matches.len == 0) return false;
+    try e.remember();
     const start = e.wordStart();
     const typed = e.cursor - start;
     if (matches.len == 1) {
@@ -282,16 +626,6 @@ fn insert(e: *LineEditor, c: u21) Allocator.Error!void {
     e.cursor += n;
 }
 
-fn deleteBack(e: *LineEditor) void {
-    e.cut(e.previous(e.cursor), e.cursor);
-}
-
-fn deleteForward(e: *LineEditor) void {
-    const end = e.following(e.cursor);
-    const start = e.cursor;
-    e.cut(start, end);
-}
-
 fn cut(e: *LineEditor, start: usize, end: usize) void {
     e.line.replaceRangeAssumeCapacity(start, end - start, "");
     e.cursor = start;
@@ -302,6 +636,15 @@ fn wordStart(e: *const LineEditor) usize {
     var i = e.cursor;
     while (i > 0 and e.line.items[i - 1] == ' ') i -= 1;
     while (i > 0 and e.line.items[i - 1] != ' ') i -= 1;
+    return i;
+}
+
+/// The end of the word after the cursor, past the spaces before it.
+fn wordEnd(e: *const LineEditor) usize {
+    const items = e.line.items;
+    var i = e.cursor;
+    while (i < items.len and items[i] == ' ') i += 1;
+    while (i < items.len and items[i] != ' ') i += 1;
     return i;
 }
 
@@ -327,6 +670,9 @@ fn walk(e: *LineEditor, direction: enum { older, newer }) Allocator.Error!void {
         .older => if (e.browsing) |i| (if (i > 0) i - 1 else return) else count - 1,
         .newer => if (e.browsing) |i| (if (i + 1 < count) i + 1 else null) else return,
     };
+    // shortcut: a line from the history starts with nothing to undo, where readline keeps
+    // each entry's edits; keep a list per entry if that matters.
+    e.forgetUndos();
     if (e.browsing == null) {
         e.draft.clearRetainingCapacity();
         try e.draft.appendSlice(e.gpa, e.line.items);
@@ -413,6 +759,8 @@ fn render(
         "': ",
     };
     if (e.cursor_row > 0) try w.print("\x1b[{d}A", .{e.cursor_row});
+    // The mode, as the cursor's shape: a bar to insert, a block in normal mode.
+    if (e.vi) |v| try w.writeAll(if (v.mode == .insert) "\x1b[6 q" else "\x1b[2 q");
     try w.writeAll("\r\x1b[J");
     for (label) |part| try w.writeAll(part);
     var lines = std.mem.splitScalar(u8, e.line.items, '\n');
@@ -443,6 +791,7 @@ fn leave(
     try e.render(w, prompt, "");
     e.cursor = cursor;
     try w.print("{s}\r\n", .{mark});
+    if (e.vi != null) try w.writeAll("\x1b[0 q");
     e.cursor_row = 0;
     e.end_row = 0;
 }
@@ -471,6 +820,13 @@ pub fn readLine(
     e.search = null;
     e.cursor_row = 0;
     e.end_row = 0;
+    e.last = .other;
+    e.forgetUndos();
+    if (e.vi) |*v| {
+        v.mode = .insert;
+        v.operator = null;
+        v.find = null;
+    }
     e.measure(terminal);
     try e.draw(w, prompt);
     try w.flush();
@@ -560,6 +916,135 @@ test "editing keys" {
     try testing.expectEqual(.ended, try typeKeys(&e, &.{"ctrl+d"}));
     try testing.expectEqual(.canceled, try typeKeys(&e, &.{ "x", "ctrl+c" }));
     try testing.expectEqual(.submitted, try typeKeys(&e, &.{"enter"}));
+}
+
+fn typeText(e: *LineEditor, text: []const u8) !void {
+    var it = (try std.unicode.Utf8View.init(text)).iterator();
+    while (it.nextCodepoint()) |c| _ = try e.key(.{ .code = .{ .char = c } });
+}
+
+test "kills in a row join; ctrl+y yanks the newest, alt+y the one before" {
+    var e: LineEditor = .{ .gpa = testing.allocator };
+    defer e.deinit();
+    try typeText(&e, "say kill ring");
+    _ = try typeKeys(&e, &.{ "ctrl+w", "ctrl+w" });
+    try testing.expectEqualStrings("say ", e.line.items);
+    _ = try typeKeys(&e, &.{"ctrl+y"});
+    try testing.expectEqualStrings("say kill ring", e.line.items);
+    // Not right after a kill: a kill of its own.
+    _ = try typeKeys(&e, &.{ "ctrl+a", "alt+d" });
+    try testing.expectEqualStrings(" kill ring", e.line.items);
+    _ = try typeKeys(&e, &.{ "ctrl+e", "ctrl+y" });
+    try testing.expectEqualStrings(" kill ringsay", e.line.items);
+    _ = try typeKeys(&e, &.{"alt+y"});
+    try testing.expectEqualStrings(" kill ringkill ring", e.line.items);
+    _ = try typeKeys(&e, &.{"alt+y"});
+    try testing.expectEqualStrings(" kill ringsay", e.line.items);
+    // Alt+y after anything but a yank does nothing.
+    _ = try typeKeys(&e, &.{ "left", "alt+y" });
+    try testing.expectEqualStrings(" kill ringsay", e.line.items);
+    _ = try typeKeys(&e, &.{ "ctrl+a", "ctrl+k", "ctrl+y" });
+    try testing.expectEqualStrings(" kill ringsay", e.line.items);
+    _ = try typeKeys(&e, &.{ "alt+b", "alt+b", "alt+d" });
+    try testing.expectEqualStrings("  ringsay", e.line.items);
+    try testing.expectEqual(1, e.cursor);
+}
+
+test "undo takes typing back a word at a time, and every other edit" {
+    var e: LineEditor = .{ .gpa = testing.allocator };
+    defer e.deinit();
+    try typeText(&e, "ab cd");
+    _ = try typeKeys(&e, &.{"ctrl+_"});
+    try testing.expectEqualStrings("ab ", e.line.items);
+    _ = try typeKeys(&e, &.{"ctrl+/"});
+    try testing.expectEqualStrings("", e.line.items);
+    try typeText(&e, "xy z");
+    _ = try typeKeys(&e, &.{ "ctrl+w", "backspace", "ctrl+y" });
+    try testing.expectEqualStrings("xyz", e.line.items);
+    _ = try typeKeys(&e, &.{"ctrl+_"});
+    try testing.expectEqualStrings("xy", e.line.items);
+    _ = try typeKeys(&e, &.{"ctrl+_"});
+    try testing.expectEqualStrings("xy ", e.line.items);
+    _ = try typeKeys(&e, &.{"ctrl+_"});
+    try testing.expectEqualStrings("xy z", e.line.items);
+    _ = try typeKeys(&e, &.{ "ctrl+_", "ctrl+_" });
+    try testing.expectEqualStrings("", e.line.items);
+    try testing.expectEqual(0, e.cursor);
+}
+
+fn viKeys(e: *LineEditor, keys: []const u8) !void {
+    for (keys) |c| {
+        _ = try e.key(if (c == 0x1b) .{ .code = .escape } else .{ .code = .{ .char = c } });
+    }
+}
+
+test "vi: normal mode moves and edits, insert mode types, . repeats the last change" {
+    var e: LineEditor = .{ .gpa = testing.allocator, .vi = .{}, .history = &.{"older"} };
+    defer e.deinit();
+    try viKeys(&e, "say one two three\x1b");
+    try testing.expectEqual(16, e.cursor);
+    // Esc and a key at once read as alt+key.
+    _ = try e.key(.{ .code = .{ .char = 'i' } });
+    _ = try e.key(.{ .code = .{ .char = 'l' }, .mods = .{ .alt = true } });
+    try testing.expectEqual(16, e.cursor);
+    try testing.expectEqual(.normal, e.vi.?.mode);
+    try viKeys(&e, "0wdw");
+    try testing.expectEqualStrings("say two three", e.line.items);
+    try testing.expectEqual(4, e.cursor);
+    try viKeys(&e, "cwONE\x1b");
+    try testing.expectEqualStrings("say ONE three", e.line.items);
+    try viKeys(&e, "$x");
+    try testing.expectEqualStrings("say ONE thre", e.line.items);
+    try viKeys(&e, ".");
+    try testing.expectEqualStrings("say ONE thr", e.line.items);
+    // `.` while d waits for a motion cancels it, and is not kept as a change.
+    try viKeys(&e, "d.w.");
+    try testing.expectEqualStrings("say ONE th", e.line.items);
+    _ = try e.key(.{ .code = .{ .char = 0xe9 } });
+    try testing.expectEqualStrings("say ONE th", e.line.items);
+    try viKeys(&e, "uuu");
+    try testing.expectEqualStrings("say ONE three", e.line.items);
+    try viKeys(&e, "0fOdtE");
+    try testing.expectEqualStrings("say E three", e.line.items);
+    try viKeys(&e, "$Fhd$");
+    try testing.expectEqualStrings("say E t", e.line.items);
+    try viKeys(&e, "0deP");
+    try testing.expectEqualStrings("say E t", e.line.items);
+    try viKeys(&e, "bD");
+    try testing.expectEqualStrings("", e.line.items);
+    try viKeys(&e, "iabc\x1b.");
+    try testing.expectEqualStrings("ababcc", e.line.items);
+    try viKeys(&e, "A!\x1bI#\x1b");
+    try testing.expectEqualStrings("#ababcc!", e.line.items);
+    try viKeys(&e, "lllC?\x1b");
+    try testing.expectEqualStrings("#ab?", e.line.items);
+    try viKeys(&e, "0ccnew\x1b");
+    try testing.expectEqualStrings("new", e.line.items);
+    try viKeys(&e, "dd");
+    try testing.expectEqualStrings("", e.line.items);
+    try viKeys(&e, "k");
+    try testing.expectEqualStrings("older", e.line.items);
+    try viKeys(&e, "0Td");
+    try testing.expectEqual(0, e.cursor);
+    try viKeys(&e, "$Tld0");
+    try testing.expectEqualStrings("der", e.line.items);
+    try testing.expectEqual(.submitted, try e.key(.{ .code = .enter }));
+}
+
+test "vi: the cursor is a bar to insert and a block in normal mode" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator, .vi = .{} });
+    defer s.deinit();
+    try s.keys(&.{ "a", "b" });
+    try testing.expectEqual(.bar, s.screen.cursor_shape);
+    try s.keys(&.{"esc"});
+    try testing.expectEqual(.block, s.screen.cursor_shape);
+    try s.expect("> ab", 0, 3);
+    try s.keys(&.{ "i", "x" });
+    try testing.expectEqual(.bar, s.screen.cursor_shape);
+    try s.expect("> axb", 0, 4);
+    s.out.clearRetainingCapacity();
+    try s.e.leave(&s.out.writer, "> ", "");
+    try testing.expect(std.mem.endsWith(u8, s.out.written(), "\x1b[0 q"));
 }
 
 test "history keeps the line being typed" {

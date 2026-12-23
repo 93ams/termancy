@@ -271,7 +271,8 @@ const shell_root = cli.command(.{
     })},
 });
 
-/// `cli.repl` on the console: the line editor's typing, history, ctrl+r, and wrapping.
+/// `cli.repl` on the console: the line editor's typing, history, ctrl+r, and wrapping; its
+/// kill ring and undo; vi's keys with `shell vi`.
 fn shell(ctx: *cli.Context) !void {
     var buffer: [4096]u8 = undefined;
     const stdin = std.Io.File.stdin();
@@ -286,7 +287,10 @@ fn shell(ctx: *cli.Context) !void {
         .in = &in.interface,
         .interactive = true,
         .terminal = stdin,
-    }, .{ .prompt = "con> " });
+    }, .{
+        .prompt = "con> ",
+        .editing_mode = if (ctx.args.len > 0 and std.mem.eql(u8, ctx.args[0], "vi")) .vi else null,
+    });
     try ctx.out.print("shell status {d}\n", .{status});
 }
 
@@ -315,7 +319,12 @@ pub const root = cli.command(.{
             .summary = "Sum a stream, then quit on q",
             .run = streamKeys,
         }),
-        cli.command(.{ .name = "shell", .summary = "Type into a shell", .run = shell }),
+        cli.command(.{
+            .name = "shell",
+            .summary = "Type into a shell, with vi's keys after \"vi\"",
+            .args = .{ .max = 1 },
+            .run = shell,
+        }),
         cli.command(.{ .name = "parallel", .summary = "Run tasks at once", .run = parallel }),
         cli.command(.{ .name = "query", .summary = "Ask for the image protocol", .run = query }),
         cli.command(.{ .name = "utf8", .summary = "Print text outside ASCII", .run = utf8 }),

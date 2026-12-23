@@ -49,14 +49,15 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - Parts of stable types that the library builds for itself: `Context.occurrences` (read it
   through `flags`, `isSet`, and `changedFlags`), `Command.Args.promptsFrom`, and the
   functions `cli.command`, `cli.flags`, and `cli.args` fill in (`Flag.validate`,
-  `Positional.accepts`, `Command.validate`). `Flag.accepts` is required and so stays
-  covered.
+  `Positional.accepts`, `Command.validate`, `Command.shell`). `Flag.accepts` is required
+  and so stays covered.
 - The formats' helpers beside `parse` and `write`, which `edit`, `locate`, and the other
   formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
   `toml.inlineTables`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
-- `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, and `Context.version`:
-  new, they stay outside until they have been used for a release.
+- `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
+  `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
+  been used for a release.
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
   `field.isString`, helpers `cli` and `cfg` share.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,

@@ -286,9 +286,14 @@ Two more ways to run a tree:
   each line with readline's keys (`cli.LineEditor`): up and down walk the history, tab
   completes from the command tree, ctrl+r searches the history backwards (ctrl+r again for
   an older match, enter runs it, esc or ctrl+g puts the line back), and a line wider than
-  the terminal wraps and redraws in place. Where standard error takes color, the newest
-  history entry starting with the line is suggested after it, dimmed; right or end takes
-  it (`.hints = false` turns this off). A line with an open quote or a trailing backslash
+  the terminal wraps and redraws in place. Ctrl+w, alt+d, ctrl+u, and ctrl+k kill onto a
+  kill ring (kills in a row join), ctrl+y yanks the newest back and alt+y after it an older
+  one, and ctrl+_ (or ctrl+/) undoes, typing a word at a time. `.editing_mode = .vi`, or
+  `APP_EDITING_MODE=vi` in the environment, gives vi's keys instead: esc to normal mode
+  (`h l w b e 0 $ f t F T`, `x D C p P`, `d` and `c` with a motion or doubled, `i a I A`,
+  `u`, `.`, `k j`), the mode shown by the cursor's shape. Where standard error takes
+  color, the newest history entry starting with the line is suggested after it, dimmed;
+  right or end takes it (`.hints = false` turns this off). A line with an open quote or a trailing backslash
   goes on to the next, after `.continuation_prompt` (`"... "`); `.continues` decides that
   instead, or null runs every line as read. Alt+enter breaks a line by hand; ctrl+j
   submits, as enter does. `.history_path` keeps the history in a file between runs (lines

@@ -290,6 +290,32 @@ const console_cases = [_]ConsoleCase{
         },
     },
     .{
+        // The kill ring (ctrl+w twice, ctrl+y) and undo (ctrl+_), a word at a time.
+        .args = &.{"shell"},
+        .steps = &.{
+            "expect:con>",
+            "send:say 'kill ring'\\x17\\x17\\x19\\r",
+            "expect:said 1: kill ring",
+            "send:say ab\\x1fcd\\r",
+            "expect:said 2: cd",
+            "send:exit\\r",
+            "expect:shell status 0",
+            "exit:0",
+        },
+    },
+    .{
+        // Vi's keys: esc to normal mode, a motion, change a word, delete a character.
+        .args = &.{ "shell", "vi" },
+        .steps = &.{
+            "expect:con>",
+            "send:say abc\\x1b0wcwxyzz\\x1bx\\r",
+            "expect:said 1: xyz",
+            "send:exit\\r",
+            "expect:shell status 0",
+            "exit:0",
+        },
+    },
+    .{
         .args = &.{"parallel"},
         .steps = &.{ "expect:b broke here", "expect:1 failed", "forbid:a broke here", "exit:1" },
     },
