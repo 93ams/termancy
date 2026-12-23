@@ -9,6 +9,9 @@ git history.
 
 ### Breaking
 
+- **The shell and line editor are linked only into apps with a `.repl` command built by
+  `cli.command`** (about 25 KB less for the rest): a `Command` literal with `.repl = true`
+  that `cli.command` did not build shows its help instead of a shell.
 - **`term.Regex` refuses patterns it cannot run:** a construct it does not support
   (`\p{..}`, `\g<name>`, conditionals, `\K`, unknown escapes) is `error.InvalidPattern`.
 - **`term.graphics.writeKittyDelete` takes a placement** (`?u32`), and `term.Buffer` keeps
@@ -230,6 +233,22 @@ git history.
 
 ### Added
 
+- **`ctx.parallel(tasks, .{ .jobs, .verbose })`** runs tasks at once, each with a live
+  line and its output kept apart, then prints the failed ones' output in full; `-q`, and
+  Ctrl-C cancels the rest. Without a redrawing terminal each task's line and output are
+  written as it finishes.
+- **Line editor:** a kill ring (ctrl+w, alt+d, ctrl+u, ctrl+k, ctrl+y, alt+y), undo
+  (ctrl+_), alt+b and alt+f, and vi's keys through `repl.Options.editing_mode = .vi` or
+  `<APP>_EDITING_MODE=vi`.
+- **Aliases from config:** an alias may name another, a loop is a usage error, a command of
+  the same name wins with a warning, and root help lists aliases and completion offers
+  them; `cfg.Config.pairs` reads an `[alias]` table.
+- **`cli.crash.handler`** as `pub const panic`: restores the terminal, saves a report
+  (redacted arguments, stack trace) in the state directory, says where it is, and exits 70.
+- **`cli.debug.command`** (`debug-info`) prints a Markdown bug report: version, platform,
+  terminal, locale, the environment variables flags read (secret values hidden), and the
+  app's own sections; `cfg.Config.writeExplained` writes each setting with where it came
+  from.
 - **`sys.watch`, one native file watcher** (in the shared std-only module `src/watch`):
   waits until one of a set of files changes or a timeout passes, through inotify, kqueue,
   or Windows change notifications, polling on WASI, network file systems, or when the
