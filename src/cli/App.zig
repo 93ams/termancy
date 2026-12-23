@@ -629,6 +629,7 @@ fn executeIn(
         .path = result.path,
         .occurrences = occurrences,
         .app_name = app.displayName(),
+        .version = app.version,
         .user_data = app.data,
         .quiet = result.quiet,
         .messages = app.messages,

@@ -223,6 +223,13 @@ and `ctx.configError` reports a configuration that cannot be used with exit stat
   ENVIRONMENT section for the variables its flags read and an EXIT STATUS section
   (`App.exit_statuses` adds the app's own codes, a command's `.exit_statuses` its own).
   `cli.docs.command` mounts it as `docs`.
+- **Bug reports:** `cli.debug.command` mounts `debug-info`, which prints Markdown to paste
+  into an issue: the version, the operating system, the terminal and what it can do, the
+  locale, and the app's environment variables (those its flags read and those starting with
+  `APP_`; values only for variables a non-secret flag reads). `cli.debug.commandWith(.{
+  .sections = &.{.{ .title = "Configuration", .write = f }} })` adds the app's own sections,
+  such as `cfg.Config.writeExplained` (each key, its value, and where it came from, secrets
+  redacted). A copy of the command can be renamed or hidden.
 - **Exit statuses:** 0 success, 1 failure, 2 usage error, 78 configuration error
   (`ctx.configError`), 141 when stdout closes early (`app | head`). `App.error_status` can map
   errors to others.

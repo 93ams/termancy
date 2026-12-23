@@ -2477,6 +2477,48 @@ pub fn pairs(
     return out.items;
 }
 
+/// For a bug report (`cli.debug`'s sections): the files loaded, then each effective key as
+/// `key = value  # origin`, the values of secrets and of keys under them redacted.
+pub fn writeExplained(config: *Config, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
+    for (config.files.items) |file| try w.print("- file `{s}`\n", .{file.name});
+    const keys_ = try config.keys();
+    if (keys_.len == 0) return;
+    try w.writeAll("\n```\n");
+    for (keys_) |key| {
+        const origin = (try config.explain(key)) orelse Origin{ .layer = .default };
+        if (config.underSecret(key)) {
+            try w.print("{s} = {s}  # {f}\n", .{ key, redacted, origin });
+        } else try w.print("{s} = {f}  # {f}\n", .{ key, (try config.get(key)).?, origin });
+    }
+    try w.writeAll("```\n");
+}
+
+/// Whether `key` is a secret or under one.
+fn underSecret(config: *const Config, key: []const u8) bool {
+    for (config.secrets.keys()) |secret| {
+        if (key.len < secret.len) continue;
+        const head = key[0..secret.len];
+        const same = if (config.case_insensitive)
+            std.ascii.eqlIgnoreCase(head, secret)
+        else
+            std.mem.eql(u8, head, secret);
+        if (same and (key.len == secret.len or key[secret.len] == '.')) return true;
+    }
+    return false;
+}
+
+test writeExplained {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("a.toml", "port = 9\n[db]\nurl = \"pg://x\"\n", .toml, null);
+    try config.markSecret("db");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try config.writeExplained(&out.writer);
+    try testing.expectEqualStrings("- file `a.toml`\n\n```\n" ++
+        "db.url = <redacted>  # file (a.toml)\nport = 9  # file (a.toml)\n```\n", out.written());
+}
+
 test pairs {
     var config: Config = .init(testing.allocator);
     defer config.deinit();

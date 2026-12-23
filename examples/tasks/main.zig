@@ -5,7 +5,8 @@
 //! - `.confirm` (`--yes`), `.dry_run` (`--dry-run`), and `.output` (`-o json`);
 //! - flag defaults from a configuration file, `App.defaults = .from(&config, .{})`;
 //! - user aliases, as git's `alias.*`: `ls` for `list`, and any in the file's `[alias]`
-//!   table (`config.pairs`).
+//!   table (`config.pairs`);
+//! - `tasks debug-info`, a report for a bug, with the file's keys and their origins.
 //!
 //!     zig build examples
 //!     LANG=de_DE.UTF-8 zig-out/bin/tasks clear --dry-run --config examples/tasks/tasks.toml
@@ -73,8 +74,17 @@ pub const root = cli.command(.{
             .dry_run = true,
             .run = clear,
         }),
+        cli.debug.commandWith(.{ .sections = &.{
+            .{ .title = "Configuration", .write = writeConfig },
+        } }),
     },
 });
+
+/// The configuration section of `tasks debug-info`: each key and where it came from.
+fn writeConfig(ctx: *cli.Context, w: *std.Io.Writer) !void {
+    const config = ctx.data(*cfg.Config);
+    try config.writeExplained(w);
+}
 
 const german: cli.i18n.Translation = .{
     .locale = "de",
@@ -130,6 +140,7 @@ pub fn main(init: std.process.Init) !u8 {
         .root = &root,
         .translations = &.{german},
         .aliases = aliases,
+        .data = &config,
         // A flag's default from the file: `[clear] older-than = 7` for `tasks clear`.
         .defaults = .from(&config, .{ .name = "the config file" }),
     };
@@ -175,4 +186,16 @@ test "flag defaults from the configuration file" {
     const r = try cli.testing.run(app, &.{ "clear", "--dry-run", "-y" }, .{});
     defer r.deinit();
     try r.expect(0, "Would clear 2 tasks older than 7 days\n", "");
+}
+
+test "debug-info reports the configuration and where it came from" {
+    var config: cfg.Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("tasks.toml", "[clear]\nolder-than = 7\n", .toml, null);
+    const app: cli.App = .{ .root = &root, .version = "1.0.0", .data = &config };
+    const report = try cli.testing.run(app, &.{"debug-info"}, .{});
+    defer report.deinit();
+    try testing.expect(std.mem.startsWith(u8, report.out, "### tasks 1.0.0\n"));
+    try testing.expect(std.mem.endsWith(u8, report.out, "#### Configuration\n\n" ++
+        "- file `tasks.toml`\n\n```\nclear.older-than = 7  # file (tasks.toml)\n```\n"));
 }

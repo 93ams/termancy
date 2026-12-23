@@ -45,6 +45,8 @@ path: []const *const Command,
 occurrences: []const parse.Occurrence,
 /// The application's name, used to prefix messages.
 app_name: []const u8,
+/// `App.version`.
+version: ?[]const u8 = null,
 /// Set by `App.data`; read with `data`.
 user_data: ?*anyopaque = null,
 /// `-q`/`--quiet` was given: `warn` prints nothing.
