@@ -281,6 +281,13 @@ checks an untyped tree against one.
   `.{ .set = .{ .key, .value } }` or `.{ .unset = key }`) by changing only the bytes it
   must, so comments and layout survive (every format; YAML in block style).
   `edit.applyAll` applies several.
+- `config.setInFile(io, Settings, "server.port", 9090, .{}, &diag)` writes one setting into
+  the file that sets it (the one loaded last), or the file `.file` names (a user's file,
+  created when missing), with `edit.apply`, and reads the file again. It refuses a value
+  the settings type would (`error.InvalidValue`: out of range, not a choice, a key the type
+  does not have), and a change the format cannot make in place (`error.NotEditable`, naming
+  the format) unless `.rewrite` allows writing the whole file. `unsetInFile` removes one,
+  so the default applies again.
 - `cfg.edit.reformat` formats a file canonically while keeping its comments (TOML, ZON,
   dotenv, YAML).
 - Both check that the result reads back as intended, and return null rather than a wrong

@@ -58,7 +58,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
   `field.isString`, helpers `cli` and `cfg` share.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,
-  `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`, and
+  `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,
+  `Config.setInFile`, `Config.unsetInFile`, and their `FileEditOptions` and `FileEditError`, and
   `schema.envExample` and `schema.writeEnvExample`: new, they stay outside until they have
   been used for a release.
 - Anything else whose doc comment says it is internal.

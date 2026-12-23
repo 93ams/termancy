@@ -42,6 +42,8 @@ const json = @import("json.zig");
 const yaml = @import("yaml.zig");
 const ini = @import("ini.zig");
 const locator = @import("locate.zig");
+const edit = @import("edit.zig");
+const toml = @import("toml.zig");
 
 const Config = @This();
 
@@ -1077,6 +1079,319 @@ pub fn reload(
     try config.rebuildFiles();
     const after = try (try config.resolve()).clone(arena);
     return differ.diff(arena, before, after);
+}
+
+// -- Editing files ---------------------------------------------------------------------
+
+/// Where `setInFile` and `unsetInFile` write, and what they may do.
+pub const FileEditOptions = struct {
+    /// The file to change: one loaded (as `loadFile` was given its path), or another path,
+    /// relative to the working directory, which is created (with its directories) and
+    /// then loaded over the other files. Null: the file loaded last that sets the key,
+    /// else the file loaded last.
+    file: ?[]const u8 = null,
+    /// Where the change cannot be made in place, write the whole file in its format,
+    /// losing its comments and layout, instead of failing with `error.NotEditable`.
+    rewrite: bool = false,
+};
+
+/// What `setInFile` and `unsetInFile` can fail with. `diag` says more for each of the
+/// first three.
+pub const FileEditError = error{
+    /// The settings type refuses the value, or the file without the key.
+    InvalidValue,
+    /// The file cannot be changed: it is encrypted, was not read from a file, is HCL
+    /// (read-only), or, without `rewrite`, the change cannot be made in place.
+    NotEditable,
+    /// No file is loaded, and `FileEditOptions.file` names none.
+    NoFile,
+} || LoadError || SetError || Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
+    Io.File.Atomic.ReplaceError;
+
+/// Sets `key_path` to `value` in a file and writes it, keeping its comments and layout
+/// (`cfg.edit`), then reads the file's new contents into the `file` layer, as `reload`
+/// would for that file alone. The file is the one `options` names, or the one that sets
+/// the key (`FileEditOptions.file`). Nothing is written when the settings type `X`, with
+/// the change, would refuse the configuration at that key (`error.InvalidValue`: a value
+/// out of range or not of the field's type, a choice not offered, a key `X` does not
+/// have) or when the change cannot be made in place (`error.NotEditable`, naming the
+/// format) and `options.rewrite` is off. Problems elsewhere in the configuration do not
+/// stop it. The write is atomic and keeps the file's permissions.
+///
+/// ```zig
+/// config.setInFile(io, Settings, "server.port", 9090, .{}, &diag) catch |err| switch (err) {
+///     error.InvalidValue, error.NotEditable => std.log.err("{f}", .{diag}),
+///     else => return err,
+/// };
+/// ```
+pub fn setInFile(
+    config: *Config,
+    io: Io,
+    comptime X: type,
+    key_path: []const u8,
+    value: anytype,
+    options: FileEditOptions,
+    diag: ?*Diagnostic,
+) FileEditError!void {
+    var scratch: std.heap.ArenaAllocator = .init(config.gpa);
+    defer scratch.deinit();
+    const encoded = try decoding.encode(scratch.allocator(), value);
+    const change: edit.Edit = .{ .set = .{ .key = key_path, .value = encoded } };
+    _ = try config.editFile(io, X, scratch.allocator(), change, options, diag);
+}
+
+/// Removes `key_path` from a file, as `setInFile` sets one, so that a lower file or the
+/// default applies again. Returns false, changing nothing, when the file does not set it.
+pub fn unsetInFile(
+    config: *Config,
+    io: Io,
+    comptime X: type,
+    key_path: []const u8,
+    options: FileEditOptions,
+    diag: ?*Diagnostic,
+) FileEditError!bool {
+    var scratch: std.heap.ArenaAllocator = .init(config.gpa);
+    defer scratch.deinit();
+    return config.editFile(io, X, scratch.allocator(), .{ .unset = key_path }, options, diag);
+}
+
+fn editFile(
+    config: *Config,
+    io: Io,
+    comptime X: type,
+    s: Allocator,
+    change: edit.Edit,
+    options: FileEditOptions,
+    diag: ?*Diagnostic,
+) FileEditError!bool {
+    const key = switch (change) {
+        .set => |set_| set_.key,
+        .unset => |k| k,
+    };
+    const index: ?usize = if (options.file) |name|
+        config.loadedFile(name)
+    else
+        config.fileSetting(key) orelse config.lastFile() orelse return error.NoFile;
+    const name = if (index) |i| config.files.items[i].name else options.file.?;
+    const dir: Io.Dir = if (index) |i| switch (config.files.items[i].from) {
+        .file => |d| d,
+        .text, .source => return config.notEditable(diag, name, "not read from a file"),
+    } else .cwd();
+    const format = if (index) |i| config.files.items[i].format else Format.fromPath(name) orelse
+        return config.notEditable(diag, name, "not a known format");
+    if (format == .hcl) return config.notEditable(diag, name, "hcl is read-only");
+    const source = dir.readFileAlloc(io, name, s, .limited(max_file_size)) catch |err|
+        switch (err) {
+            error.FileNotFound => if (index == null) "" else return err,
+            else => return err,
+        };
+    if (encrypted.isEncrypted(source)) {
+        return config.notEditable(diag, name, "encrypted");
+    }
+    // Read again rather than taken from the loaded tree, whose secrets are expanded.
+    var tree = format.parse(s, source, diag) catch |err| {
+        if (diag) |d| d.file = name;
+        return err;
+    };
+    switch (change) {
+        .set => |set_| try tree.put(s, set_.key, set_.value),
+        .unset => |k| if (!tree.remove(k)) return false,
+    }
+    const edited = try edit.apply(s, format, source, change) orelse edited: {
+        // An empty file has no comments to lose.
+        if (!options.rewrite and source.len > 0) {
+            const message = try std.fmt.allocPrint(
+                config.arena.allocator(),
+                "{t} cannot make this change in place; " ++
+                    "rewrite would write the whole file, losing its comments",
+                .{format},
+            );
+            return config.notEditable(diag, name, message);
+        }
+        var out: Io.Writer.Allocating = .init(s);
+        const written = if (format == .toml)
+            toml.write(&out.writer, tree, .{ .inline_tables = try toml.inlineTables(s, source) })
+        else
+            format.write(&out.writer, tree);
+        written catch |err| switch (err) {
+            error.WriteFailed => return error.OutOfMemory,
+            error.Unrepresentable => {
+                return config.notEditable(diag, name, "the value cannot be written in it");
+            },
+        };
+        break :edited out.written();
+    };
+    // In place of the file as loaded, to decode and to keep if it is written.
+    var fresh = try config.fileFromText(io, dir, name, format, edited, diag);
+    var displaced: ?FileSource = null;
+    if (index) |i| {
+        fresh.included = config.files.items[i].included;
+        displaced = config.files.items[i];
+        config.files.items[i] = fresh;
+    } else {
+        config.files.append(config.gpa, fresh) catch |err| {
+            fresh.arena.deinit();
+            return err;
+        };
+    }
+    errdefer {
+        if (index) |i| config.files.items[i] = displaced.? else _ = config.files.pop();
+        fresh.arena.deinit();
+        config.rebuildFiles() catch config.invalidate();
+    }
+    try config.rebuildFiles();
+    try config.checkAt(X, s, change, name, diag);
+    try writeFileKeeping(io, dir, name, edited);
+    const slot = &config.files.items[index orelse config.files.items.len - 1];
+    slot.stamp = stampOf(io, dir, name);
+    if (slot.stamp) |*stamp| {
+        std.crypto.hash.sha2.Sha256.hash(edited, &stamp.digest, .{});
+        stamp.racy = racy(stamp.mtime, Io.Clock.real.now(io).nanoseconds);
+    }
+    if (displaced) |*old| old.arena.deinit();
+    return true;
+}
+
+/// Fails with the first problem decoding the effective tree as `X` finds at the key
+/// `change` is about, above it, or below it.
+fn checkAt(
+    config: *Config,
+    comptime X: type,
+    s: Allocator,
+    change: edit.Edit,
+    file: []const u8,
+    diag: ?*Diagnostic,
+) (error{InvalidValue} || Allocator.Error)!void {
+    var problems: std.ArrayList(Diagnostic) = .empty;
+    var tree = try (try config.resolve()).clone(s);
+    // A higher layer may set the key too; the value checked is the one written.
+    const key = switch (change) {
+        .set => |set_| key: {
+            tree.put(s, set_.key, set_.value) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // Crossing a value a higher layer set: decoding the file's own is enough.
+                error.InvalidPath, error.NotATable, error.IndexOutOfRange => {},
+            };
+            break :key set_.key;
+        },
+        .unset => |k| k,
+    };
+    const options: decoding.Options = .{ .unknown = .reject, .errors = &problems };
+    _ = decoding.decode(X, s, tree, options, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
+    };
+    for (problems.items) |problem| {
+        const related = problem.key.len == 0 or isUnder(problem.key, key) or
+            isUnder(key, problem.key);
+        if (!related) continue;
+        if (diag) |d| {
+            const a = config.arena.allocator();
+            d.* = .{
+                .key = try a.dupe(u8, problem.key),
+                .message = try a.dupe(u8, problem.message),
+                .file = try a.dupe(u8, file),
+            };
+        }
+        return error.InvalidValue;
+    }
+}
+
+fn notEditable(
+    config: *Config,
+    diag: ?*Diagnostic,
+    file: []const u8,
+    message: []const u8,
+) (error{NotEditable} || Allocator.Error) {
+    const owned = try config.arena.allocator().dupe(u8, file);
+    if (diag) |d| d.* = .{ .file = owned, .message = message };
+    return error.NotEditable;
+}
+
+/// The loaded file called `name`, compared as paths without `.` and `..`.
+fn loadedFile(config: *const Config, name: []const u8) ?usize {
+    var buffer: [2][Io.Dir.max_path_bytes]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(std.mem.asBytes(&buffer));
+    const wanted = std.fs.path.resolveAlloc(fba.allocator(), &.{name}) catch return null;
+    for (config.files.items, 0..) |file, i| {
+        if (file.from != .file) continue;
+        const mark = fba.end_index;
+        defer fba.end_index = mark;
+        const have = std.fs.path.resolveAlloc(fba.allocator(), &.{file.name}) catch continue;
+        if (std.mem.eql(u8, have, wanted)) return i;
+    }
+    return null;
+}
+
+/// The source loaded last that sets `key`, or a table holding it.
+fn fileSetting(config: *const Config, key: []const u8) ?usize {
+    var i = config.files.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (config.files.items[i].tree.lookup(key) != null) return i;
+    }
+    return null;
+}
+
+/// The file loaded last.
+fn lastFile(config: *const Config) ?usize {
+    var i = config.files.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (config.files.items[i].from == .file) return i;
+    }
+    return null;
+}
+
+/// `text`, as `readFile` would have read it from `name` in `dir`, in its own arena.
+fn fileFromText(
+    config: *Config,
+    io: Io,
+    dir: Io.Dir,
+    name: []const u8,
+    format: Format,
+    text: []const u8,
+    diag: ?*Diagnostic,
+) LoadError!FileSource {
+    var arena: std.heap.ArenaAllocator = .init(config.gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const source = try a.dupe(u8, text);
+    var tree = try config.parseSource(a, source, format, diag);
+    try config.expandSecrets(io, a, &tree, diag);
+    // shortcut: the files it includes stay as loaded; `reload` follows a changed include.
+    if (config.include_key) |key| _ = tree.table.orderedRemove(key);
+    const owned_name = try a.dupe(u8, name);
+    return .{
+        .arena = arena,
+        .name = owned_name,
+        .tree = tree,
+        .format = format,
+        .from = .{ .file = dir },
+        .text = source,
+    };
+}
+
+/// Replaces `name` in `dir` with `bytes` atomically, keeping its permissions, or creates
+/// it and its directories.
+fn writeFileKeeping(
+    io: Io,
+    dir: Io.Dir,
+    name: []const u8,
+    bytes: []const u8,
+) (Io.Dir.CreateFileAtomicError || Io.File.Writer.Error || Io.File.Atomic.ReplaceError)!void {
+    const permissions = if (dir.statFile(io, name, .{})) |stat|
+        stat.permissions
+    else |_|
+        Io.File.Permissions.default_file;
+    var atomic = try dir.createFileAtomic(io, name, .{
+        .permissions = permissions,
+        .make_path = true,
+        .replace = true,
+    });
+    defer atomic.deinit(io);
+    try atomic.file.writeStreamingAll(io, bytes);
+    try atomic.replace(io);
 }
 
 /// Where `findFile` looks.
@@ -4485,4 +4800,211 @@ test variantPath {
         defer a.free(got);
         try testing.expectEqualStrings(case[2], got);
     }
+}
+
+const EditServer = struct { host: []const u8 = "localhost", port: u16 = 8080 };
+const EditSettings = settings_.settings(struct {
+    server: EditServer = .{},
+    mode: enum { fast, slow } = .fast,
+}, field.Set(.{field.Spec(EditServer){ .fields = .{
+    .port = .{ .checks = &.{.min(1024)} },
+} }}), .{});
+
+/// Loads `name` holding `text` from a temporary directory, sets `server.port` to 9090 in
+/// it, and checks the file then holds `expected` and the configuration reads it.
+fn expectSetInFile(name: []const u8, text: []const u8, expected: []const u8) !void {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = text });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, name, null, null);
+    var diag: Diagnostic = .{};
+    try config.setInFile(io, EditSettings, "server.port", 9090, .{}, &diag);
+    const written = try tmp.dir.readFileAlloc(io, name, testing.allocator, .unlimited);
+    defer testing.allocator.free(written);
+    try testing.expectEqualStrings(expected, written);
+    try testing.expectEqual(9090, (try config.getInt(u16, "server.port")).?);
+    try testing.expect(!config.changed(io));
+}
+
+test "setInFile edits each format in place" {
+    try expectSetInFile(
+        "app.toml",
+        "# the server\n[server]\nport = 8080 # its port\n",
+        "# the server\n[server]\nport = 9090 # its port\n",
+    );
+    try expectSetInFile(
+        "app.json",
+        "{\n  \"server\": { \"port\": 8080 }\n}\n",
+        "{\n  \"server\": { \"port\": 9090 }\n}\n",
+    );
+    try expectSetInFile(
+        "app.yaml",
+        "server:\n  # its port\n  port: 8080\n",
+        "server:\n  # its port\n  port: 9090\n",
+    );
+    try expectSetInFile(
+        "app.ini",
+        "; the server\n[server]\nport = 8080\n",
+        "; the server\n[server]\nport = 9090\n",
+    );
+    try expectSetInFile(
+        ".env",
+        "# the server\nSERVER__PORT=8080\n",
+        "# the server\nSERVER__PORT=9090\n",
+    );
+    // A key the file does not have yet.
+    try expectSetInFile("app.toml", "# empty\n", "# empty\n\n[server]\nport = 9090\n");
+}
+
+test "setInFile refuses what the settings refuse, and leaves the file" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = "[server]\nport = 8080\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = text });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    var diag: Diagnostic = .{};
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "server.port", 80, .{}, &diag),
+    );
+    try testing.expectEqualStrings("server.port", diag.key);
+    try testing.expectEqualStrings("app.toml", diag.file);
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "server.port", "many", .{}, &diag),
+    );
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "mode", "medium", .{}, &diag),
+    );
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "server.prot", 9090, .{}, &diag),
+    );
+    const written = try tmp.dir.readFileAlloc(io, "app.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(written);
+    try testing.expectEqualStrings(text, written);
+    try testing.expectEqual(8080, (try config.getInt(u16, "server.port")).?);
+    try config.setInFile(io, EditSettings, "mode", "slow", .{}, &diag);
+    try testing.expectEqualStrings("slow", (try config.getString("mode")).?);
+}
+
+test "setInFile writes the file that sets the key, or the one given" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "base.toml", .data = "mode = \"fast\"\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "local.toml", .data = "[server]\nhost = \"a\"\n" });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "base.toml", null, null);
+    try config.loadFile(io, tmp.dir, "local.toml", null, null);
+    try config.setInFile(io, EditSettings, "mode", "slow", .{}, null);
+    // Set by neither: the file loaded last.
+    try config.setInFile(io, EditSettings, "server.port", 2000, .{}, null);
+    const base = try tmp.dir.readFileAlloc(io, "base.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(base);
+    try testing.expectEqualStrings("mode = \"slow\"\n", base);
+    const local = try tmp.dir.readFileAlloc(io, "local.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(local);
+    try testing.expectEqualStrings("[server]\nhost = \"a\"\nport = 2000\n", local);
+    try testing.expectEqualStrings("local.toml", (try config.explain("server.port")).?.source);
+
+    // A file not loaded is made, and loaded over the others.
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const user = try std.fs.path.join(testing.allocator, &.{ root, "user", "app.toml" });
+    defer testing.allocator.free(user);
+    try config.setInFile(io, EditSettings, "server.host", "b", .{ .file = user }, null);
+    try testing.expectEqualStrings("b", (try config.getString("server.host")).?);
+    const made = try tmp.dir.readFileAlloc(io, "user/app.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(made);
+    try testing.expectEqualStrings("[server]\nhost = \"b\"\n", made);
+}
+
+test "unsetInFile removes the key, and the default applies again" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "app.yaml",
+        .data = "# kept\nmode: slow\nserver:\n  host: a\n  port: 9000\n",
+    });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.yaml", null, null);
+    try testing.expect(try config.unsetInFile(io, EditSettings, "server.port", .{}, null));
+    try testing.expect(!try config.unsetInFile(io, EditSettings, "server.port", .{}, null));
+    try testing.expectEqual(8080, (try config.getInt(u16, "server.port")).?);
+    const written = try tmp.dir.readFileAlloc(io, "app.yaml", testing.allocator, .unlimited);
+    defer testing.allocator.free(written);
+    try testing.expectEqualStrings("# kept\nmode: slow\nserver:\n  host: a\n", written);
+}
+
+test "setInFile names a format it cannot edit in place, and rewrites when allowed" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.kdl", .data = "// a comment\nmode \"fast\"\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.hcl", .data = "mode = \"fast\"\n" });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.hcl", null, null);
+    try config.loadFile(io, tmp.dir, "app.kdl", null, null);
+    var diag: Diagnostic = .{};
+    try testing.expectError(
+        error.NotEditable,
+        config.setInFile(io, EditSettings, "mode", "slow", .{}, &diag),
+    );
+    try testing.expectEqualStrings(
+        "app.kdl: kdl cannot make this change in place; " ++
+            "rewrite would write the whole file, losing its comments",
+        try std.fmt.allocPrint(config.arena.allocator(), "{f}", .{diag}),
+    );
+    try config.setInFile(io, EditSettings, "mode", "slow", .{ .rewrite = true }, null);
+    try testing.expectEqualStrings("slow", (try config.getString("mode")).?);
+    try testing.expectError(
+        error.NotEditable,
+        config.setInFile(io, EditSettings, "mode", "slow", .{ .file = "app.hcl" }, &diag),
+    );
+
+    try config.loadText("given", "mode = \"fast\"\n", .toml, null);
+    try testing.expectError(
+        error.NotEditable,
+        config.setInFile(io, EditSettings, "mode", "slow", .{}, &diag),
+    );
+}
+
+test "setInFile checks the value written, though a higher layer sets the key" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "user.toml", .data = "[server]\nport = 8080\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "local.toml", .data = "[server]\nport = 9000\n" });
+    var config: Config = try .initFor(EditSettings, testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "user.toml", null, null);
+    try config.loadFile(io, tmp.dir, "local.toml", null, null);
+    const options: FileEditOptions = .{ .file = "user.toml" };
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "server.port", 80, options, null),
+    );
+    try config.set("server.port", 9001);
+    try testing.expectError(
+        error.InvalidValue,
+        config.setInFile(io, EditSettings, "server.port", 81, .{}, null),
+    );
+    const user = try tmp.dir.readFileAlloc(io, "user.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(user);
+    try testing.expectEqualStrings("[server]\nport = 8080\n", user);
+    const local = try tmp.dir.readFileAlloc(io, "local.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(local);
+    try testing.expectEqualStrings("[server]\nport = 9000\n", local);
 }
