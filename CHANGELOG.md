@@ -230,6 +230,20 @@ git history.
 
 ### Added
 
+- **`sys.watch`, one native file watcher** (in the shared std-only module `src/watch`):
+  waits until one of a set of files changes or a timeout passes, through inotify, kqueue,
+  or Windows change notifications, polling on WASI, network file systems, or when the
+  kernel refuses; cancellable through `Io`. `cfg.Watch.run` and `tui.sources.follow` wake
+  on it instead of only polling.
+- **`sys.download(client, url, dir, path, options)`:** writes to `.part` and renames into
+  place, resumes with Range and If-Range, retries with backoff on network errors and 5xx,
+  checks SHA-256, limits the size, and reports progress. `sys.update` and the remote config
+  source make their requests through it.
+- **`sys.update_notice`:** an opt-in "new version available" line after a command, looked
+  up at most once a day while the command runs and cached in the state directory; only at
+  a terminal, never in CI, off with `<APP>_NO_UPDATE_NOTICE` or `NO_UPDATE_NOTIFIER`.
+  `termancy` shows it (`update.notice = false` turns it off); `sys.update.latest` finds
+  the newest release.
 - **The `terminal` component:** a program in a pane on a pseudo-terminal (`term.Pty`,
   ConPTY on Windows) drawn by `term.vt`: colors, wide characters, the cursor, scrollback
   with the wheel, keys, pastes, and the mouse while focused (ctrl+] releases), resizes,
