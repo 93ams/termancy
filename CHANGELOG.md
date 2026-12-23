@@ -230,6 +230,18 @@ git history.
 
 ### Added
 
+- **`Config.setInFile` and `unsetInFile`** write one setting into the file that sets it
+  (or a given one, created when missing), keeping its comments. A value the settings type
+  refuses is refused and nothing is written; a format that cannot make the change in place
+  is named unless `rewrite` is set.
+- **The `settings` component:** a form over an application's settings (a field per
+  setting by kind, secrets masked, help, defaults as placeholders, groups as pages) that
+  saves only what changed through a callback and shows a refusal on its field.
+  `examples/settings edit` builds it from a settings type and saves with `setInFile`.
+- **Snapshot updates:** `TERMANCY_UPDATE_GOLDEN=1` rewrites only golden files that differ,
+  prints each one's diff, and does nothing under `CI`; `golden.expectInline` (used by
+  `Driver.expectFrame` and `expectScreen` and `cli.testing.Run.expect`) prints the new
+  text as a literal to paste.
 - **`term.bidi`:** right-to-left text (Hebrew, Arabic) in visual order by the full Unicode
   Bidirectional Algorithm (all 91,707 cases of BidiCharacterTest.txt pass), wrapped before
   reordering, colors kept, with optional Arabic joining; opt-in for tables through
