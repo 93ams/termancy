@@ -241,15 +241,29 @@ pub fn over(h: *const Hints, w: *Writer, screen: []const u8) Writer.Error!void {
 }
 
 /// `Model` with hints: its messages pass through `Hints.handle` first, and a typed label
-/// clicks it. It forwards `Message`, `start`, `useTheme`, `useMessages`, `cursor`,
-/// `title`, `clipboard`, and `deinit` to the model, and nothing else.
+/// clicks it. The rest of the model's declarations pass on to it (`tui.Forward`), but
+/// `askPlainly`: a wrapped program is always drawn.
 pub fn Wrap(comptime Model: type) type {
     return struct {
         model: Model,
         hints: Hints,
 
         const Self = @This();
-        pub const Message = if (@hasDecl(Model, "Message")) Model.Message else void;
+        const F = tui.Forward(Self, Model, "model");
+        pub const Message = F.Message;
+        pub const start = F.start;
+        pub const cursor = F.cursor;
+        pub const title = F.title;
+        pub const progress = F.progress;
+        pub const notification = F.notification;
+        pub const filter = F.filter;
+        pub const above = F.above;
+        pub const clipboard = F.clipboard;
+        pub const useMessages = F.useMessages;
+        pub const handoff = F.handoff;
+        pub const work = F.work;
+        pub const stream = F.stream;
+        pub const dropped = F.dropped;
         const Msg = tui.Message(Message);
 
         pub fn deinit(s: *Self) void {
@@ -258,10 +272,6 @@ pub fn Wrap(comptime Model: type) type {
                 else => s.model.deinit(s.hints.gpa),
             };
             s.hints.deinit();
-        }
-
-        pub fn start(s: *Self) tui.Cmd {
-            return if (@hasDecl(Model, "start")) s.model.start() else .none;
         }
 
         pub fn update(s: *Self, msg: Msg) tui.Cmd {
@@ -296,22 +306,6 @@ pub fn Wrap(comptime Model: type) type {
         pub fn useTheme(s: *Self, theme: tui.Theme) void {
             if (@hasDecl(Model, "useTheme")) s.model.useTheme(theme);
             s.hints.useTheme(theme);
-        }
-
-        pub fn useMessages(s: *Self, messages: *const tui.Messages) void {
-            if (@hasDecl(Model, "useMessages")) s.model.useMessages(messages);
-        }
-
-        pub fn cursor(s: *const Self) ?tui.Cursor {
-            return if (@hasDecl(Model, "cursor")) s.model.cursor() else null;
-        }
-
-        pub fn title(s: *const Self) []const u8 {
-            return if (@hasDecl(Model, "title")) s.model.title() else "";
-        }
-
-        pub fn clipboard(s: *const Self, w: *Writer) !void {
-            if (@hasDecl(Model, "clipboard")) try s.model.clipboard(w);
         }
     };
 }

@@ -59,6 +59,9 @@ A model may also have:
 - a message filter, and calls to place the terminal's cursor, set the window title, and copy
   to the clipboard.
 
+A model that wraps another (as `hints` and `devtools` do) passes these on with
+`tui.Forward(Wrapper, Model, "model")`, re-exporting the ones it does not make its own.
+
 ## Running
 
 `tui.Program` runs a model on the terminal; `tui.run` is the short form.

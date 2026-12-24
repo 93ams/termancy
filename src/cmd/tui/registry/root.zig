@@ -423,12 +423,6 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         const rows = [_][]const []const u8{
             &.{ "apple", "12" }, &.{ "banana", "7" }, &.{ "cherry", "130" },
         };
-        var lib = [_]Tree.Node{ .{ .label = "a.zig" }, .{ .label = "b.zig" } };
-        var roots = [_]Tree.Node{ .{ .label = "lib", .children = &lib }, .{ .label = "main.zig" } };
-        var bars = [_]MultiProgress.Task{
-            .{ .label = "fetch", .bar = .{ .total = 3 } },
-            .{ .label = "unpack", .bar = .{ .total = 1 } },
-        };
 
         fn options(comptime M: type, s: usize, n: u64) tui.testing.MonkeyOptions(M) {
             return .{
@@ -459,6 +453,13 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             return .init(a, "one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\nfive\n");
         }
     };
+    // What the components change in place, made again for each call, so a seed replays.
+    var lib = [_]Tree.Node{ .{ .label = "a.zig" }, .{ .label = "b.zig" } };
+    var roots = [_]Tree.Node{ .{ .label = "lib", .children = &lib }, .{ .label = "main.zig" } };
+    var bars = [_]MultiProgress.Task{
+        .{ .label = "fetch", .bar = .{ .total = 3 } },
+        .{ .label = "unpack", .bar = .{ .total = 1 } },
+    };
     const date: Calendar.Date = .{ .year = 2025, .month = 3, .day = 14 };
     const m = tui.testing.monkey;
     try m(Confirm, Confirm{}, S.options(Confirm, steps, seed));
@@ -473,13 +474,13 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer, steps, seed));
     try m(Paginator, Paginator{ .pages = 4 }, S.options(Paginator, steps, seed));
     try m(Progress, Progress{ .total = 10 }, S.options(Progress, steps, seed));
-    try m(MultiProgress, MultiProgress{ .tasks = &S.bars }, S.options(MultiProgress, steps, seed));
+    try m(MultiProgress, MultiProgress{ .tasks = &bars }, S.options(MultiProgress, steps, seed));
     try m(Tabs, Tabs{
         .titles = &.{ "One", "Two", "Three" },
         .contents = &.{ "first", "second", "third" },
     }, S.options(Tabs, steps, seed));
     try m(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table, steps, seed));
-    try m(Tree, Tree{ .roots = &S.roots }, S.options(Tree, steps, seed));
+    try m(Tree, Tree{ .roots = &roots }, S.options(Tree, steps, seed));
     const viewport: Viewport = .{ .content = S.text ++ S.text, .height = 4 };
     try m(Viewport, viewport, S.options(Viewport, steps, seed));
     try m(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown, steps, seed));

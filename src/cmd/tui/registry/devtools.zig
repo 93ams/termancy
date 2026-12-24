@@ -240,16 +240,29 @@ fn writeMarked(frame: *const tui.term.Buffer, w: *Writer) Writer.Error!void {
 }
 
 /// `Model` with devtools: its messages are recorded and pass through `DevTools.handle`
-/// first, and its view gets the panel. It forwards `Message`, `start`, `useTheme`,
-/// `useMessages`, `cursor`, `title`, `clipboard`, `frameDrawn`, and `deinit` to the model, and
-/// nothing else.
+/// first, and its view gets the panel. The rest of the model's declarations pass on to it
+/// (`tui.Forward`), but `askPlainly`: a wrapped program is always drawn.
 pub fn Wrap(comptime Model: type) type {
     return struct {
         model: Model,
         tools: DevTools,
 
         const Self = @This();
-        pub const Message = if (@hasDecl(Model, "Message")) Model.Message else void;
+        const F = tui.Forward(Self, Model, "model");
+        pub const Message = F.Message;
+        pub const start = F.start;
+        pub const cursor = F.cursor;
+        pub const title = F.title;
+        pub const progress = F.progress;
+        pub const notification = F.notification;
+        pub const filter = F.filter;
+        pub const above = F.above;
+        pub const clipboard = F.clipboard;
+        pub const useMessages = F.useMessages;
+        pub const handoff = F.handoff;
+        pub const work = F.work;
+        pub const stream = F.stream;
+        pub const dropped = F.dropped;
         const Msg = tui.Message(Message);
 
         pub fn deinit(s: *Self) void {
@@ -257,10 +270,6 @@ pub fn Wrap(comptime Model: type) type {
                 fn (*Model) void => s.model.deinit(),
                 else => s.model.deinit(s.tools.gpa),
             };
-        }
-
-        pub fn start(s: *Self) tui.Cmd {
-            return if (@hasDecl(Model, "start")) s.model.start() else .none;
         }
 
         pub fn update(s: *Self, msg: Msg) tui.Cmd {
@@ -287,22 +296,6 @@ pub fn Wrap(comptime Model: type) type {
         pub fn useTheme(s: *Self, theme: tui.Theme) void {
             if (@hasDecl(Model, "useTheme")) s.model.useTheme(theme);
             s.tools.useTheme(theme);
-        }
-
-        pub fn useMessages(s: *Self, messages: *const tui.Messages) void {
-            if (@hasDecl(Model, "useMessages")) s.model.useMessages(messages);
-        }
-
-        pub fn cursor(s: *const Self) ?tui.Cursor {
-            return if (@hasDecl(Model, "cursor")) s.model.cursor() else null;
-        }
-
-        pub fn title(s: *const Self) []const u8 {
-            return if (@hasDecl(Model, "title")) s.model.title() else "";
-        }
-
-        pub fn clipboard(s: *const Self, w: *Writer) !void {
-            if (@hasDecl(Model, "clipboard")) try s.model.clipboard(w);
         }
     };
 }
@@ -416,4 +409,35 @@ test "the panel fits a narrow terminal" {
     try tools.over(&out.writer, "screen", null);
     var lines = std.mem.splitScalar(u8, out.written(), '\n');
     while (lines.next()) |line| try testing.expect(tui.width.of(line) <= 30);
+}
+
+test "a wrapped model keeps its background work and its filter" {
+    const Busy = struct {
+        sum: u64 = 0,
+        pub const Message = u64;
+        pub fn update(b: *@This(), msg: tui.Message(u64)) tui.Cmd {
+            switch (msg) {
+                .key => |key| if (key.printable()) |c| return .work(0, c - '0'),
+                .app => |n| b.sum += n,
+                else => {},
+            }
+            return .none;
+        }
+        pub fn work(_: std.Io, _: Allocator, _: u32, arg: u64) u64 {
+            return arg * 10;
+        }
+        pub fn filter(_: *@This(), msg: tui.Message(u64)) ?tui.Message(u64) {
+            return if (msg == .key and msg.key.matches("9")) null else msg;
+        }
+        pub fn view(b: *const @This(), w: *Writer) Writer.Error!void {
+            try w.print("{d}", .{b.sum});
+        }
+    };
+    var d: tui.testing.Driver(Wrap(Busy)) = try .init(testing.allocator, .{
+        .model = .{},
+        .tools = plainTools(),
+    }, .{});
+    defer d.deinit();
+    try d.typeText("129");
+    try d.expectFrame("30");
 }
