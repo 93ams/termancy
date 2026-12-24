@@ -11,10 +11,11 @@
 //! ctrl+d/ctrl+u) half a screen; g/home and G/end jump to either end. / starts a search:
 //! type a regular expression (`term.Regex`; one that does not compile is searched for as
 //! typed), enter goes to the first match from the top of the screen down, esc abandons
-//! it. A pattern with no capital letter ignores case. n goes to the next match and N (or
-//! p) to the previous one, round from either end. Every match on screen is highlighted,
-//! the current one in its own style, and the screen scrolls only to bring a match into
-//! view. q quits; esc quits as canceled.
+//! it, and up and down recall earlier searches (`search`). A pattern with no capital
+//! letter ignores case. n goes to the next match and N (or p) to the previous one, round
+//! from either end. Every match on screen is highlighted, the current one in its own
+//! style, and the screen scrolls only to bring a match into view. q quits; esc quits as
+//! canceled.
 //!
 //! Colored text (`git diff --color`) keeps its colors: its SGR sequences are carried
 //! across wrapped rows and lines, while every other escape sequence is dropped. Wrapping,
@@ -28,8 +29,7 @@ const tui = @import("tui");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Pen = tui.term.Pen;
-const Regex = tui.term.Regex;
-const Input = @import("input.zig");
+const Search = @import("search.zig");
 
 pub const Status = enum { active, submitted, canceled };
 
@@ -49,14 +49,8 @@ rows: std.ArrayList(Row) = .empty,
 /// The first row on screen.
 offset: usize = 0,
 size: tui.Size = .{ .width = 80, .height = 24 },
-/// The search being typed, or the last one.
-search: Input,
-/// Whether keys go to `search`.
-searching: bool = false,
-/// Where the last search matched in `plain`, in order.
-matches: std.ArrayList(Match) = .empty,
-/// The match n and N move on from: an index into `matches`.
-current: ?usize = null,
+/// The search being typed, or the last one, and where it matched in `plain` (item 0).
+search: Search,
 /// Number the lines in a gutter left of the text.
 line_numbers: bool = false,
 /// Wrap long lines at the width; off, each line is one row, scrolled sideways.
@@ -65,8 +59,6 @@ soft_wrap: bool = true,
 x_offset: usize = 0,
 /// Columns the gutter takes: none without `line_numbers`.
 gutter: usize = 0,
-/// Shown in the status line until the next key, such as "not found".
-message: []const u8 = "",
 status: Status = .active,
 styles: Styles = .{},
 messages: *const tui.Messages = &.english,
@@ -85,7 +77,7 @@ pub const Row = struct {
 };
 
 /// Where a match is in `plain`.
-pub const Match = Regex.Match;
+pub const Match = Search.Match;
 
 pub const Styles = struct {
     /// Under everything, the text's own colors over it: kept through each change of
@@ -120,8 +112,9 @@ pub fn init(gpa: Allocator, text: []const u8) Allocator.Error!Pager {
     var pager: Pager = .{
         .gpa = gpa,
         .text = text,
-        .search = .{ .gpa = gpa, .prompt = "/" },
+        .search = .init(gpa),
     };
+    pager.search.incremental = false;
     errdefer pager.deinit();
     try pager.load();
     try pager.wrap();
@@ -133,7 +126,6 @@ pub fn deinit(pager: *Pager) void {
     pager.plain_buffer.deinit(pager.gpa);
     pager.escapes.deinit(pager.gpa);
     pager.rows.deinit(pager.gpa);
-    pager.matches.deinit(pager.gpa);
     pager.search.deinit();
     pager.* = undefined;
 }
@@ -144,15 +136,20 @@ pub fn setText(pager: *Pager, text: []const u8) Allocator.Error!void {
     pager.text = text;
     try pager.load();
     try pager.wrap();
-    pager.findAll();
+    pager.search.find(pager);
+}
+
+/// The text searched: `plain`, as one item.
+pub fn searchItems(pager: *const Pager, items: anytype) Allocator.Error!void {
+    try items.add(pager.plain);
 }
 
 /// Splits `text` into `plain` and its SGR sequences.
 fn load(pager: *Pager) Allocator.Error!void {
     pager.plain_buffer.clearRetainingCapacity();
     pager.escapes.clearRetainingCapacity();
-    pager.matches.clearRetainingCapacity();
-    pager.current = null;
+    pager.search.matches.clearRetainingCapacity();
+    pager.search.current = null;
     const text = pager.text;
     pager.plain = text;
     if (std.mem.indexOfScalar(u8, text, 0x1b) == null) return;
@@ -240,7 +237,7 @@ fn scrollBy(pager: *Pager, delta: isize) void {
 
 /// Whether a search has been made, so n and N have something to go to.
 pub fn searched(pager: *const Pager) bool {
-    return !pager.searching and pager.search.value().len > 0;
+    return pager.search.active();
 }
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
@@ -258,14 +255,16 @@ pub fn useTheme(pager: *Pager, theme: tui.Theme) void {
 pub fn update(pager: *Pager, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
-            pager.message = "";
-            if (pager.searching) {
+            pager.search.message = "";
+            if (pager.search.open) {
                 pager.searchKey(key);
                 return .none;
             }
             return pager.viewKey(key);
         },
-        .paste => |text| if (pager.searching) pager.search.insert(text) catch {},
+        .paste => |text| if (pager.search.open) {
+            _ = pager.search.paste(text, pager, .{ .at = pager.screenStart() });
+        },
         .resize => |size| {
             pager.size = size;
             pager.wrap() catch {};
@@ -310,8 +309,7 @@ fn viewKey(pager: *Pager, key: tui.input.Key) tui.Cmd {
     } else if (!pager.soft_wrap and (key.matches("left") or key.matches("h"))) {
         pager.x_offset -|= x_step;
     } else if (key.matches("/")) {
-        pager.searching = true;
-        pager.search.setValue("") catch {};
+        pager.search.openFind();
     } else if (key.matches("n")) {
         pager.step(.forward);
     } else if (key.matches("N") or key.matches("p")) {
@@ -321,83 +319,8 @@ fn viewKey(pager: *Pager, key: tui.input.Key) tui.Cmd {
 }
 
 fn searchKey(pager: *Pager, key: tui.input.Key) void {
-    if (key.matches("enter")) {
-        pager.searching = false;
-        pager.findAll();
-        pager.step(.forward);
-    } else if (key.matches("esc")) {
-        pager.searching = false;
-        pager.search.setValue("") catch {};
-        pager.findAll();
-    } else {
-        _ = pager.search.handleKey(key);
-    }
-}
-
-/// Finds every match of the search in `plain`; says why in the status line when it
-/// cannot.
-fn findAll(pager: *Pager) void {
-    pager.matches.clearRetainingCapacity();
-    pager.current = null;
-    const pattern = pager.search.value();
-    if (pattern.len == 0) return;
-    pager.collect(pattern) catch {
-        pager.matches.clearRetainingCapacity();
-        pager.message = pager.messages.pager_out_of_memory;
-    };
-}
-
-fn collect(pager: *Pager, pattern: []const u8) Allocator.Error!void {
-    const gpa = pager.gpa;
-    var re = Regex.compile(gpa, pattern) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidPattern => literal: {
-            pager.message = pager.messages.pager_not_a_pattern;
-            const quoted = try quote(gpa, pattern);
-            defer gpa.free(quoted);
-            break :literal Regex.compile(gpa, quoted) catch |e| switch (e) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidPattern => unreachable, // every special byte is escaped
-            };
-        },
-    };
-    defer re.deinit(gpa);
-    // Smart case: a pattern with no capital letter matches the text lowered.
-    const lowered = if (hasCapital(pattern)) null else try std.ascii.allocLowerString(gpa, pager.plain);
-    defer if (lowered) |text| gpa.free(text);
-    const text = lowered orelse pager.plain;
-    var from: usize = 0;
-    while (from <= text.len) {
-        const found = re.searchFrom(text, from) orelse break;
-        if (found.end > found.start) {
-            try pager.matches.append(gpa, found);
-            from = found.end;
-        } else from = found.start + 1;
-    }
-}
-
-/// Whether `pattern` has a capital letter of its own, not one that names an escape
-/// (`\D`).
-fn hasCapital(pattern: []const u8) bool {
-    var i: usize = 0;
-    while (i < pattern.len) : (i += 1) {
-        if (pattern[i] == '\\') {
-            i += 1;
-        } else if (std.ascii.isUpper(pattern[i])) return true;
-    }
-    return false;
-}
-
-/// `pattern` as a regular expression matching it as typed: every ASCII byte but letters
-/// and digits escaped.
-fn quote(gpa: Allocator, pattern: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    for (pattern) |c| {
-        if (c < 0x80 and !std.ascii.isAlphanumeric(c)) try out.append(gpa, '\\');
-        try out.append(gpa, c);
-    }
-    return out.toOwnedSlice(gpa);
+    const event = pager.search.handleKey(key, pager, .{ .at = pager.screenStart() });
+    if (event == .moved) pager.reveal(pager.search.currentMatch().?);
 }
 
 /// Where the first row on screen starts in `plain`.
@@ -411,35 +334,12 @@ fn startOf(pager: *const Pager, part: []const u8) usize {
     return @intFromPtr(part.ptr) - @intFromPtr(pager.plain.ptr);
 }
 
-const Direction = enum { forward, backward };
-
 /// Makes the next (or previous) match current, round from the other end, and brings it
 /// into view; with none current yet, the first from the top of the screen down (or the
 /// last above it). Says so in the status line when nothing matches.
-fn step(pager: *Pager, direction: Direction) void {
-    if (pager.search.value().len == 0) return;
-    const matches = pager.matches.items;
-    if (matches.len == 0) {
-        if (pager.message.len == 0) pager.message = pager.messages.pager_not_found;
-        return;
-    }
-    const index = if (pager.current) |at| switch (direction) {
-        .forward => (at + 1) % matches.len,
-        .backward => (at + matches.len - 1) % matches.len,
-    } else first: {
-        const top = pager.screenStart();
-        const below = std.sort.partitionPoint(Match, matches, top, struct {
-            fn before(at: usize, m: Match) bool {
-                return m.start < at;
-            }
-        }.before);
-        break :first switch (direction) {
-            .forward => below % matches.len,
-            .backward => (below + matches.len - 1) % matches.len,
-        };
-    };
-    pager.current = index;
-    pager.reveal(matches[index]);
+fn step(pager: *Pager, direction: Search.Direction) void {
+    const event = pager.search.go(direction, .{ .at = pager.screenStart() });
+    if (event == .moved) pager.reveal(pager.search.currentMatch().?);
 }
 
 /// Scrolls so `match` is on screen, if it is not.
@@ -564,8 +464,8 @@ fn columns(line: []const u8, from: usize, to: usize) []const u8 {
 fn writeSpan(pager: *const Pager, ink: *Ink, base: Pen, row: Row, part: []const u8) Writer.Error!void {
     const plain = pager.plain;
     const escapes = pager.escapes.items;
-    const matches = pager.matches.items;
-    const searching = pager.searching;
+    const matches = pager.search.matches.items;
+    const searching = pager.search.open;
     const row_start = pager.startOf(row.bytes);
     var at = pager.startOf(part);
     const end = at + part.len;
@@ -586,7 +486,8 @@ fn writeSpan(pager: *const Pager, ink: *Ink, base: Pen, row: Row, part: []const 
         var stop = end;
         if (e < escapes.len) stop = @min(stop, escapes[e].at);
         if (!searching and m < matches.len) stop = @min(stop, if (in_match) matches[m].end else matches[m].start);
-        const style = if (pager.current == m) pager.styles.current_match else pager.styles.match;
+        const current = pager.search.current == m;
+        const style = if (current) pager.styles.current_match else pager.styles.match;
         try ink.write(if (in_match) over(base, .fromStyle(style)) else over(base, pen), plain[at..stop]);
         at = stop;
         if (in_match and at == matches[m].end) m += 1;
@@ -594,14 +495,15 @@ fn writeSpan(pager: *const Pager, ink: *Ink, base: Pen, row: Row, part: []const 
 }
 
 fn writeStatus(pager: *const Pager, ink: *Ink, base: Pen) Writer.Error!void {
-    if (pager.searching) {
+    if (pager.search.open) {
         try ink.set(.{});
         try pager.search.view(ink.w);
         ink.now = .{};
         return ink.set(base);
     }
-    if (pager.message.len > 0) {
-        try ink.write(over(base, .fromStyle(pager.styles.message)), pager.message);
+    if (pager.search.message.len > 0) {
+        const message = pager.search.message;
+        try ink.write(over(base, .fromStyle(pager.styles.message)), message);
         return ink.set(base);
     }
     const total = pager.rows.items.len;
@@ -757,11 +659,11 @@ test "search goes from match to match, round from either end, highlighting them"
     try expectBytes(&d, "\x1b[7;38;5;212mf\x1b[0mive");
     // Past the last match, round to the first; before the first, round to the last.
     try d.press("n");
-    try testing.expectEqual(0, d.model().current);
+    try testing.expectEqual(0, d.model().search.current);
     try d.press("N");
-    try testing.expectEqual(1, d.model().current);
+    try testing.expectEqual(1, d.model().search.current);
     try d.press("p");
-    try testing.expectEqual(0, d.model().current);
+    try testing.expectEqual(0, d.model().search.current);
     try d.press("g");
     try d.press("N");
     try d.expectFrame("five\nsix\n5-6 of 6 (100%)");
@@ -772,7 +674,7 @@ test "search goes from match to match, round from either end, highlighting them"
     try d.typeText("x");
     try d.press("esc"); // abandons the search, not the pager
     try testing.expect(!d.done());
-    try testing.expectEqualStrings("", d.model().search.value());
+    try testing.expectEqualStrings("", d.model().search.query.value());
     try testing.expect(!d.model().searched());
     try d.press("esc");
     try testing.expectEqual(Status.canceled, d.model().status);
@@ -784,16 +686,16 @@ test "regular expressions, smart case, and a pattern that is none" {
     defer finish(&d);
     // All lowercase ignores case.
     try searchFor(&d, "error \\d+");
-    try testing.expectEqual(2, d.model().matches.items.len);
+    try testing.expectEqual(2, d.model().search.matches.items.len);
     try testing.expect(d.model().searched());
     // A capital letter makes it exact.
     try searchFor(&d, "Error");
-    try testing.expectEqual(1, d.model().matches.items.len);
+    try testing.expectEqual(1, d.model().search.matches.items.len);
     try searchFor(&d, "^e");
-    try testing.expectEqual(3, d.model().matches.items.len);
+    try testing.expectEqual(3, d.model().search.matches.items.len);
     // Not a regular expression: searched for as typed, and said so.
     try searchFor(&d, "r(o");
-    try testing.expectEqual(1, d.model().matches.items.len);
+    try testing.expectEqual(1, d.model().search.matches.items.len);
     try d.expectFrameContains("Not a regular expression");
     try expectBytes(&d, "er\x1b[7;38;5;212mr(o\x1b[0mr");
 }
@@ -818,9 +720,9 @@ test "colored text keeps its colors across rows, and only the text is searched" 
     try d.expectFrame("ab cd\nef\nred\nplain\n31\n1-5 of 5 (100%)");
     try expectBytes(&d, "ab \x1b[31mcd\x1b[0m\n\x1b[31mef\x1b[0m\n\x1b[31mred\x1b[0m\nplain");
     try searchFor(&d, "31");
-    try testing.expectEqual(1, d.model().matches.items.len);
+    try testing.expectEqual(1, d.model().search.matches.items.len);
     try searchFor(&d, "d e");
-    try testing.expectEqual(1, d.model().matches.items.len);
+    try testing.expectEqual(1, d.model().search.matches.items.len);
     // The highlight replaces the red, which comes back after it.
     try expectBytes(&d, "c\x1b[7;38;5;212md\x1b[0m\n\x1b[7;38;5;212me\x1b[0;31mf");
 }

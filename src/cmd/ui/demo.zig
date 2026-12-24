@@ -515,6 +515,7 @@ fn textarea(r: *Runner) !void {
         .gpa = r.ctx.gpa,
         .placeholder = "Tell us more",
         .height = 5,
+        .searchable = true,
     };
     defer model.deinit();
     try r.show(registry.Textarea, &model, term.inline_options);

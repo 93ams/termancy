@@ -27,12 +27,21 @@
 //! lines; `end_of_buffer` fills the rows below the text up to `height`, as an editor marks
 //! them. `cursorPosition` is where a real terminal cursor goes (`tui.Cursor`).
 //!
+//! With `searchable`, ctrl+f opens a search bar under the text (`search`; ctrl+f no longer
+//! moves right) and ctrl+r one that replaces too: typing finds from the cursor, which goes
+//! to the match; enter (or ctrl+n) goes to the next one and ctrl+p to the one before; esc
+//! closes the bar, leaving the cursor where it is. Replacing, tab moves to the
+//! replacement, enter replaces the current match and goes to the next, and alt+a every
+//! match after a y; each replacing is one undo step. `viewWith` draws the text in the
+//! styles a `Styler` gives it, as `editor` highlights code.
+//!
 //! The text grows with `gpa`; a keystroke that needs memory that is not there is dropped.
 
 const std = @import("std");
 const tui = @import("tui");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
+const Search = @import("search.zig");
 
 pub const Status = enum { active, submitted, canceled };
 
@@ -79,6 +88,13 @@ redo_steps: std.ArrayList(Snapshot) = .empty,
 last_edit: Edit = .none,
 edit_end: usize = 0,
 styles: Styles = .{},
+/// Ctrl+f finds, ctrl+r replaces.
+searchable: bool = false,
+/// The search bar, made on the first ctrl+f.
+search: ?Search = null,
+/// The theme and words the search bar takes when it is made.
+theme: ?tui.Theme = null,
+messages: *const tui.Messages = &.english,
 
 pub const Snapshot = struct { text: std.ArrayList(u8), cursor: usize };
 
@@ -112,6 +128,14 @@ pub const Styles = struct {
 /// Takes its styles from `theme` (`Styles.fromTheme`).
 pub fn useTheme(area: *Textarea, theme: tui.Theme) void {
     area.styles = .fromTheme(theme);
+    area.theme = theme;
+    if (area.search) |*search| search.useTheme(theme);
+}
+
+/// Takes the search bar's words from `messages`.
+pub fn useMessages(area: *Textarea, messages: *const tui.Messages) void {
+    area.messages = messages;
+    if (area.search) |*search| search.useMessages(messages);
 }
 
 /// Frees the text and the undo history.
@@ -121,6 +145,7 @@ pub fn deinit(area: *Textarea) void {
     for (area.redo_steps.items) |*step| step.text.deinit(area.gpa);
     area.undo_steps.deinit(area.gpa);
     area.redo_steps.deinit(area.gpa);
+    if (area.search) |*search| search.deinit();
     area.* = undefined;
 }
 
@@ -252,6 +277,10 @@ fn sanitize(cluster: tui.width.Cluster) ?[]const u8 {
 pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
+            if (area.searching()) {
+                _ = area.handleKey(key);
+                return .none;
+            }
             if (key.matches("ctrl+d")) {
                 area.status = .submitted;
                 return .quit;
@@ -262,7 +291,9 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
             }
             _ = area.handleKey(key);
         },
-        .paste => |text| area.insert(text) catch {},
+        .paste => |text| if (area.searching()) {
+            area.searchEvent(area.search.?.paste(text, area, .{ .at = area.cursor }));
+        } else area.insert(text) catch {},
         else => {},
     }
     return .none;
@@ -271,6 +302,7 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
 /// Applies an editing or movement key; returns whether the key was one. Ctrl+d and esc
 /// are not: the caller decides what they mean.
 pub fn handleKey(area: *Textarea, key: tui.input.Key) bool {
+    if (area.searchKey(key)) return true;
     if (key.matches("up")) {
         area.moveLine(.up);
     } else if (key.matches("down")) {
@@ -486,6 +518,27 @@ pub fn cursorPosition(area: *const Textarea) Position {
 }
 
 pub fn view(area: *const Textarea, w: *Writer) Writer.Error!void {
+    return area.viewWith(w, null);
+}
+
+/// Styles parts of the text as drawn (`viewWith`): code by its syntax, say.
+pub const Styler = struct {
+    context: *const anyopaque,
+    /// The style of the character at byte `at`, or null for the text's own.
+    styleAt: *const fn (context: *const anyopaque, at: usize) ?tui.Style,
+};
+
+/// `view`, with the text in the styles `styler` gives it where it gives one; the
+/// search's matches and the cursor are drawn over them.
+pub fn viewWith(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!void {
+    try area.writeText(w, styler);
+    if (area.searching()) {
+        try w.writeByte('\n');
+        try area.search.?.view(w);
+    }
+}
+
+fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!void {
     const text = area.value();
     const last = if (area.height) |height| area.offset + height else std.math.maxInt(usize);
     const line = lineOf(text, area.cursor);
@@ -505,7 +558,7 @@ pub fn view(area: *const Textarea, w: *Writer) Writer.Error!void {
         if (text.len == 0) {
             try area.writePlaceholder(w);
         } else {
-            try area.writeRow(w, row, on_line);
+            try area.writeRow(w, row, on_line, styler);
         }
     }
     const filler = area.end_of_buffer orelse return;
@@ -548,7 +601,13 @@ fn writePlaceholder(area: *const Textarea, w: *Writer) Writer.Error!void {
 
 /// Writes `row`, with the cursor if it is on it; on the cursor's line, in
 /// `cursor_line`'s style, to the full width when there is one.
-fn writeRow(area: *const Textarea, w: *Writer, row: Row, on_line: bool) Writer.Error!void {
+fn writeRow(
+    area: *const Textarea,
+    w: *Writer,
+    row: Row,
+    on_line: bool,
+    styler: ?Styler,
+) Writer.Error!void {
     const text = area.value();
     const line_style = if (on_line) area.styles.cursor_line else null;
     const base = line_style orelse area.styles.text;
@@ -557,7 +616,8 @@ fn writeRow(area: *const Textarea, w: *Writer, row: Row, on_line: bool) Writer.E
     var used: usize = 0;
     while (it.next()) |cluster| : (at = it.index) {
         const on_cursor = area.focused and at == area.cursor;
-        try (if (on_cursor) area.styles.cursor else base).paint(w, cluster.bytes);
+        const style = if (on_cursor) area.styles.cursor else area.styleAt(at, styler, base);
+        try style.paint(w, cluster.bytes);
         used += cluster.width;
     }
     if (area.focused and row.last and area.cursor == row.end) {
@@ -572,6 +632,106 @@ fn writeRow(area: *const Textarea, w: *Writer, row: Row, on_line: bool) Writer.E
         try base.paint(w, spaces[0..n]);
         left -= n;
     }
+}
+
+/// The style of the character at `at`: a match's, else the styler's (on the line's
+/// background), else `base`.
+fn styleAt(area: *const Textarea, at: usize, styler: ?Styler, base: tui.Style) tui.Style {
+    if (area.search) |*search| if (search.styleAt(0, at)) |style| return style;
+    const s = styler orelse return base;
+    var style = s.styleAt(s.context, at) orelse return base;
+    if (style.bg == .default) style.bg = base.bg;
+    return style;
+}
+
+/// Whether keys go to the search bar.
+pub fn searching(area: *const Textarea) bool {
+    return if (area.search) |*search| search.open else false;
+}
+
+/// The text searched: all of it, as one item.
+pub fn searchItems(area: *const Textarea, items: anytype) Allocator.Error!void {
+    try items.add(area.value());
+}
+
+/// Sends `key` to the open search bar, or opens it on ctrl+f or ctrl+r; returns whether
+/// the key went to it.
+fn searchKey(area: *Textarea, key: tui.input.Key) bool {
+    if (area.searching()) {
+        area.searchEvent(area.search.?.handleKey(key, area, .{ .at = area.cursor }));
+        return true;
+    }
+    const replace = key.matches("ctrl+r");
+    if (!area.searchable or !(replace or key.matches("ctrl+f"))) return false;
+    if (area.search == null) {
+        var search: Search = .init(area.gpa);
+        search.stay_open = true;
+        search.query.prompt = "find: ";
+        if (area.theme) |theme| search.useTheme(theme);
+        search.useMessages(area.messages);
+        area.search = search;
+    }
+    if (replace) area.search.?.openReplace() else area.search.?.openFind();
+    return true;
+}
+
+/// Moves to the current match, or replaces.
+fn searchEvent(area: *Textarea, event: Search.Event) void {
+    const search = &area.search.?;
+    switch (event) {
+        .moved => area.cursor = search.currentMatch().?.start,
+        .replace => {
+            const at = search.current.?;
+            if (!area.replaceRanges(search.matches.items[at .. at + 1])) return;
+            search.find(area);
+            if (search.go(.forward, .{ .at = area.cursor }) == .moved) {
+                area.cursor = search.currentMatch().?.start;
+            }
+        },
+        .replace_all => {
+            _ = area.replaceRanges(search.matches.items);
+            search.find(area);
+        },
+        .none, .closed => return,
+    }
+    area.goal = null;
+    area.scroll();
+}
+
+/// Replaces `ranges` (in order, not overlapping) with the search's replacement, as one undo
+/// step, the cursor after the last; returns false, changing nothing, when the text would
+/// pass `char_limit` or there is no memory for it.
+fn replaceRanges(area: *Textarea, ranges: []const Search.Match) bool {
+    if (ranges.len == 0) return false;
+    var with: std.ArrayList(u8) = .empty;
+    defer with.deinit(area.gpa);
+    var it: tui.width.Iterator = .init(area.search.?.replacement.value());
+    while (it.next()) |cluster| {
+        const bytes = sanitize(cluster) orelse continue;
+        if (bytes[0] != '\n') with.appendSlice(area.gpa, bytes) catch return false;
+    }
+    if (area.char_limit) |limit| {
+        var count = clusterCount(area.value()) + ranges.len * clusterCount(with.items);
+        for (ranges) |r| count -= clusterCount(area.value()[r.start..r.end]);
+        if (count > limit) return false;
+    }
+    const grown = ranges.len * with.items.len;
+    area.text.ensureUnusedCapacity(area.gpa, grown) catch return false;
+    area.remember(.other);
+    var i = ranges.len;
+    while (i > 0) {
+        i -= 1;
+        const r = ranges[i];
+        area.text.replaceRangeAssumeCapacity(r.start, r.end - r.start, with.items);
+    }
+    // The last range's start, moved by what replacing the ones before it changed.
+    area.cursor = ranges[ranges.len - 1].start;
+    for (ranges[0 .. ranges.len - 1]) |r| {
+        area.cursor = area.cursor + with.items.len - (r.end - r.start);
+    }
+    area.cursor += with.items.len;
+    area.edit_end = area.cursor;
+    return true;
 }
 
 /// The bounds of the line holding `index`: its first byte and its `\n` (or the end).
@@ -921,4 +1081,51 @@ test "undo_limit bounds the textarea's history" {
     try testing.expect(area.undo());
     try testing.expect(!area.undo());
     try testing.expectEqualStrings("a\nb", area.value());
+}
+
+test "searchable: ctrl+f finds from the cursor, ctrl+r replaces, one undo step each" {
+    var d: Driver = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .searchable = true,
+    }, .{});
+    defer finish(&d);
+    try d.paste("one two\ntwo three two");
+    d.model().cursor = 0;
+    try d.press("ctrl+f");
+    try d.typeText("two");
+    try testing.expectEqual(4, d.model().cursor);
+    try d.expectFrameContains("find: two  1/3");
+    try d.press("enter"); // the next match, the bar still open
+    try testing.expectEqual(8, d.model().cursor);
+    try d.press("ctrl+p");
+    try testing.expectEqual(4, d.model().cursor);
+    try d.press("esc"); // closes the bar, not the textarea
+    try testing.expect(!d.done());
+    try testing.expect(!d.model().searching());
+    try d.press("ctrl+r");
+    try d.typeText("two");
+    try d.press("tab");
+    try d.typeText("2");
+    try d.press("enter");
+    try testing.expectEqualStrings("one 2\ntwo three two", d.model().value());
+    try testing.expectEqual(6, d.model().cursor); // on the next match
+    try d.press("alt+a");
+    try d.expectFrameContains("Replace 2 matches? (y/n)");
+    try d.press("y");
+    try testing.expectEqualStrings("one 2\n2 three 2", d.model().value());
+    try d.press("esc");
+    try d.press("ctrl+z");
+    try testing.expectEqualStrings("one 2\ntwo three two", d.model().value());
+    try d.press("ctrl+z");
+    try testing.expectEqualStrings("one two\ntwo three two", d.model().value());
+}
+
+test "without searchable, ctrl+f still moves right" {
+    var area: Textarea = .{ .gpa = testing.allocator };
+    defer area.deinit();
+    try area.setValue("ab");
+    area.cursor = 0;
+    try testing.expect(area.handleKey(try .parse("ctrl+f")));
+    try testing.expectEqual(1, area.cursor);
+    try testing.expect(area.search == null);
 }

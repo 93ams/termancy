@@ -13,7 +13,10 @@
 //! Keys (`keys`): up/down (k/j), pgup/pgdown (space), home/end (g/G) scroll; n and N (or ]
 //! and [) go to the next and previous hunk; left/right (h/l) scroll sideways; s switches
 //! between side by side and unified; q or esc quits; the wheel scrolls. The last row is a
-//! status line: the names, the hunk at the top, and how far down the view is.
+//! status line: the names, the hunk at the top, and how far down the view is. / (or
+//! ctrl+f) searches both sides (`search`: smart case, regular expressions); while a search
+//! is kept, n and N go between its matches, highlighted, instead of the hunks, and esc
+//! forgets it.
 //!
 //! A changed line paired with the line it replaced (the first removed with the first
 //! added of a change, and so on) has the words that differ in `styles.removed_word` and
@@ -25,6 +28,7 @@ const tui = @import("tui");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const diff = tui.term.diff;
+const Search = @import("search.zig");
 
 const DiffView = @This();
 
@@ -54,6 +58,8 @@ screen: tui.Size = .{ .width = 80, .height = 24 },
 keys: tui.Keymap(Action) = default_keys,
 styles: Styles = .{},
 messages: *const tui.Messages = &.english,
+/// The search: item `2 * row` is a row's old side, `2 * row + 1` its new one.
+search: Search,
 
 pub const Layout = enum { split, unified };
 
@@ -77,6 +83,9 @@ pub const Action = enum {
     page_down,
     top,
     bottom,
+    find,
+    next_match,
+    previous_match,
     next_hunk,
     previous_hunk,
     left,
@@ -85,20 +94,26 @@ pub const Action = enum {
     quit,
 };
 
-pub const default_keys: tui.Keymap(Action) = .{ .bindings = &.{
-    .{ .keys = &.{ "up", "k" }, .action = .up, .help = "up" },
-    .{ .keys = &.{ "down", "j" }, .action = .down, .help = "down" },
-    .{ .keys = &.{"pgup"}, .action = .page_up },
-    .{ .keys = &.{ "pgdown", "space" }, .action = .page_down },
-    .{ .keys = &.{ "home", "g" }, .action = .top },
-    .{ .keys = &.{ "end", "G" }, .action = .bottom },
-    .{ .keys = &.{ "n", "]" }, .action = .next_hunk, .help = "next hunk" },
-    .{ .keys = &.{ "N", "[" }, .action = .previous_hunk, .help = "previous hunk" },
-    .{ .keys = &.{ "left", "h" }, .action = .left },
-    .{ .keys = &.{ "right", "l" }, .action = .right },
-    .{ .keys = &.{"s"}, .action = .switch_layout, .help = "split/unified" },
-    .{ .keys = &.{ "q", "esc" }, .action = .quit, .help = "quit" },
-} };
+pub const default_keys: tui.Keymap(Action) = .{
+    .bindings = &.{
+        .{ .keys = &.{ "up", "k" }, .action = .up, .help = "up" },
+        .{ .keys = &.{ "down", "j" }, .action = .down, .help = "down" },
+        .{ .keys = &.{"pgup"}, .action = .page_up },
+        .{ .keys = &.{ "pgdown", "space" }, .action = .page_down },
+        .{ .keys = &.{ "home", "g" }, .action = .top },
+        .{ .keys = &.{ "end", "G" }, .action = .bottom },
+        .{ .keys = &.{ "/", "ctrl+f" }, .action = .find, .help = "find" },
+        // Before the hunks: without a search, they go to the hunks.
+        .{ .keys = &.{"n"}, .action = .next_match },
+        .{ .keys = &.{"N"}, .action = .previous_match },
+        .{ .keys = &.{ "n", "]" }, .action = .next_hunk, .help = "next hunk" },
+        .{ .keys = &.{ "N", "[" }, .action = .previous_hunk, .help = "previous hunk" },
+        .{ .keys = &.{ "left", "h" }, .action = .left },
+        .{ .keys = &.{ "right", "l" }, .action = .right },
+        .{ .keys = &.{"s"}, .action = .switch_layout, .help = "split/unified" },
+        .{ .keys = &.{ "q", "esc" }, .action = .quit, .help = "quit" },
+    },
+};
 
 pub const Styles = struct {
     removed: tui.Style = tui.Theme.default.@"error",
@@ -186,10 +201,12 @@ pub fn init(gpa: Allocator, old: []const u8, new: []const u8) Allocator.Error!Di
         .split_rows = split.items,
         .unified_hunks = unified_hunks,
         .split_hunks = split_hunks,
+        .search = .init(gpa),
     };
 }
 
 pub fn deinit(dv: *DiffView) void {
+    dv.search.deinit();
     dv.arena.deinit();
     dv.* = undefined;
 }
@@ -282,11 +299,13 @@ fn trimNewline(line: []const u8) []const u8 {
 /// Takes its styles from `theme` (`Styles.fromTheme`).
 pub fn useTheme(dv: *DiffView, theme: tui.Theme) void {
     dv.styles = .fromTheme(theme);
+    dv.search.useTheme(theme);
 }
 
 /// Takes its words from `messages`.
 pub fn useMessages(dv: *DiffView, messages: *const tui.Messages) void {
     dv.messages = messages;
+    dv.search.useMessages(messages);
 }
 
 /// The rows of the layout shown.
@@ -311,7 +330,15 @@ fn columns(dv: *const DiffView) usize {
 pub fn update(dv: *DiffView, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
+            if (dv.search.open) {
+                dv.reveal(dv.search.handleKey(key, dv, dv.searchFrom()));
+                return .none;
+            }
             const action = dv.keys.match(key) orelse return .none;
+            if (action == .quit and key.matches("esc") and dv.search.active()) {
+                dv.search.clear();
+                return .none;
+            }
             if (action == .quit) return .quit;
             dv.apply(action);
         },
@@ -324,9 +351,33 @@ pub fn update(dv: *DiffView, msg: tui.Msg) tui.Cmd {
             dv.screen = size;
             dv.scrollBy(0);
         },
+        .paste => |text| if (dv.search.open) {
+            dv.reveal(dv.search.paste(text, dv, dv.searchFrom()));
+        },
         else => {},
     }
     return .none;
+}
+
+/// Each row's sides, the old first; a unified row of an unchanged line has only one.
+pub fn searchItems(dv: *const DiffView, items: anytype) Allocator.Error!void {
+    for (dv.rows()) |row| {
+        try items.add(if (row.old) |l| trimNewline(dv.old_lines[l.index]) else "");
+        const both = dv.layout == .split or row.changed;
+        const new = if (both) row.new else null;
+        try items.add(if (new) |l| trimNewline(dv.new_lines[l.index]) else "");
+    }
+}
+
+fn searchFrom(dv: *const DiffView) Search.Position {
+    return .{ .item = 2 * dv.offset };
+}
+
+/// Scrolls the current match's row to the top when it is off screen.
+fn reveal(dv: *DiffView, event: Search.Event) void {
+    if (event != .moved) return;
+    const row = dv.search.currentMatch().?.item / 2;
+    if (row < dv.offset or row >= dv.offset + dv.shown()) dv.scrollTo(row);
 }
 
 /// Does `action`, as its key would (`quit` does nothing here).
@@ -339,6 +390,11 @@ pub fn apply(dv: *DiffView, action: Action) void {
         .page_down => dv.scrollBy(page),
         .top => dv.offset = 0,
         .bottom => dv.offset = dv.maxOffset(),
+        .find => dv.search.openFind(),
+        .next_match, .previous_match => if (dv.search.active()) {
+            const direction: Search.Direction = if (action == .next_match) .forward else .backward;
+            dv.reveal(dv.search.go(direction, dv.searchFrom()));
+        } else dv.apply(if (action == .next_match) .next_hunk else .previous_hunk),
         .next_hunk => for (dv.hunks()) |start| {
             if (start > dv.offset) break dv.scrollTo(start);
         },
@@ -362,6 +418,7 @@ pub fn apply(dv: *DiffView, action: Action) void {
                 }
             }
             dv.scrollBy(0);
+            dv.search.find(dv);
         },
         .quit => {},
     }
@@ -424,12 +481,13 @@ pub fn view(dv: *const DiffView, w: *Writer) Writer.Error!void {
             const r = dv.offset + i;
             if (r >= all.len) continue;
             switch (dv.layout) {
-                .unified => try dv.writeUnified(w, all[r], number_width),
-                .split => try dv.writeSplit(w, all[r], number_width),
+                .unified => try dv.writeUnified(w, r, number_width),
+                .split => try dv.writeSplit(w, r, number_width),
             }
         }
     }
     try w.writeByte('\n');
+    if (dv.search.open) return dv.search.view(w);
     var status: [256]u8 = undefined;
     const max = dv.maxOffset();
     const percent = if (max == 0) 100 else dv.offset * 100 / max;
@@ -440,6 +498,10 @@ pub fn view(dv: *const DiffView, w: *Writer) Writer.Error!void {
         dv.hunks().len,
         percent,
     }) catch "");
+    if (dv.search.active()) {
+        try w.writeAll("  ");
+        try dv.search.writeCount(w);
+    }
 }
 
 fn digits(n: usize) usize {
@@ -458,7 +520,8 @@ fn writeNumber(dv: *const DiffView, w: *Writer, line: ?Line, width: usize) !void
     try w.writeByte(' ');
 }
 
-fn writeUnified(dv: *const DiffView, w: *Writer, row: Row, number_width: usize) !void {
+fn writeUnified(dv: *const DiffView, w: *Writer, r: usize, number_width: usize) !void {
+    const row = dv.rows()[r];
     var line: [4096]u8 = undefined;
     var lw: Writer = .fixed(&line);
     dv.writeNumber(&lw, row.old, number_width) catch {};
@@ -466,18 +529,22 @@ fn writeUnified(dv: *const DiffView, w: *Writer, row: Row, number_width: usize) 
     const s = dv.styles;
     if (!row.changed) {
         lw.writeAll("  ") catch {};
-        writeText(&lw, dv.old_lines[row.old.?.index], &.{}, s.same, s.same) catch {};
+        const text = dv.old_lines[row.old.?.index];
+        dv.writeSide(&lw, 2 * r, text, &.{}, s.same, s.same) catch {};
     } else if (row.old) |old| {
         s.removed.paint(&lw, "- ") catch {};
-        writeText(&lw, dv.old_lines[old.index], old.words, s.removed, s.removed_word) catch {};
+        const text = dv.old_lines[old.index];
+        dv.writeSide(&lw, 2 * r, text, old.words, s.removed, s.removed_word) catch {};
     } else if (row.new) |new| {
         s.added.paint(&lw, "+ ") catch {};
-        writeText(&lw, dv.new_lines[new.index], new.words, s.added, s.added_word) catch {};
+        const text = dv.new_lines[new.index];
+        dv.writeSide(&lw, 2 * r + 1, text, new.words, s.added, s.added_word) catch {};
     }
     try dv.writeCut(w, lw.buffered(), dv.columns(), false);
 }
 
-fn writeSplit(dv: *const DiffView, w: *Writer, row: Row, number_width: usize) !void {
+fn writeSplit(dv: *const DiffView, w: *Writer, r: usize, number_width: usize) !void {
+    const row = dv.rows()[r];
     const half = (dv.columns() - 3) / 2;
     const s = dv.styles;
     const sides = [2]struct { ?Line, []const []const u8, tui.Style, tui.Style }{
@@ -493,7 +560,7 @@ fn writeSplit(dv: *const DiffView, w: *Writer, row: Row, number_width: usize) !v
         if (line) |l| {
             const style = if (row.changed) changed else s.same;
             const words_ = if (row.changed) l.words else &.{};
-            writeText(&lw, texts[l.index], words_, style, word) catch {};
+            dv.writeSide(&lw, 2 * r + i, texts[l.index], words_, style, word) catch {};
         }
         try dv.writeCut(w, lw.buffered(), half, i == 0);
     }
@@ -509,6 +576,21 @@ fn writeCut(dv: *const DiffView, w: *Writer, styled: []const u8, width: usize, p
     try w.writeAll(cw.buffered());
     try w.writeAll(tui.ansi.reset);
     if (pad) try w.splatByteAll(' ', width -| tui.width.of(cw.buffered()));
+}
+
+/// `writeText` for side `item` of a row, or with the search's matches in their styles
+/// when it has any (the words that changed then in `style`).
+fn writeSide(
+    dv: *const DiffView,
+    w: *Writer,
+    item: usize,
+    line: []const u8,
+    changed: []const [2]usize,
+    style: tui.Style,
+    word: tui.Style,
+) Writer.Error!void {
+    if (dv.search.matchesIn(item)[0].len == 0) return writeText(w, line, changed, style, word);
+    try dv.search.writeText(w, item, trimNewline(line), style);
 }
 
 /// `line` without its newline, in `style`, the byte ranges `changed` in `word`.
@@ -664,4 +746,42 @@ test "asked plainly: the unified diff" {
     try testing.expect(try model.askPlainly(&lines));
     const expected = "--- old\n+++ new\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
     try testing.expectEqualStrings(expected, out.written());
+}
+
+test "/ searches both sides; n and N go between the matches until esc" {
+    var model: DiffView = try .init(testing.allocator, before, after);
+    model.layout = .unified;
+    model.height = 3;
+    model.search.styles.current_match = .{ .reverse = true };
+    var d: Driver = try .init(testing.allocator, model, .{});
+    defer d.deinit();
+    try d.press("/");
+    try d.typeText("se");
+    // "seven", unchanged, is one row in the unified layout, scrolled into view as typed.
+    try d.expectFrameContains("7 7   seven\n/se  1/1");
+    try d.press("enter");
+    try d.expectFrameContains("85%  1/1");
+    try expectBytes(&d, "\x1b[7mse\x1b[0m");
+    const offset = d.model().offset;
+    try d.press("N"); // round to the same match, not to the hunk before
+    try testing.expectEqual(offset, d.model().offset);
+    try d.press("s"); // side by side: searched again, both sides of the row
+    try testing.expectEqual(2, d.model().search.matches.items.len);
+    try d.press("n");
+    try testing.expect(d.model().search.current != null);
+    try d.press("esc");
+    try testing.expect(!d.done());
+    try d.press("g");
+    try d.press("n"); // the hunks again
+    try testing.expectEqual(1, d.model().offset);
+}
+
+fn expectBytes(d: *Driver, bytes: []const u8) !void {
+    if (std.mem.indexOf(u8, d.frameBytes(), bytes) == null) {
+        std.debug.print("not in the frame: {f}\nframe: {f}\n", .{
+            std.ascii.hexEscape(bytes, .lower),
+            std.ascii.hexEscape(d.frameBytes(), .lower),
+        });
+        return error.TestExpectedEqual;
+    }
 }

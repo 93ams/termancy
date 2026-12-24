@@ -152,7 +152,7 @@ const Viewer = struct {
                 return viewer.pager.update(.{ .resize = viewer.inside(size) });
             },
             .key => |key| if (key.matches("v") and viewer.path != null and
-                !viewer.pager.searching) return .handoff(0),
+                !viewer.pager.search.open) return .handoff(0),
             else => {},
         }
         return viewer.pager.update(msg);
@@ -196,7 +196,7 @@ const Viewer = struct {
     }
 
     fn say(viewer: *Viewer, message: []const u8) tui.Cmd {
-        viewer.pager.message = message;
+        viewer.pager.search.message = message;
         return .none;
     }
 

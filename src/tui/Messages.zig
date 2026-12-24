@@ -77,6 +77,8 @@ eta: []const u8 = "ETA",
 pager_out_of_memory: []const u8 = "Out of memory",
 pager_not_a_pattern: []const u8 = "Not a regular expression: searching for the text",
 pager_not_found: []const u8 = "Pattern not found",
+/// {0} the matches a search would replace (`search`).
+search_replace_all: []const u8 = "Replace {0} matches? (y/n)",
 /// `form`'s reasons, unless it is given its own.
 required: []const u8 = "This field is required",
 too_few: []const u8 = "Choose more",

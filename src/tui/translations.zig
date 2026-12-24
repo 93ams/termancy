@@ -39,6 +39,7 @@ pub const german: Messages = .{
     .pager_out_of_memory = "Kein Speicher mehr",
     .pager_not_a_pattern = "Kein regulärer Ausdruck: der Text wird gesucht",
     .pager_not_found = "Nicht gefunden",
+    .search_replace_all = "{0} Treffer ersetzen? (y/n)",
     .required = "Dieses Feld ist Pflicht",
     .too_few = "Mehr wählen",
     .required_label = "{0} (Pflicht)",

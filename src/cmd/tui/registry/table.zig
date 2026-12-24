@@ -522,6 +522,14 @@ pub fn freeFilter(table: *Table, gpa: std.mem.Allocator) void {
     table.filtered = false;
 }
 
+/// The rows in the order shown, each a search item of its cells (`search`'s host
+/// interface): `moveTo` the current match's `item` to choose it.
+// shortcut: reads every row, from a `source` too; search a window of rows if tables of
+// millions are searched.
+pub fn searchItems(table: *const Table, items: anytype) !void {
+    for (0..table.count()) |i| try items.addParts(table.rowAt(i));
+}
+
 /// The index into `rows` of shown row `i`.
 fn rowIndex(table: *const Table, i: usize) usize {
     return if (table.matches) |m| m[i] else i;

@@ -20,8 +20,11 @@
 //! following the tail again; f follows or stops; left/right (h/l) scroll sideways; / types
 //! a filter (enter keeps it, esc clears it), which keeps the lines containing it, ignoring
 //! ASCII case (`fuzzy` matches as `filter` does); v raises the lowest level shown, V lowers
-//! it; q or esc quits. The wheel scrolls. The last row is a status line: the lines shown of
-//! those kept, the lowest level, and whether the view follows.
+//! it; ctrl+f searches the lines shown (`search`: smart case, regular expressions, enter
+//! goes to the first match from the top of the screen), n and N go between the matches,
+//! highlighted, and esc forgets them; q or esc quits. The wheel scrolls. The last row is a
+//! status line: the lines shown of those kept, the lowest level, whether the view follows,
+//! and the current match of how many.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -29,6 +32,7 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const Filter = @import("filter.zig");
 const Input = @import("input.zig");
+const Search = @import("search.zig");
 
 const LogView = @This();
 
@@ -50,6 +54,8 @@ fuzzy: bool = false,
 /// The filter, and whether keys type into it.
 query: Input,
 typing: bool = false,
+/// The search through the lines shown: items are indexes into `shown`.
+search: Search,
 /// Rows of log; null fits the terminal less the status line.
 height: ?usize = null,
 screen: tui.Size = .{ .width = 80, .height = 24 },
@@ -72,6 +78,9 @@ pub const Action = enum {
     right,
     toggle_follow,
     filter,
+    find,
+    next_match,
+    previous_match,
     raise_level,
     lower_level,
     quit,
@@ -88,6 +97,9 @@ pub const default_keys: tui.Keymap(Action) = .{ .bindings = &.{
     .{ .keys = &.{ "right", "l" }, .action = .right },
     .{ .keys = &.{"f"}, .action = .toggle_follow, .help = "follow" },
     .{ .keys = &.{"/"}, .action = .filter, .help = "filter" },
+    .{ .keys = &.{"ctrl+f"}, .action = .find, .help = "find" },
+    .{ .keys = &.{"n"}, .action = .next_match, .help = "match", .label = "n/N" },
+    .{ .keys = &.{"N"}, .action = .previous_match },
     .{ .keys = &.{"v"}, .action = .raise_level, .help = "level", .label = "v/V" },
     .{ .keys = &.{"V"}, .action = .lower_level },
     .{ .keys = &.{ "q", "esc" }, .action = .quit, .help = "quit" },
@@ -140,6 +152,7 @@ pub fn init(gpa: Allocator) LogView {
             .prompt = "/",
             .placeholder = tui.Messages.english.filter_placeholder,
         },
+        .search = .init(gpa),
     };
 }
 
@@ -149,6 +162,7 @@ pub fn deinit(log: *LogView) void {
     log.lines.deinit(log.gpa);
     log.shown.deinit(log.gpa);
     log.query.deinit();
+    log.search.deinit();
     log.* = undefined;
 }
 
@@ -156,6 +170,7 @@ pub fn deinit(log: *LogView) void {
 pub fn useTheme(log: *LogView, theme: tui.Theme) void {
     log.styles = .fromTheme(theme);
     log.query.useTheme(theme);
+    log.search.useTheme(theme);
 }
 
 /// Takes its words from `messages`.
@@ -163,6 +178,7 @@ pub fn useMessages(log: *LogView, messages: *const tui.Messages) void {
     log.messages = messages;
     log.query.useMessages(messages);
     log.query.placeholder = messages.filter_placeholder;
+    log.search.useMessages(messages);
 }
 
 /// Adds `line`, allocated with `gpa`, which the log then owns (and frees when it drops it,
@@ -183,6 +199,7 @@ pub fn append(log: *LogView, line: []u8) void {
     const index = log.lines.items.len - 1;
     if (log.matches(log.lines.items[index])) {
         log.shown.append(log.gpa, index) catch {};
+        log.search.addItem(log.shown.items.len - 1, line);
     }
     if (log.follow) log.offset = log.maxOffset();
 }
@@ -240,6 +257,7 @@ pub fn refilter(log: *LogView) void {
     for (log.lines.items, 0..) |entry, i| {
         if (log.matches(entry)) log.shown.append(log.gpa, i) catch break;
     }
+    log.search.find(log);
     log.offset = if (log.follow) log.maxOffset() else @min(log.offset, log.maxOffset());
 }
 
@@ -259,13 +277,23 @@ pub fn update(log: *LogView, msg: tui.Msg) tui.Cmd {
                 log.typeQuery(key);
                 return .none;
             }
+            if (log.search.open) {
+                log.reveal(log.search.handleKey(key, log, .{ .item = log.offset }));
+                return .none;
+            }
             const action = log.keys.match(key) orelse return .none;
+            if (action == .quit and key.matches("esc") and log.search.active()) {
+                log.search.clear();
+                return .none;
+            }
             if (action == .quit) return .quit;
             log.apply(action);
         },
         .paste => |text| if (log.typing) {
             log.query.insert(text) catch {};
             log.refilter();
+        } else if (log.search.open) {
+            log.reveal(log.search.paste(text, log, .{ .item = log.offset }));
         },
         .mouse => |mouse| switch (mouse.button) {
             .wheel_up => log.scrollBy(-3),
@@ -313,6 +341,9 @@ pub fn apply(log: *LogView, action: Action) void {
             if (log.follow) log.offset = log.maxOffset();
         },
         .filter => log.typing = true,
+        .find => log.search.openFind(),
+        .next_match => log.reveal(log.search.go(.forward, .{ .item = log.offset })),
+        .previous_match => log.reveal(log.search.go(.backward, .{ .item = log.offset })),
         .raise_level, .lower_level => {
             const level: usize = @backingInt(log.min_level);
             const top: usize = @backingInt(Level.fatal);
@@ -331,6 +362,19 @@ pub fn scrollBy(log: *LogView, delta: isize) void {
     log.follow = log.offset == log.maxOffset() and (log.follow or delta > 0);
 }
 
+/// The lines shown, searched in order.
+pub fn searchItems(log: *const LogView, items: anytype) Allocator.Error!void {
+    for (log.shown.items) |i| try items.add(log.lines.items[i].text);
+}
+
+/// Scrolls the current match's line to the top when it is off screen.
+fn reveal(log: *LogView, event: Search.Event) void {
+    if (event != .moved) return;
+    const line = log.search.currentMatch().?.item;
+    if (line >= log.offset and line < log.offset + log.rows()) return;
+    log.scrollBy(@as(isize, @intCast(line)) - @as(isize, @intCast(log.offset)));
+}
+
 /// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): writes the lines
 /// shown, one a line, without colors. Always true.
 pub fn askPlainly(log: *LogView, lines: *tui.plain.Lines) !bool {
@@ -347,11 +391,23 @@ pub fn view(log: *const LogView, w: *Writer) Writer.Error!void {
         if (i >= log.shown.items.len) continue;
         const entry = log.lines.items[log.shown.items[i]];
         const style = log.styles.of(entry.level);
+        if (log.search.matchesIn(i)[0].len > 0) {
+            // shortcut: a line past 4 KiB with its highlights is drawn without them;
+            // raise the buffer for longer lines.
+            var buffer: [4096]u8 = undefined;
+            var lw: Writer = .fixed(&buffer);
+            if (log.search.writeText(&lw, i, entry.text, style)) {
+                try tui.width.cut(w, lw.buffered(), log.x_offset, log.x_offset + width);
+                try w.writeAll(tui.ansi.reset);
+                continue;
+            } else |_| {}
+        }
         try style.writeSgr(w);
         try tui.width.cut(w, entry.text, log.x_offset, log.x_offset + width);
         if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
     }
     try w.writeByte('\n');
+    if (log.search.open) return log.search.view(w);
     if (log.typing or log.query.value().len > 0) {
         try log.query.view(w);
         try w.writeAll("  ");
@@ -362,6 +418,10 @@ pub fn view(log: *const LogView, w: *Writer) Writer.Error!void {
     tui.Messages.print(&status, log.messages.lines_of, counts) catch {};
     if (log.min_level != .trace) status.print("  ≥ {t}", .{log.min_level}) catch {};
     if (log.follow) status.print("  {s}", .{log.messages.following}) catch {};
+    if (log.search.active()) {
+        status.writeAll("  ") catch {};
+        log.search.writeCount(&status) catch {};
+    }
     try log.styles.status.paint(w, status.buffered());
 }
 
@@ -489,4 +549,47 @@ test "the words come from messages" {
     });
     defer d.deinit();
     try d.expectFrameContains("0 von 0 Zeilen  folgt");
+}
+
+test "ctrl+f finds in the lines shown; n and N go between the matches; esc forgets them" {
+    var log: LogView = .init(testing.allocator);
+    log.height = 2;
+    log.search.styles = .{ .match = .{ .bold = true }, .current_match = .{ .reverse = true } };
+    log.styles.info = .{};
+    try sample(&log);
+    var d: Driver = try .init(testing.allocator, log, .{});
+    defer d.deinit();
+    try d.press("g"); // the top, so a match below is off screen
+    try d.press("ctrl+f");
+    try d.typeText("e");
+    try d.expectFrameContains("/e  1/");
+    try d.press("enter");
+    try testing.expect(!d.model().search.open);
+    // The filter narrows what is searched; the search does not narrow the lines.
+    try testing.expectEqual(5, d.model().shown.items.len);
+    try d.press("ctrl+f");
+    try d.typeText("disk");
+    try d.press("enter");
+    try testing.expectEqual(3, d.model().offset); // "ERROR: disk full" brought into view
+    try d.expectFrameContains("5 of 5 lines  following  1/1"); // at the bottom again
+    try expectBytes(&d, "ERROR: \x1b[0m\x1b[7mdisk\x1b[0m");
+    try d.press("n"); // round to the only match
+    try testing.expectEqual(0, d.model().search.current);
+    try d.model().appendCopy("disk again");
+    try testing.expectEqual(2, d.model().search.matches.items.len);
+    try d.press("esc"); // forgets the search
+    try testing.expect(!d.done());
+    try testing.expectEqual(0, d.model().search.matches.items.len);
+    try d.press("esc");
+    try testing.expect(d.done());
+}
+
+fn expectBytes(d: *Driver, bytes: []const u8) !void {
+    if (std.mem.indexOf(u8, d.frameBytes(), bytes) == null) {
+        std.debug.print("not in the frame: {f}\nframe: {f}\n", .{
+            std.ascii.hexEscape(bytes, .lower),
+            std.ascii.hexEscape(d.frameBytes(), .lower),
+        });
+        return error.TestExpectedEqual;
+    }
 }

@@ -47,6 +47,8 @@ pub const Settings = @import("settings.zig");
 pub const Terminal = @import("terminal.zig");
 pub const Tooltip = @import("tooltip.zig");
 pub const Menu = @import("menu.zig");
+pub const Search = @import("search.zig");
+pub const Tree = @import("tree.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -82,6 +84,7 @@ pub const files = [_]File{
     .{ .name = "palette.zig", .source = @embedFile("palette.zig") },
     .{ .name = "progress.zig", .source = @embedFile("progress.zig") },
     .{ .name = "prompts.zig", .source = @embedFile("prompts.zig") },
+    .{ .name = "search.zig", .source = @embedFile("search.zig") },
     .{ .name = "select.zig", .source = @embedFile("select.zig") },
     .{ .name = "settings.zig", .source = @embedFile("settings.zig") },
     .{ .name = "shell.zig", .source = @embedFile("shell.zig") },
@@ -124,6 +127,7 @@ test {
     std.testing.refAllDecls(@import("palette.zig"));
     std.testing.refAllDecls(@import("progress.zig"));
     std.testing.refAllDecls(@import("prompts.zig"));
+    std.testing.refAllDecls(@import("search.zig"));
     std.testing.refAllDecls(@import("select.zig"));
     std.testing.refAllDecls(@import("settings.zig"));
     std.testing.refAllDecls(@import("shell.zig"));
@@ -162,17 +166,17 @@ test "each component's look is its styles from tui.Theme.default" {
         .{ @import("help.zig").Help(Action), "separator" },
     };
     const components = .{
-        @import("confirm.zig"),           @import("filepicker.zig"),  @import("filter.zig"),
-        @import("input.zig"),             @import("list.zig"),        @import("markdown.zig"),
-        @import("multiprogress.zig"),     @import("multiselect.zig"), @import("pager.zig"),
-        @import("paginator.zig"),         @import("progress.zig"),    @import("prompts.zig"),
-        @import("select.zig"),            @import("shell.zig"),       @import("spinner.zig"),
-        @import("split.zig"),             @import("table.zig"),       @import("tabs.zig"),
-        @import("textarea.zig"),          @import("toast.zig"),       @import("tree.zig"),
-        @import("calendar.zig"),          @import("datepicker.zig"),  @import("colorpicker.zig"),
-        @import("diffview.zig"),          @import("logview.zig"),     @import("image.zig"),
-        @import("terminal.zig"),          @import("tooltip.zig"),     @import("menu.zig"),
-        @import("help.zig").Help(Action),
+        @import("confirm.zig"),       @import("filepicker.zig"),        @import("filter.zig"),
+        @import("input.zig"),         @import("list.zig"),              @import("markdown.zig"),
+        @import("multiprogress.zig"), @import("multiselect.zig"),       @import("pager.zig"),
+        @import("paginator.zig"),     @import("progress.zig"),          @import("prompts.zig"),
+        @import("select.zig"),        @import("shell.zig"),             @import("spinner.zig"),
+        @import("split.zig"),         @import("table.zig"),             @import("tabs.zig"),
+        @import("textarea.zig"),      @import("toast.zig"),             @import("tree.zig"),
+        @import("calendar.zig"),      @import("datepicker.zig"),        @import("colorpicker.zig"),
+        @import("diffview.zig"),      @import("logview.zig"),           @import("image.zig"),
+        @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
+        @import("search.zig"),        @import("help.zig").Help(Action),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -272,4 +276,81 @@ fn expectImportsOnly(file: File, requires: []const []const u8) !void {
             return error.TestUnexpectedResult;
         }
     }
+}
+
+/// A table or a tree with the search bar beside it, as a program composes them: `/` opens
+/// it, and the current match's row becomes the chosen one.
+fn Searched(comptime Host: type) type {
+    return struct {
+        host: Host,
+        search: Search,
+
+        const Self = @This();
+        const tui = @import("tui");
+
+        pub fn update(m: *Self, msg: tui.Msg) tui.Cmd {
+            const key = switch (msg) {
+                .key => |key| key,
+                else => return .none,
+            };
+            const event = if (m.search.open)
+                m.search.handleKey(key, &m.host, .{ .item = m.host.cursor })
+            else if (key.matches("/")) open: {
+                m.search.openFind();
+                break :open .none;
+            } else if (key.matches("n"))
+                m.search.go(.forward, .{ .item = m.host.cursor })
+            else
+                return m.host.update(msg);
+            if (event == .moved) m.host.moveTo(m.search.currentMatch().?.item);
+            return .none;
+        }
+
+        pub fn view(m: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try m.host.view(w);
+            if (m.search.open) try m.search.view(w);
+        }
+    };
+}
+
+test "search finds a table's row by any cell, and a tree's visible node" {
+    const tui = @import("tui");
+    var d: tui.testing.Driver(Searched(Table)) = try .init(testing.allocator, .{
+        .host = .{
+            .columns = &.{ .{ .title = "Name" }, .{ .title = "Field" } },
+            .rows = &.{
+                &.{ "Ada", "computing" },
+                &.{ "Grace", "compilers" },
+                &.{ "Emmy", "algebra" },
+            },
+        },
+        .search = .init(testing.allocator),
+    }, .{});
+    defer {
+        d.model().search.deinit();
+        d.deinit();
+    }
+    try d.press("/");
+    try d.typeText("alg");
+    try testing.expectEqual(2, d.model().host.cursor);
+    try d.press("enter");
+    try d.press("/");
+    try d.typeText("comp");
+    try d.press("enter");
+    try testing.expectEqual(0, d.model().host.cursor); // round from the end
+    try d.press("n");
+    try testing.expectEqual(1, d.model().host.cursor);
+
+    var leaves = [_]Tree.Node{ .{ .label = "Program.zig" }, .{ .label = "Style.zig" } };
+    var roots = [_]Tree.Node{
+        .{ .label = "tui", .children = &leaves, .expanded = true },
+        .{ .label = "README.md" },
+    };
+    var tree: Tree = .{ .roots = &roots };
+    var search: Search = .init(testing.allocator);
+    defer search.deinit();
+    search.openFind();
+    for ("style") |c| _ = search.handleKey(.{ .code = .{ .char = c } }, &tree, .{});
+    tree.moveTo(search.currentMatch().?.item);
+    try testing.expectEqualStrings("Style.zig", tree.current().?.label);
 }

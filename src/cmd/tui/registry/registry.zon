@@ -18,7 +18,7 @@
         .textarea = .{
             .summary = "A multi-line text editor that scrolls",
             .files = .{"textarea.zig"},
-            .requires = .{},
+            .requires = .{"search"},
         },
         .list = .{
             .summary = "A scrollable list with a cursor, the base of select and filter",
@@ -55,10 +55,15 @@
             .files = .{"table.zig"},
             .requires = .{},
         },
+        .search = .{
+            .summary = "A search bar to embed: regular expressions, a count, history, replacing",
+            .files = .{"search.zig"},
+            .requires = .{"input"},
+        },
         .pager = .{
             .summary = "A full-screen viewport over long text, with search",
             .files = .{"pager.zig"},
-            .requires = .{"input"},
+            .requires = .{"search"},
         },
         .form = .{
             .summary = "A form of fields (text, choices, lists, yes/no, files) on pages, themed",
@@ -158,12 +163,12 @@
         .diffview = .{
             .summary = "Two texts compared side by side or unified, changed words highlighted",
             .files = .{"diffview.zig"},
-            .requires = .{},
+            .requires = .{"search"},
         },
         .logview = .{
             .summary = "A log viewport: levels colored, a filter, following the tail, a cap on lines",
             .files = .{"logview.zig"},
-            .requires = .{ "filter", "input" },
+            .requires = .{ "filter", "input", "search" },
         },
         .image = .{
             .summary = "A picture in a box of cells: fill, contain, or cover; kitty, iTerm, sixel, a mosaic, or its alt text",

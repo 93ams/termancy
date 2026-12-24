@@ -155,6 +155,13 @@ pub fn currentRow(tree: *const Tree) ?Row {
     return null;
 }
 
+/// The visible rows' labels, in order (`search`'s host interface): `moveTo` the current
+/// match's `item` to put the cursor on it.
+pub fn searchItems(tree: *const Tree, items: anytype) !void {
+    var rows = tree.visible();
+    while (rows.next()) |row| try items.add(row.node.label);
+}
+
 /// The number of visible rows: roots, and the children of expanded nodes.
 pub fn visibleCount(tree: *const Tree) usize {
     var rows = tree.visible();
