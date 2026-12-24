@@ -232,6 +232,9 @@ pub const Report = union(enum) {
     device_attributes,
     /// Where the cursor is, counting from 0 (DECXCPR), from `ansi.queryCursorPosition`.
     cursor: struct { row: u16, column: u16 },
+    /// The clipboard's contents in base64, as the terminal sent them (OSC 52), from
+    /// `ansi.queryClipboard`. Points into the decoder's buffer: valid until the next `feed`.
+    clipboard: []const u8,
 
     /// What DECRPM says about a mode.
     pub const ModeStatus = enum(u3) {
@@ -309,6 +312,12 @@ pub const Decoder = struct {
     /// Whether bytes are buffered that no event has consumed yet.
     pub fn hasPending(d: *const Decoder) bool {
         return d.start < d.buffer.items.len;
+    }
+
+    /// Whether a paste or a clipboard reply is still arriving: long, and maybe in many
+    /// reads, so a quiet moment does not end it as the escape timeout ends a sequence.
+    pub fn receiving(d: *const Decoder) bool {
+        return d.pasting or std.mem.startsWith(u8, d.buffer.items[d.start..], clipboard_reply);
     }
 
     fn decode(d: *Decoder, final: bool) ?Event {
@@ -452,29 +461,45 @@ fn decodeSs3(bytes: []const u8, final: bool) Decoded {
 /// The longest OSC reply read; a longer one is not a reply to these queries.
 const max_osc = 128;
 
-/// An OSC reply (`ESC ] ... BEL` or `ESC ] ... ESC \`): a color report, or skipped. Null
-/// when the bytes cannot be one, so `ESC ]` is Alt+]: the reply has not arrived whole by
-/// `final`, or it runs past `max_osc`.
+/// How a clipboard reply (OSC 52) starts, and the longest read, in base64.
+const clipboard_reply = "\x1b]52;";
+const max_clipboard = 4 << 20;
+
+/// An OSC reply (`ESC ] ... BEL` or `ESC ] ... ESC \`): a color report, the clipboard, or
+/// skipped. Null when the bytes cannot be one, so `ESC ]` is Alt+]: the reply has not
+/// arrived whole by `final`, or it runs past `max_osc`. A clipboard reply waits for its
+/// end even at `final` (see `Decoder.receiving`), up to `max_clipboard`.
 fn decodeOsc(bytes: []const u8, final: bool) ?Decoded {
+    // shortcut: a clipboard reply past `max_clipboard` is read as keys; drop it unread
+    // instead if terminals ever send one that long.
+    const clipboard = std.mem.startsWith(u8, bytes, clipboard_reply);
+    const limit: usize = if (clipboard) max_clipboard else max_osc;
     var i: usize = 2;
     const end: usize, const body_end: usize = while (i < bytes.len) : (i += 1) {
         if (bytes[i] == 0x07) break .{ i + 1, i };
         if (bytes[i] == 0x1b) {
             if (i + 1 == bytes.len) {
-                if (final) return null;
+                if (final and !clipboard) return null;
                 return .incomplete;
             }
             if (bytes[i + 1] == '\\') break .{ i + 2, i };
             return null;
         }
-        if (bytes[i] < 0x20 or i >= max_osc) return null;
+        if (bytes[i] < 0x20 or i >= limit) return null;
     } else {
-        if (final) return null;
+        if (final and !clipboard) return null;
         return .incomplete;
     };
     const body = bytes[2..body_end];
     const skip: Decoded = .{ .skip = end };
     const semicolon = std.mem.indexOfScalar(u8, body, ';') orelse return skip;
+    if (clipboard) {
+        // `52;` then the selection (`c`, `p`, ...) and `;` then the data; `?` is an echo.
+        const rest = body[semicolon + 1 ..];
+        const data = rest[(std.mem.indexOfScalar(u8, rest, ';') orelse return skip) + 1 ..];
+        if (std.mem.eql(u8, data, "?")) return skip;
+        return .{ .event = .{ .event = .{ .report = .{ .clipboard = data } }, .len = end } };
+    }
     const rgb = parseRgb(body[semicolon + 1 ..]) orelse return skip;
     const report: Report = if (std.mem.eql(u8, body[0..semicolon], "10"))
         .{ .foreground = rgb }
@@ -739,6 +764,7 @@ fn encodeReport(w: *Writer, report: Report) Writer.Error!void {
         .kitty_keyboard => |flags| try w.print("\x1b[?{d}u", .{flags}),
         .device_attributes => try w.writeAll("\x1b[?62;22c"),
         .cursor => |at| try w.print("\x1b[?{d};{d}R", .{ @as(u32, at.row) + 1, @as(u32, at.column) + 1 }),
+        .clipboard => |data| try w.print(clipboard_reply ++ "c;{s}\x1b\\", .{data}),
     }
 }
 
@@ -878,6 +904,7 @@ fn writeEvent(w: *Writer, event: Event) !void {
             .kitty_keyboard => |flags| try w.print("[kitty {d}]", .{flags}),
             .device_attributes => try w.writeAll("[device attributes]"),
             .cursor => |at| try w.print("[cursor {d},{d}]", .{ at.row, at.column }),
+            .clipboard => |data| try w.print("[clipboard {s}]", .{data}),
         },
     }
 }
@@ -976,6 +1003,22 @@ test "decode: replies to queries" {
     try expectDecoded("[kitty 1] [device attributes]", "\x1b[?1u\x1b[?62;22c");
     // An OSC with no end is Alt+] once the input ends.
     try expectDecoded("alt+] 1", "\x1b]1");
+    try expectDecoded("[clipboard aGk=] a", "\x1b]52;c;aGk=\x07a");
+    try expectDecoded("[clipboard ] a", "\x1b]52;c;\x1b\\a"); // an empty clipboard
+    try expectDecoded("a", "\x1b]52;c;?\x1b\\a"); // an echoed query
+}
+
+test "Decoder: a long clipboard reply arriving in pieces waits, even past a flush" {
+    var decoder: Decoder = .init(testing.allocator);
+    defer decoder.deinit();
+    const data: [400]u8 = @splat('A'); // longer than any other OSC reply
+    try decoder.feed("\x1b]52;c;" ++ data[0..200]);
+    try testing.expectEqual(null, decoder.flush());
+    try testing.expect(decoder.receiving());
+    try decoder.feed(data[200..] ++ "\x07x");
+    try testing.expectEqualStrings(&data, decoder.next().?.report.clipboard);
+    try testing.expect(!decoder.receiving());
+    try testing.expect(decoder.next().?.key.matches("x"));
 }
 
 test "Decoder: partial sequences wait for more bytes, or for flush" {

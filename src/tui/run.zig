@@ -21,6 +21,7 @@ const program_zig = @import("Program.zig");
 const testing_zig = @import("testing.zig");
 const plain = @import("plain.zig");
 const Messages = @import("Messages.zig");
+const clipboard = @import("clipboard.zig");
 const Options = program_zig.Options;
 const Size = program_zig.Size;
 
@@ -48,6 +49,9 @@ pub const RunOptions = struct {
     /// (`Messages.forLocale`), when `program.messages` is null; such as
     /// `&tui.messages.all`. The plain lines take them too.
     languages: []const Messages.Language = &.{},
+    /// Read the clipboard with the system's tools (`tui.clipboard.read`) for `Cmd.paste`
+    /// when the terminal does not answer, unless `program.read_clipboard` is set.
+    system_clipboard: bool = true,
 };
 
 /// Runs `model` (a pointer to a model, which stays the caller's) on the terminal until it
@@ -89,6 +93,9 @@ pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
         return 0;
     }
     program_options.capability = terminal.capabilityIn(options.environ);
+    if (options.system_clipboard and program_options.read_clipboard == null) {
+        program_options.read_clipboard = clipboard.read;
+    }
     var program: program_zig.Program(Model) = .init(gpa, model, terminal.writer(), program_options);
     defer program.deinit();
     const outcome = try program.run(terminal);

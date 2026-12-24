@@ -226,6 +226,12 @@ fn writePrintable(w: *Writer, text: []const u8) Writer.Error!void {
     for (text) |c| if (c >= 0x20 and c != 0x7f) try w.writeByte(c);
 }
 
+/// Asks the terminal for the system clipboard (OSC 52), which arrives as
+/// `input.Report.clipboard`. Few terminals answer: most refuse or ask the user first.
+pub fn queryClipboard(w: *Writer) Writer.Error!void {
+    try w.writeAll(osc ++ "52;c;?" ++ st);
+}
+
 /// Asks the terminal to put `text` on the system clipboard (OSC 52). Many terminals
 /// disable this or limit its size; nothing reports whether it worked.
 pub fn copyToClipboard(w: *Writer, text: []const u8) Writer.Error!void {

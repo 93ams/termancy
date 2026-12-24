@@ -13,7 +13,8 @@
 //! delete (ctrl+d) erase; ctrl+w erases the word before the cursor, ctrl+u everything before
 //! it, ctrl+k everything after it. Enter submits when `validate` accepts the text (its
 //! message is shown otherwise); esc cancels. A paste inserts its text with line breaks and
-//! tabs turned into spaces.
+//! tabs turned into spaces; ctrl+v, when the terminal lets it through instead of pasting,
+//! reads the clipboard (`tui.Cmd.paste`).
 //!
 //! Ctrl+z undoes the last edit and ctrl+y (or ctrl+shift+z) redoes it, cursor included.
 //! Typing joins one undo step per word, and so does a run of backspaces or deletes; a
@@ -320,6 +321,8 @@ pub fn update(input: *Input, msg: tui.Msg) tui.Cmd {
                 input.status = .canceled;
                 return .quit;
             }
+            // The terminal let the paste key through: read the clipboard.
+            if (key.matches("ctrl+v")) return .paste;
             _ = input.handleKey(key);
         },
         .paste => |text| input.insert(text) catch {},
@@ -736,6 +739,15 @@ test "a paste keeps to one line" {
     defer finish(&d);
     try d.paste("one\ntwo\tthree\x07");
     try testing.expectEqualStrings("one two three", d.model().value());
+}
+
+test "ctrl+v reads the clipboard where the terminal did not paste" {
+    var d: Driver = undefined;
+    try startInput(&d, .{ .gpa = testing.allocator });
+    defer finish(&d);
+    try d.press("ctrl+v");
+    try d.feed("\x1b]52;c;aGkK\x07\x1b[?62;22c"); // the terminal's answer: "hi\n"
+    try testing.expectEqualStrings("hi ", d.model().value());
 }
 
 fn notEmpty(text: []const u8) ?[]const u8 {

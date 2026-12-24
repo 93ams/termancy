@@ -13,7 +13,9 @@
 //! character, alt+left/alt+right by word, up/down by line (keeping the column), home/end
 //! (ctrl+a/ctrl+e) to the ends of the line; backspace and delete erase; ctrl+w erases the
 //! word before the cursor, ctrl+u the line before it, ctrl+k the line after it. Ctrl+d
-//! submits; esc cancels. A paste inserts its text with `\r\n` and `\r` as line breaks.
+//! submits; esc cancels. A paste inserts its text with `\r\n` and `\r` as line breaks;
+//! ctrl+v, when the terminal lets it through instead of pasting, reads the clipboard
+//! (`tui.Cmd.paste`).
 //!
 //! Ctrl+z undoes the last edit and ctrl+y (or ctrl+shift+z) redoes it, cursor included.
 //! Typing joins one undo step per word (a line break ends a word), and so does a run of
@@ -285,6 +287,8 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
                 area.status = .canceled;
                 return .quit;
             }
+            // The terminal let the paste key through: read the clipboard.
+            if (key.matches("ctrl+v")) return .paste;
             _ = area.handleKey(key);
         },
         .paste => |text| if (area.searching()) {

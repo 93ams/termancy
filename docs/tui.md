@@ -78,6 +78,7 @@ A model may also have:
 |---|---|
 | `Cmd.work(id, arg)` | runs the model's `work` function in the background and delivers its result as a message |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
+| `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v in `input`, `textarea`, and `form` |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
 

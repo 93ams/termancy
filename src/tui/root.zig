@@ -138,6 +138,8 @@ pub const testing = @import("testing.zig");
 pub const sources = @import("sources.zig");
 pub const state = @import("state.zig");
 pub const History = @import("History.zig").History;
+pub const clipboard = @import("clipboard.zig");
+pub const ReadClipboard = program.ReadClipboard;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -159,6 +161,7 @@ test {
     std.testing.refAllDecls(testing);
     std.testing.refAllDecls(sources);
     std.testing.refAllDecls(state);
+    std.testing.refAllDecls(clipboard);
 }
 
 test "the example component in the header" {

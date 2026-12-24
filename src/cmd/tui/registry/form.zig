@@ -440,6 +440,7 @@ fn handleKey(form: *Form, key: tui.input.Key) tui.Cmd {
         return .none;
     }
     if (key.matches("enter")) return form.advance(true);
+    if ((field.kind == .input or field.kind == .text) and key.matches("ctrl+v")) return .paste;
     switch (field.kind) {
         .input => |*input| {
             if (key.matches("down")) return form.advance(false);

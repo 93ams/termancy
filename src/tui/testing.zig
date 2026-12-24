@@ -158,6 +158,7 @@ pub fn Driver(comptime Model: type) type {
         /// Runs background work at once, lends the terminal out while the program asks
         /// to, then syncs the screen.
         fn lend(d: *Self) Error!void {
+            try d.program.pasteFromSystem(d.io);
             if ((@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and Program.App != void) {
                 while (d.program.takeWork()) |work| {
                     if (work.stream) {
@@ -1524,4 +1525,77 @@ test "Driver: a stream's messages arrive when it runs" {
     defer d.deinit();
     try d.press("s");
     try d.expectFrame("4 lines");
+}
+
+/// Pastes on ctrl+v through `Cmd.paste`, keeping what arrives and the reports it sees.
+const PasteBox = struct {
+    text: [32]u8 = undefined,
+    len: usize = 0,
+    reports: u32 = 0,
+
+    pub fn update(m: *@This(), msg: Msg) Cmd {
+        switch (msg) {
+            .key => |key| if (key.matches("ctrl+v")) return .paste,
+            .paste => |text| {
+                @memcpy(m.text[0..text.len], text);
+                m.len = text.len;
+            },
+            .report => m.reports += 1,
+            else => {},
+        }
+        return .none;
+    }
+
+    pub fn view(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+        try w.print("[{s}]", .{m.text[0..m.len]});
+    }
+
+    fn fromSystem(_: Io, gpa: Allocator) ?[]u8 {
+        return gpa.dupe(u8, "system") catch null;
+    }
+};
+
+const clipboard_query = "\x1b]52;c;?\x1b\\\x1b[c";
+const device_attributes = "\x1b[?62;22c";
+
+test "Cmd.paste: the terminal's clipboard arrives as a paste; its replies stay the program's" {
+    var d: Driver(PasteBox) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.feed("\x1b]52;c;aGk=\x07"); // nobody asked: dropped
+    try d.expectFrame("[]");
+    try d.press("ctrl+v");
+    try testing.expect(std.mem.indexOf(u8, d.outputBytes(), clipboard_query) != null);
+    try d.feed("\x1b]52;c;aGk=\x07" ++ device_attributes);
+    try d.expectFrame("[hi]");
+    try testing.expectEqual(0, d.model().reports);
+    try d.feed(device_attributes); // the model's own
+    try testing.expectEqual(1, d.model().reports);
+}
+
+test "Cmd.paste: a terminal that does not answer, the system's clipboard instead" {
+    var d: Driver(PasteBox) = try .init(testing.allocator, .{}, .{
+        .program = .{ .read_clipboard = PasteBox.fromSystem },
+    });
+    defer d.deinit();
+    try d.press("ctrl+v");
+    try d.feed(device_attributes);
+    try d.expectFrame("[system]");
+    try d.feed("\x1b]52;c;aGk=\x07"); // too late
+    try d.expectFrame("[system]");
+    try testing.expectEqual(0, d.model().reports);
+}
+
+test "Cmd.paste: without a system reader, a late answer counts until the wait ends" {
+    var d: Driver(PasteBox) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.press("ctrl+v");
+    try d.feed(device_attributes); // the terminal asks the user first
+    try d.advance(.fromSeconds(1));
+    try d.feed("\x1b]52;c;aGk=\x07");
+    try d.expectFrame("[hi]");
+    try d.press("ctrl+v");
+    try d.advance(.fromSeconds(6)); // not even the device attributes
+    try d.feed("\x1b]52;c;eW8=\x07" ++ device_attributes);
+    try d.expectFrame("[hi]");
+    try testing.expectEqual(1, d.model().reports);
 }

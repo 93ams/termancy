@@ -178,6 +178,8 @@ pub const Cmd = struct {
         mouse: Mouse,
         /// Ask the terminal for its size; it arrives as `.resize`.
         window_size,
+        /// Read the system clipboard into a `.paste` message (see `paste`).
+        paste,
     };
 
     /// What the mouse reports (`Cmd.mouse`).
@@ -286,6 +288,14 @@ pub const Cmd = struct {
     pub const notify: Cmd = one(.notify);
     /// Asks for the terminal's size, which arrives as a `.resize` message.
     pub const window_size: Cmd = one(.window_size);
+    /// Reads the system clipboard, which arrives as a `.paste` message, as a bracketed
+    /// paste would: from the terminal (OSC 52) where it answers, otherwise from
+    /// `Options.read_clipboard` (the system's tools, `tui.clipboard.read`), otherwise not at
+    /// all. For a paste key the terminal let through (ctrl+v in `input` and `textarea`);
+    /// a terminal that pastes on its own sends a bracketed paste instead, which is better.
+    /// The clipboard may hold passwords: return this only for the user's own action, never
+    /// on a timer or at start. Over `runSession` only the remote terminal is asked.
+    pub const paste: Cmd = one(.paste);
 
     /// Switches between the alternate screen (full-screen) and inline drawing at run time.
     pub fn altScreen(on: bool) Cmd {
@@ -365,7 +375,15 @@ pub const Options = struct {
     /// full-screen program with `mouse`, which takes the terminal's own selection. Most
     /// terminals still select their own way while shift is held.
     selection: ?Selection.Options = null,
+    /// Reads the system clipboard for `Cmd.paste` when the terminal does not answer:
+    /// `tui.clipboard.read` (which `tui.run` sets), or a function of the program's own.
+    /// Null reads only through the terminal.
+    read_clipboard: ?ReadClipboard = null,
 };
+
+/// Reads the system clipboard (`Options.read_clipboard`): its text, owned by the caller,
+/// or null when there is none to read.
+pub const ReadClipboard = *const fn (io: Io, gpa: Allocator) ?[]u8;
 
 /// A desktop notification (`Model.notification`, `Cmd.notify`).
 pub const Notification = struct {
@@ -417,6 +435,51 @@ pub const Outcome = struct {
     /// Ended by `Options.timeout`; `termancy ui` exits with status 124.
     timed_out: bool = false,
 };
+
+/// Decodes base64 `text` (padded) into `out`, at least `text.len / 4 * 3` long: the length
+/// decoded, or null when `text` is not base64. Smaller than `std.base64`'s decoder, which
+/// is built for speed, by kilobytes in every program.
+fn decodeBase64(out: []u8, text: []const u8) ?usize {
+    if (text.len % 4 != 0) return null;
+    var len: usize = 0;
+    var bits: u32 = 0;
+    var count: u5 = 0;
+    for (text, 0..) |c, i| {
+        const value: u32 = switch (c) {
+            'A'...'Z' => c - 'A',
+            'a'...'z' => c - 'a' + 26,
+            '0'...'9' => c - '0' + 52,
+            '+' => 62,
+            '/' => 63,
+            '=' => {
+                // Padding only at the end.
+                for (text[i..]) |rest| if (rest != '=') return null;
+                if (text.len - i > 2) return null;
+                break;
+            },
+            else => return null,
+        };
+        bits = (bits << 6 | value) & 0xffff;
+        count += 6;
+        if (count >= 8) {
+            count -= 8;
+            out[len] = @truncate(bits >> count);
+            len += 1;
+        }
+    }
+    return len;
+}
+
+test decodeBase64 {
+    var out: [16]u8 = undefined;
+    try testing.expectEqualStrings("hi", out[0..decodeBase64(&out, "aGk=").?]);
+    try testing.expectEqualStrings("hi\n", out[0..decodeBase64(&out, "aGkK").?]);
+    try testing.expectEqualStrings("h", out[0..decodeBase64(&out, "aA==").?]);
+    try testing.expectEqualStrings("", out[0..decodeBase64(&out, "").?]);
+    try testing.expectEqual(null, decodeBase64(&out, "aGk"));
+    try testing.expectEqual(null, decodeBase64(&out, "a=Gk"));
+    try testing.expectEqual(null, decodeBase64(&out, "a\x00Gk"));
+}
 
 /// How often `run` checks the terminal size while idle, which a resize signal (`winch`)
 /// otherwise makes it do at once.
@@ -515,6 +578,13 @@ pub fn Program(comptime Model: type) type {
         /// The answer to `probeReflow` has not come yet, even after `deadline`: it is the
         /// program's when it does, not the model's.
         reflow_asked: bool = false,
+        /// `Cmd.paste`: the terminal is to be asked for the clipboard; it is awaited until
+        /// `paste_deadline`; the device attributes after each question are the program's;
+        /// the system's clipboard is to be read (`pasteFromSystem`).
+        paste_ask: bool = false,
+        paste_deadline: ?Io.Timestamp = null,
+        paste_replies: u8 = 0,
+        paste_system: bool = false,
 
         const Self = @This();
 
@@ -537,6 +607,9 @@ pub fn Program(comptime Model: type) type {
         };
         /// How long a redraw waits for the terminal to say where its cursor went.
         const reflow_wait: Io.Duration = .fromMilliseconds(100);
+        /// How long `Cmd.paste` waits for the terminal's clipboard, which it may first
+        /// ask the user to allow.
+        const paste_wait: Io.Duration = .fromSeconds(5);
         /// Why the terminal is lent out.
         pub const Release = union(enum) { handoff: u32, suspend_process };
         const State = enum { ready, running, quitting, done };
@@ -773,6 +846,12 @@ pub fn Program(comptime Model: type) type {
                     p.reflow_learned = true;
                 }
             }
+            if (p.paste_deadline) |at| if (at.nanoseconds <= now.nanoseconds) {
+                // Not even the device attributes came: the system's clipboard, then.
+                if (p.paste_replies > 0) p.paste_system = true;
+                p.paste_deadline = null;
+                p.paste_replies = 0;
+            };
             if (p.escapeDeadline()) |deadline| {
                 if (deadline.nanoseconds <= now.nanoseconds) {
                     while (p.state == .running) try p.dispatch(p.decoder.flush() orelse break);
@@ -859,6 +938,9 @@ pub fn Program(comptime Model: type) type {
             if (p.reflow_probe) |probe| {
                 if (best == null or probe.deadline.nanoseconds < best.?.nanoseconds) best = probe.deadline;
             }
+            if (p.paste_deadline) |at| {
+                if (best == null or at.nanoseconds < best.?.nanoseconds) best = at;
+            }
             for (p.timers.items) |timer| {
                 if (best == null or timer.deadline.nanoseconds < best.?.nanoseconds) {
                     best = timer.deadline;
@@ -880,7 +962,7 @@ pub fn Program(comptime Model: type) type {
         }
 
         fn escapeDeadline(p: *const Self) ?Io.Timestamp {
-            if (!p.decoder.hasPending() or p.decoder.pasting) return null;
+            if (!p.decoder.hasPending() or p.decoder.receiving()) return null;
             return p.input_at.addDuration(p.options.escape_timeout);
         }
 
@@ -918,9 +1000,18 @@ pub fn Program(comptime Model: type) type {
                     try p.apply(.{ .focus = false });
                 },
                 .report => |report| {
-                    // The answer to `probeReflow` is the program's; any other, the model's.
+                    // The answers to `probeReflow` and `Cmd.paste` are the program's; any
+                    // other, the model's.
                     if (report == .cursor and p.reflow_asked) {
                         return p.learnReflow(report.cursor.column);
+                    }
+                    if (report == .clipboard) return p.pasted(report.clipboard);
+                    if (report == .device_attributes and p.paste_replies > 0) {
+                        p.paste_replies -= 1;
+                        // Before the clipboard: the terminal does not answer, or asks the
+                        // user first, so the system's is read meanwhile.
+                        if (p.paste_deadline != null) p.paste_system = true;
+                        return;
                     }
                     try p.apply(.{ .report = report });
                 },
@@ -1030,7 +1121,41 @@ pub fn Program(comptime Model: type) type {
                     }
                 },
                 .window_size => p.size_requested = true,
+                .paste => if (p.paste_deadline == null) {
+                    if (p.options.capability.escapes) {
+                        p.paste_ask = true;
+                        p.paste_replies +|= 1;
+                        p.paste_deadline = p.now.addDuration(paste_wait);
+                        p.dirty = true;
+                    } else p.paste_system = true;
+                },
             };
+        }
+
+        /// The terminal's clipboard, in base64, delivered as a `.paste` while one is
+        /// awaited; a reply nobody asked for, or one too late, is dropped.
+        fn pasted(p: *Self, data: []const u8) Allocator.Error!void {
+            if (p.paste_deadline == null) return;
+            p.paste_deadline = null;
+            p.paste_system = false;
+            const text = try p.gpa.alloc(u8, data.len / 4 * 3);
+            defer p.gpa.free(text);
+            const len = decodeBase64(text, data) orelse return;
+            try p.apply(.{ .paste = text[0..len] });
+        }
+
+        /// Reads the system's clipboard with `Options.read_clipboard` when `Cmd.paste`
+        /// fell back to it, and delivers it as a `.paste`: for whoever has an `Io`, as
+        /// `run` and `testing.Driver` do. Nothing to do otherwise.
+        pub fn pasteFromSystem(p: *Self, io: Io) Error!void {
+            if (!p.paste_system) return;
+            p.paste_system = false;
+            const read = p.options.read_clipboard orelse return;
+            const text = read(io, p.gpa) orelse return;
+            defer p.gpa.free(text);
+            // Read: a terminal's answer still coming is late.
+            p.paste_deadline = null;
+            try p.send(.{ .paste = text });
         }
 
         fn addTimer(p: *Self, deadline: Io.Timestamp, id: u32) Allocator.Error!void {
@@ -1140,6 +1265,12 @@ pub fn Program(comptime Model: type) type {
                 try p.apply(.{ .resize = p.size });
             }
             while (p.bells > 0) : (p.bells -= 1) try w.writeByte(0x07);
+            if (p.paste_ask) {
+                p.paste_ask = false;
+                // The device attributes after it say, by coming first, that it got no answer.
+                try ansi.queryClipboard(w);
+                try ansi.queryDeviceAttributes(w);
+            }
             if (p.copy_pending) {
                 p.copy_pending = false;
                 if (@hasDecl(Model, "clipboard")) {
@@ -1394,6 +1525,7 @@ pub fn Program(comptime Model: type) type {
                 terminal.recordModes(p.modes());
                 try jobs.start(p);
                 try jobs.collect(p);
+                try p.pasteFromSystem(io);
                 if (p.done()) break;
                 if (p.pending != null) {
                     if (armed or signal_armed) {
