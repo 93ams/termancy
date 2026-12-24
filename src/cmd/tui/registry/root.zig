@@ -52,6 +52,7 @@ pub const Search = @import("search.zig");
 pub const Editor = @import("editor.zig");
 pub const Tree = @import("tree.zig");
 pub const Hints = @import("hints.zig");
+pub const DevTools = @import("devtools.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -69,6 +70,7 @@ pub const files = [_]File{
     .{ .name = "colorpicker.zig", .source = @embedFile("colorpicker.zig") },
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
     .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
+    .{ .name = "devtools.zig", .source = @embedFile("devtools.zig") },
     .{ .name = "diffview.zig", .source = @embedFile("diffview.zig") },
     .{ .name = "editor.zig", .source = @embedFile("editor.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
@@ -115,6 +117,7 @@ test {
     std.testing.refAllDecls(@import("colorpicker.zig"));
     std.testing.refAllDecls(@import("confirm.zig"));
     std.testing.refAllDecls(@import("datepicker.zig"));
+    std.testing.refAllDecls(@import("devtools.zig"));
     std.testing.refAllDecls(@import("diffview.zig"));
     std.testing.refAllDecls(@import("editor.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));

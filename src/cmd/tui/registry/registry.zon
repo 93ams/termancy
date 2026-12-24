@@ -205,6 +205,11 @@
             .files = .{"hints.zig"},
             .requires = .{},
         },
+        .devtools = .{
+            .summary = "Devtools over a program: frame bytes and time, size, messages, zones",
+            .files = .{"devtools.zig"},
+            .requires = .{},
+        },
         .terminal = .{
             .summary = "A program in a pane, on a pseudo-terminal: colors, the cursor, scrollback, the mouse",
             .files = .{"terminal.zig"},

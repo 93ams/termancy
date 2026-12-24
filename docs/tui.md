@@ -124,6 +124,16 @@ A model may also have:
 - `tui.motion` has springs and projectiles (harmonica) for animation, and `Animation`, a value
   eased or sprung to a target a tick a frame; `TERMANCY_REDUCED_MOTION` jumps instead.
 - `ansi.notify` and `ansi.setProgress` reach the desktop and the taskbar.
+- A model with `pub fn frameDrawn(*Model, tui.FrameStats) void` is told what each frame
+  cost (bytes written, time taken) and the terminal it went to; the program measures that
+  only for such a model. The `devtools` component shows it over a running program, with
+  the last messages and every clickable part, on f12:
+
+  ```zig
+  var app: DevTools.Wrap(App) = .{ .model = .{}, .tools = .{ .gpa = gpa } };
+  defer app.deinit();
+  _ = try tui.run(gpa, io, &app, .{ .environ = environ });
+  ```
 
 ## Input and the terminal
 
@@ -236,5 +246,6 @@ it.
 | `logview` | a log fed line by line (`tui.sources.follow`): levels detected and colored, a typed filter, a lowest level, following the tail, a cap on lines kept |
 | `tooltip`, `menu` | a note beside the part the pointer rests on, after a delay; a context menu opened by a right click or shift+f10, with separators, disabled items, and shortcuts, chosen by keys, a click, or the pointer, closed by esc or a click outside |
 | `hints` | keyboard hints, as vimium's: a key (ctrl+space) labels every clickable part of the screen (each zone's part) with home-row letters, and typing a label clicks it as the mouse would; `Hints.Wrap(App)` wraps a whole program |
+| `devtools` | a panel over a running program, toggled by f12: the last frame's bytes and time (`Model.frameDrawn`, measured only for a model that declares it), the terminal's size and what it shows, the last messages, the focused part, and every clickable part underlined; `DevTools.Wrap(App)` wraps a whole program |
 | `terminal` | a program in a pane on a pseudo-terminal (`term.Pty`, ConPTY on Windows) drawn by `term.vt`: colors, wide characters, the cursor; keys, pastes, and the mouse go to it while focused (ctrl+] releases it), the wheel scrolls back, resizes reach it, and how it ended shows and arrives as a message |
 | `colorpicker` | the 16 colors, the 256, or any color by hue, saturation, and value or typed hex; the views follow the terminal's colors (`level`) |

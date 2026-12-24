@@ -140,6 +140,7 @@ pub const state = @import("state.zig");
 pub const History = @import("History.zig").History;
 pub const clipboard = @import("clipboard.zig");
 pub const ReadClipboard = program.ReadClipboard;
+pub const FrameStats = program.FrameStats;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list

@@ -44,6 +44,7 @@
 //! | `pub fn dropped(Allocator, Message) void` | frees an `.app` message that is never delivered |
 //! | `pub fn useTheme(*Model, Theme) void` | restyles the model, with `Options.theme` |
 //! | `pub fn useMessages(*Model, *const Messages) void` | its words, with `Options.messages` |
+//! | `pub fn frameDrawn(*Model, FrameStats) void` | told of each frame drawn, for devtools |
 //!
 //! Who frees a message's payload: the model, once `update` receives it (or `filter`
 //! returns null for it). A message posted from another thread (`post`, a stream's sink) or
@@ -385,6 +386,18 @@ pub const Options = struct {
 /// or null when there is none to read.
 pub const ReadClipboard = *const fn (io: Io, gpa: Allocator) ?[]u8;
 
+/// What `Model.frameDrawn` is told of a frame drawn, for devtools. Measured only for a model
+/// that declares `frameDrawn`; telling it changes nothing on screen until the next frame.
+pub const FrameStats = struct {
+    /// The bytes the frame's cells took on the terminal.
+    bytes: usize,
+    /// How long the view and the drawing took; zero without a clock (`testing.Driver`).
+    duration: Io.Duration,
+    size: Size,
+    capability: capability.Capability,
+    alt_screen: bool,
+};
+
 /// A desktop notification (`Model.notification`, `Cmd.notify`).
 pub const Notification = struct {
     title: []const u8,
@@ -585,6 +598,8 @@ pub fn Program(comptime Model: type) type {
         paste_deadline: ?Io.Timestamp = null,
         paste_replies: u8 = 0,
         paste_system: bool = false,
+        /// The clock `Model.frameDrawn` is timed with: `run`'s and `runSession`'s `Io`.
+        clock: ?Io = null,
 
         const Self = @This();
 
@@ -1198,6 +1213,7 @@ pub fn Program(comptime Model: type) type {
         }
 
         fn render(p: *Self) Error!void {
+            const began = if (@hasDecl(Model, "frameDrawn")) p.timestamp() else {};
             if (@hasDecl(Model, "above")) try p.printAbove();
             if (p.options.capability.escapes) try p.writeCommandOutput();
             var view: Io.Writer.Allocating = .fromArrayList(p.gpa, &p.scratch);
@@ -1225,12 +1241,25 @@ pub fn Program(comptime Model: type) type {
                 return;
             }
             const next = if (changed) p.scratch.items else p.frame.items;
-            if (p.options.capability.escapes) try p.draw(next);
+            const bytes = if (p.options.capability.escapes) try p.draw(next) else 0;
             if (changed) std.mem.swap(std.ArrayList(u8), &p.frame, &p.scratch);
             p.scratch.clearRetainingCapacity();
             p.dirty = false;
             p.frame_due = false;
             p.drawn_at = p.now;
+            if (@hasDecl(Model, "frameDrawn")) p.model.frameDrawn(.{
+                .bytes = bytes,
+                .duration = began.durationTo(p.timestamp()),
+                .size = p.size,
+                .capability = p.options.capability,
+                .alt_screen = p.alt_screen,
+            });
+        }
+
+        /// The clock's time, for `Model.frameDrawn`; zero without one.
+        fn timestamp(p: *const Self) Io.Timestamp {
+            const io = p.clock orelse return .zero;
+            return .now(io, .awake);
         }
 
         /// What commands asked to write: the bell, the clipboard, a screen switch, a mouse
@@ -1343,8 +1372,9 @@ pub fn Program(comptime Model: type) type {
         }
 
         /// Puts `next` on screen: laid out in cells at the terminal's width, the rows that
-        /// fit, only what changed (all of it after a resize or a screen switch).
-        fn draw(p: *Self, next: []const u8) Error!void {
+        /// fit, only what changed (all of it after a resize or a screen switch). Returns the
+        /// bytes the cells took, for a model with `frameDrawn`; 0 for others.
+        fn draw(p: *Self, next: []const u8) Error!usize {
             const w = p.out;
             try ansi.setMode(w, .synchronized_output, true);
             if (p.cursor_shown != null) try ansi.setMode(w, .cursor_visible, false);
@@ -1357,12 +1387,21 @@ pub fn Program(comptime Model: type) type {
             p.frame_first = first;
             if (p.selection.shown) _ = try p.selection.paint(p.gpa, &p.cells);
             p.renderer.options.level = p.options.capability.color;
-            try p.renderer.draw(w, &p.cells, .{ .whole = p.redraw });
+            var bytes: usize = 0;
+            if (@hasDecl(Model, "frameDrawn")) {
+                var cells: Io.Writer.Allocating = .init(p.gpa);
+                defer cells.deinit();
+                p.renderer.draw(&cells.writer, &p.cells, .{ .whole = p.redraw }) catch
+                    return error.OutOfMemory;
+                bytes = cells.written().len;
+                try w.writeAll(cells.written());
+            } else try p.renderer.draw(w, &p.cells, .{ .whole = p.redraw });
             p.redraw = false;
             p.cursor_shown = null;
             try p.placeCursorIn(next, first);
             try ansi.setMode(w, .synchronized_output, false);
             try w.flush();
+            return bytes;
         }
 
         /// Shows the terminal's cursor where `Model.cursor` says, when it moved.
@@ -1443,7 +1482,7 @@ pub fn Program(comptime Model: type) type {
             if (p.frame_due) {
                 // The last change `max_fps` held back still goes out.
                 p.frame_due = false;
-                try p.draw(p.frame.items);
+                _ = try p.draw(p.frame.items);
             }
             if (!p.alt_screen and p.renderer.showing) {
                 if (p.options.clear_on_quit) {
@@ -1474,6 +1513,7 @@ pub fn Program(comptime Model: type) type {
         /// arrives.
         pub fn run(p: *Self, terminal: *Terminal) RunError!Outcome {
             const io = terminal.io;
+            p.clock = io;
             try terminal.enterRaw();
             defer terminal.restore();
             p.size = terminal.size() catch p.size;
@@ -1622,6 +1662,7 @@ pub fn Program(comptime Model: type) type {
             session: anytype,
         ) (Error || Io.Cancelable || Io.ConcurrentError)!Outcome {
             p.now = .now(io, .awake);
+            p.clock = io;
             try p.start();
             var jobs: Jobs = .{ .gpa = p.gpa, .io = io };
             defer jobs.cancelAll(p);
