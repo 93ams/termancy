@@ -51,6 +51,7 @@ pub const Menu = @import("menu.zig");
 pub const Search = @import("search.zig");
 pub const Editor = @import("editor.zig");
 pub const Tree = @import("tree.zig");
+pub const Hints = @import("hints.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -74,6 +75,7 @@ pub const files = [_]File{
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
     .{ .name = "help.zig", .source = @embedFile("help.zig") },
+    .{ .name = "hints.zig", .source = @embedFile("hints.zig") },
     .{ .name = "image.zig", .source = @embedFile("image.zig") },
     .{ .name = "input.zig", .source = @embedFile("input.zig") },
     .{ .name = "list.zig", .source = @embedFile("list.zig") },
@@ -119,6 +121,7 @@ test {
     std.testing.refAllDecls(@import("filter.zig"));
     std.testing.refAllDecls(@import("form.zig"));
     std.testing.refAllDecls(@import("help.zig"));
+    std.testing.refAllDecls(@import("hints.zig"));
     std.testing.refAllDecls(@import("image.zig"));
     std.testing.refAllDecls(@import("input.zig"));
     std.testing.refAllDecls(@import("list.zig"));
@@ -183,6 +186,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("diffview.zig"),      @import("logview.zig"),           @import("image.zig"),
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
         @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
+        @import("hints.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -359,4 +363,35 @@ test "search finds a table's row by any cell, and a tree's visible node" {
     for ("style") |c| _ = search.handleKey(.{ .code = .{ .char = c } }, &tree, .{});
     tree.moveTo(search.currentMatch().?.item);
     try testing.expectEqualStrings("Style.zig", tree.current().?.label);
+}
+
+test "hints click tabs' titles and list rows, which need nothing of their own" {
+    const tui = @import("tui");
+    const Both = struct {
+        tabs: Tabs = .{ .titles = &.{ "One", "Two", "Three" } },
+        list: List = .{ .items = &.{ "apple", "banana", "cherry" } },
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            _ = m.tabs.update(msg);
+            return m.list.update(msg);
+        }
+
+        pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try m.tabs.view(w);
+            try w.writeByte('\n');
+            try m.list.view(w);
+        }
+    };
+    var d: tui.testing.Driver(Hints.Wrap(Both)) = try .init(testing.allocator, .{
+        .model = .{},
+        .hints = .{ .gpa = testing.allocator },
+    }, .{});
+    defer d.deinit();
+    try d.press("ctrl+space");
+    try testing.expectEqual(6, d.model().hints.targets.items.len); // three titles, three rows
+    try d.typeText("d"); // the third title
+    try testing.expectEqual(2, d.model().model.tabs.active);
+    try d.press("ctrl+space");
+    try d.typeText("h"); // the last row
+    try testing.expectEqual(2, d.model().model.list.cursor);
 }

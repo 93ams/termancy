@@ -200,6 +200,11 @@
             .files = .{"menu.zig"},
             .requires = .{},
         },
+        .hints = .{
+            .summary = "Keyboard hints: a key labels every clickable part, typing a label clicks it",
+            .files = .{"hints.zig"},
+            .requires = .{},
+        },
         .terminal = .{
             .summary = "A program in a pane, on a pseudo-terminal: colors, the cursor, scrollback, the mouse",
             .files = .{"terminal.zig"},
