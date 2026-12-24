@@ -381,9 +381,16 @@ const TestServer = struct {
                     .extra_headers = extra.items,
                 }) catch break;
             }
+            // A task sees its cancel once: after a canceled read or write, `accept` would block
+            // for good, and so would the test's `serving.cancel`.
+            if (canceled(reader.err) or canceled(writer.err)) return;
         }
     }
 };
+
+fn canceled(err: anytype) bool {
+    return if (err) |e| e == error.Canceled else false;
+}
 
 fn testUrl(buffer: []u8, server: *TestServer, path: []const u8) ![]const u8 {
     return std.fmt.bufPrint(buffer, "http://{f}{s}", .{ server.listener.socket.address, path });

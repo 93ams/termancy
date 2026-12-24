@@ -485,16 +485,25 @@ const TestServer = struct {
         while (true) {
             const stream = s.listener.accept(io) catch return;
             defer stream.close(io);
-            s.answer(io, stream) catch |err| if (err == error.Canceled) return;
+            var in_buffer: [4096]u8 = undefined;
+            var out_buffer: [4096]u8 = undefined;
+            var reader = stream.reader(io, &in_buffer);
+            var writer = stream.writer(io, &out_buffer);
+            var server: http.Server = .init(&reader.interface, &writer.interface);
+            s.answer(io, &server) catch |err| {
+                // A task sees its cancel once, often as a failed read: after it, `accept`
+                // would block for good, and so would the test's cancel.
+                if (err == error.Canceled) return;
+                if (canceled(reader.err) or canceled(writer.err)) return;
+            };
         }
     }
 
-    fn answer(s: *TestServer, io: Io, stream: Io.net.Stream) !void {
-        var in_buffer: [4096]u8 = undefined;
-        var out_buffer: [4096]u8 = undefined;
-        var reader = stream.reader(io, &in_buffer);
-        var writer = stream.writer(io, &out_buffer);
-        var server: http.Server = .init(&reader.interface, &writer.interface);
+    fn canceled(err: anytype) bool {
+        return if (err) |e| e == error.Canceled else false;
+    }
+
+    fn answer(s: *TestServer, io: Io, server: *http.Server) !void {
         var request = try server.receiveHead();
         s.requests += 1;
         try io.sleep(s.script.delay, .awake);
@@ -547,7 +556,7 @@ const TestServer = struct {
             });
             try w.writer.writeAll(body[0..n]);
             try w.writer.flush();
-            try writer.interface.flush();
+            try server.out.flush();
             return; // closed mid-body
         }
         try request.respond(body, .{ .extra_headers = etag, .keep_alive = false });
