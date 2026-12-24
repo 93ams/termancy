@@ -132,6 +132,8 @@ pub const locate = @import("locate.zig");
 pub const encrypted = @import("encrypted.zig");
 /// The operating system's keychain, and `${secret:keychain:<service>/<account>}`.
 pub const keychain = @import("keychain.zig");
+/// `${secret:cmd:<command line>}`: secrets printed by a program (`Config.useSecretCommands`).
+pub const secret_command = @import("secret_command.zig");
 /// Upgrading documents between schema versions.
 pub const migrate = @import("migrate.zig");
 /// Configuration from a URL, as a `Config.Source`.
@@ -164,6 +166,7 @@ test {
     std.testing.refAllDecls(locate);
     std.testing.refAllDecls(encrypted);
     std.testing.refAllDecls(keychain);
+    std.testing.refAllDecls(secret_command);
     std.testing.refAllDecls(migrate);
     std.testing.refAllDecls(http);
     std.testing.refAllDecls(watch);

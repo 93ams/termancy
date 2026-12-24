@@ -28,7 +28,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const term = @import("term");
 const App = @import("App.zig");
-const shell = @import("shell.zig");
+const shell = @import("field").shell;
 const LineEditor = @import("LineEditor.zig");
 
 /// How the shell prompts and what it runs.

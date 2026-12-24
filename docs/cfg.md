@@ -331,5 +331,30 @@ checks an untyped tree against one.
   (attributes `service` and `account`). The commands run at load; without one, the load
   fails with `no secret ... (no keychain: ...)`. `termancy cfg secret set|get|delete`
   keeps them.
+- `${secret:cmd:<command line>}` runs a program and uses what it prints, without the final
+  line break: a password manager's or a cloud secret store's command line. Off until
+  `config.useSecretCommands(.{ .allow = &.{ "op", "vault" } })` names the programs that may
+  run, since a configuration file may come from somewhere less trusted than the program
+  (a repository, a download). The first word must be one of them exactly: `"op"` allows
+  `op` on `PATH`, not `./op`; allowing `sh` or `env` allows anything. The line is split
+  into words as a shell would (quotes, backslashes), but no shell runs it: no `$VAR`, no
+  pipes. A `}` inside quotes does not end the reference. A command that is not allowed,
+  is not installed, exits non-zero, runs past `.timeout` (30 seconds), or prints more than
+  `.max_bytes` (1 MiB) fails the load (`error.SecretNotFound`), the diagnostic naming the
+  command and the first line of its standard error, never its output. Commands run at
+  every load and `reload`, with standard input closed, so one that asks for a password
+  must already be signed in. A command that starts a program of its own that keeps its
+  output open after the timeout is waited for. `.runner` replaces how they run, for tests.
+
+  | store | reference |
+  |---|---|
+  | 1Password | `${secret:cmd:op read op://Private/db/password}` |
+  | HashiCorp Vault | `${secret:cmd:vault kv get -field=password secret/app/db}` |
+  | AWS Secrets Manager | `${secret:cmd:aws secretsmanager get-secret-value --secret-id app/db --query SecretString --output text}` |
+  | Google Secret Manager | `${secret:cmd:gcloud secrets versions access latest --secret=db-password}` |
+  | Azure Key Vault | `${secret:cmd:az keyvault secret show --vault-name app --name db --query value -o tsv}` |
+  | pass | `${secret:cmd:pass show app/db}` (the whole entry: keep the password alone in it) |
+  | gopass | `${secret:cmd:gopass show -o app/db}` (`-o`: the password line only) |
+
 - To keep secrets out of swap and core dumps, give the `Config` `sys.secure`'s allocator: memory
   is page-locked and zeroed on free.

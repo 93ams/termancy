@@ -46,6 +46,9 @@ pub const fail = check.fail;
 pub const Reason = check.Reason;
 pub const render = check.render;
 pub const writeArg = check.writeArg;
+/// Command lines split into words as a POSIX shell splits them, without expansions, and
+/// words quoted back: shared by `cli` (`executeLine`) and `cfg` (`${secret:cmd:...}`).
+pub const shell = @import("shell.zig");
 pub const isString = check.isString;
 pub const max_args = check.max_args;
 /// Whether `text` matches a glob pattern, as `Check.glob` does: `*` any run of bytes, `?`

@@ -25,7 +25,7 @@ const sets = @import("sets.zig");
 const field = @import("field");
 const golden = @import("term").golden;
 const App = @import("App.zig");
-const shell = @import("shell.zig");
+const shell = @import("field").shell;
 
 /// How `run` runs the application.
 pub const Options = struct {

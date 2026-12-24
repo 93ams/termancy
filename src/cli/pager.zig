@@ -9,7 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const shell = @import("shell.zig");
+const shell = @import("field").shell;
 
 /// The command `page` runs, or null for none.
 pub fn command(

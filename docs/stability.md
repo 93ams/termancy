@@ -58,9 +58,11 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
   `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
   been used for a release.
-- `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg` and
-  `field.isString`, helpers `cli` and `cfg` share.
-- `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,
+- `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg`,
+  `field.isString`, and `field.shell` (`cli.internal.shell` is the same), helpers `cli`
+  and `cfg` share.
+- `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
+  `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,
   `Config.setInFile`, `Config.unsetInFile`, and their `FileEditOptions` and
   `FileEditError`, `Config.pairs`, `Config.writeExplained`, `Config.checkProfiles`,

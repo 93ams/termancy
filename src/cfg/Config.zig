@@ -39,6 +39,7 @@ const scalar = @import("scalar.zig");
 const differ = @import("diff.zig");
 const encrypted = @import("encrypted.zig");
 const keychain = @import("keychain.zig");
+const secret_command = @import("secret_command.zig");
 const json = @import("json.zig");
 const yaml = @import("yaml.zig");
 const ini = @import("ini.zig");
@@ -154,6 +155,11 @@ dependents: std.StringHashMapUnmanaged(std.ArrayList([]const u8)) = .empty,
 derived_secrets: std.StringArrayHashMapUnmanaged(void) = .empty,
 /// Where `${secret:<scheme>:<name>}` looks secrets up, by scheme, beside `env` and `file`.
 secret_providers: std.StringArrayHashMapUnmanaged(SecretProvider) = .empty,
+/// What `${secret:cmd:...}` may run (`useSecretCommands`); null while it is off.
+secret_commands: ?*const SecretCommandOptions = null,
+/// `secret_command.fetch`, set by `useSecretCommands`: reached through a pointer, so a
+/// program that never turns command secrets on does not link them.
+fetch_command: ?*const @TypeOf(secret_command.fetch) = null,
 /// `${name:argument}` resolvers that are not secrets (`addResolver`).
 resolvers: std.StringArrayHashMapUnmanaged(SecretProvider) = .empty,
 /// The top-level key listing files to include (`useIncludes`); null when off.
@@ -2058,7 +2064,11 @@ fn expandSecrets(
         var expanded = false;
         var from: usize = 0;
         while (std.mem.indexOfPos(u8, text, from, "${")) |start| {
-            const close = std.mem.indexOfScalarPos(u8, text, start, '}') orelse break;
+            const command = std.mem.startsWith(u8, text[start..], "${" ++ command_prefix);
+            const close = (if (command)
+                secret_command.end(text, start)
+            else
+                std.mem.indexOfScalarPos(u8, text, start, '}')) orelse break;
             from = close + 1;
             const reference = text[start + 2 .. close];
             const colon = std.mem.indexOfScalar(u8, reference, ':') orelse continue;
@@ -2069,7 +2079,22 @@ fn expandSecrets(
             if (!is_secret and resolver == null) continue; // A reference, or plain text.
             try out.appendSlice(a, text[i..start]);
             var failure: ?anyerror = null;
-            const resolved = (if (is_secret) secret: {
+            var why: []const u8 = "";
+            const resolved = (if (command) run: {
+                const line = rest["cmd:".len..];
+                const options = config.secret_commands orelse {
+                    why = ": command secrets are off (Config.useSecretCommands)";
+                    break :run null;
+                };
+                const fetch = config.fetch_command.?;
+                break :run fetch(io, a, options, line, &why) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.SecretNotFound => {
+                        why = try std.fmt.allocPrint(a, ": {s}", .{why});
+                        break :run null;
+                    },
+                };
+            } else if (is_secret) secret: {
                 const split = std.mem.indexOfScalar(u8, rest, ':') orelse rest.len;
                 const name = if (split < rest.len) rest[split + 1 ..] else "";
                 break :secret config.fetchSecret(io, a, rest[0..split], name);
@@ -2081,10 +2106,9 @@ fn expandSecrets(
                 },
             } orelse {
                 const unavailable = if (failure) |f| f == error.KeychainUnavailable else false;
-                const why = if (unavailable)
-                    " (no keychain: needs macOS, Windows, or secret-tool from libsecret)"
-                else
-                    "";
+                if (unavailable) {
+                    why = " (no keychain: needs macOS, Windows, or secret-tool from libsecret)";
+                }
                 if (diag) |d| d.* = .{
                     .key = try config.arena.allocator().dupe(u8, key),
                     .message = try std.fmt.allocPrint(
@@ -2113,6 +2137,32 @@ fn expandSecrets(
         };
         if (secret) try config.markSecret(key);
     }
+}
+
+const command_prefix = "secret:cmd:";
+
+/// What `useSecretCommands` allows: the programs, a timeout, and a size cap.
+pub const SecretCommandOptions = secret_command.Options;
+
+/// Turns on `${secret:cmd:<command line>}`: the secret is what the command prints, without
+/// its final line break, such as `${secret:cmd:op read op://Private/db/password}`. Off by
+/// default, since a configuration file may come from somewhere less trusted than the
+/// program: only a command whose first word is one of `options.allow` runs (`"op"` allows
+/// `op` on `PATH`, not `./op`). The line is split into words as a shell would, but no
+/// shell runs it (see `cfg.secret_command`). A command that is not allowed, fails, exits
+/// with a non-zero status, runs past `options.timeout`, or prints more than
+/// `options.max_bytes` fails the load with `error.SecretNotFound`, the diagnostic naming
+/// the command and its standard error, never its output. Commands run on every load and
+/// reload. `options.allow` is copied.
+pub fn useSecretCommands(config: *Config, options: SecretCommandOptions) Allocator.Error!void {
+    const a = config.arena.allocator();
+    const copy = try a.create(SecretCommandOptions);
+    copy.* = options;
+    const allow = try a.alloc([]const u8, options.allow.len);
+    for (allow, options.allow) |*to, name| to.* = try a.dupe(u8, name);
+    copy.allow = allow;
+    config.secret_commands = copy;
+    config.fetch_command = &secret_command.fetch;
 }
 
 /// Makes `${name:argument}` in a loaded file ask `resolver` for `argument`, as
@@ -4000,6 +4050,53 @@ test "secrets nested and in arrays are redacted" {
     try testing.expect(std.mem.indexOf(u8, out.written(), "not") == null);
     try testing.expect(config.isSecret("db.url"));
     try testing.expect(!config.isSecret("db"));
+}
+
+test "${secret:cmd:...} runs an allowed command, and is off until turned on" {
+    const Answer = struct {
+        fn run(
+            _: ?*anyopaque,
+            _: Io,
+            _: Allocator,
+            argv: []const []const u8,
+            _: *const SecretCommandOptions,
+        ) anyerror!secret_command.Output {
+            if (std.mem.eql(u8, argv[1], "bad")) {
+                return .{ .status = 2, .stdout = "", .stderr = "no such item" };
+            }
+            return .{ .status = 0, .stdout = "hunter2\n", .stderr = "" };
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "c.toml",
+        .data = "token = \"${secret:cmd:vault 'kv/a}b'}\"\n",
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "d.toml", .data = "x = \"${secret:cmd:vault bad}\"" });
+    var off: Config = .init(testing.allocator);
+    defer off.deinit();
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.SecretNotFound, off.loadFile(io, tmp.dir, "c.toml", null, &diag));
+    try testing.expectEqualStrings(
+        "no secret ${secret:cmd:vault 'kv/a}b'}: command secrets are off " ++
+            "(Config.useSecretCommands)",
+        diag.message,
+    );
+
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.useSecretCommands(.{ .allow = &.{"vault"}, .runner = .{ .run = Answer.run } });
+    try config.loadFile(io, tmp.dir, "c.toml", null, null);
+    try testing.expectEqualStrings("hunter2", (try config.get("token")).?.string);
+    try testing.expect(config.isSecret("token"));
+    const bad = config.loadFile(io, tmp.dir, "d.toml", null, &diag);
+    try testing.expectError(error.SecretNotFound, bad);
+    try testing.expectEqualStrings(
+        "no secret ${secret:cmd:vault bad}: \"vault bad\" exited with status 2: no such item",
+        diag.message,
+    );
 }
 
 test "a reference to a secret is redacted where it expands" {
