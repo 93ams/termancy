@@ -247,7 +247,7 @@ fn movePalette(picker: *ColorPicker, action: Action) void {
 fn moveRgb(picker: *ColorPicker, action: Action) void {
     switch (action) {
         .up => picker.row -|= 1,
-        .down => picker.row = @min(picker.row + 1, 3),
+        .down => picker.row +|= 1, // the last row is 3, all a u2 holds
         .left, .right, .more, .less => {
             if (picker.row == 3) return;
             const sign: f32 = if (action == .left or action == .less) -1 else 1;
@@ -630,4 +630,10 @@ test fromHsv {
     try testing.expectEqual(gray, fromHsv(.{ .h = 77, .s = 0, .v = 50.2 }));
     const back = toHsv(.{ .r = 51, .g = 102, .b = 255 });
     try testing.expectEqual(Rgb{ .r = 51, .g = 102, .b = 255 }, fromHsv(back));
+}
+
+test "down past the last row of the color's channels stays there" {
+    var picker: ColorPicker = .{};
+    for (0..5) |_| picker.moveRgb(.down);
+    try testing.expectEqual(3, picker.row);
 }
