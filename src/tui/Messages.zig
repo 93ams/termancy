@@ -88,6 +88,11 @@ required_label: []const u8 = "{0} (required)",
 none: []const u8 = "none",
 /// What a typed answer a check refuses says (`prompts`).
 invalid_answer: []const u8 = "Not a valid answer",
+/// What a `table` cell refuses: text that is not a number, or not one of its choices.
+not_a_number: []const u8 = "Not a number",
+not_a_choice: []const u8 = "Not one of the choices",
+/// Before the columns of a chosen row that can be changed, asked plainly (`table`).
+edit_column: []const u8 = "Change a column:",
 /// The months, January first, and the days of the week as short as a calendar column
 /// (two cells), Monday first, separated by `|` (`calendar`).
 month_names: []const u8 = "January|February|March|April|May|June|July|August|September|" ++

@@ -46,9 +46,38 @@
 //! its rows (then calls `filterRows` again if it filters). < and > narrow and widen the
 //! focused column, and dragging the line after a title (the mouse's default mode reports
 //! drags) sets its width; `sized` holds the widths so set.
+//!
+//! Editing, with `apply`, `gpa`, and columns that have `editable`: left/right (h/l) move
+//! the focused cell, enter or f2 (or a click on the focused cell) opens an editor in it
+//! (`input`), enter commits, esc cancels, and tab and shift+tab commit and open the next
+//! editable cell. A `toggle` cell flips between its two choices at once. The table never
+//! changes the rows: it calls `apply` with an `Edit` (the row's index in `rows` or the
+//! source, the column, the new text), which changes them or says why not; that, or the
+//! column's own check, shows under the table. Ctrl+z and ctrl+y undo and redo applied
+//! edits through `apply` again. A sorted table sorts again after an edit; a filtered one
+//! keeps its rows until the program calls `filterRows` again. Asked plainly, a chosen row
+//! offers a column to change and asks its new value. The editing keys are `keys`.
+//!
+//! ```zig
+//! const Rows = struct {
+//!     fn apply(context: ?*anyopaque, edit: Table.Edit) ?[]const u8 {
+//!         const people: *People = @ptrCast(@alignCast(context.?));
+//!         return people.set(edit.row, edit.column, edit.text); // null, or why not
+//!     }
+//! };
+//! var table: Table = .{
+//!     .columns = &.{ .{ .title = "Name", .editable = .{} },
+//!         .{ .title = "Age", .editable = .{ .kind = .number } } },
+//!     .rows = people.rows(),
+//!     .gpa = gpa,
+//!     .apply = .{ .context = &people, .apply = Rows.apply },
+//! };
+//! defer table.deinit();
+//! ```
 
 const std = @import("std");
 const tui = @import("tui");
+const Input = @import("input.zig");
 const Writer = std.Io.Writer;
 
 pub const Status = enum { active, submitted, canceled };
@@ -108,6 +137,51 @@ hover: tui.Hover = .{},
 filtered: bool = false,
 status: Status = .active,
 styles: Styles = .{},
+/// Makes the edits to the program's rows; null: the table is read-only.
+apply: ?Apply = null,
+/// The editor open in the focused cell.
+editor: ?Input = null,
+/// Why the last edit was refused, shown under the table until the next key.
+refusal: ?[]const u8 = null,
+/// The edits applied, for ctrl+z and ctrl+y.
+history: tui.History(Change) = .{},
+/// The editing keys.
+keys: tui.Keymap(Action) = default_keys,
+messages: *const tui.Messages = &.english,
+
+pub const Action = enum { edit, cancel, next_cell, previous_cell, undo, redo };
+
+pub const default_keys: tui.Keymap(Action) = .{ .bindings = &.{
+    .{ .keys = &.{ "enter", "f2" }, .action = .edit, .help = "edit" },
+    .{ .keys = &.{"esc"}, .action = .cancel, .help = "cancel" },
+    .{ .keys = &.{"tab"}, .action = .next_cell, .help = "next cell" },
+    .{ .keys = &.{"shift+tab"}, .action = .previous_cell },
+    .{ .keys = &.{"ctrl+z"}, .action = .undo, .help = "undo" },
+    .{ .keys = &.{ "ctrl+y", "ctrl+Z" }, .action = .redo, .help = "redo" },
+} };
+
+/// A change for the program to make: cell `column` of row `row` (its index in `rows` or
+/// the source, whatever the sort and filter) to `text`, borrowed for the call.
+pub const Edit = struct { row: usize, column: usize, text: []const u8 };
+
+pub const Apply = struct {
+    context: ?*anyopaque = null,
+    /// Changes the program's rows, or returns why not.
+    apply: *const fn (context: ?*anyopaque, edit: Edit) ?[]const u8,
+};
+
+/// An edit applied, as `history` keeps it.
+pub const Change = struct {
+    row: usize,
+    column: usize,
+    before: []const u8,
+    after: []const u8,
+
+    pub fn deinit(change: *Change, gpa: std.mem.Allocator) void {
+        gpa.free(change.before);
+        gpa.free(change.after);
+    }
+};
 
 /// How rows are sorted: by the cells of `column`.
 pub const Sort = struct {
@@ -145,6 +219,24 @@ pub const Column = struct {
     /// Columns of text; null fits the widest cell.
     width: ?usize = null,
     @"align": tui.layout.Position = .start,
+    /// Whether and how its cells are edited; null: they are not.
+    editable: ?Editable = null,
+};
+
+pub const Editable = struct {
+    kind: Kind = .text,
+    /// Why `text` cannot be the cell's, or null when it can.
+    validate: ?*const fn (text: []const u8) ?[]const u8 = null,
+    /// What a `choice` cell may be (offered as the editor's suggestions), or the two a
+    /// `toggle` flips between (by default "true" and "false").
+    choices: []const []const u8 = &.{},
+
+    pub const Kind = enum { text, number, choice, toggle };
+
+    fn options(editable: Editable) []const []const u8 {
+        if (editable.kind == .toggle and editable.choices.len == 0) return &.{ "true", "false" };
+        return editable.choices;
+    }
 };
 
 pub const Styles = struct {
@@ -157,13 +249,23 @@ pub const Styles = struct {
     focused_header: tui.Style = .{ .fg = .{ .indexed = 99 }, .bold = true, .underline = true },
     /// The row under the pointer, unless it is highlighted.
     hover: tui.Style = .{ .underline = true },
+    /// The focused cell of the highlighted row, when the table edits.
+    focused_cell: tui.Style = .{ .fg = .{ .indexed = 212 }, .bold = true, .reverse = true },
+    /// Why an edit was refused.
+    refusal: tui.Style = .{ .fg = .{ .indexed = 203 } },
+    editor: Input.Styles = .{},
 
     pub fn fromTheme(theme: tui.Theme) Styles {
         var focused = theme.title;
         focused.underline = true;
         var hover = theme.text;
         hover.underline = true;
+        var cell = theme.selected;
+        cell.reverse = true;
         return .{
+            .focused_cell = cell,
+            .refusal = theme.@"error",
+            .editor = .fromTheme(theme),
             .hover = hover,
             .focused_header = focused,
             .header = theme.title,
@@ -177,6 +279,20 @@ pub const Styles = struct {
 /// Takes its styles from `theme` (`Styles.fromTheme`).
 pub fn useTheme(table: *Table, theme: tui.Theme) void {
     table.styles = .fromTheme(theme);
+    if (table.editor) |*editor| editor.styles = table.styles.editor;
+}
+
+/// Takes its words from `messages`.
+pub fn useMessages(table: *Table, messages: *const tui.Messages) void {
+    table.messages = messages;
+}
+
+/// Frees the editor and the edits kept for undo.
+pub fn deinit(table: *Table) void {
+    const gpa = table.gpa orelse return;
+    table.closeEditor();
+    table.history.deinit(gpa);
+    table.history = .{};
 }
 
 /// The glyphs of a table's lines. Each must be one column wide.
@@ -242,6 +358,10 @@ pub const Border = struct {
 pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
     const key = switch (msg) {
         .key => |key| key,
+        .paste => |text| {
+            if (table.editor) |*editor| editor.insert(text) catch {};
+            return .none;
+        },
         .mouse => |mouse| return table.handleMouse(mouse),
         .resize => |size| {
             table.screen_height = size.height;
@@ -251,6 +371,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
         },
         else => return .none,
     };
+    if (table.handleEditKey(key)) return .none;
     if (key.matches("esc") or key.matches("q") or key.matches("ctrl+q")) {
         table.status = .canceled;
         return .quit;
@@ -266,6 +387,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
 /// Moves the highlight on up/down (k/j), pgup/pgdown, and home/end (g/G); whether
 /// `key` was one of them. Never quits. A table that is not selectable takes none.
 pub fn handleKey(table: *Table, key: tui.input.Key) bool {
+    if (table.handleEditKey(key)) return true;
     if (table.handleColumnKey(key)) return true;
     if (!table.selectable) return false;
     const page: isize = @intCast(@max(table.shown() orelse table.count(), 1));
@@ -285,10 +407,213 @@ pub fn handleKey(table: *Table, key: tui.input.Key) bool {
     return true;
 }
 
+/// Whether cells can be edited: `apply`, `gpa`, and a column that is `editable`.
+pub fn canEdit(table: *const Table) bool {
+    if (table.apply == null or table.gpa == null) return false;
+    for (table.columns) |column| if (column.editable != null) return true;
+    return false;
+}
+
+/// The editing keys (`keys`): while the editor is open it takes every key. Whether `key`
+/// was taken.
+fn handleEditKey(table: *Table, key: tui.input.Key) bool {
+    table.refusal = null;
+    const action = table.keys.match(key);
+    if (table.editor) |*editor| {
+        if (action) |taken| switch (taken) {
+            .edit => _ = table.commit(),
+            .cancel => table.closeEditor(),
+            .next_cell => if (table.commit()) table.nextCell(1, true),
+            .previous_cell => if (table.commit()) table.nextCell(-1, true),
+            // The editor's own undo.
+            .undo, .redo => _ = editor.handleKey(key),
+        } else _ = editor.handleKey(key);
+        table.fitEditor();
+        return true;
+    }
+    if (!table.canEdit()) return false;
+    switch (action orelse return false) {
+        .edit => return table.openEditor(),
+        .cancel => return false,
+        .next_cell => table.nextCell(1, false),
+        .previous_cell => table.nextCell(-1, false),
+        .undo => table.undoEdit(.undo),
+        .redo => table.undoEdit(.redo),
+    }
+    return true;
+}
+
+/// Opens the editor in the focused cell of the highlighted row, or flips a `toggle`;
+/// whether the cell can be edited.
+pub fn openEditor(table: *Table) bool {
+    if (!table.canEdit() or table.cursor >= table.count()) return false;
+    if (table.column >= @min(table.columns.len, max_columns)) return false;
+    const editable = table.columns[table.column].editable orelse return false;
+    const row = table.rowIndex(table.cursor);
+    const cells = table.rowOf(row);
+    const cell = if (table.column < cells.len) cells[table.column] else "";
+    const choices = editable.options();
+    if (editable.kind == .toggle) {
+        const at = for (choices, 0..) |choice, i| {
+            if (std.mem.eql(u8, choice, cell)) break i + 1;
+        } else 0;
+        _ = table.applyEdit(row, table.column, choices[at % choices.len]);
+        return true;
+    }
+    const gpa = table.gpa.?;
+    table.closeEditor();
+    var editor: Input = .{
+        .gpa = gpa,
+        .prompt = "",
+        .styles = table.styles.editor,
+        .messages = table.messages,
+        .suggestions = if (editable.kind == .choice) choices else &.{},
+    };
+    // Copied at once: a source's row lasts until its next call.
+    editor.text.appendSlice(gpa, cell) catch return true;
+    editor.cursor = cell.len;
+    table.editor = editor;
+    table.fitEditor();
+    return true;
+}
+
+/// Gives the editor its column's width, which grows with the text unless it is fixed.
+fn fitEditor(table: *Table) void {
+    const editor = &(table.editor orelse return);
+    var buffer: [max_columns]usize = undefined;
+    editor.width = table.widths(&buffer)[table.column];
+    editor.scroll();
+}
+
+fn closeEditor(table: *Table) void {
+    if (table.editor) |*editor| editor.deinit();
+    table.editor = null;
+}
+
+/// Applies the editor's text to its cell and closes it; false, with the reason in
+/// `refusal`, when the column's check or `apply` refuses it.
+fn commit(table: *Table) bool {
+    const text = table.editor.?.value();
+    if (!table.applyEdit(table.rowIndex(table.cursor), table.column, text)) return false;
+    table.closeEditor();
+    return true;
+}
+
+/// Focuses the next editable cell after the focused one (`step` 1) or before it (-1), in
+/// the next or previous row past the last or first, and with `open`, opens its editor
+/// (a toggle is not flipped).
+fn nextCell(table: *Table, step: isize, open: bool) void {
+    if (table.nextEditable(@intCast(table.column), step)) |column| {
+        table.column = column;
+    } else {
+        const was = table.cursor;
+        table.moveBy(step);
+        if (table.cursor == was) return;
+        // From before the first column, or after the last.
+        const edge: isize = if (step > 0) -1 else @intCast(@min(table.columns.len, max_columns));
+        table.column = table.nextEditable(edge, step) orelse return;
+    }
+    if (open and table.columns[table.column].editable.?.kind != .toggle) _ = table.openEditor();
+}
+
+/// The first editable column after `from` in the direction of `step`.
+fn nextEditable(table: *const Table, from: isize, step: isize) ?usize {
+    const n: isize = @intCast(@min(table.columns.len, max_columns));
+    var i = from + step;
+    while (i >= 0 and i < n) : (i += step) {
+        if (table.columns[@intCast(i)].editable != null) return @intCast(i);
+    }
+    return null;
+}
+
+/// Checks `text` for cell `column` of row `row` and has `apply` make the change,
+/// remembering it for undo and sorting again; false, with `refusal` set, when refused.
+fn applyEdit(table: *Table, row: usize, column: usize, text: []const u8) bool {
+    const editable = table.columns[column].editable.?;
+    if (table.check(editable, text)) |why| {
+        table.refusal = why;
+        return false;
+    }
+    const cells = table.rowOf(row);
+    const old = if (column < cells.len) cells[column] else "";
+    if (std.mem.eql(u8, old, text)) return true;
+    const gpa = table.gpa.?;
+    const before = gpa.dupe(u8, old) catch return false;
+    const after = gpa.dupe(u8, text) catch {
+        gpa.free(before);
+        return false;
+    };
+    const change: Change = .{ .row = row, .column = column, .before = before, .after = after };
+    if (table.send(row, column, after)) |why| {
+        var dropped = change;
+        dropped.deinit(gpa);
+        table.refusal = why;
+        return false;
+    }
+    _ = table.history.push(gpa, change, null);
+    table.sortAgain(row);
+    return true;
+}
+
+fn send(table: *Table, row: usize, column: usize, text: []const u8) ?[]const u8 {
+    const to = table.apply.?;
+    return to.apply(to.context, .{ .row = row, .column = column, .text = text });
+}
+
+/// Why `text` cannot be a cell of a column `editable` describes, or null.
+fn check(table: *const Table, editable: Editable, text: []const u8) ?[]const u8 {
+    const m = table.messages;
+    switch (editable.kind) {
+        .text => {},
+        .number => _ = std.fmt.parseFloat(f64, std.mem.trim(u8, text, " ")) catch
+            return m.not_a_number,
+        .choice, .toggle => if (editable.options().len > 0) {
+            for (editable.options()) |choice| {
+                if (std.mem.eql(u8, choice, text)) break;
+            } else return m.not_a_choice;
+        },
+    }
+    const validate = editable.validate orelse return null;
+    return validate(text);
+}
+
+/// Takes back the last edit applied, or makes again the last undone, through `apply`,
+/// and highlights its cell.
+fn undoEdit(table: *Table, way: enum { undo, redo }) void {
+    const gpa = table.gpa orelse return;
+    const steps = switch (way) {
+        .undo => table.history.undoSteps(gpa),
+        .redo => table.history.redoSteps(gpa),
+    };
+    // A table pushes one change a step.
+    if (steps.len != 1) return;
+    const change = steps[0];
+    const text = if (way == .undo) change.before else change.after;
+    if (table.send(change.row, change.column, text)) |why| {
+        table.refusal = why;
+        _ = switch (way) {
+            .undo => table.history.redoSteps(gpa),
+            .redo => table.history.undoSteps(gpa),
+        };
+        return;
+    }
+    table.column = change.column;
+    table.sortAgain(change.row);
+}
+
+/// Sorts again after the rows changed, and highlights row `row` (an index into the
+/// rows) where it is shown.
+fn sortAgain(table: *Table, row: usize) void {
+    if (table.sort) |sort| table.sortBy(sort) catch {};
+    for (0..table.count()) |i| {
+        if (table.rowIndex(i) == row) return table.moveTo(i);
+    }
+}
+
 /// Left/right (h/l) focus a column, s sorts by it, < and > resize it, when the table
 /// sorts or resizes; whether `key` was one of them.
 fn handleColumnKey(table: *Table, key: tui.input.Key) bool {
-    if (!table.sortable and !table.resizable) return false;
+    if (!table.sortable and !table.resizable and !table.canEdit()) return false;
     const n = @min(table.columns.len, max_columns);
     if (key.matches("left") or key.matches("h")) {
         table.column -|= 1;
@@ -481,7 +806,38 @@ pub fn askPlainly(table: *Table, lines: *tui.plain.Lines) !bool {
     const chosen = try lines.choose("", labels, .{ .preset = preset }) orelse return false;
     table.moveTo(chosen[0]);
     table.status = .submitted;
+    if (table.canEdit()) try table.askEdit(lines);
     return true;
+}
+
+/// Offers the editable columns of the highlighted row, then asks the chosen one's new
+/// text (an empty answer keeps it) until the table takes it.
+fn askEdit(table: *Table, lines: *tui.plain.Lines) !void {
+    const arena = lines.arena;
+    var titles: std.ArrayList([]const u8) = .empty;
+    var indexes: std.ArrayList(usize) = .empty;
+    for (table.columns[0..@min(table.columns.len, max_columns)], 0..) |column, i| {
+        if (column.editable == null) continue;
+        try titles.append(arena, column.title);
+        try indexes.append(arena, i);
+    }
+    const chosen = try lines.choose(table.messages.edit_column, titles.items, .{ .min = 0 }) orelse
+        return;
+    if (chosen.len == 0) return;
+    const column = indexes.items[chosen[0]];
+    const row = table.rowIndex(table.cursor);
+    const cells = table.rowOf(row);
+    const now = if (column < cells.len) cells[column] else "";
+    var label: std.Io.Writer.Allocating = .init(arena);
+    try label.writer.print("{s} (", .{table.columns[column].title});
+    try tui.Messages.print(&label.writer, table.messages.enter_for, .{now});
+    try label.writer.writeByte(')');
+    table.column = column;
+    var problem: ?[]const u8 = null;
+    while (true) : (problem = table.refusal) {
+        const answer = try lines.ask(label.written(), problem, false) orelse return;
+        if (answer.len == 0 or table.applyEdit(row, column, answer)) return;
+    }
 }
 
 /// Shows only the rows with a cell containing `query`, ignoring ASCII case; an empty
@@ -560,6 +916,12 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
         }
     };
     const columns = buffer[0..n];
+    if (table.editor) |*editor| if (table.column < n and table.sized[table.column] == null and
+        table.columns[table.column].width == null)
+    {
+        // Room for the text and the cursor after it.
+        columns[table.column] = @max(columns[table.column], tui.width.of(editor.value()) + 1);
+    };
     const limit = table.screen_width orelse return columns;
     // Beside the cells: with a border, a space each side and a line between and around
     // them all; without, two spaces between.
@@ -585,6 +947,10 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
         .left => if (mouse.action == .press) {
             const hit = mouse.inZone(table.zone) orelse return .none;
             if (hit.index >= table.count()) return .none;
+            if (table.canEdit()) {
+                table.clickCell(hit.index, hit.x);
+                return .none;
+            }
             table.moveTo(hit.index);
             table.status = .submitted;
             return .quit;
@@ -592,6 +958,39 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
         else => {},
     }
     return .none;
+}
+
+/// A click in an editing table: on the focused cell, opens the editor (a click is
+/// as near as a component comes to a double click), elsewhere focuses the cell clicked,
+/// after committing an open editor.
+// shortcut: a second click on the focused cell stands for a double click, as components
+// get no times with mouse events; time the clicks if a single click must not open it.
+fn clickCell(table: *Table, row: usize, x: usize) void {
+    table.refusal = null;
+    const column = table.columnAt(x) orelse return;
+    if (table.editor != null) {
+        if (row == table.cursor and column == table.column) return;
+        if (!table.commit()) return;
+    } else if (row == table.cursor and column == table.column) {
+        _ = table.openEditor();
+        return;
+    }
+    table.moveTo(row);
+    table.column = column;
+}
+
+/// The column at `x` columns into a row.
+fn columnAt(table: *const Table, x: usize) ?usize {
+    var buffer: [max_columns]usize = undefined;
+    const columns = table.widths(&buffer);
+    // As `writeRow` lays them out: a line (or two spaces) before each, and a border's
+    // padding around them.
+    var end: usize = 0;
+    for (columns, 0..) |width, i| {
+        end += if (table.border != null) width + 3 else width + @as(usize, if (i > 0) 2 else 0);
+        if (x < end) return i;
+    }
+    return null;
 }
 
 /// A click on a title sorts by it; a press on the line after one starts dragging it, and
@@ -641,20 +1040,36 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         try w.writeByte('\n');
         try table.rule(w, columns, .middle);
     }
+    const editing = table.canEdit();
     for (start..end) |i| {
-        const row = table.rowAt(i);
+        var row = table.rowAt(i);
         try w.writeByte('\n');
         const highlighted = table.selectable and i == table.cursor;
         const style = if (highlighted)
             table.styles.selected
         else if (table.hover.index() == i) table.styles.hover else table.styles.cell;
+        // The editor drawn in place of its cell.
+        var cells: [max_columns][]const u8 = undefined;
+        var drawn: [1024]u8 = undefined;
+        if (highlighted and table.editor != null and table.column < columns.len) {
+            for (cells[0..columns.len], 0..) |*cell, c| cell.* = if (c < row.len) row[c] else "";
+            var editor: Writer = .fixed(&drawn);
+            table.editor.?.view(&editor) catch {};
+            cells[table.column] = editor.buffered();
+            row = cells[0..columns.len];
+        }
+        const focus: ?usize = if (highlighted and editing) table.column else null;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
-        try table.writeRow(w, columns, row, style, false);
+        try table.writeRow(w, columns, row, style, false, focus);
         if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
         try w.writeByte('\n');
         try table.rule(w, columns, .bottom);
+    }
+    if (table.refusal) |why| {
+        try w.writeByte('\n');
+        try table.styles.refusal.paint(w, why);
     }
 }
 
@@ -678,7 +1093,7 @@ fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.E
         title.* = std.fmt.bufPrint(&marked[i], "{s} {s}", .{ column.title, arrow }) catch
             column.title;
     }
-    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, true);
+    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, true, null);
 }
 
 fn writeRow(
@@ -688,11 +1103,13 @@ fn writeRow(
     cells: []const []const u8,
     row_style: tui.Style,
     header: bool,
+    /// The focused cell, drawn in `styles.focused_cell`.
+    focus: ?usize,
 ) Writer.Error!void {
     // Inside a border, cells have a space on each side; without one, two spaces
     // separate them.
     const pad: []const u8 = if (table.border != null) " " else "";
-    const marked = header and (table.sortable or table.resizable);
+    const marked = header and (table.sortable or table.resizable or table.canEdit());
     for (columns, 0..) |width, i| {
         if (marked and i > 0) try tui.zone.begin(w, table.edge_zone, @intCast(i - 1));
         if (table.border) |border| {
@@ -702,7 +1119,9 @@ fn writeRow(
         }
         if (marked and i > 0) try tui.zone.end(w);
         const cell = if (i < cells.len) cells[i] else "";
-        const style = if (marked and i == table.column) table.styles.focused_header else row_style;
+        const style = if (marked and i == table.column)
+            table.styles.focused_header
+        else if (focus == i) table.styles.focused_cell else row_style;
         if (marked) try tui.zone.begin(w, table.header_zone, @intCast(i));
         try style.writeSgr(w);
         try w.writeAll(pad);
@@ -1268,4 +1687,235 @@ test "the order and the widths are kept between runs" {
     defer other.freeFilter(testing.allocator);
     other.restoreState(state);
     try testing.expectEqual(null, other.sort);
+}
+
+/// Rows a program owns and `apply` changes; it must not move once `rows` points into it.
+const Sheet = struct {
+    arena: std.heap.ArenaAllocator = .init(testing.allocator),
+    cells: [3][3][]const u8 = .{
+        .{ "Ada", "36", "true" },
+        .{ "Grace", "85", "false" },
+        .{ "Linus", "54", "true" },
+    },
+    rows: [3][]const []const u8 = undefined,
+    edits: std.ArrayList(Edit) = .empty,
+
+    fn init(sheet: *Sheet) void {
+        for (&sheet.rows, &sheet.cells) |*row, *cells| row.* = cells;
+    }
+
+    fn deinit(sheet: *Sheet) void {
+        sheet.arena.deinit();
+    }
+
+    fn apply(context: ?*anyopaque, edit: Edit) ?[]const u8 {
+        const sheet: *Sheet = @ptrCast(@alignCast(context.?));
+        if (std.mem.eql(u8, edit.text, "Nobody")) return "No such person";
+        const text = sheet.arena.allocator().dupe(u8, edit.text) catch return "Out of memory";
+        sheet.cells[edit.row][edit.column] = text;
+        sheet.edits.append(sheet.arena.allocator(), .{
+            .row = edit.row,
+            .column = edit.column,
+            .text = text,
+        }) catch {};
+        return null;
+    }
+
+    fn table(sheet: *Sheet) Table {
+        return .{
+            .columns = &.{
+                .{ .title = "Name", .editable = .{} },
+                .{ .title = "Age", .editable = .{ .kind = .number } },
+                .{ .title = "Here", .editable = .{ .kind = .toggle } },
+            },
+            .rows = &sheet.rows,
+            .border = null,
+            .gpa = testing.allocator,
+            .apply = .{ .context = sheet, .apply = apply },
+        };
+    }
+};
+
+test "editing a cell: enter opens it, enter commits through apply, esc cancels" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, sheet.table(), .{});
+    defer d.deinit();
+    try d.press("down");
+    try d.press("enter");
+    try testing.expect(d.model().editor != null);
+    try d.press("backspace");
+    try d.typeText("ie");
+    try d.expectFrameContains("Gracie");
+    try d.press("enter");
+    try testing.expect(!d.done());
+    try testing.expectEqual(null, d.model().editor);
+    try testing.expectEqualStrings("Gracie", sheet.cells[1][0]);
+    try testing.expectEqualDeep(Edit{ .row = 1, .column = 0, .text = "Gracie" }, sheet.edits.items[0]);
+    // Esc closes the editor and leaves the cell; a second esc cancels the table.
+    try d.press("f2");
+    try d.typeText("xyz");
+    try d.press("esc");
+    try testing.expectEqualStrings("Gracie", sheet.cells[1][0]);
+    try testing.expect(!d.done());
+    try d.press("esc");
+    try testing.expect(d.done());
+}
+
+test "refusals: the column's check and apply's, shown under the table" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, sheet.table(), .{});
+    defer d.deinit();
+    try d.press("l");
+    try d.press("enter");
+    try d.typeText("x");
+    try d.press("enter");
+    try d.expectFrameContains("Not a number");
+    try testing.expect(d.model().editor != null);
+    try d.press("backspace");
+    try d.press("enter");
+    try testing.expectEqual(null, d.model().editor);
+    try d.press("h");
+    try d.press("enter");
+    try d.press("ctrl+u");
+    try d.typeText("Nobody");
+    try d.press("enter");
+    try d.expectFrameContains("No such person");
+    try testing.expectEqualStrings("Ada", sheet.cells[0][0]);
+    try testing.expectEqual(0, sheet.edits.items.len);
+}
+
+test "tab commits and opens the next editable cell, into the next row; a toggle flips" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var t = sheet.table();
+    t.columns = &.{
+        .{ .title = "Name", .editable = .{} },
+        .{ .title = "Age" },
+        .{ .title = "Here", .editable = .{ .kind = .toggle } },
+    };
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, t, .{});
+    defer d.deinit();
+    try d.press("enter");
+    try d.typeText("!");
+    try d.press("tab");
+    try testing.expectEqualStrings("Ada!", sheet.cells[0][0]);
+    // Past Age, which is not editable, to Here: a toggle has no editor, and is not flipped.
+    try testing.expectEqual(2, d.model().column);
+    try testing.expectEqual(null, d.model().editor);
+    try testing.expectEqualStrings("true", sheet.cells[0][2]);
+    try d.press("enter");
+    try testing.expectEqualStrings("false", sheet.cells[0][2]);
+    // Past the last column, the next row's first.
+    try d.press("tab");
+    try testing.expectEqual(1, d.model().cursor);
+    try testing.expectEqual(0, d.model().column);
+    try d.press("enter");
+    try testing.expectEqualStrings("Grace", d.model().editor.?.value());
+    try d.press("shift+tab");
+    try testing.expectEqual(0, d.model().cursor);
+    try testing.expectEqual(2, d.model().column);
+}
+
+test "undo and redo go through apply, and Edit.row is the row's index when sorted and filtered" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var t = sheet.table();
+    t.sortable = true;
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, t, .{});
+    defer d.deinit();
+    defer d.model().freeFilter(testing.allocator);
+    try d.model().sortBy(.{ .column = 1, .order = .descending });
+    try d.model().filterRows(testing.allocator, "u");
+    d.model().moveTo(0);
+    // Linus (54), then Ada (36); Grace has no "u".
+    try testing.expectEqual(2, d.model().count());
+    try d.press("down");
+    try d.press("l");
+    try d.press("enter");
+    try d.press("ctrl+u");
+    try d.typeText("99");
+    try d.press("enter");
+    try testing.expectEqualDeep(Edit{ .row = 0, .column = 1, .text = "99" }, sheet.edits.items[0]);
+    // Sorted again: Ada leads, still highlighted.
+    try testing.expectEqualStrings("Ada", d.model().rowAt(0)[0]);
+    try testing.expectEqualStrings("Ada", d.model().selected().?[0]);
+    try d.press("down");
+    try d.press("ctrl+z");
+    try testing.expectEqualStrings("36", sheet.cells[0][1]);
+    try testing.expectEqualStrings("Ada", d.model().selected().?[0]);
+    try testing.expectEqualStrings("Linus", d.model().rowAt(0)[0]);
+    try d.press("ctrl+y");
+    try testing.expectEqualStrings("99", sheet.cells[0][1]);
+    try testing.expect(!d.model().history.canRedo());
+}
+
+test "the mouse: a click focuses a cell, a second one opens its editor" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, sheet.table(), .{});
+    defer d.deinit();
+    // "Name   Age  Here": Age starts at column 7, on the row of Grace.
+    try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
+    try testing.expect(!d.done());
+    try testing.expectEqual(1, d.model().cursor);
+    try testing.expectEqual(1, d.model().column);
+    try testing.expectEqual(null, d.model().editor);
+    try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
+    try testing.expectEqualStrings("85", d.model().editor.?.value());
+    // A click elsewhere commits it.
+    try d.press("backspace");
+    try d.send(.{ .mouse = .{ .x = 1, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqualStrings("8", sheet.cells[1][1]);
+    try testing.expectEqual(2, d.model().cursor);
+}
+
+test "a source's rows are edited by index; paste goes to the editor" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    const Rows = struct {
+        fn len(_: *anyopaque) usize {
+            return 3;
+        }
+        fn at(context: *anyopaque, index: usize) []const []const u8 {
+            const s: *Sheet = @ptrCast(@alignCast(context));
+            return &s.cells[index];
+        }
+    };
+    var t = sheet.table();
+    t.rows = &.{};
+    t.source = .{ .context = &sheet, .count = Rows.len, .row = Rows.at };
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, t, .{});
+    defer d.deinit();
+    try d.press("end");
+    try d.press("enter");
+    try d.press("ctrl+u");
+    try d.send(.{ .paste = "Torvalds" });
+    try d.press("enter");
+    try testing.expectEqualStrings("Torvalds", sheet.cells[2][0]);
+}
+
+test "asked plainly: a row, then a column to change and its new text" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    var in: std.Io.Reader = .fixed("2\n2\nold\n86\n");
+    var lines: tui.plain.Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    var table = sheet.table();
+    defer table.deinit();
+    try testing.expect(try table.askPlainly(&lines));
+    try testing.expectEqualStrings("86", sheet.cells[1][1]);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "Change a column:\n1) Name\n2) Age\n" ++
+        "3) Here\nNumber (1-3, enter for none): Age (enter for 85): Not a number\n" ++
+        "Age (enter for 85): "));
 }

@@ -58,7 +58,7 @@
         .table = .{
             .summary = "Aligned columns with a border and a row to choose",
             .files = .{"table.zig"},
-            .requires = .{},
+            .requires = .{"input"},
         },
         .search = .{
             .summary = "A search bar to embed: regular expressions, a count, history, replacing",

@@ -133,7 +133,8 @@ A model may also have:
   keymap the program has, and `keymap.useKeys` (`Keymap.rebind`) gives a component its
   new keys, which its help line then shows; a key an override takes leaves the other
   actions. The components with a `keys` keymap: `calendar`, `colorpicker`, `diffview`,
-  `editor`, `image`, `logview`, `menu`, `search`, and `terminal`.
+  `editor`, `image`, `logview`, `menu`, `search`, `table` (its editing keys), and
+  `terminal`.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
 - `tui.zone` maps mouse clicks, as bubblezone does: a view marks parts of its text
   (`zone.begin(w, id, index)` ... `zone.end(w)`, or `zone.block` for each line of a block),
@@ -171,7 +172,8 @@ n, typed answers, nothing redrawn or colored. `tui.plain.wanted` reads `ACCESSIB
 variable `termancy ui` and the `prompts` component follow. `tui.run` follows it too
 (`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
 *tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
-`filter`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number),
+`filter`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number, then a
+cell of it to change),
 `filepicker` (a typed path), `datepicker` (a typed `YYYY-MM-DD`), `colorpicker` (a typed color), `diffview` (the diff in the unified format), `logview` (the lines shown), `image` (its alt text), `calendar` (its marked dates read out), and
 `form` have it; a model of your own can forward it to the component it wraps.
 
@@ -213,7 +215,7 @@ it.
 | `list`, `select`, `multiselect`, `filter` | choosing from items; mouse clicks and the wheel |
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
-| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s) and resizes columns (< and >, or a drag); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
+| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
 | `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent, soft tabs, and find and replace |
 | `search` | a search bar to embed: smart case, regular expressions (`term.Regex`) or the text as typed, found as typed, the count ("3/17"), round either end, history (its `State`), and replacing one or all after a y; a host gives it its items' text (`searchItems`) and shows the matches. `pager`, `textarea`, `logview` (ctrl+f, beside its filter), and `diffview` have it; `table` and `tree` have the `searchItems` for a program to add it |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
