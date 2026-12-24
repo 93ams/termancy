@@ -49,6 +49,11 @@ pub const writeArg = check.writeArg;
 /// Command lines split into words as a POSIX shell splits them, without expansions, and
 /// words quoted back: shared by `cli` (`executeLine`) and `cfg` (`${secret:cmd:...}`).
 pub const shell = @import("shell.zig");
+/// A point in time as people type it (`tomorrow 9am`, `in 2h`, `next fri`), resolved
+/// against a given now and time zone; a flag type for `cli` and a value type for `cfg`.
+pub const When = @import("when.zig").When;
+/// Nanoseconds in `1h30m`, `90 minutes`, or ISO 8601's `PT1H30M`.
+pub const parseDuration = @import("when.zig").parseDuration;
 pub const isString = check.isString;
 pub const max_args = check.max_args;
 /// Whether `text` matches a glob pattern, as `Check.glob` does: `*` any run of bytes, `?`

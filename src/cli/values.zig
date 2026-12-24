@@ -345,3 +345,11 @@ test isInteresting {
     try testing.expect(isInteresting([]const u8, "x"));
     try testing.expect(isInteresting(u8, 0));
 }
+
+test "a field.When flag: checked when parsed, resolved by the handler" {
+    const When = field.When;
+    const since = try parse(When, "2 days ago");
+    try testing.expectEqual(1000 - 2 * 86400, since.resolve(1000, 0));
+    try testing.expectError(error.InvalidValue, parse(When, "the other day"));
+    try testing.expectEqualStrings("when", comptime label(When));
+}

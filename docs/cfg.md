@@ -218,6 +218,9 @@ try config.loadFrom(io, remote.source(), &diag);
   `decode` decodes just that part.
 - `Duration` (`1h30m`) and `ByteSize` (`10MiB`) work as config fields and as flag types;
   `Duration.toIo` converts for `std.Io`.
+- `When` (`tomorrow 9am`, `2 days ago`, `2026-12-24T10:00`; `field.When`, see
+  [field.md](field.md#times-people-type)) reads a point in time from a string or a TOML
+  date-time, resolved later with `resolve(now, zone)`.
 - `cfg.migrate.run` upgrades documents through a list of versioned migrations.
 - `glob` matches keys.
 - `cfg.query.run(arena, tree, query, &diag)` returns the values a query matches, with their

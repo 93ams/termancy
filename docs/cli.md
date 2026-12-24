@@ -157,7 +157,9 @@ field's `.name` and a group's `.separator` still win. A bool is negated by `--no
 wins over the negation.
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,
-`[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`. A field without a
+`[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`, such as
+`cli.When` (`--since "2 days ago"`, `--at "tomorrow 9am"`; the handler calls
+`resolve(now, zone)`, see [field.md](field.md#times-people-type)). A field without a
 default and without `?` is required. A struct field is a group of flags named after it
 (`--public-port`; `.name` renames the prefix, `.name = ""` drops it). A tagged union is a
 choice: `--storage s3` names the variant, and its fields are a group under it

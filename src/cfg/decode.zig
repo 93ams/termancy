@@ -230,7 +230,9 @@ const Decoder = struct {
     fn parsed(d: *Decoder, comptime T: type, value: Value, key: []const u8) Error!T {
         const message = "invalid value for " ++ @typeName(T);
         const text = switch (value) {
-            .string, .datetime => |s| s,
+            // Copied: a type may keep the text (`field.When` does), and the tree's may not
+            // outlive the result.
+            .string, .datetime => |s| try d.arena.dupe(u8, s),
             .int, .float => try std.fmt.allocPrint(d.arena, "{f}", .{value}),
             else => return d.fail(key, error.InvalidValue, message),
         };
@@ -1742,4 +1744,19 @@ test "an enum name close to a choice is suggested" {
         "expected one of: debug, info, warn; did you mean 'warn'?",
         diag.message,
     );
+}
+
+test "a field.When decodes from a string or a TOML date-time, and keeps its text" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const S = struct { since: field.When, until: field.When };
+    var tree: Value = .empty_table;
+    const text = try a.dupe(u8, "yesterday 9am");
+    try tree.put(a, "since", .{ .string = text });
+    try tree.put(a, "until", .{ .datetime = "2026-12-24T10:00:00Z" });
+    const s = try decode(S, a, tree, .{}, null);
+    @memset(text, 'x'); // The tree's text may go away.
+    try testing.expectEqualStrings("yesterday 9am", s.since.text);
+    try testing.expectEqual(1798106400, s.until.resolve(0, 0));
 }

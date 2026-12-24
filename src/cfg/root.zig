@@ -61,6 +61,9 @@ pub const Duration = internal.scalar.Duration;
 pub const ByteSize = internal.scalar.ByteSize;
 /// A date and time, as TOML and RFC 3339 write it.
 pub const DateTime = internal.scalar.DateTime;
+/// A point in time as people write it (`tomorrow 9am`, `2 days ago`, `2026-12-24T10:00`),
+/// resolved with `resolve(now, zone)`; the same as `field.When` and `cli.When`.
+pub const When = @import("field").When;
 
 /// Decodes a tree into a settings type or a plain Zig type. See `decode.zig`.
 pub const decode = decoding.decode;

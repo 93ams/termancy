@@ -76,6 +76,10 @@ pub const Complete = sets.Complete;
 /// The flags of a plain flags struct, for building a `Command` by hand.
 pub const flagsOf = spec.flagsOf;
 
+/// A point in time as people type it, a flag type: `--since yesterday`, `--until "in 2h"`.
+/// The handler resolves it with `resolve(now, zone)`; the same as `field.When`.
+pub const When = @import("field").When;
+
 /// Where flag defaults come from besides the command line and the environment, such as a
 /// configuration file: the type of `App.defaults`.
 pub const Defaults = parse.Defaults;

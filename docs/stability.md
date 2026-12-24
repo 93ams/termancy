@@ -61,6 +61,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg`,
   `field.isString`, and `field.shell` (`cli.internal.shell` is the same), helpers `cli`
   and `cfg` share.
+- `field.When`, `field.parseDuration`, `cli.When`, and `cfg.When`: new, they stay outside
+  until they have been used for a release.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,

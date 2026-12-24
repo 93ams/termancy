@@ -72,3 +72,32 @@ const Specs = field.Set(.{ app } ++ net.specs);       // main.zig
 
 `cli.flags(T, Specs, options)`, `cli.args(T, Specs, options)`, and `cfg.settings(T, Specs, keys)`
 take a set; `field.none` is the empty one.
+
+## Times people type
+
+`field.When` is a point in time as people type it, for a flag (`--since yesterday`) and a
+configuration value alike; `cli.When` and `cfg.When` are the same type. `parse` checks the
+text and keeps what it means; the program resolves it later, with its own clock and zone:
+
+```zig
+const since: field.When = try .parse("monday 14:30");
+const now = std.Io.Clock.real.now(io).toSeconds();
+const zone = sys.system.timezone.local(arena, io, environ.get("TZ"));
+const seconds = since.resolve(now, &zone); // or a fixed offset: since.resolve(now, 3600)
+```
+
+It reads `now`, `today`, `tomorrow 9am`, `yesterday`, `noon`, `14:30`, `monday` (the next
+one, today included), `next fri` and `last fri` (strictly after or before today), `next
+week`, `last month`, `in 2h`, `in 1h30m`, `2 days ago`, `+15m`, `2026-12-24`,
+`2026-12-24 9am`, `2026-12-24T10:00` (local wall time), `2026-12-24T10:00Z` and
+`+01:00` (an instant), and `@<unix seconds>`. The words are English only, in any case.
+`field.parseDuration` reads the spans `in` and `ago` take: `1h30m`, `90 minutes`, `2 days`,
+and ISO 8601's `PT1H30M`, `P1DT2H`, `P2W` (years and months, which have no fixed length,
+are refused).
+
+A day in a span is 24 hours: `2 days ago` is 48 hours ago even across a change to or from
+daylight saving time. A named day is a wall-clock one: `tomorrow 9am` is 9:00 local time
+either way, by the offset in force then (`zone.at(seconds)`); a wall time a change skips
+takes the offset before it. Months and years are calendar ones, the day clamped to the
+month's last (`next month` from January 31 is February 28). `format` writes the text it was
+read from.
