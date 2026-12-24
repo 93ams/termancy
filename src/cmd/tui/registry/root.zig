@@ -189,7 +189,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("diffview.zig"),      @import("logview.zig"),           @import("image.zig"),
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
         @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
-        @import("hints.zig"),
+        @import("hints.zig"),         @import("devtools.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -413,7 +413,6 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     const MultiProgress = @import("multiprogress.zig");
     const Pager = @import("pager.zig");
     const Viewport = @import("viewport.zig");
-    const Tree = @import("tree.zig");
     const gpa = testing.allocator;
     const S = struct {
         const fruits = [_][]const u8{ "apple", "banana", "cherry", "durian", "elderberry" };
@@ -449,6 +448,26 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         fn logview(a: std.mem.Allocator) !LogView {
             return .init(a);
         }
+        const editable = [_]Table.Column{
+            .{ .title = "Name", .editable = .{} },
+            .{ .title = "Age", .width = 5, .editable = .{ .kind = .number } },
+        };
+        fn treetable(a: std.mem.Allocator) !TreeTable {
+            var tt: TreeTable = try .init(a, .{ .columns = &columns, .sortable = true });
+            errdefer tt.deinit();
+            const src = try tt.add(null, &.{ "src", "30" }, .{});
+            _ = try tt.add(src, &.{ "main.zig", "10" }, .{});
+            _ = try tt.add(null, &.{ "build.zig", "2" }, .{});
+            tt.sync();
+            return tt;
+        }
+        fn editor(a: std.mem.Allocator) !Editor {
+            var ed: Editor = .init(a);
+            errdefer ed.deinit();
+            ed.setSyntax(.{ .language = tui.term.highlight.language("zig").? });
+            try ed.setValue("const x = 1;\nfn main() void {\n    x += 1;\n}\n");
+            return ed;
+        }
         fn diffview(a: std.mem.Allocator) !DiffView {
             return .init(a, "one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\nfive\n");
         }
@@ -465,6 +484,9 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Confirm, Confirm{}, S.options(Confirm, steps, seed));
     try m(Input, Input{ .gpa = gpa, .suggestions = &S.fruits }, S.options(Input, steps, seed));
     try m(Textarea, Textarea{ .gpa = gpa, .width = 20 }, S.options(Textarea, steps, seed));
+    const searchable: Textarea = .{ .gpa = gpa, .searchable = true, .height = 4 };
+    try m(Textarea, searchable, S.options(Textarea, steps, seed));
+    try m(Editor, S.editor, S.options(Editor, steps, seed));
     try m(List, List{ .items = &S.fruits, .height = 3 }, S.options(List, steps, seed));
     try m(Select, Select{ .list = .{ .items = &S.fruits } }, S.options(Select, steps, seed));
     try m(MultiSelect, S.multiselect, S.options(MultiSelect, steps, seed));
@@ -480,6 +502,9 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         .contents = &.{ "first", "second", "third" },
     }, S.options(Tabs, steps, seed));
     try m(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table, steps, seed));
+    const editing: Table = .{ .columns = &S.editable, .rows = &S.rows, .gpa = gpa };
+    try m(Table, editing, S.options(Table, steps, seed));
+    try m(TreeTable, S.treetable, S.options(TreeTable, steps, seed));
     try m(Tree, Tree{ .roots = &roots }, S.options(Tree, steps, seed));
     const viewport: Viewport = .{ .content = S.text ++ S.text, .height = 4 };
     try m(Viewport, viewport, S.options(Viewport, steps, seed));
@@ -514,4 +539,13 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
 
 test "the components survive a monkey at the keyboard and the mouse" {
     try monkeyComponents(150, 1);
+}
+
+test "ctrl+v in the editor reads the clipboard, through its textarea" {
+    const tui = @import("tui");
+    var d: tui.testing.Driver(Editor) = try .init(testing.allocator, .init(testing.allocator), .{});
+    defer d.deinit();
+    try d.press("ctrl+v");
+    try d.feed("\x1b]52;c;aGk=\x07\x1b[?62;22c"); // the terminal's answer: "hi"
+    try testing.expectEqualStrings("hi", d.model().area.value());
 }
