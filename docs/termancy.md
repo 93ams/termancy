@@ -48,7 +48,7 @@ termancy dirs                                  # where config, cache, and state 
 |---|---|
 | `get <key>` (`--default`, `--raw`, `--as int\|duration\|...`), `keys [prefix]`, `show`, `explain [prefix]` | query the effective configuration |
 | `query <query>` (`--paths`) | the values a query matches: `.servers[*].host`, `..port`, `.servers[?(@.port > 1024)]`; exit 1 for none |
-| `profile list`, `profile use <name>` (`--clear`) | the `profiles.*` sections, and the one used by default |
+| `profile list`, `profile use <name>` (`--clear`) | the `profiles.*` sections (with what each inherits), and the one used by default |
 | `env` (`--prefix`, `--shell sh\|fish\|powershell`) | the configuration as variable exports, quoted to be safe to evaluate |
 | `set <key> <value>`, `unset <key>` | edit a file in place, atomically, keeping comments |
 | `edit [file]` | open it in `$EDITOR`; saved only when it parses, as visudo does |

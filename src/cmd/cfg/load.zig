@@ -89,6 +89,11 @@ pub fn load(ctx: *cli.Context, global: Global) !cfg.Config {
             ctx.log(.debug, "profile {s}, chosen with termancy cfg profile use", .{profile});
         } else ctx.log(.debug, "no profile {s} any more; none applied", .{profile});
     }
+    var diag: cfg.Diagnostic = .{};
+    config.checkProfiles(&diag) catch |err| switch (err) {
+        error.BadProfile => return ctx.configError("{s}: {s}", .{ diag.key, diag.message }),
+        else => |e| return e,
+    };
     for (global.set) |assignment| {
         const eq = std.mem.indexOfScalar(u8, assignment, '=') orelse {
             return ctx.usageError("--set expects key=value, got \"{s}\"", .{assignment});

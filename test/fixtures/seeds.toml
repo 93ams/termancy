@@ -69,6 +69,21 @@ host = "localhost"
 host = "example.com"
 """
 
+profiled_inherits = """
+[profiles.base.server]
+host = "base.example.com"
+port = 8080
+
+[profiles.prod]
+inherits = "base"
+
+[profiles.prod.server]
+host = "example.com"
+
+[profiles.broken]
+inherits = "bsae"
+"""
+
 profiled_by_date = """
 current_profile = 2024-01-01
 

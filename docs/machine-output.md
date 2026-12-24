@@ -66,7 +66,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 | `cfg keys` | *script-stable*: one key per line, sorted; with `-0`/`--null`, NUL-terminated |
 | `cfg keys -o json` | `["key", ...]`, sorted |
 | `cfg show -o json` | the effective configuration as one JSON object; secrets are `"<redacted>"` unless `--reveal` |
-| `cfg explain -o json` | `[{"key": string, "value": any, "layer": string, "source": string}, ...]`, sorted by key. `layer` is one of `default`, `file`, `profile`, `env`, `flag`, `override`. `source` is the file path, variable name, or flag, and `""` when the layer has none |
+| `cfg explain -o json` | `[{"key": string, "value": any, "layer": string, "source": string, "profile": string\|null}, ...]`, sorted by key. `layer` is one of `default`, `file`, `profile`, `env`, `flag`, `override`. `source` is the file path, variable name, or flag, and `""` when the layer has none. `profile` is the profile that set the value (the one in use or one it inherits), `null` outside the `profile` layer |
 | `cfg validate` | *script-stable*: `<file>: ok` per valid file on stdout; errors as `termancy: <file>:<line>:<column>: <message>` on stderr, and with `--schema` each place a file does not conform as `termancy: <file>: <key>: <message>` |
 | `cfg fmt --check` | *script-stable*: one unformatted file per line (or NUL-terminated with `-0`); exit 1 if any |
 | `cfg diff <old> <new>` | *script-stable*: `- key = value` for a key only in `<old>`, `+ key = value` for one only in `<new>`, both lines for a changed value; sorted by key. Exit 0 when the same, 1 when different, as diff(1) |

@@ -323,6 +323,7 @@ fn runExplain(ctx: *cli.Context, flags: ExplainFlags) !void {
             .origin = try std.fmt.allocPrint(ctx.arena, "{f}", .{origin}),
             .layer = origin.layer,
             .source = origin.source,
+            .profile = origin.profile,
         });
     }
     if (rows.items.len == 0 and prefix.len > 0) return ctx.fail("no keys under \"{s}\"", .{prefix});
@@ -335,6 +336,10 @@ fn runExplain(ctx: *cli.Context, flags: ExplainFlags) !void {
         try entry.put(ctx.arena, "value", row.typed);
         try entry.put(ctx.arena, "layer", .{ .string = @tagName(row.layer) });
         try entry.put(ctx.arena, "source", .{ .string = row.source });
+        try entry.put(ctx.arena, "profile", if (row.profile.len > 0)
+            .{ .string = row.profile }
+        else
+            .null);
         try list.append(ctx.arena, entry);
     }
     try load.writeValue(ctx, .{ .array = list }, global.output);
@@ -494,6 +499,7 @@ const Row = struct {
     origin: []const u8,
     layer: cfg.Config.Layer,
     source: []const u8,
+    profile: []const u8,
 };
 
 fn writeTable(writer: *std.Io.Writer, rows: []const Row) !void {

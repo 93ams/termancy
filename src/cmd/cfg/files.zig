@@ -160,7 +160,11 @@ fn validateEffective(ctx: *cli.Context, schema: ?cfg.Value) !void {
                 .env => .{ "$", o.source },
                 .override => .{ "", "--set" },
                 .default => .{ "", "a default" },
-                .profile => .{ "the profile in ", o.source },
+                .profile => .{ try std.fmt.allocPrint(
+                    ctx.arena,
+                    "profile {s} in ",
+                    .{o.profile},
+                ), o.source },
                 .file, .flag => .{ "", o.source },
             });
             try ctx.err.writeByte('\n');

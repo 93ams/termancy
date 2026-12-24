@@ -63,7 +63,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,
   `Config.setInFile`, `Config.unsetInFile`, and their `FileEditOptions` and
-  `FileEditError`, `Config.pairs`, `Config.writeExplained`, and `schema.envExample` and
+  `FileEditError`, `Config.pairs`, `Config.writeExplained`, `Config.checkProfiles`,
+  `Config.profileChainOf`, `Config.inherits_key`, `Origin.profile`, and `schema.envExample` and
   `schema.writeEnvExample`: new, they stay outside until they have been used for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.

@@ -26,6 +26,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Value = @import("value.zig").Value;
 const Array = @import("value.zig").Array;
+const Table = @import("value.zig").Table;
 const Format = @import("format.zig").Format;
 const Diagnostic = @import("Diagnostic.zig");
 const decoding = @import("decode.zig");
@@ -65,10 +66,15 @@ pub const Origin = struct {
     /// The file path, environment variable, or flag name; empty for `default` and
     /// `override`.
     source: []const u8 = "",
+    /// For the `profile` layer: the profile that set the value, the one in use or one it
+    /// inherits. Empty otherwise.
+    profile: []const u8 = "",
 
-    /// Writes the layer, and the file, variable, or flag in parentheses when known.
+    /// Writes the layer (and the profile), and the file, variable, or flag in parentheses
+    /// when known: `profile base (app.toml)`.
     pub fn format(origin: Origin, writer: *Io.Writer) Io.Writer.Error!void {
         try writer.writeAll(@tagName(origin.layer));
+        if (origin.profile.len > 0) try writer.print(" {s}", .{origin.profile});
         if (origin.source.len > 0) try writer.print(" ({s})", .{origin.source});
     }
 };
@@ -135,6 +141,9 @@ patches: u8 = 0,
 references: bool = false,
 /// The first reference that could not be expanded in the last `resolve`.
 reference_problem: ?ReferenceProblem = null,
+/// The first `inherits` of the profile in use that could not be followed in the last
+/// `resolve`, for `checkProfiles`.
+profile_problem: ?ReferenceProblem = null,
 /// With references: the effective tree before they were expanded, in the cache arena.
 unexpanded: ?Value = null,
 /// With references: for each key a reference names, the keys whose values name it, so a
@@ -1954,19 +1963,24 @@ pub fn resolve(config: *Config) Allocator.Error!Value {
     var result: Value = .empty_table;
     try config.overlay(&result, .default);
     try config.overlay(&result, .file);
+    config.profile_problem = null;
     if (config.profile) |name| {
         const files = config.layers[@backingInt(Layer.file)];
         if (files.table.get(config.profiles_key)) |profiles| {
             if (profiles == .table) {
-                if (profiles.table.get(name)) |selected| {
+                var chain: std.ArrayList([]const u8) = .empty;
+                var stack: std.ArrayList([]const u8) = .empty;
+                try config.profileChain(a, profiles.table, name, &stack, &chain);
+                if (chain.items.len == 0) try chain.append(a, name);
+                for (chain.items) |one| {
+                    const selected = try withoutInherits(a, profiles.table.get(one) orelse
+                        Value.empty_table);
                     const folded = try config.foldTree(a, selected);
                     try config.mergeInto(a, &result, folded);
-                    config.derived_profile = folded;
-                    try config.carrySecrets(name, selected);
+                    try config.mergeInto(a, &config.derived_profile, folded);
+                    try config.carrySecrets(one, selected);
+                    try config.recordProfile(one, selected);
                 }
-                try config.recordProfile(name, selected: {
-                    break :selected profiles.table.get(name) orelse Value.empty_table;
-                });
             }
         }
     }
@@ -2348,6 +2362,118 @@ fn carrySecrets(config: *Config, name: []const u8, selected: Value) Allocator.Er
     }
 }
 
+/// The key in a profile naming the profiles it builds on: `inherits = "base"`, or a list
+/// applied in order. It is not a setting: it stays out of the effective tree.
+pub const inherits_key = "inherits";
+
+/// The profiles to apply for `name`, parents first, each once: what `name` inherits, in
+/// order and each with its own parents before it, then `name`. A missing parent or a cycle
+/// is recorded in `profile_problem` and skipped.
+fn profileChain(
+    config: *Config,
+    a: Allocator,
+    profiles: Table,
+    name: []const u8,
+    stack: *std.ArrayList([]const u8),
+    chain: *std.ArrayList([]const u8),
+) Allocator.Error!void {
+    for (chain.items) |done| if (std.mem.eql(u8, done, name)) return;
+    for (stack.items, 0..) |open, i| if (std.mem.eql(u8, open, name)) {
+        var cycle: std.ArrayList(u8) = .empty;
+        for (stack.items[i..]) |step| try cycle.print(a, "{s} -> ", .{step});
+        try cycle.appendSlice(a, name);
+        try config.noteProfileProblem(a, stack.items[stack.items.len - 1], try std.fmt.allocPrint(
+            a,
+            "profiles inherit in a cycle: {s}",
+            .{cycle.items},
+        ));
+        return;
+    };
+    const profile = profiles.get(name) orelse Value.empty_table;
+    try stack.append(a, name);
+    if (profile == .table) if (profile.table.get(inherits_key)) |parents| {
+        const list: []const Value = switch (parents) {
+            .string => (&parents)[0..1],
+            .array => |items| items.items,
+            else => &.{},
+        };
+        if (parents != .string and parents != .array) {
+            try config.noteProfileProblem(a, name, "inherits must be a profile name or a list");
+        }
+        for (list) |parent| {
+            if (parent != .string) {
+                try config.noteProfileProblem(a, name, "inherits must name profiles");
+                continue;
+            }
+            if (profiles.get(parent.string) == null) {
+                const hint = if (field.suggest(parent.string, profiles.keys())) |near|
+                    try std.fmt.allocPrint(a, "; did you mean \"{s}\"?", .{near})
+                else
+                    "";
+                try config.noteProfileProblem(a, name, try std.fmt.allocPrint(
+                    a,
+                    "inherits \"{s}\", which is not a profile{s}",
+                    .{ parent.string, hint },
+                ));
+                continue;
+            }
+            try config.profileChain(a, profiles, parent.string, stack, chain);
+        }
+    };
+    _ = stack.pop();
+    try chain.append(a, name);
+}
+
+fn noteProfileProblem(
+    config: *Config,
+    a: Allocator,
+    profile: []const u8,
+    message: []const u8,
+) Allocator.Error!void {
+    if (config.profile_problem != null) return;
+    const key = try std.mem.join(a, ".", &.{ config.profiles_key, profile, inherits_key });
+    config.profile_problem = .{ .key = key, .message = message };
+}
+
+fn withoutInherits(a: Allocator, profile: Value) Allocator.Error!Value {
+    if (profile != .table or profile.table.get(inherits_key) == null) return profile;
+    var copy = try profile.clone(a);
+    _ = copy.remove(inherits_key);
+    return copy;
+}
+
+/// `error.BadProfile`, with `diag` naming the `inherits` key and the problem, when the
+/// profile in use inherits one that does not exist, or profiles inherit in a cycle. The
+/// rest of the chain still applies; a profile that does not exist itself is not an error
+/// (`profileNames` lists those that do).
+pub fn checkProfiles(
+    config: *Config,
+    diag: ?*Diagnostic,
+) (error{BadProfile} || Allocator.Error)!void {
+    _ = try config.resolve();
+    const problem = config.profile_problem orelse return;
+    if (diag) |d| d.* = .{ .key = problem.key, .message = problem.message };
+    return error.BadProfile;
+}
+
+/// The profiles `name` is built from, parents first, ending with `name` itself: what
+/// `inherits` names, each with its own parents before it. For showing a chain to a user.
+pub fn profileChainOf(
+    config: *Config,
+    arena: Allocator,
+    name: []const u8,
+) Allocator.Error![]const []const u8 {
+    const files = config.layers[@backingInt(Layer.file)];
+    const profiles = files.table.get(config.profiles_key) orelse return &.{};
+    if (profiles != .table) return &.{};
+    var chain: std.ArrayList([]const u8) = .empty;
+    var stack: std.ArrayList([]const u8) = .empty;
+    const saved = config.profile_problem;
+    defer config.profile_problem = saved;
+    try config.profileChain(arena, profiles.table, name, &stack, &chain);
+    return chain.items;
+}
+
 fn recordProfile(config: *Config, name: []const u8, selected: Value) Allocator.Error!void {
     const a = config.cache.allocator();
     var leaves: std.ArrayList([]const u8) = .empty;
@@ -2356,7 +2482,11 @@ fn recordProfile(config: *Config, name: []const u8, selected: Value) Allocator.E
     for (leaves.items) |leaf| {
         const full = try std.mem.concat(a, u8, &.{ prefix, ".", leaf });
         const file = config.sources[@backingInt(Layer.file)].get(full) orelse "";
-        try config.origins.put(a, try config.foldKey(leaf), .{ .layer = .profile, .source = file });
+        try config.origins.put(a, try config.foldKey(leaf), .{
+            .layer = .profile,
+            .source = file,
+            .profile = name,
+        });
     }
 }
 
@@ -3058,6 +3188,91 @@ test "profiles overlay the files" {
     const origin = (try config.explain("port")).?;
     try testing.expectEqual(Layer.profile, origin.layer);
     try testing.expectEqualStrings("c.json", origin.source);
+}
+
+test "a profile inherits others, parents first, and says which one set a value" {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("c.toml",
+        \\port = 1
+        \\[profiles.base]
+        \\port = 2
+        \\host = "base"
+        \\log = "base"
+        \\[profiles.loud]
+        \\log = "debug"
+        \\[profiles.prod]
+        \\inherits = ["base", "loud"]
+        \\host = "prod"
+    , .toml, null);
+    try config.useProfile("prod");
+    try testing.expectEqual(2, (try config.get("port")).?.int);
+    try testing.expectEqualStrings("prod", (try config.get("host")).?.string);
+    try testing.expectEqualStrings("debug", (try config.get("log")).?.string);
+    try testing.expectEqual(null, try config.get("inherits"));
+    const port = (try config.explain("port")).?;
+    try testing.expectEqualStrings("base", port.profile);
+    try testing.expectEqualStrings("prod", (try config.explain("host")).?.profile);
+    var text: Io.Writer.Allocating = .init(testing.allocator);
+    defer text.deinit();
+    try text.writer.print("{f}", .{port});
+    try testing.expectEqualStrings("profile base (c.toml)", text.written());
+    try config.checkProfiles(null);
+    const chain = try config.profileChainOf(config.cache.allocator(), "prod");
+    try testing.expectEqual(3, chain.len);
+    try testing.expectEqualStrings("loud", chain[1]);
+    // The profile layer holds what the whole chain set, without `inherits`.
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try config.write(&out.writer, .json, .{ .layer = .profile });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "inherits") == null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"port\": 2") != null);
+}
+
+test "a missing parent or a cycle of profiles is reported, with a suggestion" {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("c.toml",
+        \\[profiles.base]
+        \\port = 2
+        \\[profiles.prod]
+        \\inherits = "bsae"
+        \\[profiles.a]
+        \\inherits = "b"
+        \\[profiles.b]
+        \\inherits = "a"
+        \\port = 3
+    , .toml, null);
+    try config.useProfile("prod");
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.BadProfile, config.checkProfiles(&diag));
+    try testing.expectEqualStrings("profiles.prod.inherits", diag.key);
+    try testing.expectEqualStrings(
+        "inherits \"bsae\", which is not a profile; did you mean \"base\"?",
+        diag.message,
+    );
+    try config.useProfile("a");
+    try testing.expectError(error.BadProfile, config.checkProfiles(&diag));
+    try testing.expectEqualStrings("profiles inherit in a cycle: a -> b -> a", diag.message);
+    // The rest of the chain still applies.
+    try testing.expectEqual(3, (try config.get("port")).?.int);
+}
+
+test "a secret in an inherited profile stays secret" {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("c.toml",
+        \\[profiles.base.db]
+        \\password = "hunter2"
+        \\[profiles.prod]
+        \\inherits = "base"
+    , .toml, null);
+    try config.markSecret("profiles.base.db.password");
+    try config.useProfile("prod");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try config.write(&out.writer, .json, .{});
+    try testing.expect(std.mem.indexOf(u8, out.written(), "hunter2") == null);
 }
 
 test "decode reads the environment for declared keys" {

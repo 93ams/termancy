@@ -175,7 +175,7 @@ const cases = [_]Case{
         .args = &.{ "cfg", "--profile", "prod", "explain", "server.host" },
         .stdout =
         \\KEY          VALUE        SOURCE
-        \\server.host  example.com  profile (./termancy.toml)
+        \\server.host  example.com  profile prod (./termancy.toml)
         \\
         ,
     },
@@ -935,13 +935,15 @@ const cases = [_]Case{
         \\    "key": "server.host",
         \\    "value": "localhost",
         \\    "layer": "file",
-        \\    "source": "./termancy.toml"
+        \\    "source": "./termancy.toml",
+        \\    "profile": null
         \\  },
         \\  {
         \\    "key": "server.port",
         \\    "value": 8080,
         \\    "layer": "file",
-        \\    "source": "./termancy.toml"
+        \\    "source": "./termancy.toml",
+        \\    "profile": null
         \\  },
         \\  {
         \\    "key": "server.tags",
@@ -950,7 +952,8 @@ const cases = [_]Case{
         \\      "b"
         \\    ],
         \\    "layer": "file",
-        \\    "source": "./termancy.toml"
+        \\    "source": "./termancy.toml",
+        \\    "profile": null
         \\  }
         \\]
         \\
@@ -960,7 +963,8 @@ const cases = [_]Case{
         .name = "explain as YAML",
         .args = &.{ "cfg", "--env-prefix", "APP", "explain", "name", "-o", "yaml" },
         .env = &.{.{ "APP_NAME", "env-name" }},
-        .stdout = "- key: name\n  value: env-name\n  layer: env\n  source: APP_NAME\n",
+        .stdout = "- key: name\n  value: env-name\n  layer: env\n  source: APP_NAME\n" ++
+            "  profile: null\n",
     },
 
     // convert
@@ -1982,6 +1986,45 @@ const edit_chains = [_]EditChain{
         ,
     },
     .{
+        .name = "a profile inherits another, and explain names the one that set a value",
+        .seed = "profiled_inherits",
+        .file = "profiled_inherits.toml",
+        .steps = &.{
+            .{
+                .args = &.{ "profile", "list" },
+                .stdout = "  base\n  prod  (inherits base)\n  broken\n",
+            },
+            .{
+                .args = &.{ "--profile", "prod", "explain", "server" },
+                .stdout = "KEY          VALUE        SOURCE\n" ++
+                    "server.host  example.com  profile prod (profiled_inherits.toml)\n" ++
+                    "server.port  8080         profile base (profiled_inherits.toml)\n",
+            },
+            .{
+                .args = &.{ "--profile", "broken", "get", "server.host" },
+                .stderr = "termancy: profiles.broken.inherits: inherits \"bsae\", which is not " ++
+                    "a profile; did you mean \"base\"?\n",
+                .status = 78,
+            },
+        },
+        .content =
+        \\[profiles.base.server]
+        \\host = "base.example.com"
+        \\port = 8080
+        \\
+        \\[profiles.prod]
+        \\inherits = "base"
+        \\
+        \\[profiles.prod.server]
+        \\host = "example.com"
+        \\
+        \\[profiles.broken]
+        \\inherits = "bsae"
+        \\
+        \\
+        ,
+    },
+    .{
         .name = "a profile named like a date, recorded bare, is still the one in use",
         .seed = "profiled_by_date",
         .file = "profiled_by_date.toml",
@@ -2291,7 +2334,8 @@ fn addEncryptChain(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build
             \\    "key": "db.password",
             \\    "value": "<redacted>",
             \\    "layer": "file",
-            \\    "source": "secrets.toml.enc"
+            \\    "source": "secrets.toml.enc",
+            \\    "profile": null
             \\  }
             \\]
             \\

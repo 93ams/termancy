@@ -57,6 +57,22 @@ another variant replaces the lower one's (`--storage-s3-bucket` over `[storage.d
 `.merge = .append`, [below](#reading)) makes lists accumulate across sources instead.
 `explain(key)` names the layer and the file, variable, or flag behind a value.
 
+A profile can build on others: `inherits = "base"`, or a list (`inherits = ["base",
+"loud"]`) applied in order, each with its own parents first and each profile once, then the
+profile itself. `inherits` is not a setting, so a profile cannot hold a key of that name.
+`checkProfiles(&diag)` fails with `error.BadProfile` when a parent does not exist (with a
+suggestion) or profiles inherit in a cycle; the rest of the chain still applies.
+`explain` names the profile a value came from (`Origin.profile`, written `profile base
+(app.toml)`), and `profileChainOf(arena, name)` lists the chain.
+
+```toml
+[profiles.base]
+log = "info"
+[profiles.prod]
+inherits = "base"
+host = "prod.example.com"
+```
+
 The struct's own defaults are the defaults. `Config.initFor(Settings, gpa)` makes a
 configuration for a settings type: it knows the type's keys, secrets, variables, merges,
 and defaults from the start, so `get`, `keys`, `write`, and `explain` show the defaults

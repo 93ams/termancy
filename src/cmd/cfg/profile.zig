@@ -12,8 +12,9 @@ pub const command = cli.command(.{
     .name = "profile",
     .summary = "List profiles, or choose the one used by default",
     .description =
-    \\A profile is a profiles.<name> section, applied over the rest of the file. --profile
-    \\(or $TERMANCY_PROFILE) chooses one for a run; "profile use" records one in the config
+    \\A profile is a profiles.<name> section, applied over the rest of the file; one with
+    \\inherits = "base" (or a list) applies those profiles first. --profile (or
+    \\$TERMANCY_PROFILE) chooses one for a run; "profile use" records one in the config
     \\file, as current_profile, for every run that does not choose.
     ,
     .group = "Query Commands",
@@ -39,7 +40,16 @@ fn runList(ctx: *cli.Context) !void {
     for (config.profileNames()) |name| {
         const is_active = active != null and std.mem.eql(u8, active.?, name);
         const mark: []const u8 = if (is_active) "* " else "  ";
-        try ctx.out.print("{s}{s}\n", .{ mark, name });
+        try ctx.out.print("{s}{s}", .{ mark, name });
+        const chain = try config.profileChainOf(ctx.arena, name);
+        if (chain.len > 1) {
+            try ctx.out.writeAll("  (inherits ");
+            for (chain[0 .. chain.len - 1], 0..) |parent, i| {
+                try ctx.out.print("{s}{s}", .{ if (i > 0) ", " else "", parent });
+            }
+            try ctx.out.writeByte(')');
+        }
+        try ctx.out.writeByte('\n');
     }
 }
 
