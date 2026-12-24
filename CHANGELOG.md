@@ -9,6 +9,9 @@ git history.
 
 ### Breaking
 
+- **`table` and `textarea` components:** `textarea`'s `undo_steps` and `redo_steps` are one
+  `history: tui.History(Snapshot)` (`undo_limit` stays); `table` requires `input`; in a
+  table with editable columns, a click focuses a cell instead of choosing the row.
 - **tui components and `search`:** `Pager.search` is a `Search` (it was an `Input`), and
   `searching`, `matches`, `current`, and `message` moved under it; `Pager.Match` gained
   `item`. textarea, logview, diffview, form, and editor require `search` (`termancy tui
@@ -239,6 +242,19 @@ git history.
 
 ### Added
 
+- **`tui.History(T)`:** undo and redo for a model by snapshots (`record`, `undo`, `redo`) or
+  commands (`push`, `undoSteps`, `redoSteps`), grouped (`beginGroup` and `endGroup`) or
+  joined by key within a time window, keeping at most `limit` steps. `textarea` uses it.
+- **`table` edits cells in place:** `Column.editable` takes a kind (text, number, choice,
+  toggle), a `validate` fn, and choices. Enter, f2, or a second click opens an input in the
+  cell; tab and shift+tab move to the next editable cell. The program applies each `Edit`
+  through `apply` and may refuse it, with the reason under the table; ctrl+z and ctrl+y
+  undo and redo; plain mode offers a column to change. `Source.prefix` draws inside the
+  first column.
+- **The `treetable` component:** a table whose rows have children, with an outline column
+  that expands and collapses by key or a click on its marker, lazy children from a `load`
+  callback, siblings sorted within their parent, `setQuery` keeping ancestors shown, and
+  edits by stable row ids.
 - **The `search` component,** an embeddable search bar: smart case, regular expressions or
   plain text, incremental, a "3/17" count, wrap-around, history (`State`), and replacing
   one or all after a confirmation. Hosts implement `searchItems`. `pager` uses it (up and
