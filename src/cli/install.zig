@@ -47,6 +47,9 @@ pub const Options = struct {
     /// Returns the file to copy, in place of the running executable
     /// (`std.process.executablePath`). For tests.
     source: ?*const fn (ctx: *Context) anyerror![]const u8 = null,
+    /// The words after the app's name that print a completion script, named in the
+    /// script's comment: `cli completion` where the completion command is mounted there.
+    completion: []const u8 = "completion",
 };
 
 const Flags = struct {
@@ -202,6 +205,8 @@ fn runInstall(ctx: *Context, f: Flags, comptime options: Options) !void {
         ctx.app_name;
     const target = try std.fs.path.join(ctx.arena, &.{ dir, exe_name });
     var entries: std.ArrayList(Entry) = .empty;
+    // What was written before a failure stays listed, so uninstall can take it back.
+    errdefer if (!ctx.dry_run and entries.items.len > 0) saveManifest(ctx, entries.items) catch {};
 
     if (ctx.dry_run) {
         try Messages.render(ctx.out, m.install_would_copy, &.{ source, target });
@@ -222,8 +227,9 @@ fn runInstall(ctx: *Context, f: Flags, comptime options: Options) !void {
             ctx.warn("{s}", .{m.install_no_shell});
             break :completions;
         };
-        const generator = try std.fmt.allocPrint(ctx.arena, "{s} completion {t}", .{
+        const generator = try std.fmt.allocPrint(ctx.arena, "{s} {s} {t}", .{
             ctx.app_name,
+            options.completion,
             shell,
         });
         const written = try complete.installScript(ctx, shell, generator) orelse {
@@ -250,13 +256,13 @@ fn runInstall(ctx: *Context, f: Flags, comptime options: Options) !void {
             var man_dir = cwd.openDir(ctx.io, man, .{}) catch |err|
                 return ctx.fail("{s}: {s}", .{ man, @errorName(err) });
             defer man_dir.close(ctx.io);
-            docs.writeManTreeListed(ctx.io, man_dir, ctx.path[0], opts, listed) catch |err|
-                return ctx.fail("{s}: {s}", .{ man, @errorName(err) });
+            const wrote = docs.writeManTreeListed(ctx.io, man_dir, ctx.path[0], opts, listed);
             for (names.items) |name| {
                 try entries.append(ctx.arena, .{
                     .file = try std.fs.path.join(ctx.arena, &.{ man, name }),
                 });
             }
+            wrote catch |err| return ctx.fail("{s}: {s}", .{ man, @errorName(err) });
         }
         const count = try std.fmt.allocPrint(ctx.arena, "{d}", .{names.items.len});
         const done = if (ctx.dry_run) m.install_would_write_man else m.install_wrote_man;

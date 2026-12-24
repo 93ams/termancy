@@ -123,13 +123,16 @@ pub const german: Messages = .{
     .problem_unknown_code = "kein Fehlercode \"{0}\"",
     .install_copied = "{0} installiert",
     .install_would_copy = "würde {0} nach {1} kopieren",
-    .install_no_home = "unklar, wohin Programme gehören: $HOME (%LOCALAPPDATA% unter Windows) ist nicht gesetzt; --dir angeben",
+    .install_no_home = "unklar, wohin Programme gehören: $HOME (%LOCALAPPDATA% unter Windows) " ++
+        "ist nicht gesetzt; --dir angeben",
     .install_no_executable = "das laufende Programm ist nicht zu finden",
-    .install_no_shell = "kein Vervollständigungsskript installiert: die Shell ist aus $SHELL nicht zu erkennen, oder sie hat keinen Ort dafür",
+    .install_no_shell = "kein Vervollständigungsskript installiert: die Shell ist aus $SHELL " ++
+        "nicht zu erkennen, oder sie hat keinen Ort dafür",
     .install_no_man = "keine Handbuchseiten installiert: dieses System hat keinen Ort dafür",
     .install_wrote_man = "{0} Handbuchseiten nach {1} geschrieben",
     .install_would_write_man = "würde {0} Handbuchseiten nach {1} schreiben",
-    .install_not_on_path = "{0} ist nicht in PATH; fügen Sie es hinzu, um das Programm beim Namen aufzurufen",
+    .install_not_on_path = "{0} ist nicht in PATH; fügen Sie es hinzu, um das Programm beim " ++
+        "Namen aufzurufen",
     .install_add_line = "{0} ist nicht in PATH; fügen Sie diese Zeile zu {1} hinzu:\n  {2}",
     .install_ask_add = "Jetzt zu {0} hinzufügen?",
     .install_added_line = "Zeile zu {0} hinzugefügt; öffnen Sie eine neue Shell, um sie zu nutzen",
@@ -138,7 +141,8 @@ pub const german: Messages = .{
     .uninstall_would_remove = "würde {0} entfernen",
     .uninstall_removed_line = "\"{0}\" aus {1} entfernt",
     .uninstall_would_remove_line = "würde \"{0}\" aus {1} entfernen",
-    .uninstall_running = "{0} läuft und kann sich nicht selbst löschen; löschen Sie es, sobald es beendet ist",
+    .uninstall_running = "{0} läuft und kann sich nicht selbst löschen; löschen Sie es, sobald " ++
+        "es beendet ist",
 };
 
 /// Spanish.
@@ -258,10 +262,13 @@ pub const spanish: Messages = .{
     .problem_unknown_code = "no hay código de error \"{0}\"",
     .install_copied = "{0} instalado",
     .install_would_copy = "copiaría {0} en {1}",
-    .install_no_home = "no se sabe dónde van los programas: $HOME (%LOCALAPPDATA% en Windows) no está definido; indique --dir",
+    .install_no_home = "no se sabe dónde van los programas: $HOME (%LOCALAPPDATA% en Windows) " ++
+        "no está definido; indique --dir",
     .install_no_executable = "no se encuentra el programa en ejecución",
-    .install_no_shell = "no se instaló el script de autocompletado: no se reconoce el shell en $SHELL, o no tiene un sitio para él",
-    .install_no_man = "no se instalaron páginas de manual: este sistema no tiene un sitio para ellas",
+    .install_no_shell = "no se instaló el script de autocompletado: no se reconoce el shell en " ++
+        "$SHELL, o no tiene un sitio para él",
+    .install_no_man = "no se instalaron páginas de manual: este sistema no tiene un sitio para " ++
+        "ellas",
     .install_wrote_man = "{0} páginas de manual escritas en {1}",
     .install_would_write_man = "escribiría {0} páginas de manual en {1}",
     .install_not_on_path = "{0} no está en PATH; añádalo para ejecutar el programa por su nombre",
@@ -273,7 +280,8 @@ pub const spanish: Messages = .{
     .uninstall_would_remove = "eliminaría {0}",
     .uninstall_removed_line = "\"{0}\" eliminada de {1}",
     .uninstall_would_remove_line = "eliminaría \"{0}\" de {1}",
-    .uninstall_running = "{0} está en ejecución y no puede borrarse a sí mismo; bórrelo cuando termine",
+    .uninstall_running = "{0} está en ejecución y no puede borrarse a sí mismo; bórrelo cuando " ++
+        "termine",
 };
 
 /// French.
@@ -394,13 +402,17 @@ pub const french: Messages = .{
     .problem_unknown_code = "aucun code d’erreur « {0} »",
     .install_copied = "{0} installé",
     .install_would_copy = "copierait {0} vers {1}",
-    .install_no_home = "impossible de savoir où vont les programmes : $HOME (%LOCALAPPDATA% sous Windows) n’est pas défini ; indiquez --dir",
+    .install_no_home = "impossible de savoir où vont les programmes : $HOME (%LOCALAPPDATA% " ++
+        "sous Windows) n’est pas défini ; indiquez --dir",
     .install_no_executable = "programme en cours introuvable",
-    .install_no_shell = "aucun script de complétion installé : le shell ne se déduit pas de $SHELL, ou il n’a pas d’emplacement pour cela",
-    .install_no_man = "aucune page de manuel installée : ce système n’a pas d’emplacement pour elles",
+    .install_no_shell = "aucun script de complétion installé : le shell ne se déduit pas de " ++
+        "$SHELL, ou il n’a pas d’emplacement pour cela",
+    .install_no_man = "aucune page de manuel installée : ce système n’a pas d’emplacement pour " ++
+        "elles",
     .install_wrote_man = "{0} pages de manuel écrites dans {1}",
     .install_would_write_man = "écrirait {0} pages de manuel dans {1}",
-    .install_not_on_path = "{0} n’est pas dans PATH ; ajoutez-le pour lancer le programme par son nom",
+    .install_not_on_path = "{0} n’est pas dans PATH ; ajoutez-le pour lancer le programme par " ++
+        "son nom",
     .install_add_line = "{0} n’est pas dans PATH ; ajoutez cette ligne à {1} :\n  {2}",
     .install_ask_add = "L’ajouter à {0} maintenant ?",
     .install_added_line = "ligne ajoutée à {0} ; ouvrez un nouveau shell pour l’utiliser",
@@ -409,7 +421,8 @@ pub const french: Messages = .{
     .uninstall_would_remove = "supprimerait {0}",
     .uninstall_removed_line = "« {0} » retirée de {1}",
     .uninstall_would_remove_line = "retirerait « {0} » de {1}",
-    .uninstall_running = "{0} est en cours d’exécution et ne peut pas se supprimer ; supprimez-le une fois terminé",
+    .uninstall_running = "{0} est en cours d’exécution et ne peut pas se supprimer ; " ++
+        "supprimez-le une fois terminé",
 };
 
 /// Portuguese.
@@ -529,9 +542,11 @@ pub const portuguese: Messages = .{
     .problem_unknown_code = "não há código de erro \"{0}\"",
     .install_copied = "{0} instalado",
     .install_would_copy = "copiaria {0} para {1}",
-    .install_no_home = "não se sabe onde ficam os programas: $HOME (%LOCALAPPDATA% no Windows) não está definido; indique --dir",
+    .install_no_home = "não se sabe onde ficam os programas: $HOME (%LOCALAPPDATA% no Windows) " ++
+        "não está definido; indique --dir",
     .install_no_executable = "não foi possível encontrar o programa em execução",
-    .install_no_shell = "nenhum script de conclusão instalado: não se reconhece o shell em $SHELL, ou ele não tem lugar para isso",
+    .install_no_shell = "nenhum script de conclusão instalado: não se reconhece o shell em " ++
+        "$SHELL, ou ele não tem lugar para isso",
     .install_no_man = "nenhuma página de manual instalada: este sistema não tem lugar para elas",
     .install_wrote_man = "{0} páginas de manual escritas em {1}",
     .install_would_write_man = "escreveria {0} páginas de manual em {1}",
@@ -544,7 +559,8 @@ pub const portuguese: Messages = .{
     .uninstall_would_remove = "removeria {0}",
     .uninstall_removed_line = "\"{0}\" removida de {1}",
     .uninstall_would_remove_line = "removeria \"{0}\" de {1}",
-    .uninstall_running = "{0} está em execução e não pode apagar a si mesmo; apague-o quando terminar",
+    .uninstall_running = "{0} está em execução e não pode apagar a si mesmo; apague-o quando " ++
+        "terminar",
 };
 
 /// Every table here, by language, for `i18n.Translation.messages`.

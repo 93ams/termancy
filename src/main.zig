@@ -59,7 +59,7 @@ pub const root = cli.command(.{
         @import("cmd/service.zig").command,
         @import("cmd/info.zig").command,
         @import("cmd/update.zig").command,
-        cli.install.command,
+        cli.install.commandWith(.{ .completion = "cli completion" }),
         cli.install.uninstall_command,
         version_command,
     },

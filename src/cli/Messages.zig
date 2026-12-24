@@ -229,9 +229,11 @@ problem_unknown_code: []const u8 = "no error code \"{0}\"",
 install_copied: []const u8 = "installed {0}",
 /// {0} the running program, {1} where it would go.
 install_would_copy: []const u8 = "would copy {0} to {1}",
-install_no_home: []const u8 = "cannot tell where programs go: $HOME (%LOCALAPPDATA% on Windows) is not set; give --dir",
+install_no_home: []const u8 = "cannot tell where programs go: $HOME (%LOCALAPPDATA% on " ++
+    "Windows) is not set; give --dir",
 install_no_executable: []const u8 = "cannot find the running program",
-install_no_shell: []const u8 = "no completion script installed: cannot tell the shell from $SHELL, or it has no place for one",
+install_no_shell: []const u8 = "no completion script installed: cannot tell the shell from " ++
+    "$SHELL, or it has no place for one",
 install_no_man: []const u8 = "no man pages installed: this system has no place for them",
 /// {0} how many pages, {1} the directory.
 install_wrote_man: []const u8 = "wrote {0} man pages to {1}",
@@ -255,7 +257,8 @@ uninstall_removed_line: []const u8 = "removed \"{0}\" from {1}",
 /// {0} the line, {1} the file.
 uninstall_would_remove_line: []const u8 = "would remove \"{0}\" from {1}",
 /// {0} the program.
-uninstall_running: []const u8 = "{0} is running and cannot delete itself; delete it once it has exited",
+uninstall_running: []const u8 = "{0} is running and cannot delete itself; delete it once it " ++
+    "has exited",
 
 // -- Exit statuses, in documentation (`docs.exitStatuses`) -----------------------------
 
