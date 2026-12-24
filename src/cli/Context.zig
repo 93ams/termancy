@@ -19,6 +19,7 @@ const flow = @import("flow.zig");
 const Theme = @import("Theme.zig");
 const term = @import("term");
 const dirs = @import("dirs.zig");
+const problem = @import("problem.zig");
 const parallel_zig = @import("parallel.zig");
 
 const Context = @This();
@@ -268,6 +269,14 @@ pub const ConfigFailure = error{ConfigFailed};
 pub fn configError(ctx: *Context, comptime fmt: []const u8, args: anytype) ConfigFailure {
     ctx.invalid(fmt, args);
     return error.ConfigFailed;
+}
+
+/// Prints a structured error (`problem.Problem`: a code, the message, a hint, a link, and
+/// context) and returns the error for its kind, as `fail`, `usageError`, and
+/// `configError` do: at a terminal `<app>: <code>: <message>` and the hint and link below
+/// it, under `-o json` one object (see `problem.zig`).
+pub fn report(ctx: *Context, p: problem.Problem) problem.Error {
+    return problem.report(ctx, p);
 }
 
 /// `english` in the user's language, or as is (see `i18n.zig`).

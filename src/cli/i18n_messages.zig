@@ -117,6 +117,10 @@ pub const german: Messages = .{
     .range = "({0} bis {1})",
     .minimum = "(mindestens {0})",
     .maximum = "(höchstens {0})",
+    .problem_code = "{0}: {1}",
+    .problem_hint = "Hinweis: {0}",
+    .problem_docs = "siehe {0}",
+    .problem_unknown_code = "kein Fehlercode \"{0}\"",
 };
 
 /// Spanish.
@@ -230,6 +234,10 @@ pub const spanish: Messages = .{
     .range = "(de {0} a {1})",
     .minimum = "(al menos {0})",
     .maximum = "(como mucho {0})",
+    .problem_code = "{0}: {1}",
+    .problem_hint = "sugerencia: {0}",
+    .problem_docs = "véase {0}",
+    .problem_unknown_code = "no hay código de error \"{0}\"",
 };
 
 /// French.
@@ -344,6 +352,10 @@ pub const french: Messages = .{
     .range = "(de {0} à {1})",
     .minimum = "(au moins {0})",
     .maximum = "(au plus {0})",
+    .problem_code = "{0} : {1}",
+    .problem_hint = "conseil : {0}",
+    .problem_docs = "voir {0}",
+    .problem_unknown_code = "aucun code d’erreur « {0} »",
 };
 
 /// Portuguese.
@@ -457,6 +469,10 @@ pub const portuguese: Messages = .{
     .range = "(de {0} a {1})",
     .minimum = "(pelo menos {0})",
     .maximum = "(no máximo {0})",
+    .problem_code = "{0}: {1}",
+    .problem_hint = "dica: {0}",
+    .problem_docs = "veja {0}",
+    .problem_unknown_code = "não há código de erro \"{0}\"",
 };
 
 /// Every table here, by language, for `i18n.Translation.messages`.
@@ -493,7 +509,7 @@ test "every table translates every sentence" {
         inline for (@typeInfo(Messages).@"struct".field_names) |name| {
             // Sentences that are only marks and arguments stay as they are.
             const skip = comptime std.mem.eql(u8, name, "response_file") or
-                std.mem.eql(u8, name, "flow_failed");
+                std.mem.eql(u8, name, "flow_failed") or std.mem.eql(u8, name, "problem_code");
             const english = @field(Messages.english, name);
             if (!skip and std.mem.eql(u8, english, @field(entry[1].*, name))) {
                 std.debug.print("{s}.{s} is English\n", .{ entry[0], name });

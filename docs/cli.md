@@ -80,6 +80,7 @@ persistent_pre_run (root first) → pre_run → run → post_run → persistent_
 | `ctx.fail(fmt, args)` | fail with exit 1 |
 | `ctx.usageError(fmt, args)` | fail with exit 2 and a pointer to the command's help |
 | `ctx.configError(fmt, args)` | fail with exit 78: the configuration cannot be used |
+| `ctx.report(.{ .code, .message, .hint, .docs, .context, .kind })` | a structured error ([below](#structured-errors)): exit 1, 2, or 78 by `.kind` |
 | `ctx.exit(status)` | any other status |
 | `ctx.warn` | a warning, silenced by `-q` |
 | `ctx.parallel(tasks, .{ .jobs = 4 })` | runs tasks at once, each with a line on standard error (a spinner, then ✓ or ✗ and how long it took) and its output kept apart: the failed ones' written in full at the end, or each after its line where nothing is redrawn (a pipe, CI). `-q` writes only the failed ones, `-v` every one; Ctrl-C under `cancel_on_interrupt` cancels the rest. Returns each task's outcome, error, output, and duration, and a status (0, 1, or 130) |
@@ -203,6 +204,32 @@ flags are never required on the command line, and their checks are the loader's 
 `config.askWith(ctx.settingsAsker())` asks for it at a terminal with the flag's `.prompt`,
 and `ctx.configError` reports a configuration that cannot be used with exit status 78.
 [examples/server-config](../examples/server-config/main.zig) does all of it.
+
+## Structured errors
+
+`cli.Problem` is an error a person or a script can act on: a stable `code` (`E0012`), the
+`message`, a `hint`, a `docs` link, and `context` pairs. `ctx.report(problem)` prints it
+and returns the error of its `.kind` (`.failure` 1, `.usage` 2, `.config` 78), so a
+handler ends with `return ctx.report(...)` as with `ctx.fail`:
+
+```zig
+return ctx.report(.{
+    .code = "E0012",
+    .message = try ctx.tr("cannot reach {0}", .{url}),
+    .hint = "check the proxy settings",
+    .docs = "https://example.com/errors/E0012",
+    .context = &.{.{ "url", url }},
+});
+```
+
+At a terminal it is brief: `app: E0012: cannot reach ...`, then `  hint: ...` and
+`  see <link>`. Under `-o json` or `-o jsonl` it is one line of JSON on standard error,
+`{"error": message, "code": ..., "hint": ..., "docs": ..., "context": {...}}`, the same
+`error` key `ctx.fail` writes, with the keys that have no value left out. `fail`,
+`usageError`, and `configError` are unchanged. `cli.problem.explainCommand(&table)` makes
+`explain [code]`, which prints a code's long explanation from a table the app writes
+(`cli.problem.Explanation`: `code`, `summary`, `text`, `docs`), lists the codes without
+one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
 
 ## Built-in commands and flags
 

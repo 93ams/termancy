@@ -212,6 +212,17 @@ minimum: []const u8 = "(at least {0})",
 /// {0} the bound.
 maximum: []const u8 = "(at most {0})",
 
+// -- Structured errors (`Context.report`, `problem.explainCommand`) ---------------------
+
+/// {0} the code, {1} the message.
+problem_code: []const u8 = "{0}: {1}",
+/// {0} what to do.
+problem_hint: []const u8 = "hint: {0}",
+/// {0} a link.
+problem_docs: []const u8 = "see {0}",
+/// {0} the code typed.
+problem_unknown_code: []const u8 = "no error code \"{0}\"",
+
 // -- Exit statuses, in documentation (`docs.exitStatuses`) -----------------------------
 
 status_success: []const u8 = "Success",

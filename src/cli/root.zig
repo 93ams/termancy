@@ -80,6 +80,11 @@ pub const flagsOf = spec.flagsOf;
 /// The handler resolves it with `resolve(now, zone)`; the same as `field.When`.
 pub const When = @import("field").When;
 
+/// Structured errors: `Problem` (a code, a hint, a link, context) for `Context.report`,
+/// and `explainCommand` for `<app> explain <code>`.
+pub const problem = @import("problem.zig");
+pub const Problem = problem.Problem;
+
 /// Where flag defaults come from besides the command line and the environment, such as a
 /// configuration file: the type of `App.defaults`.
 pub const Defaults = parse.Defaults;
@@ -169,6 +174,7 @@ test {
     std.testing.refAllDecls(parallel);
     std.testing.refAllDecls(debug);
     std.testing.refAllDecls(crash);
+    std.testing.refAllDecls(problem);
     std.testing.refAllDecls(plugins);
     std.testing.refAllDecls(pager);
     std.testing.refAllDecls(i18n);
