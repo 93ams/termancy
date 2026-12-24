@@ -9,6 +9,12 @@ git history.
 
 ### Breaking
 
+- **tui components and `search`:** `Pager.search` is a `Search` (it was an `Input`), and
+  `searching`, `matches`, `current`, and `message` moved under it; `Pager.Match` gained
+  `item`. textarea, logview, diffview, form, and editor require `search` (`termancy tui
+  add` copies it in). `LogView.Action` and `DiffView.Action` gained `find`, `next_match`,
+  and `previous_match`; Esc clears a kept search before it quits, and diffview's n and N
+  follow matches while one is kept.
 - **The shell and line editor are linked only into apps with a `.repl` command built by
   `cli.command`** (about 25 KB less for the rest): a `Command` literal with `.repl = true`
   that `cli.command` did not build shows its help instead of a shell.
@@ -233,6 +239,16 @@ git history.
 
 ### Added
 
+- **The `search` component,** an embeddable search bar: smart case, regular expressions or
+  plain text, incremental, a "3/17" count, wrap-around, history (`State`), and replacing
+  one or all after a confirmation. Hosts implement `searchItems`. `pager` uses it (up and
+  down recall earlier searches); `textarea.searchable` finds with ctrl+f and replaces with
+  ctrl+r, each replacement one undo step; `logview` finds with ctrl+f beside its filter;
+  `diffview` searches both sides; `table` and `tree` gain `searchItems`.
+- **The `editor` component:** code on a `textarea`, with syntax highlighting (built-in
+  languages re-lexed only from the change, and TextMate grammars), line numbers, diagnostic
+  signs with the cursor line's message, bracket matching, auto-indent, soft tabs, and find
+  and replace; `Textarea.viewWith` draws over the text. `termancy ui demo editor`.
 - **`ctx.parallel(tasks, .{ .jobs, .verbose })`** runs tasks at once, each with a live
   line and its output kept apart, then prints the failed ones' output in full; `-q`, and
   Ctrl-C cancels the rest. Without a redrawing terminal each task's line and output are
