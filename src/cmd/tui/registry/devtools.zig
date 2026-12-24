@@ -174,7 +174,9 @@ pub fn over(
     var panel: Writer.Allocating = .init(d.gpa);
     defer panel.deinit();
     var style = d.styles.panel;
-    style.width = @min(panel_width, d.size.width);
+    // `width` leaves out the border, `max_width` does not.
+    style.width = @min(panel_width, d.size.width) -| 2;
+    style.max_width = d.size.width;
     try style.render(&panel.writer, lines.written());
     const x = d.size.width -| tui.layout.size(panel.written()).width;
     try tui.layout.overlay(w, marked.written(), panel.written(), x, 0);
@@ -402,4 +404,16 @@ test "the log keeps the last messages, each cut to the panel" {
     try testing.expectEqualStrings("paste of 1 bytes", newest.text[0..newest.len]);
     const oldest = tools.log[tools.log_next];
     try testing.expectEqualStrings("tick 3", oldest.text[0..oldest.len]);
+}
+
+test "the panel fits a narrow terminal" {
+    var tools = plainTools();
+    tools.open = true;
+    tools.size = .{ .width = 30, .height = 12 };
+    tools.record(tui.Msg{ .resize = tools.size });
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try tools.over(&out.writer, "screen", null);
+    var lines = std.mem.splitScalar(u8, out.written(), '\n');
+    while (lines.next()) |line| try testing.expect(tui.width.of(line) <= 30);
 }
