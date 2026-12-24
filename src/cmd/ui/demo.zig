@@ -13,6 +13,7 @@ const registry = struct {
     const Confirm = @import("../tui/registry/confirm.zig");
     const Input = @import("../tui/registry/input.zig");
     const Textarea = @import("../tui/registry/textarea.zig");
+    const Editor = @import("../tui/registry/editor.zig");
     const List = @import("../tui/registry/list.zig");
     const Select = @import("../tui/registry/select.zig");
     const MultiSelect = @import("../tui/registry/multiselect.zig");
@@ -72,6 +73,7 @@ const Demo = struct {
 const demos = [_]Demo{
     .{ .name = "chart", .run = chart },
     .{ .name = "confirm", .run = confirm },
+    .{ .name = "editor", .run = editor },
     .{ .name = "filepicker", .run = filepicker },
     .{ .name = "filter", .run = filter },
     .{ .name = "flow", .run = flowDemo },
@@ -519,6 +521,31 @@ fn textarea(r: *Runner) !void {
     };
     defer model.deinit();
     try r.show(registry.Textarea, &model, term.inline_options);
+}
+
+fn editor(r: *Runner) !void {
+    var model: registry.Editor = .init(r.ctx.gpa);
+    defer model.deinit();
+    model.fit = true;
+    model.setSyntax(.{ .language = tui.term.highlight.language("zig").? });
+    try model.setValue(
+        \\const std = @import("std");
+        \\
+        \\/// Says hello to everyone named.
+        \\pub fn main() void {
+        \\    const unused = 42;
+        \\    for ([_][]const u8{ "Ada", "Grace" }) |name| {
+        \\        std.debug.print("hello, {s}\n", .{name});
+        \\    }
+        \\}
+        \\
+    );
+    model.diagnostics = &.{
+        .{ .line = 4, .severity = .warning, .message = "unused local constant" },
+    };
+    model.area.cursor = 0;
+    model.refresh();
+    try r.show(registry.Editor, &model, .{ .alt_screen = true });
 }
 
 fn tree(r: *Runner) !void {

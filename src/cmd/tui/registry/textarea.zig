@@ -526,6 +526,13 @@ pub const Styler = struct {
     context: *const anyopaque,
     /// The style of the character at byte `at`, or null for the text's own.
     styleAt: *const fn (context: *const anyopaque, at: usize) ?tui.Style,
+    /// Written before each row's prompt: the row's line, from 0, on its first row; null
+    /// on the rows a line wraps onto and below the text. Its columns are not in `width`.
+    writeGutter: ?*const fn (
+        context: *const anyopaque,
+        w: *Writer,
+        line: ?usize,
+    ) Writer.Error!void = null,
 };
 
 /// `view`, with the text in the styles `styler` gives it where it gives one; the
@@ -553,6 +560,7 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
         if (shown > 0) try w.writeByte('\n');
         shown += 1;
         const on_line = area.focused and row.start >= line.start and row.end <= line.end;
+        try writeGutter(w, styler, if (row.first) number - 1 else null);
         try area.styles.prompt.paint(w, area.prompt);
         try area.writeNumber(w, if (row.first) number else null, on_line);
         if (text.len == 0) {
@@ -565,10 +573,16 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
     const height = area.height orelse return;
     while (shown < height) : (shown += 1) {
         try w.writeByte('\n');
+        try writeGutter(w, styler, null);
         try area.styles.prompt.paint(w, area.prompt);
         try area.writeNumber(w, null, false);
         try area.styles.end_of_buffer.paint(w, filler);
     }
+}
+
+fn writeGutter(w: *Writer, styler: ?Styler, line: ?usize) Writer.Error!void {
+    const s = styler orelse return;
+    if (s.writeGutter) |write| try write(s.context, w, line);
 }
 
 /// Line `number` (from 1), right-aligned to the widest, when `line_numbers` is on;

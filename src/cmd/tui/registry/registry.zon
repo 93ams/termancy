@@ -20,6 +20,11 @@
             .files = .{"textarea.zig"},
             .requires = .{"search"},
         },
+        .editor = .{
+            .summary = "A code editor: highlighting, diagnostics, brackets, auto-indent, find and replace",
+            .files = .{"editor.zig"},
+            .requires = .{"textarea"},
+        },
         .list = .{
             .summary = "A scrollable list with a cursor, the base of select and filter",
             .files = .{"list.zig"},

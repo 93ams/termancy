@@ -48,6 +48,7 @@ pub const Terminal = @import("terminal.zig");
 pub const Tooltip = @import("tooltip.zig");
 pub const Menu = @import("menu.zig");
 pub const Search = @import("search.zig");
+pub const Editor = @import("editor.zig");
 pub const Tree = @import("tree.zig");
 
 /// `registry.zon`, verbatim.
@@ -67,6 +68,7 @@ pub const files = [_]File{
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
     .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
     .{ .name = "diffview.zig", .source = @embedFile("diffview.zig") },
+    .{ .name = "editor.zig", .source = @embedFile("editor.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
@@ -110,6 +112,7 @@ test {
     std.testing.refAllDecls(@import("confirm.zig"));
     std.testing.refAllDecls(@import("datepicker.zig"));
     std.testing.refAllDecls(@import("diffview.zig"));
+    std.testing.refAllDecls(@import("editor.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));
     std.testing.refAllDecls(@import("filter.zig"));
     std.testing.refAllDecls(@import("form.zig"));
