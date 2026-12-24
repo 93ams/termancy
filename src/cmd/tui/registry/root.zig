@@ -398,3 +398,119 @@ test "hints click tabs' titles and list rows, which need nothing of their own" {
     try d.typeText("h"); // the last row
     try testing.expectEqual(2, d.model().model.list.cursor);
 }
+
+/// Drives every component that runs on its own through `tui.testing.monkey`, `steps`
+/// events each, with `seed`. Left out: `terminal` (random keys would run commands in a
+/// real shell), `filepicker` and `prompts` (the file system, the process), `settings`
+/// (a `form`, which is here), and the parts that are not programs (`chart`, `help`,
+/// `menu`, `palette`, `split`, `tooltip`, whose views take more).
+pub fn monkeyComponents(steps: usize, seed: u64) !void {
+    const tui = @import("tui");
+    const Confirm = @import("confirm.zig");
+    const Textarea = @import("textarea.zig");
+    const Select = @import("select.zig");
+    const MultiSelect = @import("multiselect.zig");
+    const MultiProgress = @import("multiprogress.zig");
+    const Pager = @import("pager.zig");
+    const Viewport = @import("viewport.zig");
+    const Tree = @import("tree.zig");
+    const gpa = testing.allocator;
+    const S = struct {
+        const fruits = [_][]const u8{ "apple", "banana", "cherry", "durian", "elderberry" };
+        const text = "# Title\n\nSome *words* and `code`, enough to wrap at a narrow width.\n" ++
+            "\n- one\n- two\n\n```zig\nconst x = 1;\n```\n";
+        const columns = [_]Table.Column{ .{ .title = "Name" }, .{ .title = "Size", .width = 6 } };
+        const rows = [_][]const []const u8{
+            &.{ "apple", "12" }, &.{ "banana", "7" }, &.{ "cherry", "130" },
+        };
+        var lib = [_]Tree.Node{ .{ .label = "a.zig" }, .{ .label = "b.zig" } };
+        var roots = [_]Tree.Node{ .{ .label = "lib", .children = &lib }, .{ .label = "main.zig" } };
+        var bars = [_]MultiProgress.Task{
+            .{ .label = "fetch", .bar = .{ .total = 3 } },
+            .{ .label = "unpack", .bar = .{ .total = 1 } },
+        };
+
+        fn options(comptime M: type, s: usize, n: u64) tui.testing.MonkeyOptions(M) {
+            return .{
+                .steps = s,
+                .seed = n,
+                .size = .{ .width = 60, .height = 16 },
+                // Odd seeds full screen, selecting text with the mouse.
+                .program = .{
+                    .mouse = true,
+                    .alt_screen = n % 2 == 1,
+                    .selection = if (n % 2 == 1) .{} else null,
+                },
+            };
+        }
+        fn filter(a: std.mem.Allocator) !Filter {
+            return .init(a, &fruits);
+        }
+        fn multiselect(a: std.mem.Allocator) !MultiSelect {
+            return .init(a, .{ .items = &fruits });
+        }
+        fn pager(a: std.mem.Allocator) !Pager {
+            return .init(a, text ++ text ++ text);
+        }
+        fn logview(a: std.mem.Allocator) !LogView {
+            return .init(a);
+        }
+        fn diffview(a: std.mem.Allocator) !DiffView {
+            return .init(a, "one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\nfive\n");
+        }
+    };
+    const date: Calendar.Date = .{ .year = 2025, .month = 3, .day = 14 };
+    const m = tui.testing.monkey;
+    try m(Confirm, Confirm{}, S.options(Confirm, steps, seed));
+    try m(Input, Input{ .gpa = gpa, .suggestions = &S.fruits }, S.options(Input, steps, seed));
+    try m(Textarea, Textarea{ .gpa = gpa, .width = 20 }, S.options(Textarea, steps, seed));
+    try m(List, List{ .items = &S.fruits, .height = 3 }, S.options(List, steps, seed));
+    try m(Select, Select{ .list = .{ .items = &S.fruits } }, S.options(Select, steps, seed));
+    try m(MultiSelect, S.multiselect, S.options(MultiSelect, steps, seed));
+    try m(Filter, S.filter, S.options(Filter, steps, seed));
+    try m(Spinner, Spinner{}, S.options(Spinner, steps, seed));
+    try m(Stopwatch, Stopwatch{}, S.options(Stopwatch, steps, seed));
+    try m(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer, steps, seed));
+    try m(Paginator, Paginator{ .pages = 4 }, S.options(Paginator, steps, seed));
+    try m(Progress, Progress{ .total = 10 }, S.options(Progress, steps, seed));
+    try m(MultiProgress, MultiProgress{ .tasks = &S.bars }, S.options(MultiProgress, steps, seed));
+    try m(Tabs, Tabs{
+        .titles = &.{ "One", "Two", "Three" },
+        .contents = &.{ "first", "second", "third" },
+    }, S.options(Tabs, steps, seed));
+    try m(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table, steps, seed));
+    try m(Tree, Tree{ .roots = &S.roots }, S.options(Tree, steps, seed));
+    const viewport: Viewport = .{ .content = S.text ++ S.text, .height = 4 };
+    try m(Viewport, viewport, S.options(Viewport, steps, seed));
+    try m(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown, steps, seed));
+    try m(Pager, S.pager, S.options(Pager, steps, seed));
+    try m(LogView, S.logview, S.options(LogView, steps, seed));
+    try m(DiffView, S.diffview, S.options(DiffView, steps, seed));
+    try m(Calendar, Calendar.init(date), S.options(Calendar, steps, seed));
+    try m(DatePicker, DatePicker.init(date), S.options(DatePicker, steps, seed));
+    try m(ColorPicker, ColorPicker{}, S.options(ColorPicker, steps, seed));
+    try m(Toast, Toast{ .gpa = gpa }, S.options(Toast, steps, seed));
+    try m(Image, Image{ .gpa = gpa }, S.options(Image, steps, seed));
+    try m(Shell, Shell{ .input = .{ .gpa = gpa } }, S.options(Shell, steps, seed));
+    var fields = [_]Form.Field{
+        .{ .label = "Name", .kind = .{ .input = .{ .gpa = gpa } }, .required = true },
+        .{ .label = "About", .kind = .{ .text = .{ .gpa = gpa } } },
+        .{ .label = "Sure", .kind = .{ .confirm = .{} } },
+    };
+    defer for (&fields) |*field| field.deinit();
+    try m(Form, Form{ .fields = &fields }, S.options(Form, steps, seed));
+    const Hinted = Hints.Wrap(List);
+    try m(Hinted, Hinted{
+        .model = .{ .items = &S.fruits },
+        .hints = .{ .gpa = gpa },
+    }, S.options(Hinted, steps, seed));
+    const Inspected = DevTools.Wrap(List);
+    try m(Inspected, Inspected{
+        .model = .{ .items = &S.fruits },
+        .tools = .{ .gpa = gpa },
+    }, S.options(Inspected, steps, seed));
+}
+
+test "the components survive a monkey at the keyboard and the mouse" {
+    try monkeyComponents(150, 1);
+}

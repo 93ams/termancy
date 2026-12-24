@@ -209,6 +209,14 @@ it owns its model.
 - `click(zone_id, index)` clicks a zone's part wherever the frame put it; `zoneAt` finds
   it, `mouse` sends one event, and `drag(from, to)` presses, moves, and releases.
 - `testing.Screen.writeSvg` draws what a test's terminal shows as an SVG image.
+- `testing.monkey(Model, init, .{ .seed, .steps, .size })` drives a model with random
+  events: keys from its keymap and the usual ones, clicks, drags, and the wheel anywhere and
+  on its zones' parts, resizes, pastes, focus, and time passing, restarting it when it
+  quits. After each event it checks that nothing failed, the `invariant` if given, and with
+  `fit` that the frame fits the terminal; the testing allocator finds leaks. A failure
+  prints the seed, the step, and the events to replay; `trace` prints them as they happen,
+  for a panic. `zig build test` runs every component that runs on its own a little;
+  `zig build monkey` runs them at length, seed after seed.
 
 ## Components
 

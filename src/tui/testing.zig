@@ -414,6 +414,259 @@ pub fn Driver(comptime Model: type) type {
     };
 }
 
+/// How `monkey` drives a model.
+pub fn MonkeyOptions(comptime Model: type) type {
+    return struct {
+        /// The same seed makes the same events, so a failure can be replayed.
+        seed: u64 = 0,
+        steps: usize = 200,
+        /// The terminal's size at start, and the largest a resize makes.
+        size: Size = .{ .width = 80, .height = 24 },
+        /// The smallest a resize makes.
+        min_size: Size = .{ .width = 1, .height = 1 },
+        /// How the program runs; its `size` is `size`.
+        program: program_zig.Options = .{},
+        /// Key names to press besides the model's keymap (a `keys` field) and the usual ones.
+        keys: []const []const u8 = &.{},
+        /// Fail when a line of the frame is wider than the terminal, or, full screen, the
+        /// frame taller.
+        fit: bool = false,
+        /// Fails with a reason when the model is in a state it must never be in.
+        invariant: ?*const fn (model: *const Model) ?[]const u8 = null,
+        /// Print each event before it happens, to find the one that panics (a panic cannot
+        /// be caught, so the list `monkey` prints on failure never comes).
+        trace: bool = false,
+        /// Print nothing on a failure, for a test that expects one.
+        quiet: bool = false,
+        /// The driver's, and so the program's, allocator; the testing one finds leaks.
+        gpa: Allocator = if (@import("builtin").is_test) testing.allocator else undefined,
+    };
+}
+
+/// One thing `monkey` does.
+pub const MonkeyEvent = union(enum) {
+    key: input.Key,
+    mouse: struct { x: u16, y: u16, button: input.Mouse.Button, action: input.Mouse.Action },
+    drag: struct { from: [2]u16, to: [2]u16 },
+    resize: Size,
+    paste: []const u8,
+    focus: bool,
+    advance: u32,
+    restart,
+
+    pub fn format(event: MonkeyEvent, w: *Io.Writer) Io.Writer.Error!void {
+        switch (event) {
+            .key => |key| try key.format(w),
+            .mouse => |m| try w.print("mouse {t} {t} {d},{d}", .{ m.button, m.action, m.x, m.y }),
+            .drag => |d| try w.print("drag {d},{d} to {d},{d}", .{
+                d.from[0], d.from[1], d.to[0], d.to[1],
+            }),
+            .resize => |size| try w.print("resize {d}x{d}", .{ size.width, size.height }),
+            .paste => |text| try w.print("paste {f}", .{std.zig.fmtString(text)}),
+            .focus => |focused| try w.print("focus {}", .{focused}),
+            .advance => |ms| try w.print("advance {d} ms", .{ms}),
+            .restart => try w.writeAll("restart (the program quit)"),
+        }
+    }
+};
+
+/// Keys most models know, and some they should survive.
+const monkey_keys = [_][]const u8{
+    "a",          "j",         "k",         "h",        "l",      "q",      "x",      "n",
+    "y",          "/",         "?",         "space",    "1",      "9",      "enter",  "tab",
+    "shift+tab",  "esc",       "backspace", "delete",   "up",     "down",   "left",   "right",
+    "home",       "end",       "pgup",      "pgdown",   "ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u",
+    "ctrl+w",     "ctrl+z",    "ctrl+y",    "ctrl+d",   "ctrl+v", "ctrl+n", "ctrl+p", "alt+left",
+    "alt+right",  "alt+up",    "alt+down",  "shift+up", "f1",     "f10",    "f12",    "shift+f10",
+    "ctrl+space", "alt+enter", "+",         "-",        "<",      ">",
+    "é",
+    "中",
+};
+
+const monkey_pastes = [_][]const u8{
+    "hello",              "two\nlines\tand a tab",
+    "héllo 中文 😀 e\u{301}",
+    "\x1b[31mred\x1b[0m", "",
+    "\r\n\r",             &long_paste,
+};
+const long_paste: [300]u8 = @splat('w');
+
+/// Drives a model with random events, as a monkey at the keyboard would: keys from its
+/// keymap (a `keys` field with `bindings`) and the usual ones, clicks, drags, and the wheel
+/// anywhere and on its zones' parts, resizes, pastes, focus changes, and time passing.
+/// After each event it checks that nothing failed, that the frame fits when `fit` is set,
+/// and `invariant`; the driver's allocator finds leaks when the test ends. A program that
+/// quits starts again. On a failure it prints the seed, the step, and every event up to
+/// it, to replay. `init` is the model, copied for each start (so it must own no memory
+/// yet), or a function `fn (Allocator) !Model` that makes one.
+pub fn monkey(comptime Model: type, init: anytype, options: MonkeyOptions(Model)) !void {
+    const gpa = options.gpa;
+    var prng: std.Random.DefaultPrng = .init(options.seed);
+    const random = prng.random();
+    var events: std.ArrayList(MonkeyEvent) = .empty;
+    defer events.deinit(gpa);
+    var program_options = options.program;
+    program_options.size = options.size;
+    var d: Driver(Model) = try .init(gpa, try makeModel(Model, gpa, init), .{
+        .program = program_options,
+    });
+    defer d.deinit();
+    var keys: std.ArrayList(input.Key) = .empty;
+    defer keys.deinit(gpa);
+    try addKeys(&keys, gpa, &monkey_keys);
+    try addKeys(&keys, gpa, options.keys);
+    if (comptime hasKeymap(Model)) {
+        for (d.model().keys.bindings) |binding| try addKeys(&keys, gpa, binding.keys);
+    }
+    var size = options.size;
+    for (0..options.steps) |step| {
+        const event = nextEvent(random, &d, keys.items, size, options);
+        try events.append(gpa, event);
+        if (options.trace) std.debug.print("monkey {d}: {f}\n", .{ step, event });
+        if (event == .resize) size = event.resize;
+        const failure: ?[]const u8 = if (playEvent(Model, &d, event)) |_|
+            try monkeyCheck(Model, &d, size, options)
+        else |err|
+            @errorName(err);
+        if (failure) |reason| {
+            if (!options.quiet) printFailure(Model, options.seed, step, events.items, reason);
+            return error.MonkeyFailed;
+        }
+        if (d.done()) {
+            try events.append(gpa, .restart);
+            d.deinit();
+            program_options.size = size;
+            d = try .init(gpa, try makeModel(Model, gpa, init), .{ .program = program_options });
+        }
+    }
+}
+
+/// Whether `Model` has a `keys` field that is a `tui.Keymap`.
+fn hasKeymap(comptime Model: type) bool {
+    if (!@hasField(Model, "keys")) return false;
+    const Keys = @FieldType(Model, "keys");
+    return @typeInfo(Keys) == .@"struct" and @hasField(Keys, "bindings");
+}
+
+fn makeModel(comptime Model: type, gpa: Allocator, init: anytype) !Model {
+    return switch (@typeInfo(@TypeOf(init))) {
+        .@"fn", .pointer => try init(gpa),
+        else => init,
+    };
+}
+
+fn addKeys(keys: *std.ArrayList(input.Key), gpa: Allocator, names: []const []const u8) !void {
+    for (names) |name| try keys.append(gpa, input.Key.parse(name) catch continue);
+}
+
+fn nextEvent(
+    random: std.Random,
+    d: anytype,
+    keys: []const input.Key,
+    size: Size,
+    options: anytype,
+) MonkeyEvent {
+    const spans = d.program.cells.zones.spans.items;
+    const point = struct {
+        fn in(r: std.Random, s: Size) [2]u16 {
+            const x = r.uintLessThan(u16, @max(s.width, 1));
+            return .{ x, r.uintLessThan(u16, @max(s.height, 1)) };
+        }
+    }.in;
+    const roll = random.uintLessThan(u8, 100);
+    if (roll < 45) return .{ .key = keys[random.uintLessThan(usize, keys.len)] };
+    if (roll < 70) {
+        var at = point(random, size);
+        // Half the clicks go to a part of a zone, where something happens.
+        if (spans.len > 0 and random.boolean()) {
+            const span = spans[random.uintLessThan(usize, spans.len)];
+            at = .{
+                @intCast(span.start + random.uintLessThan(usize, @max(span.end - span.start, 1))),
+                @intCast(span.row),
+            };
+        }
+        const buttons = [_]input.Mouse.Button{
+            .left, .left, .right, .middle, .wheel_up, .wheel_down,
+        };
+        const actions = [_]input.Mouse.Action{ .press, .press, .release, .motion };
+        return .{ .mouse = .{
+            .x = at[0],
+            .y = at[1],
+            .button = buttons[random.uintLessThan(usize, buttons.len)],
+            .action = actions[random.uintLessThan(usize, actions.len)],
+        } };
+    }
+    if (roll < 75) {
+        const from = point(random, size);
+        var to = from;
+        to[0] = @min(to[0] + random.uintLessThan(u16, 6), size.width -| 1);
+        to[1] = @min(to[1] + random.uintLessThan(u16, 3), size.height -| 1);
+        return .{ .drag = .{ .from = from, .to = to } };
+    }
+    if (roll < 80) {
+        const low = options.min_size;
+        const high = options.size;
+        return .{ .resize = .{
+            .width = random.intRangeAtMost(u16, @min(low.width, high.width), high.width),
+            .height = random.intRangeAtMost(u16, @min(low.height, high.height), high.height),
+        } };
+    }
+    if (roll < 85) {
+        return .{ .paste = monkey_pastes[random.uintLessThan(usize, monkey_pastes.len)] };
+    }
+    if (roll < 88) return .{ .focus = random.boolean() };
+    return .{ .advance = random.intRangeAtMost(u32, 1, 1500) };
+}
+
+fn playEvent(comptime Model: type, d: *Driver(Model), event: MonkeyEvent) !void {
+    switch (event) {
+        .key => |key| try d.pressKey(key),
+        .mouse => |m| try d.mouse(m.x, m.y, m.button, m.action),
+        .drag => |drag| try d.drag(
+            .{ .x = drag.from[0], .y = drag.from[1] },
+            .{ .x = drag.to[0], .y = drag.to[1] },
+        ),
+        .resize => |size| try d.resize(size),
+        .paste => |text| try d.paste(text),
+        .focus => |focused| try d.send(.{ .focus = focused }),
+        .advance => |ms| try d.advance(.fromMilliseconds(ms)),
+        .restart => {},
+    }
+}
+
+/// Why the state after an event is wrong, if it is.
+fn monkeyCheck(comptime Model: type, d: *Driver(Model), size: Size, options: anytype) !?[]const u8 {
+    if (options.invariant) |invariant| if (invariant(d.model())) |reason| return reason;
+    if (!options.fit or d.done()) return null;
+    const text = try d.frameText(d.gpa);
+    defer d.gpa.free(text);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var count: usize = 0;
+    while (lines.next()) |line| : (count += 1) {
+        if (width.of(line) > size.width) return "a line of the frame is wider than the terminal";
+    }
+    if (d.program.alt_screen and count > size.height) {
+        return "the frame is taller than the full screen";
+    }
+    return null;
+}
+
+fn printFailure(
+    comptime Model: type,
+    seed: u64,
+    step: usize,
+    events: []const MonkeyEvent,
+    reason: []const u8,
+) void {
+    std.debug.print("monkey: {s}, seed {d}, step {d}: {s}; the events, to replay:\n", .{
+        @typeName(Model),
+        seed,
+        step,
+        reason,
+    });
+    for (events, 0..) |event, i| std.debug.print("  {d}: {f}\n", .{ i, event });
+}
+
 /// Writes a screen's `text` as lines without trailing spaces, each ending in a newline,
 /// leaving out the empty lines at the bottom.
 pub fn writeTrimmed(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
@@ -1598,4 +1851,32 @@ test "Cmd.paste: without a system reader, a late answer counts until the wait en
     try d.feed("\x1b]52;c;eW8=\x07" ++ device_attributes);
     try d.expectFrame("[hi]");
     try testing.expectEqual(1, d.model().reports);
+}
+
+test "monkey: a model survives random events, and a broken invariant is found" {
+    try monkey(Menu, Menu{}, .{
+        .seed = 1,
+        .steps = 300,
+        .fit = true,
+        .min_size = .{ .width = 20, .height = 5 },
+    });
+    const Bad = struct {
+        presses: u32 = 0,
+        pub fn update(m: *@This(), msg: Msg) Cmd {
+            if (msg == .key) m.presses += 1;
+            return .none;
+        }
+        pub fn view(_: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll("ok");
+        }
+        fn fewPresses(m: *const @This()) ?[]const u8 {
+            return if (m.presses > 3) "pressed more than three times" else null;
+        }
+    };
+    // Quiet: the failure's report is expected here.
+    try testing.expectError(error.MonkeyFailed, monkey(Bad, Bad{}, .{
+        .seed = 2,
+        .invariant = Bad.fewPresses,
+        .quiet = true,
+    }));
 }

@@ -14,6 +14,7 @@
 //! | `zig build fmt`            | formats the sources in place                                 |
 //! | `zig build bench`          | times `cfg` parsing, writing, merging, decoding (ReleaseFast) |
 //! | `zig build budget`         | size, startup, and frame-bytes budgets of small apps         |
+//! | `zig build monkey`         | every component under random events, at length               |
 //! | `zig build coverage`       | unit-test line coverage with kcov, to `zig-out/coverage`     |
 //! | `zig build fuzz --fuzz`    | coverage-guided fuzzing of the parsers of untrusted input    |
 //! | `zig build examples`       | builds, tests, and runs the apps in `examples/`              |
@@ -592,6 +593,16 @@ pub fn build(b: *std.Build) void {
         run_example.expectStdOutEqual(example.stdout);
         examples_step.dependOn(&run_example.step);
     }
+
+    // The components under random events for longer than `test` drives them.
+    const monkey_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("test/monkey.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "components", .module = components }},
+    }) });
+    b.step("monkey", "Drive every component with random events, at length")
+        .dependOn(&b.addRunArtifact(monkey_tests).step);
 
     const docs = b.step("docs", "Generate the API and command reference into zig-out/docs");
     var api: [libraries.len]std.Build.LazyPath = undefined;
