@@ -383,34 +383,53 @@ pub fn writeManTree(
     root: *const Command,
     options: Options,
 ) !void {
+    return writeManTreeListed(io, dir, root, options, null);
+}
+
+/// The file names `writeManTreeListed` adds to.
+pub const ManNames = struct { arena: std.mem.Allocator, list: *std.ArrayList([]const u8) };
+
+/// `writeManTree`, also adding the name of each page it writes to `names`; with a null
+/// `dir`, only the names. For `install.command`, which records what it wrote. Internal.
+pub fn writeManTreeListed(
+    io: std.Io,
+    dir: ?std.Io.Dir,
+    root: *const Command,
+    options: Options,
+    names: ?ManNames,
+) !void {
     var path: [max_depth]*const Command = undefined;
     path[0] = root;
-    try writeManPages(io, dir, &path, 1, options);
+    try writeManPages(io, dir, &path, 1, options, names);
 }
 
 fn writeManPages(
     io: std.Io,
-    dir: std.Io.Dir,
+    dir: ?std.Io.Dir,
     path: *[max_depth]*const Command,
     depth: usize,
     options: Options,
+    names: ?ManNames,
 ) !void {
     const current = path[0..depth];
     var name_buffer: [256]u8 = undefined;
     var name: Writer = .fixed(&name_buffer);
     try pageName(&name, current);
     try name.writeAll(".1");
-    var file_buffer: [4096]u8 = undefined;
-    const file = try dir.createFile(io, name.buffered(), .{});
-    defer file.close(io);
-    var file_writer = file.writer(io, &file_buffer);
-    try manPageWith(&file_writer.interface, current, options);
-    try file_writer.interface.flush();
+    if (names) |n| try n.list.append(n.arena, try n.arena.dupe(u8, name.buffered()));
+    if (dir) |d| {
+        var file_buffer: [4096]u8 = undefined;
+        const file = try d.createFile(io, name.buffered(), .{});
+        defer file.close(io);
+        var file_writer = file.writer(io, &file_buffer);
+        try manPageWith(&file_writer.interface, current, options);
+        try file_writer.interface.flush();
+    }
     const cmd = current[depth - 1];
     for (cmd.subcommands) |*sub| {
         if (sub.hidden or depth >= max_depth) continue;
         path[depth] = sub;
-        try writeManPages(io, dir, path, depth + 1, options);
+        try writeManPages(io, dir, path, depth + 1, options, names);
     }
 }
 

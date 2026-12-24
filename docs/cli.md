@@ -259,6 +259,18 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
   .sections = &.{.{ .title = "Configuration", .write = f }} })` adds the app's own sections,
   such as `cfg.Config.writeExplained` (each key, its value, and where it came from, secrets
   redacted). A copy of the command can be renamed or hidden.
+- **Installing:** `cli.install.command` and `cli.install.uninstall_command` mount `install`
+  and `uninstall`. `install` copies the running executable into the user's own directory
+  for programs (`$XDG_BIN_HOME` or `~/.local/bin`; `~/.local/bin` on macOS;
+  `%LOCALAPPDATA%\Programs\<app>` on Windows), or `--dir`. When that is not on `PATH` it
+  prints the line to add to the shell's startup file (zsh, bash, fish), and at a terminal
+  asks before adding it; it never changes the file unasked, and `--no-path` says nothing.
+  `--completions` installs the completion script for `$SHELL` (as `completion install`
+  does) and `--man` the man pages into `$XDG_DATA_HOME/man/man1`. What it writes is listed
+  in `install.manifest` in the app's state directory; `uninstall` deletes exactly those
+  files, takes the `PATH` line back out, and deletes the list (`--dry-run` says what it
+  would). On Windows a running program cannot delete itself, so uninstall names the file
+  left.
 - **Crash reports:** `pub const panic = cli.crash.handler(.{ .issues_url = "..." })` in the
   root source file puts the terminal back on a panic, saves a report (the version, the
   system, the command line with secret flags' values redacted, the message, and the stack

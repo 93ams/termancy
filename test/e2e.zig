@@ -1478,7 +1478,7 @@ const cases = [_]Case{
         .name = "no arguments print help",
         .args = &.{},
         .stdout_contains = "Usage:\n  termancy <command>\n\nCommands:\n" ++
-            "  cfg       Query, explain, edit, and convert configuration\n",
+            "  cfg         Query, explain, edit, and convert configuration\n",
     },
     .{
         .name = "help flag",
@@ -1667,6 +1667,8 @@ const cases = [_]Case{
             "service\tRun termancy in the background, as a per-user service\n" ++
             "info\tPrint the OS, architecture, CI service, and terminal state\n" ++
             "update\tUpdate termancy to its latest release\n" ++
+            "install\tInstall this program for the current user\n" ++
+            "uninstall\tRemove what install installed\n" ++
             "version\tPrint version information\n" ++
             "help\tHelp about any command\n",
     },

@@ -674,19 +674,32 @@ fn runInstall(ctx: *Context, args: InstallArgs) !void {
             ctx.app_name,
         });
     }
-    const target = try installPath(ctx.arena, ctx.environ, shell, ctx.app_name) orelse
+    _ = try installScript(ctx, shell, generator.written()) orelse
         return ctx.fail("$HOME is not set; cannot tell where the script goes", .{});
-    if (ctx.dry_run) return ctx.out.print("would write {s}\n", .{target});
+    if (shell == .zsh and !ctx.dry_run) {
+        try ctx.out.writeAll("If ~/.zfunc is not in fpath yet, add this to ~/.zshrc, " ++
+            "before compinit:\n  fpath=(~/.zfunc $fpath)\n");
+    }
+}
+
+/// Writes `shell`'s script where the shell loads it by itself (only says where with
+/// `--dry-run`), its comment naming `generator` as the command that prints it, and returns
+/// the path; null for PowerShell and nushell, which have no such place, or without
+/// `$HOME`. For `completion install` and `install.command`.
+pub fn installScript(ctx: *Context, shell: Shell, generator: []const u8) !?[]const u8 {
+    const target = try installPath(ctx.arena, ctx.environ, shell, ctx.app_name) orelse
+        return null;
+    if (ctx.dry_run) {
+        try ctx.out.print("would write {s}\n", .{target});
+        return target;
+    }
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
-    try script(&text.writer, shell, ctx.app_name, generator.written());
+    try script(&text.writer, shell, ctx.app_name, generator);
     const cwd = std.Io.Dir.cwd();
     if (std.fs.path.dirname(target)) |parent| try cwd.createDirPath(ctx.io, parent);
     try cwd.writeFile(ctx.io, .{ .sub_path = target, .data = text.written() });
     try ctx.out.print("wrote {s}\n", .{target});
-    if (shell == .zsh) {
-        try ctx.out.writeAll("If ~/.zfunc is not in fpath yet, add this to ~/.zshrc, " ++
-            "before compinit:\n  fpath=(~/.zfunc $fpath)\n");
-    }
+    return target;
 }
 
 /// Where `shell` loads completion scripts from by itself; null without `$HOME`.

@@ -223,6 +223,40 @@ problem_docs: []const u8 = "see {0}",
 /// {0} the code typed.
 problem_unknown_code: []const u8 = "no error code \"{0}\"",
 
+// -- Installing (`install.command`, `install.uninstall_command`) ------------------------
+
+/// {0} the program's new path.
+install_copied: []const u8 = "installed {0}",
+/// {0} the running program, {1} where it would go.
+install_would_copy: []const u8 = "would copy {0} to {1}",
+install_no_home: []const u8 = "cannot tell where programs go: $HOME (%LOCALAPPDATA% on Windows) is not set; give --dir",
+install_no_executable: []const u8 = "cannot find the running program",
+install_no_shell: []const u8 = "no completion script installed: cannot tell the shell from $SHELL, or it has no place for one",
+install_no_man: []const u8 = "no man pages installed: this system has no place for them",
+/// {0} how many pages, {1} the directory.
+install_wrote_man: []const u8 = "wrote {0} man pages to {1}",
+/// {0} how many pages, {1} the directory.
+install_would_write_man: []const u8 = "would write {0} man pages to {1}",
+/// {0} the directory.
+install_not_on_path: []const u8 = "{0} is not on PATH; add it to run the program by name",
+/// {0} the directory, {1} the shell's startup file, {2} the line.
+install_add_line: []const u8 = "{0} is not on PATH; add this line to {1}:\n  {2}",
+/// {0} the startup file.
+install_ask_add: []const u8 = "Add it to {0} now?",
+/// {0} the startup file.
+install_added_line: []const u8 = "added the line to {0}; open a new shell to use it",
+uninstall_nothing: []const u8 = "nothing to uninstall: no install was recorded",
+/// {0} a file.
+uninstall_removed: []const u8 = "removed {0}",
+/// {0} a file.
+uninstall_would_remove: []const u8 = "would remove {0}",
+/// {0} the line, {1} the file.
+uninstall_removed_line: []const u8 = "removed \"{0}\" from {1}",
+/// {0} the line, {1} the file.
+uninstall_would_remove_line: []const u8 = "would remove \"{0}\" from {1}",
+/// {0} the program.
+uninstall_running: []const u8 = "{0} is running and cannot delete itself; delete it once it has exited",
+
 // -- Exit statuses, in documentation (`docs.exitStatuses`) -----------------------------
 
 status_success: []const u8 = "Success",

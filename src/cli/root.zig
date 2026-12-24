@@ -80,6 +80,9 @@ pub const flagsOf = spec.flagsOf;
 /// The handler resolves it with `resolve(now, zone)`; the same as `field.When`.
 pub const When = @import("field").When;
 
+/// `install` and `uninstall` commands: the app copies itself, its completion script, and
+/// its man pages into the user's directories, and takes back what it recorded.
+pub const install = @import("install.zig");
 /// Structured errors: `Problem` (a code, a hint, a link, context) for `Context.report`,
 /// and `explainCommand` for `<app> explain <code>`.
 pub const problem = @import("problem.zig");
@@ -175,6 +178,7 @@ test {
     std.testing.refAllDecls(debug);
     std.testing.refAllDecls(crash);
     std.testing.refAllDecls(problem);
+    std.testing.refAllDecls(install);
     std.testing.refAllDecls(plugins);
     std.testing.refAllDecls(pager);
     std.testing.refAllDecls(i18n);
