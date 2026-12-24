@@ -244,6 +244,21 @@ git history.
 
 ### Added
 
+- **`${secret:cmd:<command>}`** reads a secret from a program such as `op`, `vault`, `aws`,
+  or `pass`. It is off until `Config.useSecretCommands`; only allowed programs run (no
+  shell), with a timeout and a size cap, and the program's error output goes into the
+  diagnostic.
+- **Profiles inherit:** `inherits = "base"` (or a list); cycles and missing parents are
+  reported with suggestions (`Config.checkProfiles`), and `cfg explain` names the profile a
+  value came from.
+- **`When`** (`field.When`, also `cli.When` and `cfg.When`) reads times people type
+  (`yesterday 9am`, `next fri`, `in 2h`, `3 days ago`, ISO dates) as a flag type or a
+  configuration value; `parseDuration` reads `1h30m`, `2 days and 3 hours`, and `PT90M`.
+- **Structured errors:** `ctx.report(Problem)` reports an error with a code, hint, docs
+  link, and context, in text or JSON; `cli.problem.explainCommand` mounts `explain <code>`.
+- **`cli.install.command` and `uninstall_command`** install a program into the user's own
+  bin directory with its completions and man pages and say how to put it on PATH; uninstall
+  removes exactly what was recorded. `termancy install` and `termancy uninstall`.
 - **Clipboard reading:** `tui.Cmd.paste` reads the clipboard into a `.paste` message, from
   the terminal (OSC 52) where it answers, else through `Options.read_clipboard`;
   `tui.clipboard.read` uses pbpaste, wl-paste, xclip, xsel, or PowerShell, and `tui.run`
