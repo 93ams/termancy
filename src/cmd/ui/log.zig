@@ -314,3 +314,10 @@ test sysLevel {
     try testing.expectEqual(log.Level.err, sysLevel(.@"error"));
     try testing.expectEqual(log.Level.trace, sysLevel(.trace));
 }
+
+test "field.When resolves against the system's time zone" {
+    const zone: sys.timezone.Zone = .{ .rule = try .parse("CET-1CEST,M3.5.0,M10.5.0/3") };
+    const when: field_.When = try .parse("2026-07-01 12:00");
+    try std.testing.expectEqual(1782900000, when.resolve(0, &zone)); // 10:00Z, in CEST
+    try std.testing.expectEqual(1782900000, when.resolve(0, zone));
+}

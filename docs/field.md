@@ -82,7 +82,7 @@ text and keeps what it means; the program resolves it later, with its own clock 
 ```zig
 const since: field.When = try .parse("monday 14:30");
 const now = std.Io.Clock.real.now(io).toSeconds();
-const zone = sys.system.timezone.local(arena, io, environ.get("TZ"));
+const zone = sys.timezone.local(arena, io, environ.get("TZ"));
 const seconds = since.resolve(now, &zone); // or a fixed offset: since.resolve(now, 3600)
 ```
 
