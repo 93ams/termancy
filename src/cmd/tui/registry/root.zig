@@ -23,6 +23,7 @@ pub const Form = @import("form.zig");
 pub const Tabs = @import("tabs.zig");
 pub const Split = @import("split.zig");
 pub const Table = @import("table.zig");
+pub const TreeTable = @import("treetable.zig");
 pub const Spinner = @import("spinner.zig");
 pub const Progress = @import("progress.zig");
 pub const List = @import("list.zig");
@@ -101,6 +102,7 @@ pub const files = [_]File{
     .{ .name = "toast.zig", .source = @embedFile("toast.zig") },
     .{ .name = "tooltip.zig", .source = @embedFile("tooltip.zig") },
     .{ .name = "tree.zig", .source = @embedFile("tree.zig") },
+    .{ .name = "treetable.zig", .source = @embedFile("treetable.zig") },
     .{ .name = "viewport.zig", .source = @embedFile("viewport.zig") },
 };
 
@@ -145,6 +147,7 @@ test {
     std.testing.refAllDecls(@import("toast.zig"));
     std.testing.refAllDecls(@import("tooltip.zig"));
     std.testing.refAllDecls(@import("tree.zig"));
+    std.testing.refAllDecls(@import("treetable.zig"));
     std.testing.refAllDecls(@import("viewport.zig"));
 }
 
@@ -179,7 +182,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("calendar.zig"),      @import("datepicker.zig"),        @import("colorpicker.zig"),
         @import("diffview.zig"),      @import("logview.zig"),           @import("image.zig"),
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
-        @import("search.zig"),        @import("help.zig").Help(Action),
+        @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);

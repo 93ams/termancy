@@ -65,6 +65,11 @@
             .files = .{"search.zig"},
             .requires = .{"input"},
         },
+        .treetable = .{
+            .summary = "A table whose rows have children: expanded, collapsed, loaded lazily",
+            .files = .{"treetable.zig"},
+            .requires = .{"table"},
+        },
         .pager = .{
             .summary = "A full-screen viewport over long text, with search",
             .files = .{"pager.zig"},

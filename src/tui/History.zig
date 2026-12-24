@@ -100,7 +100,10 @@ pub fn History(comptime T: type) type {
         pub fn record(h: *Self, gpa: Allocator, state: *const T, join: ?Join) bool {
             if (h.limit == 0 or h.joins(join)) return false;
             h.done.ensureUnusedCapacity(gpa, 1) catch return false;
-            const copy = if (comptime has("clone")) state.clone(gpa) catch return false else state.*;
+            const copy = if (comptime has("clone"))
+                state.clone(gpa) catch return false
+            else
+                state.*;
             h.append(gpa, copy, h.newGroup());
             return true;
         }
@@ -109,8 +112,8 @@ pub fn History(comptime T: type) type {
         /// `join`. The history owns it from here, and frees it when it cannot keep it.
         pub fn push(h: *Self, gpa: Allocator, step: T, join: ?Join) bool {
             var value = step;
-            const kept = h.limit > 0 and if (h.done.ensureUnusedCapacity(gpa, 1)) true else |_| false;
-            if (!kept) {
+            const room = if (h.done.ensureUnusedCapacity(gpa, 1)) true else |_| false;
+            if (h.limit == 0 or !room) {
                 free(gpa, &value);
                 return false;
             }
@@ -183,7 +186,9 @@ pub fn History(comptime T: type) type {
             h.done.appendAssumeCapacity(.{ .value = value, .group = group });
             const groups = h.done.items(.group);
             var count: usize = 1;
-            for (groups[1..], groups[0 .. groups.len - 1]) |g, before| count += @intFromBool(g != before);
+            for (groups[1..], groups[0 .. groups.len - 1]) |g, before| {
+                count += @intFromBool(g != before);
+            }
             while (count > h.limit) : (count -= 1) {
                 const oldest = h.done.items(.group)[0];
                 while (h.done.items(.group)[0] == oldest) {
@@ -318,6 +323,7 @@ test "a limit of 0 keeps nothing, and frees what it is given" {
     };
     var h: History(Owned) = .{ .limit = 0 };
     defer h.deinit(testing.allocator);
-    try testing.expect(!h.push(testing.allocator, .{ .bytes = try testing.allocator.dupe(u8, "x") }, null));
+    const bytes = try testing.allocator.dupe(u8, "x");
+    try testing.expect(!h.push(testing.allocator, .{ .bytes = bytes }, null));
     try testing.expect(!h.canUndo());
 }

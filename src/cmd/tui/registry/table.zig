@@ -212,6 +212,10 @@ pub const Source = struct {
     /// Called when the user sorts (null: back to the source's own order), for the program
     /// to reorder the rows `row` returns; the table does not reorder a source.
     sort: ?*const fn (context: *anyopaque, sort: ?Sort) void = null,
+    /// Text drawn before row `index`'s first cell, inside its column (an outline's
+    /// indentation and marker, as `treetable` draws); valid until the next call of
+    /// `prefix`, which leaves what `row` returned alone.
+    prefix: ?*const fn (context: *anyopaque, index: usize) []const u8 = null,
 };
 
 pub const Column = struct {
@@ -481,7 +485,8 @@ pub fn openEditor(table: *Table) bool {
 fn fitEditor(table: *Table) void {
     const editor = &(table.editor orelse return);
     var buffer: [max_columns]usize = undefined;
-    editor.width = table.widths(&buffer)[table.column];
+    const before = if (table.column == 0) table.prefixOf(table.rowIndex(table.cursor)) else "";
+    editor.width = @max(table.widths(&buffer)[table.column] -| tui.width.of(before), 1);
     editor.scroll();
 }
 
@@ -886,6 +891,13 @@ pub fn searchItems(table: *const Table, items: anytype) !void {
     for (0..table.count()) |i| try items.addParts(table.rowAt(i));
 }
 
+/// The source's `prefix` for row `index` (of `rows` or the source), or none.
+fn prefixOf(table: *const Table, index: usize) []const u8 {
+    const from = table.source orelse return "";
+    const prefix = from.prefix orelse return "";
+    return prefix(from.context, index);
+}
+
 /// The index into `rows` of shown row `i`.
 fn rowIndex(table: *const Table, i: usize) usize {
     return if (table.matches) |m| m[i] else i;
@@ -909,10 +921,12 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
     };
     // Each row read once, for every column it sizes.
     if (sized) for (from..to) |r| {
+        const before = tui.width.of(table.prefixOf(table.rowIndex(r)));
         const row = table.rowAt(r);
         for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
             const fixed = table.sized[i] != null or column.width != null;
-            if (!fixed and i < row.len) width.* = @max(width.*, tui.width.of(row[i]));
+            const extra = if (i == 0) before else 0;
+            if (!fixed and i < row.len) width.* = @max(width.*, tui.width.of(row[i]) + extra);
         }
     };
     const columns = buffer[0..n];
@@ -1060,7 +1074,7 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         }
         const focus: ?usize = if (highlighted and editing) table.column else null;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
-        try table.writeRow(w, columns, row, style, false, focus);
+        try table.writeRow(w, columns, row, style, focus, table.prefixOf(table.rowIndex(i)));
         if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
@@ -1093,7 +1107,7 @@ fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.E
         title.* = std.fmt.bufPrint(&marked[i], "{s} {s}", .{ column.title, arrow }) catch
             column.title;
     }
-    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, true, null);
+    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, null, null);
 }
 
 fn writeRow(
@@ -1102,10 +1116,12 @@ fn writeRow(
     columns: []const usize,
     cells: []const []const u8,
     row_style: tui.Style,
-    header: bool,
     /// The focused cell, drawn in `styles.focused_cell`.
     focus: ?usize,
+    /// Before the first cell (`Source.prefix`); null for the header.
+    prefix: ?[]const u8,
 ) Writer.Error!void {
+    const header = prefix == null;
     // Inside a border, cells have a space on each side; without one, two spaces
     // separate them.
     const pad: []const u8 = if (table.border != null) " " else "";
@@ -1125,7 +1141,9 @@ fn writeRow(
         if (marked) try tui.zone.begin(w, table.header_zone, @intCast(i));
         try style.writeSgr(w);
         try w.writeAll(pad);
-        try writeCell(w, cell, width, table.columns[i].@"align");
+        const before = if (i == 0) prefix orelse "" else "";
+        try w.writeAll(before);
+        try writeCell(w, cell, width -| tui.width.of(before), table.columns[i].@"align");
         try w.writeAll(pad);
         if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
         if (marked) try tui.zone.end(w);
@@ -1752,7 +1770,8 @@ test "editing a cell: enter opens it, enter commits through apply, esc cancels" 
     try testing.expect(!d.done());
     try testing.expectEqual(null, d.model().editor);
     try testing.expectEqualStrings("Gracie", sheet.cells[1][0]);
-    try testing.expectEqualDeep(Edit{ .row = 1, .column = 0, .text = "Gracie" }, sheet.edits.items[0]);
+    const edit: Edit = .{ .row = 1, .column = 0, .text = "Gracie" };
+    try testing.expectEqualDeep(edit, sheet.edits.items[0]);
     // Esc closes the editor and leaves the cell; a second esc cancels the table.
     try d.press("f2");
     try d.typeText("xyz");

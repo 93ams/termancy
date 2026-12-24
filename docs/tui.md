@@ -133,8 +133,8 @@ A model may also have:
   keymap the program has, and `keymap.useKeys` (`Keymap.rebind`) gives a component its
   new keys, which its help line then shows; a key an override takes leaves the other
   actions. The components with a `keys` keymap: `calendar`, `colorpicker`, `diffview`,
-  `editor`, `image`, `logview`, `menu`, `search`, `table` (its editing keys), and
-  `terminal`.
+  `editor`, `image`, `logview`, `menu`, `search`, `table` (its editing keys),
+  `treetable`, and `terminal`.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
 - `tui.zone` maps mouse clicks, as bubblezone does: a view marks parts of its text
   (`zone.begin(w, id, index)` ... `zone.end(w)`, or `zone.block` for each line of a block),
@@ -218,6 +218,7 @@ it.
 | `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
 | `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent, soft tabs, and find and replace |
 | `search` | a search bar to embed: smart case, regular expressions (`term.Regex`) or the text as typed, found as typed, the count ("3/17"), round either end, history (its `State`), and replacing one or all after a y; a host gives it its items' text (`searchItems`) and shows the matches. `pager`, `textarea`, `logview` (ctrl+f, beside its filter), and `diffview` have it; `table` and `tree` have the `searchItems` for a program to add it |
+| `treetable` | a `table` whose rows have children: an outline in the first column that expands and collapses (keys, or a click on ▸ and ▾), children loaded when first opened (⋯ meanwhile), sorted among their siblings, filtered with their ancestors shown, and edited as a table's, by stable row ids |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
 | `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
