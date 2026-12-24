@@ -77,6 +77,10 @@ pub fn fetch(
     if (!allowed) {
         return fail(why, arena, "\"{s}\" is not allowed to run (useSecretCommands)", .{argv[0]});
     }
+    if (shadowed(io, @import("builtin").os.tag, argv[0])) {
+        return fail(why, arena, "\"{s}\" is in the current directory, which Windows would " ++
+            "run instead of the one on PATH", .{argv[0]});
+    }
     const out = options.runner.run(options.runner.context, io, arena, argv, options) catch |err|
         return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -108,6 +112,18 @@ pub fn fetch(
     if (std.mem.endsWith(u8, text, "\r\n")) return text[0 .. text.len - 2];
     if (std.mem.endsWith(u8, text, "\n")) return text[0 .. text.len - 1];
     return text;
+}
+
+/// Whether Windows would run a program in the current directory for the bare name `name`,
+/// rather than the one on `PATH`, as it looks there first.
+fn shadowed(io: Io, os: std.Target.Os.Tag, name: []const u8) bool {
+    if (os != .windows or std.mem.indexOfAny(u8, name, "/\\:") != null) return false;
+    var buffer: [256]u8 = undefined;
+    for ([_][]const u8{ "", ".exe", ".com", ".bat", ".cmd" }) |ext| {
+        const file = std.fmt.bufPrint(&buffer, "{s}{s}", .{ name, ext }) catch return true;
+        if (Io.Dir.cwd().access(io, file, .{})) |_| return true else |_| {}
+    }
+    return false;
 }
 
 fn fail(
@@ -144,9 +160,6 @@ fn runSystem(
     argv: []const []const u8,
     options: *const Options,
 ) anyerror!Output {
-    // shortcut: a command that leaves a child of its own holding standard output open
-    // (`sh -c 'sleep 9'` without `exec`) is waited for past the timeout, as
-    // `std.process.run` waits; kill the process group when a store's tool turns out to.
     const result = try std.process.run(arena, io, .{
         .argv = argv,
         .stdout_limit = .limited(options.max_bytes),
@@ -229,6 +242,19 @@ test "a failing command names itself and its error, never its output" {
     try testing.expectEqualStrings("\"op\" is not installed", why);
 }
 
+test "on Windows, a program of the name in the current directory is refused" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "op.exe", .data = "" });
+    const saved = try Io.Dir.cwd().openDir(testing.io, ".", .{});
+    defer saved.close(testing.io);
+    try std.process.setCurrentDir(testing.io, tmp.dir);
+    defer std.process.setCurrentDir(testing.io, saved) catch {};
+    try testing.expect(shadowed(testing.io, .windows, "op"));
+    try testing.expect(!shadowed(testing.io, .windows, "vault"));
+    try testing.expect(!shadowed(testing.io, .linux, "op"));
+}
+
 test end {
     try testing.expectEqual(7, end("${a:b c}}", 0));
     try testing.expectEqual(14, end("${x:'a}b' \"c}\"} rest", 0));
@@ -255,8 +281,11 @@ test "a real command, its final newline dropped" {
     const failed = "\"sh -c 'echo nope >&2; exit 3'\" exited with status 3: nope";
     try testing.expectEqualStrings(failed, why);
     const slow: Options = .{ .allow = &.{"sh"}, .timeout = .fromMilliseconds(200) };
-    // `exec`: a child of the shell holding the output open would be waited for.
-    const sleep = fetch(testing.io, a, &slow, "sh -c 'exec sleep 5'", &why);
+    // The shell stays, its child holding standard output open: still killed in time.
+    const start = Io.Clock.awake.now(testing.io);
+    const sleep = fetch(testing.io, a, &slow, "sh -c 'sleep 5; echo late'", &why);
     try testing.expectError(error.SecretNotFound, sleep);
+    const elapsed = start.durationTo(Io.Clock.awake.now(testing.io));
+    try testing.expect(elapsed.nanoseconds < 4 * std.time.ns_per_s);
     try testing.expect(std.mem.indexOf(u8, why, "took longer than 200ms") != null);
 }

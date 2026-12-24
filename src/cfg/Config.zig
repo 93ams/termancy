@@ -144,7 +144,7 @@ references: bool = false,
 reference_problem: ?ReferenceProblem = null,
 /// The first `inherits` of the profile in use that could not be followed in the last
 /// `resolve`, for `checkProfiles`.
-profile_problem: ?ReferenceProblem = null,
+profile_problem: ?ProfileProblem = null,
 /// With references: the effective tree before they were expanded, in the cache arena.
 unexpanded: ?Value = null,
 /// With references: for each key a reference names, the keys whose values name it, so a
@@ -2064,11 +2064,21 @@ fn expandSecrets(
         var expanded = false;
         var from: usize = 0;
         while (std.mem.indexOfPos(u8, text, from, "${")) |start| {
-            const command = std.mem.startsWith(u8, text[start..], "${" ++ command_prefix);
+            // An app's own `cmd` provider (`addSecretProvider`) is asked as before.
+            const command = std.mem.startsWith(u8, text[start..], "${" ++ command_prefix) and
+                !config.secret_providers.contains("cmd");
             const close = (if (command)
                 secret_command.end(text, start)
             else
-                std.mem.indexOfScalarPos(u8, text, start, '}')) orelse break;
+                std.mem.indexOfScalarPos(u8, text, start, '}')) orelse {
+                if (!command) break;
+                if (diag) |d| d.* = .{
+                    .key = try config.arena.allocator().dupe(u8, key),
+                    .message = "no secret: a ${secret:cmd:...} without its closing } " ++
+                        "outside quotes",
+                };
+                return error.SecretNotFound;
+            };
             from = close + 1;
             const reference = text[start + 2 .. close];
             const colon = std.mem.indexOfScalar(u8, reference, ':') orelse continue;
@@ -2429,14 +2439,8 @@ fn profileChain(
 ) Allocator.Error!void {
     for (chain.items) |done| if (std.mem.eql(u8, done, name)) return;
     for (stack.items, 0..) |open, i| if (std.mem.eql(u8, open, name)) {
-        var cycle: std.ArrayList(u8) = .empty;
-        for (stack.items[i..]) |step| try cycle.print(a, "{s} -> ", .{step});
-        try cycle.appendSlice(a, name);
-        try config.noteProfileProblem(a, stack.items[stack.items.len - 1], try std.fmt.allocPrint(
-            a,
-            "profiles inherit in a cycle: {s}",
-            .{cycle.items},
-        ));
+        const cycle = try std.mem.concat(a, []const u8, &.{ stack.items[i..], &.{name} });
+        config.noteProfileProblem(stack.items[stack.items.len - 1], .cycle, cycle);
         return;
     };
     const profile = profiles.get(name) orelse Value.empty_table;
@@ -2447,42 +2451,37 @@ fn profileChain(
             .array => |items| items.items,
             else => &.{},
         };
-        if (parents != .string and parents != .array) {
-            try config.noteProfileProblem(a, name, "inherits must be a profile name or a list");
-        }
+        if (list.len == 0) config.noteProfileProblem(name, .not_names, &.{});
         for (list) |parent| {
             if (parent != .string) {
-                try config.noteProfileProblem(a, name, "inherits must name profiles");
-                continue;
-            }
-            if (profiles.get(parent.string) == null) {
-                const hint = if (field.suggest(parent.string, profiles.keys())) |near|
-                    try std.fmt.allocPrint(a, "; did you mean \"{s}\"?", .{near})
-                else
-                    "";
-                try config.noteProfileProblem(a, name, try std.fmt.allocPrint(
-                    a,
-                    "inherits \"{s}\", which is not a profile{s}",
-                    .{ parent.string, hint },
-                ));
-                continue;
-            }
-            try config.profileChain(a, profiles, parent.string, stack, chain);
+                config.noteProfileProblem(name, .not_names, &.{});
+            } else if (profiles.get(parent.string) == null) {
+                const missing = try a.dupe([]const u8, &.{parent.string});
+                config.noteProfileProblem(name, .missing, missing);
+            } else try config.profileChain(a, profiles, parent.string, stack, chain);
         }
     };
     _ = stack.pop();
     try chain.append(a, name);
 }
 
+/// What is wrong with the `inherits` of a profile in use; the message is written by
+/// `checkProfiles`, so a program that does not call it does not link the wording.
+const ProfileProblem = struct {
+    profile: []const u8,
+    kind: enum { cycle, missing, not_names },
+    /// The cycle, from the first profile back to it, or the missing parent.
+    names: []const []const u8,
+};
+
 fn noteProfileProblem(
     config: *Config,
-    a: Allocator,
     profile: []const u8,
-    message: []const u8,
-) Allocator.Error!void {
+    kind: @FieldType(ProfileProblem, "kind"),
+    names: []const []const u8,
+) void {
     if (config.profile_problem != null) return;
-    const key = try std.mem.join(a, ".", &.{ config.profiles_key, profile, inherits_key });
-    config.profile_problem = .{ .key = key, .message = message };
+    config.profile_problem = .{ .profile = profile, .kind = kind, .names = names };
 }
 
 fn withoutInherits(a: Allocator, profile: Value) Allocator.Error!Value {
@@ -2502,7 +2501,33 @@ pub fn checkProfiles(
 ) (error{BadProfile} || Allocator.Error)!void {
     _ = try config.resolve();
     const problem = config.profile_problem orelse return;
-    if (diag) |d| d.* = .{ .key = problem.key, .message = problem.message };
+    const d = diag orelse return error.BadProfile;
+    const a = config.arena.allocator();
+    var message: Io.Writer.Allocating = .init(a);
+    const w = &message.writer;
+    switch (problem.kind) {
+        .cycle => {
+            w.writeAll("profiles inherit in a cycle: ") catch return error.OutOfMemory;
+            for (problem.names, 0..) |step, i| {
+                w.print("{s}{s}", .{ if (i > 0) " -> " else "", step }) catch
+                    return error.OutOfMemory;
+            }
+        },
+        .missing => {
+            const parent = problem.names[0];
+            w.print("inherits \"{s}\", which is not a profile", .{parent}) catch
+                return error.OutOfMemory;
+            if (field.suggest(parent, config.profileNames())) |near| {
+                w.print("; did you mean \"{s}\"?", .{near}) catch return error.OutOfMemory;
+            }
+        },
+        .not_names => w.writeAll("inherits must be a profile name or a list of them") catch
+            return error.OutOfMemory,
+    }
+    d.* = .{
+        .key = try std.mem.join(a, ".", &.{ config.profiles_key, problem.profile, inherits_key }),
+        .message = message.written(),
+    };
     return error.BadProfile;
 }
 
@@ -3277,6 +3302,27 @@ test "a profile inherits others, parents first, and says which one set a value" 
     try config.write(&out.writer, .json, .{ .layer = .profile });
     try testing.expect(std.mem.indexOf(u8, out.written(), "inherits") == null);
     try testing.expect(std.mem.indexOf(u8, out.written(), "\"port\": 2") != null);
+}
+
+test "inheriting nested tables leaves the parent profile as it was" {
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadText("c.toml",
+        \\[profiles.base.server]
+        \\host = "base"
+        \\port = 1
+        \\[profiles.prod]
+        \\inherits = "base"
+        \\[profiles.prod.server]
+        \\host = "prod"
+    , .toml, null);
+    try config.useProfile("prod");
+    try testing.expectEqualStrings("prod", (try config.get("server.host")).?.string);
+    try testing.expectEqual(1, (try config.get("server.port")).?.int);
+    try config.useProfile("base");
+    try testing.expectEqualStrings("base", (try config.get("server.host")).?.string);
+    try config.useProfile(null);
+    try testing.expectEqual(null, try config.get("server.host"));
 }
 
 test "a missing parent or a cycle of profiles is reported, with a suggestion" {
@@ -4097,6 +4143,19 @@ test "${secret:cmd:...} runs an allowed command, and is off until turned on" {
         "no secret ${secret:cmd:vault bad}: \"vault bad\" exited with status 2: no such item",
         diag.message,
     );
+    const unclosed = "x = \"${secret:cmd:pass bob's}\"";
+    try tmp.dir.writeFile(io, .{ .sub_path = "e.toml", .data = unclosed });
+    const open = config.loadFile(io, tmp.dir, "e.toml", null, &diag);
+    try testing.expectError(error.SecretNotFound, open);
+    try testing.expect(std.mem.indexOf(u8, diag.message, "closing }") != null);
+
+    // An app's own `cmd` provider is asked instead.
+    var own: Config = .init(testing.allocator);
+    defer own.deinit();
+    try own.addSecretProvider("cmd", .{ .fetch = fakeVault });
+    try tmp.dir.writeFile(io, .{ .sub_path = "f.toml", .data = "x = \"${secret:cmd:db}\"" });
+    try own.loadFile(io, tmp.dir, "f.toml", null, null);
+    try testing.expectEqualStrings("s3cret", (try own.get("x")).?.string);
 }
 
 test "a reference to a secret is redacted where it expands" {

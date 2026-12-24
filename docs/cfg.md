@@ -346,8 +346,9 @@ checks an untyped tree against one.
   `.max_bytes` (1 MiB) fails the load (`error.SecretNotFound`), the diagnostic naming the
   command and the first line of its standard error, never its output. Commands run at
   every load and `reload`, with standard input closed, so one that asks for a password
-  must already be signed in. A command that starts a program of its own that keeps its
-  output open after the timeout is waited for. `.runner` replaces how they run, for tests.
+  must already be signed in. On Windows, which runs a program in the current directory
+  before the one on `PATH`, a bare name is refused when the current directory holds one
+  (`op.exe`). `.runner` replaces how they run, for tests.
 
   | store | reference |
   |---|---|
