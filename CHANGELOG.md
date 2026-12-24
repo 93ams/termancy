@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`term.input.Report` has a `clipboard` variant, and `tui.Cmd.Item` a `paste` one:**
+  exhaustive switches over them need branches.
 - **`table` and `textarea` components:** `textarea`'s `undo_steps` and `redo_steps` are one
   `history: tui.History(Snapshot)` (`undo_limit` stays); `table` requires `input`; in a
   table with editable columns, a click focuses a cell instead of choosing the row.
@@ -242,6 +244,21 @@ git history.
 
 ### Added
 
+- **Clipboard reading:** `tui.Cmd.paste` reads the clipboard into a `.paste` message, from
+  the terminal (OSC 52) where it answers, else through `Options.read_clipboard`;
+  `tui.clipboard.read` uses pbpaste, wl-paste, xclip, xsel, or PowerShell, and `tui.run`
+  sets it (`RunOptions.system_clipboard`). It is never read on the server under
+  `runSession`. Ctrl+v in `input`, `textarea`, `form`, and `editor` uses it when the
+  terminal did not paste. `term.input.Report.clipboard` and `ansi.queryClipboard`.
+- **The `hints` component:** ctrl+space labels every clickable part with home-row letters,
+  and typing a label clicks it as the mouse would; `Hints.Wrap(App)`.
+- **The `devtools` component:** f12 shows the last frame's bytes and time, the terminal and
+  what it can show, the last messages, and the focused part, and underlines clickable
+  parts; `DevTools.Wrap(App)`. `Model.frameDrawn(*Model, tui.FrameStats)` is measured only
+  for models that declare it; `tui.Forward` passes a wrapped model's declarations on.
+- **`tui.testing.monkey`** drives a model with random keys, mouse, resizes, pastes, focus,
+  and time, and prints the seed and events on failure; `zig build monkey` runs every
+  component at length.
 - **`tui.History(T)`:** undo and redo for a model by snapshots (`record`, `undo`, `redo`) or
   commands (`push`, `undoSteps`, `redoSteps`), grouped (`beginGroup` and `endGroup`) or
   joined by key within a time window, keeping at most `limit` steps. `textarea` uses it.
@@ -959,6 +976,8 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`colorpicker` no longer panics** on down from its last RGB row (found by
+  `testing.monkey`).
 - **CI's fuzz job fails when the fuzzer saves a crash** (Zig 0.17's `--fuzz=N` exits 0 on
   one) and uploads the input as `fuzz-crash`; docs/development.md says how to make it a
   regression test.
