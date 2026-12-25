@@ -112,6 +112,21 @@ fn slow(ctx: *cli.Context) !void {
     try ctx.out.writeAll("slow\n");
 }
 
+/// Says how far it is, between other text on standard error, and whether anyone listens.
+fn work(ctx: *cli.Context) !void {
+    try ctx.err.writeAll("begin");
+    for (1..4) |done| {
+        ctx.progress(done, 3, "step");
+        try ctx.io.sleep(.fromMilliseconds(110), .awake);
+    }
+    try ctx.err.writeAll(" end\n");
+    try ctx.out.writeAll(if (ctx.environ.contains("CLI_MCP_PROGRESS")) "heard\n" else "alone\n");
+}
+
+fn bytes(ctx: *cli.Context) !void {
+    try ctx.out.writeAll("\xff\x00\x01");
+}
+
 fn wipe(ctx: *cli.Context) !void {
     try ctx.out.writeAll("wiped\n");
 }
@@ -160,15 +175,23 @@ const root = cli.command(.{
             .mcp = .{ .skip_confirmation = true },
             .run = wipe,
         }),
+        cli.command(.{ .name = "work", .mcp = .{}, .run = work }),
+        cli.command(.{ .name = "bytes", .run = bytes }),
         cli.command(.{ .name = "private", .run = wipe }),
         cli.mcp.command,
         brief,
     },
 });
 
-/// `mcp`, which stops a call after half a second.
+/// `mcp`, which stops a call after half a second and has something to read.
 const brief = named: {
-    var command = cli.mcp.commandWith(.{ .timeout = .fromMilliseconds(500) });
+    var command = cli.mcp.commandWith(.{
+        .timeout = .fromMilliseconds(500),
+        .resources = &.{
+            .{ .uri = "app://rows", .name = "rows", .args = &.{ "list", "-o", "json" } },
+            .{ .uri = "app://bytes", .name = "bytes", .args = &.{"bytes"} },
+        },
+    });
     command.name = "mcp-brief";
     break :named command;
 };

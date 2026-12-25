@@ -1,11 +1,13 @@
 //! Coverage-guided fuzz tests of `cli`'s parsers of untrusted input: the messages an MCP
-//! client sends (`mcp.zig`). See `sys/fuzz.zig` for how to run them and add regressions.
+//! client sends (`mcp.zig`), and the reports of progress in what a command writes
+//! (`progress.zig`). See `sys/fuzz.zig` for how to run them and add regressions.
 //! A test root of its own, which `zig build unit` runs too: the fuzzer needs LLVM, which
 //! takes minutes over the library's other tests.
 
 const std = @import("std");
 const testing = std.testing;
 const mcp = @import("cli").mcp;
+const progress = @import("cli").internal.progress;
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -44,3 +46,16 @@ test "fuzz: MCP messages" {
 
 /// Inputs that once broke the server.
 const mcp_regressions = [_][]const u8{};
+
+fn fuzzProgress(_: void, smith: *testing.Smith) anyerror!void {
+    var buffer: [2048]u8 = undefined;
+    try progress.fuzzStream(buffer[0..smith.slice(&buffer)]);
+}
+
+test "fuzz: reports of progress" {
+    const seeds = comptime [_][]const u8{
+        input("oneK1 4 a b\ntwoK2 - \n"),
+        input("K18446744073709551615 18446744073709551616 x\nKK3 4\n\n"),
+    };
+    try testing.fuzz({}, fuzzProgress, .{ .corpus = &seeds });
+}

@@ -372,6 +372,28 @@ left out is not sent, and clients then assume the worst.
   ..., .instructions = "..." })` changes the last two and tells the model what the tools are for.
   There is no time limit unless you set `.timeout` there; clients cancel. A command is stopped
   with what it started: SIGTERM, and SIGKILL two seconds later; at once on Windows.
+- **Progress:** `ctx.progress(done, total, "Uploading")` (`total` may be null) tells a client that
+  sent a `progressToken` with the call how far it is, ten times a second at most. In any other
+  run it does nothing. It travels on standard error behind a random key made for the call, and
+  the server takes it out of the result and writes the notification itself, so output that looks
+  like a report, or like protocol, stays output.
+- **Resources:** things for the client to read, each what one of the app's commands prints:
+
+  ```zig
+  cli.mcp.commandWith(.{ .resources = &.{.{
+      .uri = "app://config",
+      .name = "config",
+      .mime_type = "application/json",
+      .args = &.{ "config", "show", "-o", "json" },
+  }} })
+  ```
+
+  They are listed as given and read by exact URI; the command runs as a call does (same limits,
+  same process, the server's persistent flags) but need not have `.mcp`. Its output is sent
+  unchanged, in base 64 when it is not UTF-8, so name only commands that change nothing and
+  redact their secrets. One that fails is an error with what it wrote to standard error. The
+  server refuses to start when the command does not exist, asks for confirmation, or reads
+  standard input. No templates and no change notifications.
 - **The end of standard input** ends the server. Calls already received have one second to finish
   and be answered, so `printf ... | app mcp` works; those still running then are stopped
   without an answer.

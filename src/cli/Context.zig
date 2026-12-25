@@ -21,6 +21,7 @@ const term = @import("term");
 const dirs = @import("dirs.zig");
 const problem = @import("problem.zig");
 const parallel_zig = @import("parallel.zig");
+const progress_zig = @import("progress.zig");
 
 const Context = @This();
 
@@ -94,6 +95,8 @@ exit_statuses: []const @import("docs.zig").ExitStatus = &.{},
 plugins: bool = false,
 /// The locks `lock` took, released when the command ends. Internal.
 locks: std.ArrayList(Io.File) = .empty,
+/// When `progress` last wrote. Internal.
+progress_at: ?Io.Timestamp = null,
 
 /// What `-o`/`--output` chooses.
 pub const OutputFormat = output_zig.Format;
@@ -152,6 +155,15 @@ pub fn live(ctx: *Context, items: []const term.live.Item) term.live.Live {
     display.progress = display.progress and display.animate;
     if (ctx.quiet) display.items = &.{};
     return display;
+}
+
+/// Tells the client of `cli.mcp` that called this command how far it has come: `done` of
+/// `total`, in whatever the command counts, or of an unknown total; `message` says what it is
+/// doing. `done` must grow. Costs nothing to call often: at most ten a second are sent.
+/// Does nothing in any other run, or when the client did not ask; `live` is for people. Call
+/// it from the handler's own task.
+pub fn progress(ctx: *Context, done: u64, total: ?u64, message: []const u8) void {
+    progress_zig.write(ctx, .{ .done = done, .total = total, .message = message });
 }
 
 /// Runs `tasks` at once, `options.jobs` at most, each with a line on standard error (a

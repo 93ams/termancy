@@ -42,10 +42,20 @@
 //! the same kind, or SIGKILL, ends it without that. On Windows, where nothing asks, the calls
 //! are in job objects that end with the server however it ends.
 //!
+//! ## Progress and resources
+//!
+//! A handler that calls `ctx.progress` is heard by a client that sent a `progressToken` with
+//! the call; `progress.zig` says how the report leaves the process without a chance of being
+//! taken for output, or output for it.
+//!
+//! `Options.resources` are things to read, each what one of the app's commands prints, run as
+//! a call is. Named by exact URIs, so there is no path for a client to choose.
+//!
 //! ## Protocol
 //!
 //! Revision 2026-07-28, which has no handshake, and, for clients that open with `initialize`,
-//! 2025-11-25 and 2025-06-18. Tools only: no resources, prompts, or change notifications.
+//! 2025-11-25 and 2025-06-18. Tools, and the resources of `Options.resources`; no prompts,
+//! resource templates, or change notifications.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -62,6 +72,7 @@ const interrupt = @import("interrupt.zig");
 const Messages = @import("Messages.zig");
 const json_zig = @import("json.zig");
 const parse = @import("parse.zig");
+const progress = @import("progress.zig");
 const proctree = @import("proctree");
 const spec = @import("spec.zig");
 
@@ -77,6 +88,26 @@ pub const Options = struct {
     /// A command that runs longer is stopped and the call fails; null waits as long as it
     /// takes, or until the client cancels.
     timeout: ?Io.Duration = null,
+    /// What the client can read besides calling tools. Without any, the server says it has
+    /// none, and none of the code for them is in the program.
+    resources: []const Resource = &.{},
+};
+
+/// Something to read, for the client to put before the model: what one of the app's own
+/// commands prints.
+pub const Resource = struct {
+    /// What the client asks for it by: `app://config`, a scheme of the app's own.
+    uri: []const u8,
+    name: []const u8,
+    /// A name for people.
+    title: ?[]const u8 = null,
+    description: ?[]const u8 = null,
+    /// `application/json`, `text/markdown`.
+    mime_type: ?[]const u8 = null,
+    /// The words after the program's name that print it, the command's first: `&.{ "config",
+    /// "show", "-o", "json" }`. The command must only look, and need not have `.mcp`. What
+    /// it prints is sent as it is, so a command that shows secrets does not belong here.
+    args: []const []const u8,
 };
 
 /// The longest message read; a longer one is skipped and answered with an error.
@@ -107,6 +138,9 @@ const Code = enum(i32) {
     invalid_request = -32600,
     method_not_found = -32601,
     invalid_params = -32602,
+    internal_error = -32603,
+    /// Before 2026-07-28; `invalid_params` since.
+    resource_not_found = -32002,
     unsupported_version = -32022,
 };
 
@@ -115,6 +149,15 @@ pub const command = commandWith(.{});
 
 /// `mcp`, with `options`.
 pub fn commandWith(comptime options: Options) Command {
+    comptime for (options.resources, 0..) |resource, i| {
+        @setEvalBranchQuota(1_000_000);
+        if (std.Uri.parse(resource.uri)) |_| {} else |_| @compileError(
+            "cli.mcp: the resource \"" ++ resource.uri ++ "\" needs a URI with a scheme",
+        );
+        for (options.resources[0..i]) |other| if (std.mem.eql(u8, other.uri, resource.uri)) {
+            @compileError("cli.mcp: two resources are \"" ++ resource.uri ++ "\"");
+        };
+    };
     return spec.command(.{
         .name = "mcp",
         .summary = "Serve commands to a language model as MCP tools",
@@ -125,14 +168,18 @@ pub fn commandWith(comptime options: Options) Command {
         .reads_stdin = true,
         .run = struct {
             fn run(ctx: *Context) !void {
-                try serve(ctx, options);
+                // The functions are named only here, so an app without resources has none.
+                try serve(ctx, options, if (comptime options.resources.len > 0)
+                    &resource_support
+                else
+                    null);
             }
         }.run,
     });
 }
 
 /// Serves until standard input ends.
-fn serve(ctx: *Context, options: Options) !void {
+fn serve(ctx: *Context, options: Options, support: ?*const ResourceSupport) !void {
     const in = ctx.in orelse return ctx.fail("mcp needs standard input", .{});
     for (ctx.occurrences) |occurrence| {
         // The commands would get it on their command lines, where every process can read it.
@@ -149,6 +196,14 @@ fn serve(ctx: *Context, options: Options) !void {
             error.BadTool => return ctx.fail("{s}", .{problem}),
             error.OutOfMemory => |e| return e,
         };
+    const reads: []const Read = if (support) |s|
+        s.resolve(ctx.arena, ctx.path[0], ctx.occurrences, options.resources, &problem) catch |err|
+            switch (err) {
+                error.BadTool => return ctx.fail("{s}", .{problem}),
+                error.OutOfMemory => |e| return e,
+            }
+    else
+        &.{};
     var environ = try ctx.environ.clone(ctx.gpa);
     defer environ.deinit();
     try environ.put("NO_COLOR", "1");
@@ -161,6 +216,8 @@ fn serve(ctx: *Context, options: Options) !void {
         .version = ctx.version orelse "0.0.0",
         .options = options,
         .tools = tools,
+        .support = support,
+        .reads = reads,
         .environ = &environ,
         .executable = try std.process.executablePathAlloc(ctx.io, ctx.arena),
         .runner = runProcess,
@@ -279,22 +336,7 @@ fn collect(
         }
         var fixed: std.ArrayList([]const u8) = .empty;
         var flags: std.ArrayList(*const Flag) = .empty;
-        var it = parse.visible(current);
-        while (it.next()) |flag| {
-            if (json_zig.isShadowed(current, flag) or isBuiltin(flag)) continue;
-            const before = fixed.items.len;
-            for (given) |occurrence| {
-                if (occurrence.flag != flag or occurrence.source != .argv) continue;
-                try fixed.append(arena, if (flag.kind == .count)
-                    try word(arena, flag, null)
-                else
-                    try word(arena, flag, occurrence.value));
-            }
-            if (fixed.items.len > before) continue;
-            if (!flag.hidden and !flag.secret and flag.file_of == null) {
-                try flags.append(arena, flag);
-            }
-        }
+        try splitFlags(arena, current, given, &fixed, &flags);
         try list.append(arena, .{
             .name = name.items,
             .path = try arena.dupe(*const Command, current),
@@ -306,6 +348,33 @@ fn collect(
     for (cmd.subcommands) |*sub| {
         path[depth] = sub;
         try collect(arena, list, path, depth + 1, given, problem);
+    }
+}
+
+/// The words for the flags of `path` that the server was started with, and the flags it was
+/// not that may be arguments.
+fn splitFlags(
+    arena: Allocator,
+    path: []const *const Command,
+    given: []const parse.Occurrence,
+    fixed: *std.ArrayList([]const u8),
+    flags: *std.ArrayList(*const Flag),
+) Allocator.Error!void {
+    var it = parse.visible(path);
+    while (it.next()) |flag| {
+        if (json_zig.isShadowed(path, flag) or isBuiltin(flag)) continue;
+        const before = fixed.items.len;
+        for (given) |occurrence| {
+            if (occurrence.flag != flag or occurrence.source != .argv) continue;
+            try fixed.append(arena, if (flag.kind == .count)
+                try word(arena, flag, null)
+            else
+                try word(arena, flag, occurrence.value));
+        }
+        if (fixed.items.len > before) continue;
+        if (!flag.hidden and !flag.secret and flag.file_of == null) {
+            try flags.append(arena, flag);
+        }
     }
 }
 
@@ -677,27 +746,32 @@ const Outcome = struct {
     term: std.process.Child.Term,
 };
 
-/// Runs `words` to their end; memory is the call's. An error other than `Canceled` is told
-/// to the model.
-const Runner = *const fn (
-    server: *Server,
-    arena: Allocator,
-    words: []const []const u8,
-) anyerror!Outcome;
+/// Runs a call's `words` to their end; memory is the call's. An error other than `Canceled`
+/// is told to the model.
+const Runner = *const fn (server: *Server, call: *Call) anyerror!Outcome;
 
-/// One `tools/call` on its way.
+/// One `tools/call`, or `resources/read`, on its way.
 const Call = struct {
     /// Holds the message and all the call allocates, this struct too.
     arena: std.heap.ArenaAllocator,
     id: Value,
     modern: bool,
-    /// The command has `.output`: standard output is JSON.
-    structured: bool,
+    kind: Kind,
     words: []const []const u8,
+    /// The client wants to hear of the call's progress, by this name.
+    progress_token: ?Value,
+    /// The last progress sent; the protocol wants it to grow.
+    progress: ?u64 = null,
     future: Io.Future(void) = undefined,
     /// Under `Server.mutex`: no answer may be sent anymore.
     canceled: bool = false,
     done: std.atomic.Value(bool) = .init(false),
+
+    const Kind = union(enum) {
+        /// Whether the command has `.output`: standard output is JSON.
+        tool: struct { structured: bool },
+        resource: *const Resource,
+    };
 };
 
 const Server = struct {
@@ -708,6 +782,9 @@ const Server = struct {
     version: []const u8,
     options: Options,
     tools: []const Tool,
+    /// Null without `Options.resources`.
+    support: ?*const ResourceSupport = null,
+    reads: []const Read = &.{},
     /// What the commands get.
     environ: *const std.process.Environ.Map,
     executable: []const u8,
@@ -904,6 +981,8 @@ const Server = struct {
             } else try server.answer(arena, id, .tools, modern);
         } else if (is(method, "tools/call")) {
             return server.start(arena_state, id, params, modern);
+        } else if (server.support != null and std.mem.startsWith(u8, method, "resources/")) {
+            return server.support.?.request(server, arena_state, id, method, params, modern);
         } else if (modern and is(method, "server/discover")) {
             try server.answer(arena, id, .discover, true);
         } else if (!modern and is(method, "ping")) {
@@ -971,10 +1050,6 @@ const Server = struct {
             try server.fail(id, .invalid_params, "Unknown tool: {s}", .{name.string});
             return false;
         };
-        for (server.calls.items) |running| if (sameId(running.id, id)) {
-            try server.fail(id, .invalid_request, "A request with this id is running", .{});
-            return false;
-        };
         var problem: []const u8 = "";
         const words = wordsOf(arena, tool, arguments.object, &problem) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
@@ -983,30 +1058,58 @@ const Server = struct {
                 return false;
             },
         };
+        return server.launch(arena_state, .{
+            .arena = undefined,
+            .id = id,
+            .modern = modern,
+            .kind = .{ .tool = .{ .structured = tool.leaf().output } },
+            .words = words,
+            .progress_token = progressToken(params),
+        });
+    }
+
+    /// Starts `call`, but for its arena, or answers that it cannot. Returns whether it did,
+    /// the call then owning the arena.
+    fn launch(server: *Server, arena_state: *std.heap.ArenaAllocator, call: Call) !bool {
+        const arena = arena_state.allocator();
+        for (server.calls.items) |running| if (sameId(running.id, call.id)) {
+            try server.fail(call.id, .invalid_request, "A request with this id is running", .{});
+            return false;
+        };
         const busy = "too many calls are running; try again when one has ended";
         if (server.active.load(.acquire) >= server.options.max_calls) {
-            try server.answer(arena, id, .{ .refused = busy }, modern);
+            server.sendNow(try server.refusal(arena, &call, busy));
             return false;
         }
         try server.calls.ensureUnusedCapacity(server.gpa, 1);
         const started = try arena.create(Call);
-        started.* = .{
-            .arena = undefined,
-            .id = id,
-            .modern = modern,
-            .structured = tool.leaf().output,
-            .words = words,
-        };
+        started.* = call;
         // Taken last: the arena must not grow behind the copy.
         started.arena = arena_state.*;
         _ = server.active.fetchAdd(1, .acq_rel);
         started.future = server.io.concurrent(perform, .{ server, started }) catch {
             _ = server.active.fetchSub(1, .acq_rel);
-            try server.answer(arena, id, .{ .refused = busy }, modern);
+            server.sendNow(try server.refusal(arena, &call, busy));
             return false;
         };
         server.calls.appendAssumeCapacity(started);
         return true;
+    }
+
+    /// The answer to a call that did not run, or did not end: a result for the model to
+    /// read, or for a resource an error.
+    fn refusal(
+        server: *Server,
+        arena: Allocator,
+        call: *const Call,
+        text: []const u8,
+    ) Allocator.Error![]const u8 {
+        return switch (call.kind) {
+            .tool => resultLine(server, arena, call.id, .{ .refused = text }, call.modern),
+            .resource => |resource| errorLine(arena, call.id, .internal_error, text, .{
+                .uri = resource.uri,
+            }),
+        };
     }
 
     /// Runs a call's command and answers; a task of its own.
@@ -1014,7 +1117,7 @@ const Server = struct {
         defer started.done.store(true, .release);
         defer _ = server.active.fetchSub(1, .acq_rel);
         const arena = started.arena.allocator();
-        const outcome = server.runner(server, arena, started.words) catch |err| {
+        const outcome = server.runner(server, started) catch |err| {
             const text = switch (err) {
                 // Nothing may be sent for a canceled call, and no other wait succeeds now.
                 error.Canceled => return,
@@ -1031,16 +1134,18 @@ const Server = struct {
                 else => std.fmt.allocPrint(arena, "the command could not run: {t}", .{err}) catch
                     "the command could not run",
             };
-            return server.answerCall(arena, started, .{ .refused = text });
+            return server.answerCall(started, server.refusal(arena, started, text));
         };
-        server.answerCall(arena, started, .{ .ran = .{
-            .outcome = outcome,
-            .structured = started.structured,
-        } });
+        server.answerCall(started, switch (started.kind) {
+            .tool => |tool| resultLine(server, arena, started.id, .{ .ran = .{
+                .outcome = outcome,
+                .structured = tool.structured,
+            } }, started.modern),
+            .resource => server.support.?.contents(server, arena, started, outcome),
+        });
     }
 
-    fn answerCall(server: *Server, arena: Allocator, started: *Call, result: Result) void {
-        const line = resultLine(server, arena, started.id, result, started.modern);
+    fn answerCall(server: *Server, started: *Call, line: Allocator.Error![]const u8) void {
         server.mutex.lockUncancelable(server.io);
         defer server.mutex.unlock(server.io);
         if (started.canceled) return;
@@ -1049,6 +1154,24 @@ const Server = struct {
             server.broken = true;
             return;
         });
+    }
+
+    /// Passes a call's report on, unless it goes back.
+    fn sendProgress(server: *Server, call: *Call, report: progress.Report) !void {
+        if (call.progress) |before| if (report.done <= before) return;
+        call.progress = report.done;
+        var arena: std.heap.ArenaAllocator = .init(server.gpa);
+        defer arena.deinit();
+        var line: Io.Writer.Allocating = .init(arena.allocator());
+        writeProgress(arena.allocator(), &line.writer, call.progress_token.?, report) catch
+            return error.OutOfMemory;
+        // The task reading the command's output is canceled when the call ends, which must
+        // not cut a message in two.
+        const protection = server.io.swapCancelProtection(.blocked);
+        defer _ = server.io.swapCancelProtection(protection);
+        server.mutex.lockUncancelable(server.io);
+        defer server.mutex.unlock(server.io);
+        if (!call.canceled) server.send(line.written());
     }
 
     /// Writes one whole message; the caller holds `mutex`.
@@ -1082,11 +1205,13 @@ const Server = struct {
         comptime fmt: []const u8,
         args: anytype,
     ) !void {
-        try server.sendError(id, code, fmt, args, null);
+        try server.sendError(id, code, fmt, args, .none);
     }
 
     fn unsupported(server: *Server, id: Value, asked: []const u8) !void {
-        try server.sendError(id, .unsupported_version, "Unsupported protocol version", .{}, asked);
+        try server.sendError(id, .unsupported_version, "Unsupported protocol version", .{}, .{
+            .version = asked,
+        });
     }
 
     fn sendError(
@@ -1095,23 +1220,67 @@ const Server = struct {
         code: Code,
         comptime fmt: []const u8,
         args: anytype,
-        asked: ?[]const u8,
+        data: ErrorData,
     ) !void {
-        var line: Io.Writer.Allocating = .init(server.gpa);
-        defer line.deinit();
         const message = try std.fmt.allocPrint(server.gpa, fmt, args);
         defer server.gpa.free(message);
-        writeError(&line.writer, id, code, message, asked) catch return error.OutOfMemory;
-        server.sendNow(line.written());
+        const line = try errorLine(server.gpa, id, code, message, data);
+        defer server.gpa.free(line);
+        server.sendNow(line);
     }
 };
+
+/// An error's `data`: the version or the resource asked for.
+const ErrorData = union(enum) { none, version: []const u8, uri: []const u8 };
+
+fn errorLine(
+    gpa: Allocator,
+    id: ?Value,
+    code: Code,
+    message: []const u8,
+    data: ErrorData,
+) Allocator.Error![]u8 {
+    var line: Io.Writer.Allocating = .init(gpa);
+    defer line.deinit();
+    writeError(&line.writer, id, code, message, data) catch return error.OutOfMemory;
+    return line.toOwnedSlice();
+}
+
+/// `_meta.progressToken`, when it is one.
+fn progressToken(params: std.json.ObjectMap) ?Value {
+    const meta = params.get("_meta") orelse return null;
+    if (meta != .object) return null;
+    const token = meta.object.get("progressToken") orelse return null;
+    return if (isId(token)) token else null;
+}
+
+fn writeProgress(
+    arena: Allocator,
+    w: *Io.Writer,
+    token: Value,
+    report: progress.Report,
+) Io.Writer.Error!void {
+    var json: Stringify = .{ .writer = w };
+    try json.beginObject();
+    try field(&json, "jsonrpc", "2.0");
+    try field(&json, "method", "notifications/progress");
+    try json.objectField("params");
+    try json.beginObject();
+    try field(&json, "progressToken", token);
+    try field(&json, "progress", report.done);
+    if (report.total) |total| try field(&json, "total", total);
+    if (report.message.len > 0) try field(&json, "message", try plainText(arena, report.message));
+    try json.endObject();
+    try json.endObject();
+    try w.writeByte('\n');
+}
 
 fn writeError(
     w: *Io.Writer,
     id: ?Value,
     code: Code,
     message: []const u8,
-    asked: ?[]const u8,
+    data: ErrorData,
 ) Io.Writer.Error!void {
     var json: Stringify = .{ .writer = w };
     try json.beginObject();
@@ -1121,8 +1290,13 @@ fn writeError(
     try json.beginObject();
     try field(&json, "code", @backingInt(code));
     try field(&json, "message", message);
-    if (asked) |requested| {
-        try field(&json, "data", .{ .supported = versions, .requested = requested });
+    switch (data) {
+        .none => {},
+        .version => |asked| try field(&json, "data", .{
+            .supported = versions,
+            .requested = asked,
+        }),
+        .uri => |uri| try field(&json, "data", .{ .uri = uri }),
     }
     try json.endObject();
     try json.endObject();
@@ -1139,6 +1313,8 @@ const Result = union(enum) {
     /// The call did not run, or did not end: why, for the model to read.
     refused: []const u8,
     ran: struct { outcome: Outcome, structured: bool },
+    resources,
+    contents: struct { resource: *const Resource, bytes: []const u8 },
 };
 
 /// The whole line answering `id`.
@@ -1182,6 +1358,11 @@ fn writeResult(
             try json.objectField("tools");
             try json.beginObject();
             try json.endObject();
+            if (server.support != null) {
+                try json.objectField("resources");
+                try json.beginObject();
+                try json.endObject();
+            }
             try json.endObject();
             if (server.options.instructions) |text| try field(&json, "instructions", text);
         },
@@ -1199,11 +1380,17 @@ fn writeResult(
             try field(&json, "isError", true);
         },
         .ran => |ran| try writeOutcome(arena, &json, ran.outcome, ran.structured, modern),
+        .resources, .contents => try server.support.?.write(server, arena, &json, result),
     }
     if (modern) {
-        // The tools are fixed while the server runs, and may depend on its environment.
-        if (result == .discover or result == .tools) {
-            try field(&json, "ttlMs", 3_600_000);
+        // What is offered is fixed while the server runs, and may depend on its environment.
+        const fresh_ms: ?u32 = switch (result) {
+            .discover, .tools, .resources => 3_600_000,
+            .contents => 0,
+            else => null,
+        };
+        if (fresh_ms) |ms| {
+            try field(&json, "ttlMs", ms);
             try field(&json, "cacheScope", "private");
         }
         try json.objectField("_meta");
@@ -1223,14 +1410,7 @@ fn writeOutcome(
     structured: bool,
     modern: bool,
 ) Io.Writer.Error!void {
-    const failure: ?[]const u8 = switch (outcome.term) {
-        .exited => |code| if (code == 0) null else std.fmt.allocPrint(
-            arena,
-            "(exit status {d})",
-            .{code},
-        ) catch return error.WriteFailed,
-        else => "(ended by a signal)",
-    };
+    const failure = failureOf(arena, outcome) catch return error.WriteFailed;
     try json.objectField("content");
     try json.beginArray();
     try writeText(arena, json, outcome.stdout);
@@ -1253,13 +1433,192 @@ fn writeOutcome(
 
 /// A text block: `text` without escape sequences, and with U+FFFD for what is not UTF-8.
 fn writeText(arena: Allocator, json: *Stringify, text: []const u8) Io.Writer.Error!void {
+    try json.beginObject();
+    try field(json, "type", "text");
+    try field(json, "text", try plainText(arena, text));
+    try json.endObject();
+}
+
+fn plainText(arena: Allocator, text: []const u8) Io.Writer.Error![]const u8 {
     var plain: Io.Writer.Allocating = .init(arena);
     try ansi.strip(&plain.writer, text);
     var valid: Io.Writer.Allocating = .init(arena);
     try valid.writer.print("{f}", .{std.unicode.fmtUtf8(plain.written())});
+    return valid.written();
+}
+
+/// How a command failed, or null when it did not.
+fn failureOf(arena: Allocator, outcome: Outcome) Allocator.Error!?[]const u8 {
+    return switch (outcome.term) {
+        .exited => |code| if (code == 0) null else try std.fmt.allocPrint(
+            arena,
+            "(exit status {d})",
+            .{code},
+        ),
+        else => "(ended by a signal)",
+    };
+}
+
+// Resources.
+
+/// A resource and the words that print it.
+const Read = struct { resource: Resource, words: []const []const u8 };
+
+/// All the server does for resources, reached through this alone.
+const ResourceSupport = struct {
+    resolve: *const @TypeOf(readsOf),
+    request: *const @TypeOf(requestResource),
+    contents: *const @TypeOf(contentsLine),
+    write: *const @TypeOf(writeResources),
+};
+
+const resource_support: ResourceSupport = .{
+    .resolve = readsOf,
+    .request = requestResource,
+    .contents = contentsLine,
+    .write = writeResources,
+};
+
+/// The words of each resource, with the flags the server was started with. One whose command
+/// does not exist, or would ask or wait for something, is `error.BadTool`.
+fn readsOf(
+    arena: Allocator,
+    root: *const Command,
+    given: []const parse.Occurrence,
+    resources: []const Resource,
+    problem: *[]const u8,
+) error{ OutOfMemory, BadTool }![]const Read {
+    const reads = try arena.alloc(Read, resources.len);
+    for (resources, reads) |resource, *read| {
+        var path: [parse.max_depth]*const Command = undefined;
+        path[0] = root;
+        var depth: usize = 1;
+        for (resource.args) |name| {
+            if (depth == path.len) break;
+            path[depth] = path[depth - 1].findSubcommand(name) orelse break;
+            depth += 1;
+        }
+        const cmd = path[depth - 1];
+        if (cmd.run == null or cmd.reads_stdin or asks(cmd)) return bad(
+            arena,
+            problem,
+            "mcp: the resource \"{s}\" needs a command that runs, asks nothing, and does not " ++
+                "read standard input",
+            .{resource.uri},
+        );
+        var fixed: std.ArrayList([]const u8) = .empty;
+        var flags: std.ArrayList(*const Flag) = .empty;
+        try splitFlags(arena, path[0..depth], given, &fixed, &flags);
+        read.* = .{ .resource = resource, .words = try std.mem.concat(arena, []const u8, &.{
+            resource.args[0 .. depth - 1], fixed.items, resource.args[depth - 1 ..],
+        }) };
+    }
+    return reads;
+}
+
+/// Answers `resources/list`, and starts `resources/read`; see `Server.request`.
+fn requestResource(
+    server: *Server,
+    arena_state: *std.heap.ArenaAllocator,
+    id: Value,
+    method: []const u8,
+    params: std.json.ObjectMap,
+    modern: bool,
+) !bool {
+    const arena = arena_state.allocator();
+    if (std.mem.eql(u8, method, "resources/list")) {
+        // Everything fits one page, so no cursor was ever given out.
+        if (params.contains("cursor")) {
+            try server.fail(id, .invalid_params, "Unknown cursor", .{});
+        } else try server.answer(arena, id, .resources, modern);
+        return false;
+    }
+    if (!std.mem.eql(u8, method, "resources/read")) {
+        try server.fail(id, .method_not_found, "Method not found: {s}", .{method});
+        return false;
+    }
+    const uri = params.get("uri") orelse .null;
+    if (uri != .string) {
+        try server.fail(id, .invalid_params, "uri must be a string", .{});
+        return false;
+    }
+    const read = for (server.reads) |*read| {
+        if (std.mem.eql(u8, read.resource.uri, uri.string)) break read;
+    } else {
+        const code: Code = if (modern) .invalid_params else .resource_not_found;
+        try server.sendError(id, code, "Resource not found", .{}, .{ .uri = uri.string });
+        return false;
+    };
+    return server.launch(arena_state, .{
+        .arena = undefined,
+        .id = id,
+        .modern = modern,
+        .kind = .{ .resource = &read.resource },
+        .words = read.words,
+        .progress_token = progressToken(params),
+    });
+}
+
+/// The answer to `resources/read`: what the command printed, or an error with what it said.
+fn contentsLine(
+    server: *Server,
+    arena: Allocator,
+    call: *const Call,
+    outcome: Outcome,
+) Allocator.Error![]const u8 {
+    if (try failureOf(arena, outcome)) |failure| {
+        const said = plainText(arena, outcome.stderr) catch return error.OutOfMemory;
+        return server.refusal(arena, call, try std.mem.concat(arena, u8, &.{ said, failure }));
+    }
+    return resultLine(server, arena, call.id, .{ .contents = .{
+        .resource = call.kind.resource,
+        .bytes = outcome.stdout,
+    } }, call.modern);
+}
+
+/// The fields of `Result.resources` and `Result.contents`.
+fn writeResources(
+    server: *const Server,
+    arena: Allocator,
+    json: *Stringify,
+    result: Result,
+) Io.Writer.Error!void {
+    try json.objectField(@tagName(result));
+    try json.beginArray();
+    if (result == .contents) {
+        try writeContents(arena, json, result.contents.resource, result.contents.bytes);
+    } else for (server.reads) |read| try writeResource(json, read.resource);
+    try json.endArray();
+}
+
+fn writeResource(json: *Stringify, resource: Resource) Io.Writer.Error!void {
     try json.beginObject();
-    try field(json, "type", "text");
-    try field(json, "text", valid.written());
+    try field(json, "uri", resource.uri);
+    try field(json, "name", resource.name);
+    if (resource.title) |title| try field(json, "title", title);
+    if (resource.description) |text| try field(json, "description", text);
+    if (resource.mime_type) |kind| try field(json, "mimeType", kind);
+    try json.endObject();
+}
+
+/// The one part of a resource's contents: as text, or in base 64 when it is not UTF-8.
+fn writeContents(
+    arena: Allocator,
+    json: *Stringify,
+    resource: *const Resource,
+    bytes: []const u8,
+) Io.Writer.Error!void {
+    try json.beginObject();
+    try field(json, "uri", resource.uri);
+    if (resource.mime_type) |kind| try field(json, "mimeType", kind);
+    if (std.unicode.utf8ValidateSlice(bytes)) {
+        try field(json, "text", bytes);
+    } else {
+        const encoder = std.base64.standard.Encoder;
+        const buffer = arena.alloc(u8, encoder.calcSize(bytes.len)) catch
+            return error.WriteFailed;
+        try field(json, "blob", encoder.encode(buffer, bytes));
+    }
     try json.endObject();
 }
 
@@ -1279,14 +1638,26 @@ fn sameId(a: Value, b: Value) bool {
 }
 
 /// Runs the app again, as `<executable> <words>`.
-fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anyerror!Outcome {
+fn runProcess(server: *Server, call: *Call) anyerror!Outcome {
     // `check` compiles the library for WASI, which has no processes.
     if (comptime builtin.os.tag == .wasi) return error.Unsupported;
     const io = server.io;
-    const argv = try std.mem.concat(arena, []const u8, &.{ &.{server.executable}, words });
+    const arena = call.arena.allocator();
+    const argv = try std.mem.concat(arena, []const u8, &.{ &.{server.executable}, call.words });
+    var environ = server.environ;
+    var keyed: std.process.Environ.Map = undefined;
+    var finder: progress.Finder = undefined;
+    if (call.progress_token != null) {
+        finder = .{ .key = try progress.newKey(io) };
+        keyed = try environ.clone(server.gpa);
+        errdefer keyed.deinit();
+        try keyed.put(progress.variable, &finder.key);
+        environ = &keyed;
+    }
+    defer if (environ == &keyed) keyed.deinit();
     var tree: proctree.Tree = try .spawn(io, .{
         .argv = argv,
-        .environ_map = server.environ,
+        .environ_map = environ,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
@@ -1296,7 +1667,13 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
     // Apart from the child, whose `wait` closes what it still has.
     var pipes = [_]Pipe{
         .{ .file = tree.child.stdout.? },
-        .{ .file = tree.child.stderr.? },
+        .{
+            .file = tree.child.stderr.?,
+            .reports = if (call.progress_token != null)
+                .{ .call = call, .finder = &finder }
+            else
+                null,
+        },
     };
     defer for (&pipes) |*pipe| {
         pipe.file.close(io);
@@ -1359,6 +1736,8 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
 const Pipe = struct {
     file: Io.File,
     text: std.ArrayList(u8) = .empty,
+    /// Where reports of progress are found and sent from, rather than kept as text.
+    reports: ?struct { call: *Call, finder: *progress.Finder } = null,
 
     /// Reads to the end.
     fn read(pipe: *Pipe, server: *Server) anyerror!void {
@@ -1370,6 +1749,9 @@ const Pipe = struct {
                 else => |e| return e,
             };
             pipe.text.items.len += n;
+            if (pipe.reports) |reports| while (reports.finder.next(&pipe.text)) |report| {
+                try server.sendProgress(reports.call, report);
+            };
             if (pipe.text.items.len > server.options.max_output) return error.StreamTooLong;
         }
     }
@@ -1459,7 +1841,16 @@ const test_support = struct {
 
     /// Stands in for the process: writes the words, one to a line, as the command would
     /// write its output.
-    fn echo(_: *Server, arena: Allocator, words: []const []const u8) anyerror!Outcome {
+    fn echo(server: *Server, call: *Call) anyerror!Outcome {
+        const arena = call.arena.allocator();
+        const words = call.words;
+        if (call.progress_token != null) for ([_]u64{ 1, 3, 2, 4 }) |done| {
+            try server.sendProgress(call, .{
+                .done = done,
+                .total = if (done == 4) 4 else null,
+                .message = if (done == 4) "\x1b[1mdone\x1b[0m \xff" else "",
+            });
+        };
         const status: u8 = if (std.mem.eql(u8, words[words.len - 1], "fail")) 2 else 0;
         return .{
             .stdout = if (std.mem.eql(u8, words[1], "list"))
@@ -1471,11 +1862,30 @@ const test_support = struct {
         };
     }
 
+    const resources = [_]Resource{
+        .{
+            .uri = "app://rows",
+            .name = "rows",
+            .mime_type = "application/json",
+            .args = &.{ "db", "list", "-o", "json" },
+        },
+        .{ .uri = "app://broken", .name = "broken", .args = &.{ "db", "list", "fail" } },
+    };
+
     /// Serves `messages` one after the other, each after the answer to the one before.
     fn session(arena: Allocator, messages: []const []const u8) ![]const Value {
+        return sessionWith(arena, messages, &.{});
+    }
+
+    fn sessionWith(
+        arena: Allocator,
+        messages: []const []const u8,
+        offered_resources: []const Resource,
+    ) ![]const Value {
         var out: Io.Writer.Allocating = .init(arena);
         var environ: std.process.Environ.Map = .init(arena);
         try environ.put("APP_OWNER", "ann");
+        var problem: []const u8 = "";
         var server: Server = .{
             .io = testing.io,
             .gpa = testing.allocator,
@@ -1484,6 +1894,8 @@ const test_support = struct {
             .version = "1.2.3",
             .options = .{ .instructions = "Set, then list." },
             .tools = try tools(arena, &.{}),
+            .support = if (offered_resources.len > 0) &resource_support else null,
+            .reads = try readsOf(arena, &root, &.{}, offered_resources, &problem),
             .environ = &environ,
             .executable = "app",
             .runner = echo,
@@ -1696,6 +2108,146 @@ test "tools/call: results, failures, and arguments refused" {
         \\{"jsonrpc": "2.0", "id": 1, "error": {
         \\  "code": -32602, "message": "Unknown tool: app_mcp"}}]
     );
+}
+
+test "progress: only for a call that asked, forward only, and before the result" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\"," ++
+        "\"params\":{\"_meta\":{" ++
+        "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," ++
+        "\"io.modelcontextprotocol/clientCapabilities\":{},\"progressToken\":{s}}," ++
+        "\"name\":\"app_db_list\"}}";
+    inline for (.{ "\"p\"", "12" }) |token| {
+        const answers = try test_support.session(arena, &.{
+            comptime std.fmt.comptimePrint(quoted(call), .{token}),
+        });
+        try testing.expectEqual(4, answers.len);
+        for (answers[0..3], [_]i64{ 1, 3, 4 }) |answer, done| {
+            try testing.expectEqualStrings(
+                "notifications/progress",
+                answer.object.get("method").?.string,
+            );
+            try testing.expect(!answer.object.contains("id"));
+            const params = answer.object.get("params").?;
+            try testing.expectEqual(done, params.object.get("progress").?.integer);
+            const text = try std.json.Stringify.valueAlloc(
+                arena,
+                params.object.get("progressToken").?,
+                .{},
+            );
+            try testing.expectEqualStrings(token, text);
+        }
+        const last = answers[2].object.get("params").?.object;
+        try testing.expectEqual(4, last.get("total").?.integer);
+        try testing.expectEqualStrings("done \u{fffd}", last.get("message").?.string);
+        try testing.expectEqual(7, answers[3].object.get("id").?.integer);
+    }
+    // A token of another type is none.
+    const refused = try test_support.session(arena, &.{
+        comptime std.fmt.comptimePrint(quoted(call), .{"[1]"}),
+    });
+    try testing.expectEqual(1, refused.len);
+}
+
+/// `text` as a format string whose only argument is `{s}`.
+fn quoted(comptime text: []const u8) []const u8 {
+    comptime {
+        @setEvalBranchQuota(10_000);
+        var out: []const u8 = "";
+        var i: usize = 0;
+        while (i < text.len) : (i += 1) {
+            if (std.mem.startsWith(u8, text[i..], "{s}")) {
+                out = out ++ "{s}";
+                i += 2;
+            } else out = out ++ switch (text[i]) {
+                '{', '}' => &[_]u8{ text[i], text[i] },
+                else => &[_]u8{text[i]},
+            };
+        }
+        return out;
+    }
+}
+
+test "resources: listed, read, and refused, in each revision" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," ++
+        "\"io.modelcontextprotocol/clientCapabilities\":{}}";
+    const list = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\",\"params\":{" ++
+        meta ++ "}}";
+    const modern = try test_support.sessionWith(arena, &.{
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"server/discover\",\"params\":{" ++ meta ++ "}}",
+        list,
+        try std.mem.replaceOwned(u8, arena, list, "list\",\"params\":{", "read\",\"params\":{" ++
+            "\"uri\":\"app://rows\","),
+        try std.mem.replaceOwned(u8, arena, list, "list\",\"params\":{", "read\",\"params\":{" ++
+            "\"uri\":\"app://none\","),
+        try std.mem.replaceOwned(u8, arena, list, "list\",\"params\":{", "read\",\"params\":{" ++
+            "\"uri\":\"app://broken\","),
+        try std.mem.replaceOwned(u8, arena, list, "/list", "/subscribe"),
+    }, &test_support.resources);
+    const wanted = [_][]const u8{
+        "\"capabilities\":{\"tools\":{},\"resources\":{}}",
+        "\"resources\":[{\"uri\":\"app://rows\",\"name\":\"rows\",\"mimeType\":" ++
+            "\"application/json\"},{\"uri\":\"app://broken\",\"name\":\"broken\"}]," ++
+            "\"ttlMs\":3600000,\"cacheScope\":\"private\"",
+        "\"contents\":[{\"uri\":\"app://rows\",\"mimeType\":\"application/json\"," ++
+            "\"text\":\"{\\\"rows\\\": [1, 2.50]}\\n\"}],\"ttlMs\":0,\"cacheScope\":\"private\"",
+        "\"error\":{\"code\":-32602,\"message\":\"Resource not found\"," ++
+            "\"data\":{\"uri\":\"app://none\"}}",
+        "\"error\":{\"code\":-32603,\"message\":\"app: no \u{fffd}\\n(exit status 2)\"," ++
+            "\"data\":{\"uri\":\"app://broken\"}}",
+        "\"code\":-32601",
+    };
+    for (wanted, modern) |part, answer| try expectPart(arena, part, answer);
+
+    for (legacy_versions) |version| {
+        const legacy = try test_support.sessionWith(arena, &.{
+            try std.fmt.allocPrint(arena, "{{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":" ++
+                "\"initialize\",\"params\":{{\"protocolVersion\":\"{s}\"}}}}", .{version}),
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/read\"," ++
+                "\"params\":{\"uri\":\"app://none\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\"," ++
+                "\"params\":{\"uri\":\"app://rows\"}}",
+        }, &test_support.resources);
+        try expectPart(arena, "\"resources\":{}", legacy[0]);
+        try testing.expect(!legacy[1].object.get("result").?.object.contains("ttlMs"));
+        try expectPart(arena, "\"code\":-32002", legacy[2]);
+        try expectPart(arena, "\"text\":", legacy[3]);
+    }
+}
+
+fn expectPart(arena: Allocator, part: []const u8, value: Value) !void {
+    const text = try Stringify.valueAlloc(arena, value, .{});
+    if (std.mem.indexOf(u8, text, part) != null) return;
+    std.debug.print("expected to contain:\n{s}\ngot:\n{s}\n", .{ part, text });
+    return error.TestUnexpectedResult;
+}
+
+test "resources: the server's flags reach their commands; one that would ask is refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const root = &test_support.root;
+    var problem: []const u8 = "";
+    const reads = try readsOf(arena, root, &.{.{
+        .flag = &root.persistent_flags[0],
+        .value = "dev",
+        .source = .argv,
+    }}, &test_support.resources, &problem);
+    try testing.expectEqualStrings(
+        "db list --profile=dev -o json",
+        try std.mem.join(arena, " ", reads[0].words),
+    );
+    for ([_][]const u8{ "drop", "nothing" }) |name| {
+        const refused = [_]Resource{.{ .uri = "app://x", .name = "x", .args = &.{ "db", name } }};
+        try testing.expectError(error.BadTool, readsOf(arena, root, &.{}, &refused, &problem));
+        try testing.expect(std.mem.indexOf(u8, problem, "app://x") != null);
+    }
 }
 
 test "malformed messages" {

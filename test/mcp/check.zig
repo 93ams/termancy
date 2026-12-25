@@ -161,7 +161,7 @@ pub fn main(init: std.process.Init) !void {
         meta ++ "}}");
     const tools = (try client.result(1)).get("tools").?.array.items;
     const names = [_][]const u8{
-        "echo", "list", "raw", "boom", "flood", "beat", "detach", "slow", "wipe",
+        "echo", "list", "raw", "boom", "flood", "beat", "detach", "slow", "wipe", "work",
     };
     try expect(tools.len == names.len);
     for (names, tools) |name, tool| {
@@ -231,6 +231,22 @@ pub fn main(init: std.process.Init) !void {
     );
     try client.call(9, "wipe", "{}");
     try expectText("wiped\n", try client.text(9, false, 0));
+
+    // Progress comes while the command runs, to a client that asked, and is not in the result.
+    try client.send("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{" ++
+        meta[0 .. meta.len - 1] ++ ",\"progressToken\":\"p\"},\"name\":\"mcp-app_work\"}}");
+    for (1..4) |done| {
+        const params = (try client.receive()).get("params").?.object;
+        try expectText("p", params.get("progressToken").?.string);
+        try expect(params.get("progress").?.integer == done);
+        try expect(params.get("total").?.integer == 3);
+        try expectText("step", params.get("message").?.string);
+    }
+    const heard = (try client.result(11)).get("content").?.array.items;
+    try expectText("heard\n", heard[0].object.get("text").?.string);
+    try expectText("begin end\n", heard[1].object.get("text").?.string);
+    try client.call(12, "work", "{}");
+    try expectText("alone\n", try client.text(12, false, 0));
 
     // Lines that are no messages: malformed, and longer than the server reads.
     try client.send("{\"jsonrpc\":");
@@ -331,6 +347,23 @@ pub fn main(init: std.process.Init) !void {
     try waitForSilence(io, late);
     try brief.call(2, "wipe", "{}");
     try expectText("wiped\n", try brief.text(2, false, 0));
+    // What there is to read, bytes that are no text included.
+    for ([_][2][]const u8{
+        .{ "rows", "\"text\":\"[\\n  {\\n    \\\"name\\\": \\\"a\\\"" },
+        .{ "bytes", "\"blob\":\"/wAB\"" },
+    }, 3..) |pair, id| {
+        try brief.send(try std.fmt.allocPrint(
+            arena,
+            "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"resources/read\",\"params\":{{{s}," ++
+                "\"uri\":\"app://{s}\"}}}}",
+            .{ id, meta, pair[0] },
+        ));
+        const read = try brief.result(@intCast(id));
+        try expectContains(
+            try std.json.Stringify.valueAlloc(arena, read.get("contents").?, .{}),
+            pair[1],
+        );
+    }
     try brief.finish();
 
     // A signal that ends the server stops its calls with what they started, one that ignores

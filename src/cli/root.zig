@@ -150,6 +150,7 @@ pub const internal = struct {
     pub const dirs = @import("dirs.zig");
     pub const usage = @import("usage.zig");
     pub const secret_input = @import("secret_input.zig");
+    pub const progress = @import("progress.zig");
 };
 
 const spec = internal.spec;
@@ -194,6 +195,7 @@ test {
     std.testing.refAllDecls(internal.dirs);
     std.testing.refAllDecls(internal.usage);
     std.testing.refAllDecls(internal.secret_input);
+    std.testing.refAllDecls(internal.progress);
     std.testing.refAllDecls(flow);
     std.testing.refAllDecls(i18n.messages);
     std.testing.refAllDecls(version);
