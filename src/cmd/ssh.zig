@@ -745,7 +745,8 @@ const Remote = struct {
         };
         const known = try verifier.read();
         defer ctx.gpa.free(known);
-        var preference: [8][]const u8 = undefined;
+        // The client reads it again whenever it changes keys.
+        const preference = try ctx.arena.alloc([]const u8, 8);
         const config: sys.ssh.Client.Config = .{
             .user = hop.user,
             .identities = identities.items,
@@ -758,7 +759,7 @@ const Remote = struct {
                 host,
                 hop.port,
                 &sys.ssh.transport.host_key_algorithms,
-                &preference,
+                preference,
             ),
         };
         const connected = if (remote.hops.items.len > 0)

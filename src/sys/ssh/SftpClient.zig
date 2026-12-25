@@ -646,11 +646,13 @@ pub const TreeResult = struct {
     files: usize = 0,
     /// Entries left out: symbolic links, devices, and names this system has no file for.
     skipped: usize = 0,
+    directories: usize = 0,
 };
 
 /// Fetches everything under the directory `remote` into `dir`. Nothing is written outside
 /// `dir`, whatever the server lists: links are neither made nor followed, on either side.
-/// `max_size` is for each file.
+/// `max_size` is for each file; there is no limit on all of them together but their number,
+/// a million (error.TooManyEntries).
 pub fn getTree(s: *SftpClient, remote: []const u8, dir: Io.Dir, options: GetOptions) !TreeResult {
     var result: TreeResult = .{};
     try s.getLevel(remote, dir, options, &result, 0);
@@ -658,6 +660,7 @@ pub fn getTree(s: *SftpClient, remote: []const u8, dir: Io.Dir, options: GetOpti
 }
 
 const max_depth = 64;
+const max_entries = 1_000_000;
 
 fn getLevel(
     s: *SftpClient,
@@ -672,6 +675,8 @@ fn getLevel(
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     for (try s.list(arena, remote)) |entry| {
+        if (result.files + result.skipped + result.directories == max_entries)
+            return error.TooManyEntries;
         const path = try std.mem.concat(arena, u8, &.{ remote, "/", entry.name });
         const kind = if (entry.stat.kind != .unknown) entry.stat.kind else (try s.lstat(path)).kind;
         // `list` lets no `/` or `..` through; Windows has more ways out of a directory.
@@ -682,6 +687,7 @@ fn getLevel(
             try s.get(path, dir, entry.name, options);
             result.files += 1;
         } else {
+            result.directories += 1;
             dir.createDir(s.io, entry.name, .default_dir) catch |err| switch (err) {
                 error.PathAlreadyExists => {},
                 else => |e| return e,

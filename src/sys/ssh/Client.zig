@@ -85,7 +85,8 @@ pub const Config = struct {
     /// The version this client says it is.
     version: []const u8 = "SSH-2.0-termancy",
     /// The host key algorithms to offer, best first (put the kinds already known for the
-    /// host first, as `KnownHosts.algorithms` gives).
+    /// host first, as `KnownHosts.algorithms` gives). Not copied: it is read again whenever
+    /// the keys are changed.
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
     /// When to exchange new keys.
     rekey: transport_layer.Rekey = .{},

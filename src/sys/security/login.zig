@@ -842,6 +842,7 @@ const TestProvider = struct {
     expires_in: u32 = 3600,
     deny: bool = false,
     broken: bool = false,
+    redirects: bool = false,
     pad: usize = 0,
     visits: enum { back, strays_first, never, fails } = .back,
 
@@ -879,6 +880,10 @@ const TestProvider = struct {
         try p.lock.lock(testing.io);
         defer p.lock.unlock(testing.io);
         var status: std.http.Status = .ok;
+        if (p.redirects) return request.respond("", .{
+            .status = .temporary_redirect,
+            .extra_headers = &.{.{ .name = "location", .value = "/token" }},
+        });
         const text = if (p.broken) broken: {
             status = .bad_gateway;
             break :broken "<html>secret-body</html>";
@@ -1167,6 +1172,12 @@ test "a login refused, or never finished, leaves nothing" {
     l.timeout = .fromMilliseconds(50);
     try testing.expectError(error.LoginTimedOut, l.login(.browser, &ui));
     try testing.expectEqual(null, f.kept.text());
+    // What goes to an endpoint goes nowhere else.
+    f.provider = .{ .listener = f.provider.listener, .redirects = true };
+    l.timeout = .fromSeconds(60);
+    try testing.expectError(error.ProviderUnreachable, l.login(.browser, &ui));
+    try testing.expectEqual(0, f.provider.serial);
+    l.timeout = .fromMilliseconds(50);
     // Without a code to offer, a browser that does not open leaves the URL to visit.
     f.provider.visits = .fails;
     try testing.expectError(error.LoginTimedOut, l.login(.browser, &ui));
@@ -1183,9 +1194,8 @@ test "no keychain: refused before the browser opens, or a file, if the program c
     l.allow_file = true;
     try l.login(.browser, &ui);
     try expectToken("access-1", try l.accessToken(testing.allocator));
-    const st = try f.tmp.dir.statFile(testing.io, "login/default", .{});
-    if (try files.honorsModes(f.tmp.dir))
-        try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+    // `files.Store`'s own tests see to its mode.
+    _ = try f.tmp.dir.statFile(testing.io, "login/default", .{});
     // Once there is a keychain, the next login moves there.
     f.kept.works = true;
     try l.login(.browser, &ui);

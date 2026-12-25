@@ -434,7 +434,13 @@ fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
     try testing.expectEqual(Seen{ .done = data.len, .total = data.len }, seen);
     const st = try s.lstat(try at.at("d/f"));
     try testing.expectEqual(data.len, st.size.?);
-    if (try files.honorsModes(tmp)) try testing.expectEqual(0o600, st.mode.?);
+    if (builtin.os.tag != .windows) {
+        // What the file system makes of the mode; drvfs, for one, keeps none.
+        const private: files.WriteOptions = .{ .permissions = files.private_file };
+        try files.writeAtomic(testing.io, tmp, "probe", "", private);
+        const probe = try tmp.statFile(testing.io, "probe", .{});
+        try testing.expectEqual(probe.permissions.toMode() & 0o777, st.mode.?);
+    }
 
     seen = .{};
     try s.get(try at.at("d/f"), tmp, "back", .{ .progress = progress });

@@ -176,9 +176,12 @@ fn runDemo(ctx: *cli.Context, flags: DemoFlags) !void {
         .opener = .{ .context = &demo, .open = Demo.visit },
         .dir = flags.dir,
     };
-    const own = ctx.user_data;
-    defer ctx.user_data = own;
+    const own, const environ = .{ ctx.user_data, ctx.environ };
+    defer ctx.user_data, ctx.environ = .{ own, environ };
     ctx.user_data = &service;
+    // No proxy has a part in it, whatever the environment says.
+    const none: std.process.Environ.Map = .init(ctx.arena);
+    ctx.environ = &none;
     // The browser is `Demo.visit`: no use telling the user where it went.
     var quiet: std.Io.Writer.Discarding = .init(&.{});
     const err_out = ctx.err;
