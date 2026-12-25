@@ -8,6 +8,7 @@ const cli = @import("cli");
 const field = @import("field");
 const term = @import("term");
 const tape = @import("record/tape.zig");
+const cast_zig = @import("record/cast.zig");
 const session = @import("record/session.zig");
 const output = @import("record/output.zig");
 const themes = @import("record/theme.zig");
@@ -16,26 +17,34 @@ const Io = std.Io;
 
 const RunFlags = struct {
     output: []const []const u8 = &.{},
+    set: []const []const u8 = &.{},
 };
 const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields = .{
-    .output = .{ .help = "Also write this (repeatable): .gif, .png, .txt, .svg, .mp4, " ++
-        "or a directory/ of frames" },
+    .output = .{ .help = "Also write this (repeatable): .gif, .png, .txt, .svg, .cast, " ++
+        ".mp4, or a directory/ of frames" },
+    .set = .{ .help = "Apply a tape's setting, over its own (repeatable): \"FontSize 18\"" },
 } }}), .{ .fields = .{
     .output = .{ .short = 'o' },
+    .set = .{ .value_name = "setting" },
 } });
 
 pub const command = cli.command(.{
     .name = "record",
-    .summary = "Record terminal sessions from tapes, as GIFs and more (vhs)",
+    .summary = "Record terminal sessions from tapes, as GIFs and more (vhs, asciinema)",
     .description =
     \\Run a tape (a script of commands: Type "text", Enter, Sleep 2s, Wait /regex/, ...)
     \\in a shell on a pseudo-terminal and record what the terminal shows. Tapes written
     \\for vhs run as they are. Outputs (Output lines, or -o): .gif, .png (the last frame),
     \\a directory/ of PNG frames, .txt or .ascii (each screen as text, for golden tests),
-    \\.svg (animated, sharp at any size), and .mp4 or .webm (needs ffmpeg). Fonts are the
-    \\machine's: Set FontFamily names one, else a common monospace font is found.
+    \\.svg (animated, sharp at any size), .cast (for asciinema's players), and .mp4 or .webm
+    \\(needs ffmpeg). Fonts are the machine's: Set FontFamily names one, else a common
+    \\monospace font is found.
+    \\
+    \\A recording made with asciinema (a .cast file, v2 or v3) is converted: it plays in a
+    \\terminal of the size it was made in, no shell is started, and the outputs are the same.
+    \\--set gives it the look a tape's Set lines would.
     ,
-    .args = .{ .min = 1, .max = 1, .usage = "<file.tape>" },
+    .args = .{ .min = 1, .max = 1, .usage = "<file.tape|file.cast>" },
     .flags = run_flags,
     .logging = true,
     .examples =
@@ -43,6 +52,7 @@ pub const command = cli.command(.{
     \\termancy record demo.tape
     \\termancy record demo.tape -o demo.svg -o golden.txt
     \\termancy record validate demo.tape
+    \\termancy record session.cast -o session.gif --set "Theme Dracula"
     ,
     .subcommands = .{
         cli.command(.{
@@ -110,9 +120,38 @@ fn readTape(ctx: *cli.Context, path: []const u8) ![]const tape.Line {
     };
 }
 
+/// The largest `.cast` read: hours of a busy session.
+const max_cast_size = 64 << 20;
+
+fn readCast(ctx: *cli.Context, path: []const u8) !cast_zig.Cast {
+    const limit: Io.Limit = .limited(max_cast_size);
+    const text = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, limit) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return ctx.fail("{s}: cannot read it ({s})", .{ path, @errorName(err) });
+    };
+    var diag: cast_zig.Diagnostic = .{};
+    return cast_zig.parse(ctx.arena, text, &diag) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ParseFailed => ctx.fail("{s}:{d}: {s}", .{ path, diag.line, diag.message }),
+    };
+}
+
 fn record(ctx: *cli.Context, flags: RunFlags) !void {
     const path = ctx.args[0];
-    const lines = try readTape(ctx, path);
+    const is_cast = std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".cast");
+    const cast = if (is_cast) try readCast(ctx, path) else null;
+    var all: std.ArrayList(tape.Line) = .empty;
+    if (!is_cast) try all.appendSlice(ctx.arena, try readTape(ctx, path));
+    for (flags.set) |text| {
+        const line = try std.mem.concat(ctx.arena, u8, &.{ "Set ", text });
+        var diag: tape.Diagnostic = .{};
+        const parsed = tape.parse(ctx.arena, line, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ParseFailed => return ctx.usageError("--set {s}: {s}", .{ text, diag.message }),
+        };
+        try all.appendSlice(ctx.arena, parsed);
+    }
+    const lines = all.items;
     // Outputs must be known kinds before anything runs.
     var outputs: std.ArrayList([]const u8) = .empty;
     for (lines) |line| {
@@ -125,7 +164,7 @@ fn record(ctx: *cli.Context, flags: RunFlags) !void {
     );
     for (outputs.items) |out| if (output.kindOf(out) == null) {
         return ctx.usageError(
-            "{s}: an output must end in .gif, .png, .txt, .ascii, .svg, .mp4, .webm, or /",
+            "{s}: an output must end in .gif, .png, .txt, .ascii, .svg, .cast, .mp4, .webm, or /",
             .{out},
         );
     };
@@ -183,15 +222,13 @@ fn record(ctx: *cli.Context, flags: RunFlags) !void {
     errdefer display.clear() catch {};
 
     var reporter: Reporter = .{ .arena = ctx.arena };
-    var recording = session.run(
-        ctx.gpa,
-        ctx.io,
-        ctx.environ,
-        lines,
-        config,
-        .{ painter.cell_width, painter.cell_height },
-        .{ .context = &reporter, .fail = Reporter.fail },
-    ) catch |err| switch (err) {
+    const report: session.Reporter = .{ .context = &reporter, .fail = Reporter.fail };
+    const cell = [2]usize{ painter.cell_width, painter.cell_height };
+    const recorded = if (cast) |c|
+        session.fromCast(ctx.gpa, c, lines, config, report)
+    else
+        session.run(ctx.gpa, ctx.io, ctx.environ, lines, config, cell, report);
+    var recording = recorded catch |err| switch (err) {
         error.RecordFailed => {
             try endSteps(ctx, &display, steps, 0);
             const message = reporter.message orelse "the recording failed";
@@ -428,6 +465,7 @@ const testing = std.testing;
 
 test {
     std.testing.refAllDecls(tape);
+    std.testing.refAllDecls(cast_zig);
     std.testing.refAllDecls(session);
     std.testing.refAllDecls(output);
     std.testing.refAllDecls(themes);

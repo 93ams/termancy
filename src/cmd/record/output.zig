@@ -1,6 +1,7 @@
 //! Writing a recording: a GIF; PNG frames into a directory; the screens as text (golden
-//! files for tests); an animated SVG (crisp at any size, small, for READMEs); or MP4 and
-//! WebM through ffmpeg when it is installed. And the screenshots a tape took.
+//! files for tests); an animated SVG (crisp at any size, small, for READMEs); a `.cast` for
+//! asciinema's players; or MP4 and WebM through ffmpeg when it is installed. And the
+//! screenshots a tape took.
 
 const std = @import("std");
 const term = @import("term");
@@ -12,15 +13,16 @@ const Frame = session.Frame;
 
 pub const Error = error{ WriteFailed, Unsupported, Canceled } || Allocator.Error;
 
-pub const Kind = enum { gif, png_frames, png, text, svg, video };
+pub const Kind = enum { gif, png_frames, png, text, svg, cast, video };
 
 /// What `path`'s extension asks for.
 pub fn kindOf(path: []const u8) ?Kind {
     if (std.mem.endsWith(u8, path, "/") or std.mem.endsWith(u8, path, "\\")) return .png_frames;
     const ext = std.fs.path.extension(path);
     const kinds = [_]struct { []const u8, Kind }{
-        .{ ".gif", .gif }, .{ ".png", .png },   .{ ".txt", .text },   .{ ".ascii", .text },
-        .{ ".svg", .svg }, .{ ".mp4", .video }, .{ ".webm", .video }, .{ ".mov", .video },
+        .{ ".gif", .gif },   .{ ".png", .png },   .{ ".txt", .text },   .{ ".ascii", .text },
+        .{ ".svg", .svg },   .{ ".mp4", .video }, .{ ".webm", .video }, .{ ".mov", .video },
+        .{ ".cast", .cast },
     };
     for (kinds) |k| if (std.ascii.eqlIgnoreCase(k[0], ext)) return k[1];
     return null;
@@ -151,6 +153,7 @@ pub fn write(
         .png => try writeLastPng(gpa, io, path, recording, drawing),
         .text => try writeText(gpa, io, path, recording),
         .svg => try writeSvg(gpa, io, path, recording, timeline),
+        .cast => try writeCast(gpa, io, path, recording),
         .video => try writeVideo(gpa, io, path, recording, timeline, drawing, environ),
     }
 }
@@ -316,6 +319,71 @@ fn writeText(gpa: Allocator, io: Io, path: []const u8, recording: *const Recordi
     const file = try createFile(io, path);
     defer file.close(io);
     file.writeStreamingAll(io, out.written()) catch return error.WriteFailed;
+}
+
+/// An asciicast v2 file: the changes from each frame to the next, as the escape sequences
+/// that draw them. Made from the frames rather than from what the shell printed, so what a
+/// tape hid (`Hide`) is not in the file, as text either.
+fn writeCast(gpa: Allocator, io: Io, path: []const u8, recording: *const Recording) Error!void {
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    formatCast(gpa, &out.writer, recording) catch return error.OutOfMemory;
+    const file = try createFile(io, path);
+    defer file.close(io);
+    file.writeStreamingAll(io, out.written()) catch return error.WriteFailed;
+}
+
+fn formatCast(gpa: Allocator, w: *Io.Writer, recording: *const Recording) !void {
+    const size = recording.size;
+    const head = "{{\"version\": 2, \"width\": {d}, \"height\": {d}";
+    try w.print(head, .{ size.width, size.height });
+    if (recording.config.title.len > 0) {
+        try w.writeAll(", \"title\": ");
+        try std.json.Stringify.encodeJsonString(recording.config.title, .{}, w);
+    }
+    try w.writeAll("}\n");
+    var renderer: term.Renderer = .init(gpa, .{ .mode = .full_screen });
+    defer renderer.deinit();
+    var buffer: term.Buffer = .init(gpa);
+    defer buffer.deinit();
+    var changes: Io.Writer.Allocating = .init(gpa);
+    defer changes.deinit();
+    var at: f64 = 0;
+    var visible = true;
+    var shape: term.vt.CursorShape = .block;
+    for (recording.frames.items) |frame| {
+        try buffer.reset(size.width, size.height);
+        @memcpy(buffer.cells.items, frame.cells);
+        // shortcut: hyperlinks are dropped, as a recording does not keep their addresses;
+        // keep `Screen.links` in it to write them.
+        for (buffer.cells.items) |*c| c.link = 0;
+        changes.clearRetainingCapacity();
+        const c = &changes.writer;
+        try renderer.draw(c, &buffer, .{});
+        try renderer.moveCursor(c, frame.row, frame.column);
+        if (frame.cursor_visible != visible)
+            try term.ansi.setMode(c, .cursor_visible, frame.cursor_visible);
+        visible = frame.cursor_visible;
+        if (frame.cursor_shape != shape) try c.print(term.ansi.csi ++ "{d} q", .{
+            @as(u8, switch (frame.cursor_shape) {
+                .block => 2,
+                .underline => 4,
+                .bar => 6,
+            }),
+        });
+        shape = frame.cursor_shape;
+        try castEvent(w, at, changes.written());
+        at += @as(f64, @floatFromInt(frame.duration.nanoseconds)) / 1e9 /
+            recording.config.playback_speed;
+    }
+    // Nothing more, but how long the last frame shows.
+    try castEvent(w, at, "");
+}
+
+fn castEvent(w: *Io.Writer, seconds: f64, text: []const u8) !void {
+    try w.print("[{d:.3}, \"o\", ", .{seconds});
+    try std.json.Stringify.encodeJsonString(text, .{}, w);
+    try w.writeAll("]\n");
 }
 
 /// An animated SVG: each frame a group shown in its time by CSS keyframes, text as text.
@@ -491,4 +559,50 @@ test kindOf {
     try testing.expectEqual(Kind.text, kindOf("golden.ascii").?);
     try testing.expectEqual(Kind.video, kindOf("x.MP4").?);
     try testing.expectEqual(null, kindOf("x.doc"));
+}
+
+test "a .cast is what it was made from, whatever was resized or hidden" {
+    const gpa = testing.allocator;
+    const Reporter = struct {
+        fn fail(_: *anyopaque, _: u32, message: []const u8) void {
+            std.debug.print("{s}\n", .{message});
+        }
+    };
+    var context: u8 = 0;
+    const report: session.Reporter = .{ .context = &context, .fail = Reporter.fail };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const cast = @import("cast.zig");
+    var diag: cast.Diagnostic = .{};
+    const source =
+        \\{"version": 2, "width": 10, "height": 3, "title": "a \"b\""}
+        \\[0.001, "o", "\u001b[1;38;5;1mred\u001b[0m \u001b[?25l\u00e9\u4e2d"]
+        \\[0.5, "o", "\r\n\u001b]8;;https://x\u0007link\u001b]8;;\u0007\u001b[6n"]
+        \\[0.501, "o", "\u001b[?25h\u001b[6 q"]
+        \\[1, "r", "12x2"]
+        \\[1.5, "o", "\r\n0123456789abcdef"]
+        \\[4, "o", ""]
+        \\
+    ;
+    const from = try cast.parse(arena.allocator(), source, &diag);
+    var first = try session.fromCast(gpa, from, &.{}, .{}, report);
+    defer first.deinit();
+    try testing.expectEqual(term.Size{ .width = 12, .height = 3 }, first.size);
+    try testing.expectEqual(3, first.frames.items.len);
+    try testing.expectEqual(500 * std.time.ns_per_ms, first.frames.items[0].duration.nanoseconds);
+    try testing.expectEqual(2500 * std.time.ns_per_ms, first.frames.items[2].duration.nanoseconds);
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try formatCast(gpa, &out.writer, &first);
+    const again = try cast.parse(arena.allocator(), out.written(), &diag);
+    try testing.expectEqualStrings("a \"b\"", again.title);
+    var second = try session.fromCast(gpa, again, &.{}, .{}, report);
+    defer second.deinit();
+    try testing.expectEqual(first.frames.items.len, second.frames.items.len);
+    for (first.frames.items, second.frames.items) |*a, *b| {
+        try testing.expectEqual(a.duration, b.duration);
+        for (a.cells) |*c| c.link = 0;
+        try testing.expect(session.sameFrame(a, b));
+    }
 }

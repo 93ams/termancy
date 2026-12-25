@@ -212,7 +212,7 @@ the path can come from `TERMANCY_FILE_PATH`.
 | command | |
 |---|---|
 | `md [source]` | Markdown from a file, a URL, or a repository's README, in a reader, as [glow](https://github.com/charmbracelet/glow) |
-| `record <tape>` (`-o`), `record new`, `validate`, `capture`, `themes` | terminal sessions from scripts, as [vhs](https://github.com/charmbracelet/vhs) tapes: GIF, PNG, frames, text for golden tests, animated SVG, MP4 and WebM (with ffmpeg); `capture` writes a tape from what you type |
+| `record <tape\|cast>` (`-o`, `--set`), `record new`, `validate`, `capture`, `themes` | terminal sessions from scripts, as [vhs](https://github.com/charmbracelet/vhs) tapes: GIF, PNG, frames, text for golden tests, animated SVG, `.cast` for [asciinema](https://docs.asciinema.org)'s players, MP4 and WebM (with ffmpeg); a `.cast` (v2 or v3) made elsewhere is converted to any of these, with `--set "Theme Dracula"` for its look; `capture` writes a tape from what you type |
 | `freeze [file]` (`-x command`, `--window`, `--shadow`, `-n`, `--lines`) | images of code or of a command's output, PNG or SVG, as [freeze](https://github.com/charmbracelet/freeze) |
 | `image <file>` | a PNG, JPEG, or GIF in the terminal (kitty, iTerm2, sixel, or half blocks) |
 | `explain [file...] [-- command]` | what each escape sequence in some output does, as [sequin](https://github.com/charmbracelet/sequin) |

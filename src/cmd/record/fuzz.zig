@@ -1,11 +1,12 @@
-//! Coverage-guided fuzz test of the tape parser (`termancy record`'s input). Its own test
-//! root, as `tape.zig` needs nothing but `std`: `zig build fuzz --fuzz` explores it from the
-//! seeds below, and `zig build unit` and a plain `zig build fuzz` replay them and
+//! Coverage-guided fuzz tests of the tape and `.cast` parsers (`termancy record`'s input).
+//! Their own test root, as the two need nothing but `std`: `zig build fuzz --fuzz` explores
+//! them from the seeds below, and `zig build unit` and a plain `zig build fuzz` replay them and
 //! `regressions`.
 
 const std = @import("std");
 const testing = std.testing;
 const tape = @import("tape.zig");
+const cast_zig = @import("cast.zig");
 
 /// A parsed tape keeps its lines in order, numbered within the source; a failure names a
 /// line of it and says why. Every key's bytes fit their buffer.
@@ -67,6 +68,54 @@ test "fuzz: tape" {
         ,
         "Sleep 1m\r\nSleep 500ms\nSleep 2\nType `back` 'single'\n\tTab@1s 4\n",
     } ++ regressions)) });
+}
+
+/// A recording that is read has a size and times within bounds, in order; a failure names
+/// a line of it and says why.
+fn fuzzCast(_: void, smith: *testing.Smith) anyerror!void {
+    var buffer: [8192]u8 = undefined;
+    const source = buffer[0..smith.slice(&buffer)];
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var diag: cast_zig.Diagnostic = .{};
+    const cast = cast_zig.parse(arena_state.allocator(), source, &diag) catch |err| switch (err) {
+        error.ParseFailed => {
+            try testing.expect(diag.line >= 1);
+            try testing.expect(diag.line <= std.mem.countScalar(u8, source, '\n') + 1);
+            try testing.expect(diag.message.len > 0);
+            return;
+        },
+        error.OutOfMemory => return err,
+    };
+    const max = cast_zig.max_side;
+    try testing.expect(cast.columns >= 1 and cast.columns <= max);
+    try testing.expect(cast.rows >= 1 and cast.rows <= max);
+    var previous: u64 = 0;
+    for (cast.events) |event| {
+        try testing.expect(event.at_ns >= previous);
+        previous = event.at_ns;
+        if (event.what == .resize) for (event.what.resize) |side| {
+            try testing.expect(side >= 1 and side <= max);
+        };
+    }
+    try testing.expect(previous <= cast.end_ns and cast.end_ns <= cast_zig.max_length_ns);
+}
+
+test "fuzz: cast" {
+    try testing.fuzz({}, fuzzCast, .{ .corpus = comptime inputs(&.{
+        \\{"version": 2, "width": 80, "height": 24, "title": "t", "idle_time_limit": 2}
+        \\[0.5, "o", "a\u001b[1mb"]
+        \\[0.75, "i", "x"]
+        \\[10, "r", "100x30"]
+        \\
+        ,
+        \\{"version": 3, "term": {"cols": 80, "rows": 24}, "timestamp": 1}
+        \\# a comment
+        \\[0.5, "o", "a\r\n"]
+        \\[1, "x", "0"]
+        ,
+        "{\"version\":2,\"width\":1,\"height\":1}\n[1e300,\"o\",\"\"]\n[-0.0,\"o\",\"\"]",
+    }) });
 }
 
 /// Inputs that once broke the parser.

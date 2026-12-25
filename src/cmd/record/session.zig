@@ -6,6 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const term = @import("term");
 const tape = @import("tape.zig");
+const cast_zig = @import("cast.zig");
 const themes = @import("theme.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -181,6 +182,120 @@ pub fn run(
     // Hold the last frame a moment, as vhs does.
     try runner.idle(.fromMilliseconds(100));
     return recording;
+}
+
+/// The most cells the frames of a `.cast` may hold together: about 700 MB.
+const max_cast_cells = 1 << 24;
+/// How long a `.cast`'s last screen shows at least: most end as their output does.
+const cast_hold = std.time.ns_per_s;
+
+/// Plays an asciinema recording into a terminal of its size and returns the frames, one
+/// for each `Framerate` interval that changed the screen. `lines` hold settings; those for
+/// the size, the shell, and typing do not apply.
+pub fn fromCast(
+    gpa: Allocator,
+    cast: cast_zig.Cast,
+    lines: []const tape.Line,
+    base_config: Config,
+    report: Reporter,
+) Error!Recording {
+    // A recording that was resized is as large as the terminal ever was.
+    var size: term.Size = .{ .width = cast.columns, .height = cast.rows };
+    for (cast.events) |event| if (event.what == .resize) {
+        size.width = @max(size.width, event.what.resize[0]);
+        size.height = @max(size.height, event.what.resize[1]);
+    };
+    var recording: Recording = .{ .arena = .init(gpa), .size = size, .config = base_config };
+    errdefer recording.deinit();
+    const arena = recording.arena.allocator();
+    const config = &recording.config;
+    config.title = cast.title;
+    for (lines) |line| if (line.command == .set) {
+        applySetting(config, line.command.set, arena) catch {
+            report.fail(report.context, 0, "a setting with a bad value");
+            return error.RecordFailed;
+        };
+    };
+    const first: term.Size = .{ .width = cast.columns, .height = cast.rows };
+    var screen: term.vt.Screen = try .initOptions(gpa, first, .{});
+    defer screen.deinit();
+    config.theme.apply(&screen);
+
+    const interval: u64 = std.time.ns_per_s / config.framerate;
+    const frames = &recording.frames;
+    var shown_at: u64 = 0;
+    try frames.append(arena, try frameOf(arena, &screen, size, .zero));
+    var i: usize = 0;
+    while (i < cast.events.len) {
+        const tick = cast.events[i].at_ns / interval;
+        while (i < cast.events.len and cast.events[i].at_ns / interval == tick) : (i += 1) {
+            switch (cast.events[i].what) {
+                .output => |bytes| screen.write(bytes),
+                .resize => |to| try screen.resize(.{ .width = to[0], .height = to[1] }),
+            }
+            // What the terminal would have answered: nobody is there to read it.
+            gpa.free(try screen.takeResponses());
+        }
+        const frame = try frameOf(arena, &screen, size, .zero);
+        const last = &frames.items[frames.items.len - 1];
+        if (sameFrame(last, &frame)) {
+            arena.free(frame.cells);
+            continue;
+        }
+        const now = tick * interval;
+        last.duration = .fromNanoseconds(now - shown_at);
+        shown_at = now;
+        // Nothing was shown before what came at once.
+        if (now == 0) frames.clearRetainingCapacity();
+        if ((frames.items.len + 1) * frame.cells.len > max_cast_cells) {
+            const message = "too many screens to hold; try --set \"Framerate 10\"";
+            report.fail(report.context, 0, message);
+            return error.RecordFailed;
+        }
+        try frames.append(arena, frame);
+    }
+    const last = &frames.items[frames.items.len - 1];
+    last.duration = .fromNanoseconds(@max(cast.end_ns -| shown_at, cast_hold));
+    return recording;
+}
+
+/// The screen as a frame of `size`, which may be larger than the screen.
+fn frameOf(
+    arena: Allocator,
+    screen: *term.vt.Screen,
+    size: term.Size,
+    duration: Duration,
+) Allocator.Error!Frame {
+    const cells = if (std.meta.eql(size, screen.size))
+        try arena.dupe(term.vt.Cell, screen.grid().cells)
+    else cells: {
+        const all = try arena.alloc(term.vt.Cell, @as(usize, size.width) * size.height);
+        @memset(all, .{});
+        for (0..screen.size.height) |row| {
+            const from = screen.rowCells(row);
+            @memcpy(all[row * size.width ..][0..from.len], from);
+        }
+        break :cells all;
+    };
+    return .{
+        .cells = cells,
+        .row = screen.row,
+        .column = screen.column,
+        .cursor_visible = screen.cursor_visible,
+        .cursor_shape = screen.cursor_shape,
+        .duration = duration,
+    };
+}
+
+/// Whether two frames of one size look the same.
+pub fn sameFrame(a: *const Frame, b: *const Frame) bool {
+    if (a.row != b.row or a.column != b.column or a.cursor_visible != b.cursor_visible or
+        a.cursor_shape != b.cursor_shape) return false;
+    for (a.cells, b.cells) |*x, *y| {
+        if (x.tail != y.tail or x.wide != y.wide or x.link != y.link or !x.pen.eql(y.pen) or
+            !std.mem.eql(u8, x.bytes(), y.bytes())) return false;
+    }
+    return true;
 }
 
 fn onPath(io: Io, env: *const std.process.Environ.Map, program: []const u8) bool {
@@ -463,28 +578,14 @@ const Runner = struct {
                 return;
             }
         }
-        try frames.append(r.arena, .{
-            .cells = try r.arena.dupe(term.vt.Cell, screen.grid().cells),
-            .row = screen.row,
-            .column = screen.column,
-            .cursor_visible = screen.cursor_visible,
-            .cursor_shape = screen.cursor_shape,
-            .duration = r.interval,
-        });
+        try frames.append(r.arena, try frameOf(r.arena, screen, screen.size, r.interval));
     }
 
     fn snapshot(r: *Runner, duration: Duration) Error!Frame {
         r.shared.mutex.lockUncancelable(r.io);
         defer r.shared.mutex.unlock(r.io);
         const screen = &r.shared.screen;
-        return .{
-            .cells = try r.arena.dupe(term.vt.Cell, screen.grid().cells),
-            .row = screen.row,
-            .column = screen.column,
-            .cursor_visible = screen.cursor_visible,
-            .cursor_shape = screen.cursor_shape,
-            .duration = duration,
-        };
+        return frameOf(r.arena, screen, screen.size, duration);
     }
 
     /// Until the line the cursor is on (or the whole screen) matches, or the timeout.
