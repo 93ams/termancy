@@ -21,11 +21,15 @@ const path = @import("path.zig");
 const Format = @import("format.zig").Format;
 const field = @import("field");
 const settings_ = @import("settings.zig");
+const namesMatch = @import("locate.zig").namesMatch;
 
 /// The root key with which a JSON file names its schema, for editors: not a setting.
 /// `Config` drops it on loading, and decoding, `validate`, and `infer` pass over it, when
 /// it holds a string.
 pub const reference_key = "$schema";
+
+/// The keyword under which `build` gives a value's environment variable: a place's `.env`.
+pub const env_key = "x-env";
 
 /// The JSON Schema draft the schemas follow.
 pub const draft = "http://json-schema.org/draft-07/schema#";
@@ -132,6 +136,9 @@ fn object(
         const key = comptime settings_.keyOf(field_place, name);
         var property = try node(Field, S, field_place, arena);
         try describe(field_spec, arena, &property);
+        if (comptime @hasField(@TypeOf(field_place), "env")) if (field_place.env) |variable| {
+            try property.table.put(arena, env_key, .{ .string = variable });
+        };
         if (attrs.default_value_ptr) |ptr| {
             const default = @as(*const Field, @ptrCast(@alignCast(ptr))).*;
             const encoded = try decoding.encodeAs(
@@ -566,7 +573,8 @@ pub const ValidateOptions = struct {
 /// (`false` or a schema), `items`, `enum`, `const`, `minimum`, `maximum`,
 /// `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`,
 /// `maxItems`, `pattern` (the anchored globs `build` writes; other expressions are not
-/// checked), and `allOf`, `anyOf`, `oneOf`. Other keywords, `$ref` among them, are ignored.
+/// checked), `allOf`, `anyOf`, `oneOf`, and `$ref` within the schema (`#/definitions/x`).
+/// Other keywords are ignored; where `patternProperties` allows some other keys, all are.
 pub fn validate(
     arena: Allocator,
     schema: Value,
@@ -575,15 +583,54 @@ pub fn validate(
     problems: *std.ArrayList(Diagnostic),
 ) Allocator.Error!bool {
     const before = problems.items.len;
-    var validator: Validator = .{ .arena = arena, .options = options, .problems = problems };
+    var references: usize = max_references;
+    var validator: Validator = .{
+        .arena = arena,
+        .options = options,
+        .problems = problems,
+        .root = schema,
+        .references = &references,
+    };
     try validator.check(schema, value, "");
     return problems.items.len == before;
+}
+
+/// `$ref`s followed for a document at most, all in all and one from the other: a schema can
+/// refer to itself without end.
+const max_references = 1 << 18;
+const max_reference_depth = 64;
+
+/// What a `$ref` within the schema `root` refers to, by its JSON pointer: `#/definitions/x`.
+/// Null for another document's, and where there is nothing.
+fn resolve(arena: Allocator, root: Value, ref: []const u8) Allocator.Error!?Value {
+    const pointer = std.mem.cutPrefix(u8, ref, "#") orelse return null;
+    if (pointer.len == 0) return root;
+    if (pointer[0] != '/') return null;
+    var at = root;
+    var tokens = std.mem.splitScalar(u8, pointer[1..], '/');
+    while (tokens.next()) |token| {
+        const slash = try std.mem.replaceOwned(u8, arena, token, "~1", "/");
+        const name = try std.mem.replaceOwned(u8, arena, slash, "~0", "~");
+        at = switch (at) {
+            .table => |t| t.get(name) orelse return null,
+            .array => |a| blk: {
+                const i = std.fmt.parseInt(usize, name, 10) catch return null;
+                break :blk if (i < a.items.len) a.items[i] else return null;
+            },
+            else => return null,
+        };
+    }
+    return at;
 }
 
 const Validator = struct {
     arena: Allocator,
     options: ValidateOptions,
     problems: *std.ArrayList(Diagnostic),
+    root: Value,
+    references: *usize,
+    /// How many `$ref`s led here from the last key.
+    reference_depth: usize = 0,
 
     fn problem(
         v: *Validator,
@@ -591,7 +638,18 @@ const Validator = struct {
         comptime fmt: []const u8,
         args: anytype,
     ) Allocator.Error!void {
+        return v.problemAbout(.value, key, fmt, args);
+    }
+
+    fn problemAbout(
+        v: *Validator,
+        about: @FieldType(Diagnostic, "about"),
+        key: []const u8,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) Allocator.Error!void {
         try v.problems.append(v.arena, .{
+            .about = about,
             .key = if (key.len == 0) "(root)" else key,
             .message = try std.fmt.allocPrint(v.arena, fmt, args),
         });
@@ -604,6 +662,17 @@ const Validator = struct {
         }
         if (schema != .table) return;
         const s = schema.table;
+        if (s.get("$ref")) |ref| if (ref == .string) {
+            if (try resolve(v.arena, v.root, ref.string)) |target| {
+                if (v.reference_depth == max_reference_depth or v.references.* == 0) {
+                    return v.problem(key, "the schema refers to itself without end", .{});
+                }
+                v.references.* -= 1;
+                v.reference_depth += 1;
+                defer v.reference_depth -= 1;
+                try v.check(target, value, key);
+            }
+        };
         if (s.get("type")) |types| {
             if (!try v.typeMatches(types, value)) {
                 const expected: TypeList = .{ .types = types };
@@ -709,6 +778,9 @@ const Validator = struct {
     }
 
     fn array(v: *Validator, s: Table, items: []const Value, key: []const u8) Allocator.Error!void {
+        const depth = v.reference_depth;
+        v.reference_depth = 0;
+        defer v.reference_depth = depth;
         const count: f64 = @floatFromInt(items.len);
         if (s.get("minItems")) |m| if (v.number(m)) |min| if (count < min) {
             try v.problem(key, "must have at least {d} items", .{min});
@@ -727,11 +799,14 @@ const Validator = struct {
     }
 
     fn object(v: *Validator, s: Table, table: Table, key: []const u8) Allocator.Error!void {
+        const depth = v.reference_depth;
+        v.reference_depth = 0;
+        defer v.reference_depth = depth;
         if (s.get("required")) |required| if (required == .array) {
             for (required.array.items) |name| {
                 if (name != .string or table.contains(name.string)) continue;
                 const missing = try path.join(v.arena, key, name.string);
-                try v.problem(missing, "required key is missing", .{});
+                try v.problemAbout(.missing, missing, "required key is missing", .{});
             }
         };
         const declared = s.get("properties") orelse Value.empty_table;
@@ -746,15 +821,18 @@ const Validator = struct {
             };
             const extra = additional orelse continue;
             if (key.len == 0 and isReference(entry.key_ptr.*, entry.value_ptr.*)) continue;
+            // shortcut: which keys the patterns match is not checked, when a regular
+            // expression can be.
+            if (s.contains("patternProperties")) continue;
             if (extra == .bool and !extra.bool) {
                 const near = if (properties) |props|
                     path.suggest(entry.key_ptr.*, props.keys())
                 else
                     null;
                 if (near) |name| {
-                    try v.problem(child_key, "unknown key; did you mean '{s}'?", .{name});
+                    try v.problemAbout(.key, child_key, "unknown key; did you mean '{s}'?", .{name});
                 } else {
-                    try v.problem(child_key, "unknown key", .{});
+                    try v.problemAbout(.key, child_key, "unknown key", .{});
                 }
             } else {
                 try v.check(extra, entry.value_ptr.*, child_key);
@@ -777,6 +855,9 @@ const Validator = struct {
                     .arena = v.arena,
                     .options = v.options,
                     .problems = &scratch,
+                    .root = v.root,
+                    .references = v.references,
+                    .reference_depth = v.reference_depth,
                 };
                 try trial.check(sub, value, key);
                 if (scratch.items.len == 0) passing += 1;
@@ -790,6 +871,216 @@ const Validator = struct {
         }
     }
 };
+
+/// The schemas that say something about one place of a document: more than one where
+/// `$ref`, `allOf`, `anyOf`, or `oneOf` lead to others, all of them alike here.
+///
+/// shortcut: every alternative counts, also those the document's other keys exclude, when
+/// `oneOf`s with a `const` to choose by are used a lot.
+pub const Rules = struct {
+    root: Value,
+    list: std.ArrayList(Table) = .empty,
+
+    const max = 256;
+
+    /// The rules for the document itself.
+    pub fn init(arena: Allocator, schema: Value) Allocator.Error!Rules {
+        var rules: Rules = .{ .root = schema };
+        try rules.add(arena, schema, 0);
+        return rules;
+    }
+
+    fn add(rules: *Rules, arena: Allocator, schema: Value, depth: usize) Allocator.Error!void {
+        if (schema != .table or depth == 32 or rules.list.items.len == max) return;
+        const t = schema.table;
+        if (t.count() == 0) return;
+        for (rules.list.items) |have| if (have.keys().ptr == t.keys().ptr) return;
+        try rules.list.append(arena, t);
+        if (t.get("$ref")) |ref| if (ref == .string) {
+            if (try resolve(arena, rules.root, ref.string)) |to| try rules.add(arena, to, depth + 1);
+        };
+        for ([_][]const u8{ "allOf", "anyOf", "oneOf" }) |keyword| {
+            const all = t.get(keyword) orelse continue;
+            if (all == .array) for (all.array.items) |one| try rules.add(arena, one, depth + 1);
+        }
+    }
+
+    /// The rules for the value of `key`, or for that element of a list.
+    pub fn child(rules: *const Rules, arena: Allocator, key: []const u8) Allocator.Error!Rules {
+        var out: Rules = .{ .root = rules.root };
+        for (rules.list.items) |t| if (table(t, "properties")) |properties| {
+            if (properties.get(key)) |property| {
+                try out.add(arena, property, 0);
+                continue;
+            }
+            for (properties.keys(), properties.values()) |name, property| {
+                if (namesMatch(name, key)) try out.add(arena, property, 0);
+            }
+        };
+        if (out.list.items.len > 0) return out;
+        const index = std.fmt.parseInt(usize, key, 10) catch null;
+        for (rules.list.items) |t| {
+            if (index) |i| if (t.get("items")) |items| switch (items) {
+                .array => |a| if (i < a.items.len) try out.add(arena, a.items[i], 0),
+                else => try out.add(arena, items, 0),
+            };
+            if (t.get("additionalProperties")) |more| try out.add(arena, more, 0);
+        }
+        return out;
+    }
+
+    /// The rules for the value at `segments`.
+    pub fn at(
+        rules: *const Rules,
+        arena: Allocator,
+        segments: []const []const u8,
+    ) Allocator.Error!Rules {
+        var here = rules.*;
+        for (segments) |segment| here = try here.child(arena, segment);
+        return here;
+    }
+
+    /// What the first that has `keyword` says.
+    pub fn get(rules: *const Rules, keyword: []const u8) ?Value {
+        for (rules.list.items) |t| if (t.get(keyword)) |value| return value;
+        return null;
+    }
+
+    /// Whether one of them says `keyword` is so.
+    pub fn is(rules: *const Rules, keyword: []const u8) bool {
+        for (rules.list.items) |t| if (t.get(keyword)) |value| {
+            if (value == .bool and value.bool) return true;
+        };
+        return false;
+    }
+
+    /// The text `keyword` has, or none.
+    pub fn string(rules: *const Rules, keyword: []const u8) []const u8 {
+        for (rules.list.items) |t| if (t.get(keyword)) |value| {
+            if (value == .string) return value.string;
+        };
+        return "";
+    }
+
+    /// The names of the declared keys, when others are neither allowed nor refused by the
+    /// schema's words: then one that is not among them is likely a mistake.
+    fn declared(rules: *const Rules, arena: Allocator) Allocator.Error!?[]const []const u8 {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (rules.list.items) |t| {
+            for ([_][]const u8{
+                "additionalProperties",  "patternProperties", "propertyNames",
+                "unevaluatedProperties", "if",
+            }) |keyword| if (t.contains(keyword)) return null;
+            if (t.get("$ref")) |ref| if (ref != .string or
+                try resolve(arena, rules.root, ref.string) == null) return null;
+            if (table(t, "properties")) |p| try names.appendSlice(arena, p.keys());
+        }
+        return if (names.items.len > 0) names.items else null;
+    }
+
+    fn table(t: Table, keyword: []const u8) ?Table {
+        const value = t.get(keyword) orelse return null;
+        return if (value == .table) value.table else null;
+    }
+};
+
+/// What `lint` reports.
+pub const LintOptions = struct {
+    /// Every key the schema does not declare, rather than those close to one it does.
+    /// Never one its `additionalProperties` or `patternProperties` are about.
+    undeclared: bool = false,
+};
+
+/// Appends to `problems`, in `arena`, what conforms to `schema` but is likely a mistake:
+/// keys it does not declare, keys it marks deprecated, and, also without a schema, secrets
+/// in plain text (by their keys' names).
+pub fn lint(
+    arena: Allocator,
+    schema: ?Value,
+    value: Value,
+    options: LintOptions,
+    problems: *std.ArrayList(Diagnostic),
+) Allocator.Error!void {
+    const rules: Rules = if (schema) |s| try .init(arena, s) else .{ .root = .empty_table };
+    try lintNode(arena, &rules, value, "", options, problems);
+}
+
+fn lintNode(
+    arena: Allocator,
+    rules: *const Rules,
+    value: Value,
+    prefix: []const u8,
+    options: LintOptions,
+    problems: *std.ArrayList(Diagnostic),
+) Allocator.Error!void {
+    if (value == .array) {
+        for (value.array.items, 0..) |item, i| {
+            if (item != .table and item != .array) continue;
+            const name = try std.fmt.allocPrint(arena, "{d}", .{i});
+            const key = try path.join(arena, prefix, name);
+            const child = try rules.child(arena, name);
+            try lintNode(arena, &child, item, key, options, problems);
+        }
+        return;
+    }
+    if (value != .table) return;
+    const declared = try rules.declared(arena);
+    var it = value.table.iterator();
+    while (it.next()) |entry| {
+        const name = entry.key_ptr.*;
+        if (prefix.len == 0 and isReference(name, entry.value_ptr.*)) continue;
+        const key = try path.join(arena, prefix, name);
+        const known = if (declared) |names| for (names) |have| {
+            if (std.mem.eql(u8, have, name)) break true;
+        } else false else true;
+        if (!known) {
+            const near = path.suggest(name, declared.?);
+            const message = if (near) |other|
+                try std.fmt.allocPrint(arena, "unknown key; did you mean '{s}'?", .{other})
+            else
+                "not a key the schema declares";
+            if (near != null or options.undeclared) {
+                try problems.append(arena, .{ .key = key, .about = .key, .message = message });
+            }
+        }
+        const child = try rules.child(arena, name);
+        if (child.is("deprecated")) {
+            const reason = child.string("deprecationMessage");
+            const message = if (reason.len > 0)
+                try std.mem.concat(arena, u8, &.{ "deprecated: ", reason })
+            else
+                "deprecated";
+            try problems.append(arena, .{ .key = key, .about = .key, .message = message });
+        }
+        switch (entry.value_ptr.*) {
+            .table, .array => {
+                try lintNode(arena, &child, entry.value_ptr.*, key, options, problems);
+            },
+            .string => |text| if (isSecretName(name) and text.len > 0 and
+                !std.mem.startsWith(u8, text, "${"))
+            {
+                try problems.append(arena, .{
+                    .key = key,
+                    .message = "a secret in plain text (use ${secret:...})",
+                });
+            },
+            else => {},
+        }
+    }
+}
+
+/// Words in a key's name that make its value a secret.
+const secret_words = [_][]const u8{
+    "password", "passwd", "secret", "token", "api_key", "apikey", "private_key",
+};
+
+/// Whether a key named `name` (one part of a dotted key) looks like it holds a secret.
+pub fn isSecretName(name: []const u8) bool {
+    for (secret_words) |word| {
+        if (std.ascii.findIgnoreCase(name, word) != null) return true;
+    }
+    return false;
+}
 
 /// Equality for `enum` and `const`, coercing text to the other side's scalar type.
 fn sameValue(expected: Value, value: Value, options: ValidateOptions) bool {
@@ -874,7 +1165,7 @@ pub fn envExample(
 
 /// Writes a `.env.example` for a JSON Schema, as `envExample` does for a settings type:
 /// each property that is not an object with properties of its own, at any depth, as
-/// `NAME=default` after its `description` (and its `deprecationMessage`); a `writeOnly`
+/// `NAME=default` (the name after `x-env`, where it has that) after its `description` (and its `deprecationMessage`); a `writeOnly`
 /// one (a secret) or one without a default left blank.
 pub fn writeEnvExample(
     arena: Allocator,
@@ -908,6 +1199,9 @@ fn envEntries(
     first.* = false;
     const name = for (options.bindings) |b| {
         if (std.mem.eql(u8, b.key, key)) break b.env;
+    } else if (schema.table.get(env_key)) |env| switch (env) {
+        .string => |name| name,
+        else => try path.toEnvName(arena, options.prefix, key),
     } else try path.toEnvName(arena, options.prefix, key);
     const t = schema.table;
     if (t.get("description")) |d| if (d == .string) try writeComment(writer, d.string);
@@ -1214,6 +1508,40 @@ test "validate: missing keys, anyOf, oneOf" {
     try testing.expectEqualStrings(none, problems.items[1].message);
     const two = "matches 2 of the oneOf alternatives, not one";
     try testing.expectEqualStrings(two, problems.items[2].message);
+}
+
+test "validate and lint: $ref within the schema, one without end, and patternProperties" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const schema = try json.parse(a,
+        \\{"definitions": {"a/b": {"type": "object", "properties": {
+        \\  "port": {"type": "integer"}, "next": {"$ref": "#/definitions/a~1b"}}},
+        \\  "loop": {"anyOf": [{"$ref": "#/definitions/loop"}, {"$ref": "#/definitions/loop"}]}},
+        \\ "properties": {"server": {"$ref": "#/definitions/a~1b"},
+        \\  "loop": {"$ref": "#/definitions/loop"},
+        \\  "open": {"patternProperties": {"^x": {}}, "additionalProperties": false}}}
+    , null);
+    var problems: std.ArrayList(Diagnostic) = .empty;
+    const value = try json.parse(a,
+        \\{"server": {"next": {"port": "x"}}, "open": {"x1": 1}, "loop": 1}
+    , null);
+    try testing.expect(!try validate(a, schema, value, .{}, &problems));
+    try testing.expectEqual(2, problems.items.len);
+    try testing.expectEqualStrings("server.next.port", problems.items[0].key);
+    try testing.expectEqualStrings("loop", problems.items[1].key);
+
+    problems = .empty;
+    const typo = try json.parse(a,
+        \\{"server": {"next": {"prot": 1}, "other": 2}, "open": {"y": 1}}
+    , null);
+    try lint(a, schema, typo, .{}, &problems);
+    try testing.expectEqual(1, problems.items.len);
+    try testing.expectEqualStrings("server.next.prot", problems.items[0].key);
+    problems = .empty;
+    try lint(a, schema, typo, .{ .undeclared = true }, &problems);
+    try testing.expectEqual(2, problems.items.len);
+    try testing.expect(problems.items[1].about == .key);
 }
 
 test "validate: a date-time is a string" {

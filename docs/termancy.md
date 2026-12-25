@@ -61,6 +61,7 @@ termancy dirs                                  # where config, cache, and state 
 | `encrypt <file>`, `decrypt <file.enc>` | keep secrets in a repository; `-c x.enc` reads them with `$TERMANCY_PASSPHRASE` |
 | `secret set\|get\|delete <service> <account>` | the system keychain (macOS, Windows Credential Manager, Secret Service); `set` reads `$TERMANCY_SECRET` or asks |
 | `merge <file>...`, `init [file]` (`--schema`, `--schema-ref`), `schema infer <file>`, `schema check <schema> <file>...` | combine, start, and describe files |
+| `lsp` (`--schema <file>`) | [a language server](#in-an-editor): problems, completion, and hover for configuration files, in an editor |
 | `schema env <schema>` (`--prefix`) | a `.env.example`: each setting's variable, help, and default; secrets blank. `validate --schema s.json --env-prefix APP` warns about `APP_*` variables that are no setting |
 | `merge --base <base> <ours> <theirs>` (`--write`) | merge three ways, as when new defaults ship: keeps your edits and comments, takes the new defaults, exit 1 listing conflicts |
 
@@ -84,6 +85,74 @@ element in JSON, say) is rewritten whole, losing its comments, with a warning.
 `init --schema s.json` names the schema in the file it writes, so that editors complete and check
 it ([how](cfg.md#validation-and-errors)): by its path from the file, or as `--schema-ref` says (a
 URL to publish the schema at; empty for no reference).
+
+### In an editor
+
+An editor that starts `termancy cfg lsp` shows, as a TOML, YAML, JSON, JSONC, ZON, dotenv, INI,
+HCL, or KDL file is typed:
+
+- **problems**, each at its place: syntax errors, and values that do not match the file's JSON
+  Schema (errors); keys the schema does not declare, deprecated keys, and secrets in plain text
+  (warnings). Profiles (`profiles.<name>`) are checked as the file is, but may leave keys out.
+- **completion**: the keys a table does not have yet, required ones first, table headers in TOML
+  and INI, and the values the schema names, also in a line that is half typed.
+- **hover**: a key's type and bounds, help, default, choices, environment variable (`x-env`,
+  which `cfg.schema.build` writes for a setting's `.env`), and whether it is a secret. The
+  file's own values are never shown, nor a secret's default.
+
+The schema is the one the file names, as `init --schema` writes it; `--schema` is for files that
+name none. Schemas are read from local files only: for one named by a URL, `--schema` is used too.
+
+**Neovim** (0.11 or later), in `init.lua`:
+
+```lua
+vim.lsp.config('termancy', {
+  cmd = { 'termancy', 'cfg', 'lsp' },
+  filetypes = { 'toml', 'yaml', 'json', 'jsonc' },
+})
+vim.lsp.enable('termancy')
+```
+
+**Helix**, in `~/.config/helix/languages.toml`; this replaces the language's servers, so name
+others too if you want both:
+
+```toml
+[language-server.termancy]
+command = "termancy"
+args = ["cfg", "lsp"]
+
+[[language]]
+name = "toml"
+language-servers = ["termancy"]
+```
+
+**VS Code** starts language servers from extensions only. These two files, `package.json` and
+`extension.js`, make one, in a directory of their own under `~/.vscode/extensions` (run
+`npm install` there):
+
+```json
+{
+  "name": "termancy-cfg", "publisher": "local", "version": "0.0.1",
+  "engines": { "vscode": "^1.82.0" }, "main": "./extension.js",
+  "activationEvents": ["onLanguage:toml", "onLanguage:yaml", "onLanguage:json"],
+  "dependencies": { "vscode-languageclient": "^9.0.0" }
+}
+```
+
+```js
+const { LanguageClient } = require('vscode-languageclient/node');
+let client;
+exports.activate = () => {
+  client = new LanguageClient('termancy', 'termancy',
+    { command: 'termancy', args: ['cfg', 'lsp'] },
+    { documentSelector: ['toml', 'yaml', 'json', 'jsonc'] });
+  return client.start();
+};
+exports.deactivate = () => client?.stop();
+```
+
+An app offers the same for its own settings with a command of its own
+([`cfg.lsp`](cfg.md#in-an-editor)).
 
 ## `cli` and `tui`: building apps
 

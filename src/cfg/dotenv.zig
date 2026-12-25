@@ -114,7 +114,7 @@ pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
 /// `SERVER__TLS_CERT` -> `server.tls_cert`. A `__` nests only between two non-empty
 /// segments; at either end of the name, or right after another separator, it is literal, so
 /// `__PRIVATE`, `A__`, and `A____B` (`a.__b`) are valid keys.
-fn nestedPath(arena: Allocator, key: []const u8) Allocator.Error![]const u8 {
+pub fn nestedPath(arena: Allocator, key: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = try .initCapacity(arena, key.len);
     var i: usize = 0;
     while (i < key.len) : (i += 1) {

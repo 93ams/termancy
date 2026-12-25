@@ -45,7 +45,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `sys.ssh.config`, `sys.ssh.Client.connectThrough`, `sys.ssh.SftpClient`, `sys.login`,
   and a `sys.watch` path that names a directory's contents (`"src/."`).
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
-  `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their
+  `cfg.internal` (`format`, `scalar`, `blocks`, `outline`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,
   `cfg.Format`, `cfg.Duration`, ...); reach for it there.
 - `Config`'s fields: they are its state, read and changed through its methods
@@ -58,7 +58,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - The formats' helpers beside `parse` and `write`, which `edit`, `locate`, and the other
   formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
-  `toml.inlineTables`, `json.rootString`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
+  `toml.inlineTables`, `json.rootString`, `http.fromMime`, and `dotenv.nestedPath`, `locate.namesMatch`,
+  `path.isBare`, and `path.writeSegment`.
 - `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
   `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
   been used for a release.
@@ -81,7 +82,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until
   they have been used for a release. The protocol's own revisions may be added and dropped in any release.
 - `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
-  `StarterOptions`: new.
+  `StarterOptions`, `Rules`, `lint`, `LintOptions`, `isSecretName`, and `env_key`, `cfg.lsp`, and
+  `Diagnostic.about`: new.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,

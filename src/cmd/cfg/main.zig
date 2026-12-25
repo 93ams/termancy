@@ -6,6 +6,7 @@ const load = @import("load.zig");
 const query = @import("query.zig");
 const edit = @import("edit.zig");
 const files = @import("files.zig");
+const lsp = @import("lsp.zig");
 const tools = @import("tools.zig");
 const profile = @import("profile.zig");
 const secret = @import("secret.zig");
@@ -48,6 +49,7 @@ pub const command = cli.command(.{
         tools.merge,
         tools.init,
         tools.schema_command,
+        lsp.command,
     },
 });
 
@@ -56,6 +58,7 @@ test {
     std.testing.refAllDecls(query);
     std.testing.refAllDecls(edit);
     std.testing.refAllDecls(files);
+    std.testing.refAllDecls(lsp);
     std.testing.refAllDecls(tools);
     std.testing.refAllDecls(profile);
     std.testing.refAllDecls(secret);

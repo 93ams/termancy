@@ -131,6 +131,8 @@ pub const schema = @import("schema.zig");
 pub const edit = @import("edit.zig");
 /// Where a key is written in a document: its line and column.
 pub const locate = @import("locate.zig");
+/// A language server: what is wrong in a file, completion, and hover, in any editor.
+pub const lsp = @import("lsp.zig");
 /// Encrypted configuration files.
 pub const encrypted = @import("encrypted.zig");
 /// The operating system's keychain, and `${secret:keychain:<service>/<account>}`.
@@ -155,6 +157,7 @@ pub const internal = struct {
     pub const format = @import("format.zig");
     pub const scalar = @import("scalar.zig");
     pub const blocks = @import("blocks.zig");
+    pub const outline = @import("outline.zig");
 };
 
 test {
@@ -167,6 +170,7 @@ test {
     std.testing.refAllDecls(merge);
     std.testing.refAllDecls(edit);
     std.testing.refAllDecls(locate);
+    std.testing.refAllDecls(lsp);
     std.testing.refAllDecls(encrypted);
     std.testing.refAllDecls(keychain);
     std.testing.refAllDecls(secret_command);
@@ -189,6 +193,7 @@ test {
     std.testing.refAllDecls(csv);
     std.testing.refAllDecls(plist);
     std.testing.refAllDecls(internal.blocks);
+    std.testing.refAllDecls(internal.outline);
     std.testing.refAllDecls(internal.scalar);
     std.testing.refAllDecls(schema);
     std.testing.refAllDecls(decoding);

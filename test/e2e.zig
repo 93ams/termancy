@@ -81,7 +81,72 @@ const cfg_subcommands =
     "secret\tKeep, print, or remove a secret in the system keychain\n" ++
     "merge\tMerge files into one\n" ++
     "init\tWrite a starter config file\n" ++
-    "schema\tInfer a JSON Schema, or check files against one\n";
+    "schema\tInfer a JSON Schema, or check files against one\n" ++
+    "lsp\tCheck, complete, and explain configuration files in an editor\n";
+
+/// A language client's messages, all of them at once.
+fn lspSession(comptime messages: []const []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "";
+        for (messages) |m| {
+            out = out ++ std.fmt.comptimePrint("Content-Length: {d}\r\n\r\n{s}", .{ m.len, m });
+        }
+        return out;
+    }
+}
+
+const lsp_open =
+    \\{"id":1,"method":"initialize","params":{"capabilities":{}}}
+;
+const lsp_answers = lspSession(&.{
+    \\{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16",
+    ++
+        \\"textDocumentSync":{"openClose":true,"change":1,"save":true},"completionProvider":
+    ++
+        \\{"triggerCharacters":["\"",".",":","=","["," "]},"hoverProvider":true},
+    ++
+        \\"serverInfo":{"name":"termancy"}}}
+    ,
+    \\{"jsonrpc":"2.0","id":2,"result":[{"label":"host","kind":10,"detail":"string",
+    ++
+        \\"sortText":"10000","filterText":"host","textEdit":{"range":{"start":{"line":2,
+    ++
+        \\"character":2},"end":{"line":2,"character":2}},"newText":"host: "}},{"label":"tags",
+    ++
+        \\"kind":10,"detail":"array of strings","sortText":"10001","filterText":"tags",
+    ++
+        \\"textEdit":{"range":{"start":{"line":2,"character":2},"end":{"line":2,"character":2}},
+    ++
+        \\"newText":"tags: "}}]}
+    ,
+    \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{
+    ++
+        \\"uri":"file:///nowhere/app.yaml","version":7,"diagnostics":[{"range":{"start":
+    ++
+        \\{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,
+    ++
+        \\"source":"termancy","message":"'name' is missing"},{"range":{"start":{"line":1,
+    ++
+        \\"character":8},"end":{"line":1,"character":9}},"severity":1,"source":"termancy",
+    ++
+        \\"message":"expected integer, found a string"}]}}
+    ,
+    \\{"jsonrpc":"2.0","id":3,"result":null}
+});
+const lsp_document =
+    \\{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///nowhere/app.yaml",
+    \\"languageId":"yaml","version":7,"text":"server:\n  port: x\n  "}}}
+;
+const lsp_complete =
+    \\{"id":2,"method":"textDocument/completion","params":{"textDocument":{
+    \\"uri":"file:///nowhere/app.yaml"},"position":{"line":2,"character":2}}}
+;
+const lsp_shutdown =
+    \\{"id":3,"method":"shutdown"}
+;
+const lsp_exit =
+    \\{"method":"exit"}
+;
 
 const unknown_format = "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .env, .ini, " ++
     ".kdl, .hcl, .csv, .tsv, or .plist)";
@@ -89,6 +154,28 @@ const unknown_format = "unknown format (use .toml, .yaml, .json, .jsonc, .zon, .
 const get_usage = "Usage:\n  termancy cfg get [flags] <key>\n";
 
 const cases = [_]Case{
+    // A language client.
+    .{
+        .name = "cfg lsp",
+        .args = &.{ "cfg", "lsp", "--schema", "schema.json" },
+        .stdin = lspSession(&.{ lsp_open, lsp_document, lsp_complete, lsp_shutdown, lsp_exit }),
+        .stdout = lsp_answers,
+    },
+    .{
+        .name = "cfg lsp: the client is gone",
+        .args = &.{ "cfg", "lsp" },
+        .stdin = lspSession(&.{lsp_open}),
+        .stdout_contains = "\"hoverProvider\":true",
+        .status = 1,
+    },
+    .{
+        .name = "cfg lsp: no client",
+        .args = &.{ "cfg", "lsp" },
+        .stdin = "hello\n",
+        .stdout = "",
+        .stderr = "termancy: what came on standard input is not a language client's message\n",
+        .status = 1,
+    },
     // Discovery and layering.
     .{
         .name = "discovers termancy.toml",
@@ -1687,7 +1774,7 @@ const cases = [_]Case{
             "md\tRead Markdown in the terminal: a file, a URL, a repository's README\n" ++
             "image\tShow a PNG, JPEG, WebP, or GIF in the terminal\n" ++
             "freeze\tMake images of code and terminal output (freeze)\n" ++
-            "record\tRecord terminal sessions from tapes, as GIFs and more (vhs)\n" ++
+            "record\tRecord terminal sessions from tapes, as GIFs and more (vhs, asciinema)\n" ++
             "explain\tExplain the escape sequences in a program's output\n" ++
             "serve\tServe a terminal program over SSH (wish) or the web (ttyd)\n" ++
             "ssh\tSSH: run commands remotely; keys: make, show, back up as words, sign, verify\n" ++
@@ -2689,7 +2776,7 @@ const bash_cases = [_]ShellCase{
         .words = &.{ "cfg", "" },
         .stdout = "get\nquery\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\nview\n" ++
             "convert\nvalidate\nfmt\nredact\ndiff\n" ++
-            "encrypt\ndecrypt\nsecret\nmerge\ninit\nschema\n",
+            "encrypt\ndecrypt\nsecret\nmerge\ninit\nschema\nlsp\n",
     },
     .{ .words = &.{ "cfg", "get", "-o", "y" }, .stdout = "yaml\n" },
     .{ .words = &.{ "cfg", "get", "--pro" }, .stdout = "--profile\n" },

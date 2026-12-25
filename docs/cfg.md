@@ -308,6 +308,33 @@ reads what a file names, and `writeReference` writes the comment alone. The refe
 setting: loading drops a root `$schema` that holds a string (in any format), and unknown-key
 checks pass over it, while in-place edits and `reformat` leave it where it is.
 
+### In an editor
+
+`cfg.lsp.serve` is a language server, the one behind `termancy cfg lsp`
+([what it does, and how editors are set up](termancy.md#in-an-editor)). An app gives its users
+completion, hover, and problems for its own settings, without a schema file, with a command that
+calls it:
+
+```zig
+const lsp = cli.command(.{
+    .name = "lsp",
+    .summary = "Serve an editor: completion and checks for app.toml",
+    .reads_stdin = true,
+    .run = struct {
+        fn run(ctx: *cli.Context) !void {
+            const in = ctx.in orelse return ctx.fail("lsp needs standard input", .{});
+            cfg.lsp.serve(ctx.gpa, ctx.io, in, ctx.out, .{
+                .schema = try cfg.schema.build(settings, ctx.arena),
+                .name = "app",
+            }) catch |err| return if (err == error.NotShutDown) ctx.exit(1) else err;
+        }
+    }.run,
+});
+```
+
+A file that names a schema of its own is checked against that one instead. Nothing is fetched,
+and no value of a file is shown.
+
 ## Writing and editing
 
 - `write(writer, format, .{ .layer, .redact })` writes any layer, with secrets redacted by

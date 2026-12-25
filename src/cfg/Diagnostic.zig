@@ -19,6 +19,15 @@ column: u32 = 0,
 message: []const u8 = "",
 /// The dotted key path a decode error is about; empty for parse errors.
 key: []const u8 = "",
+/// What of `key` it is about, for pointing at it in a text.
+about: enum {
+    /// Its value.
+    value,
+    /// The key itself: it is unknown, or deprecated.
+    key,
+    /// It is not there, and should be.
+    missing,
+} = .value,
 /// The file the position is in, when known.
 file: []const u8 = "",
 

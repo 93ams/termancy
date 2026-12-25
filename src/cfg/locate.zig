@@ -75,7 +75,8 @@ fn prefixMatches(have: []const []const u8, want: []const []const u8) bool {
     return true;
 }
 
-fn namesMatch(a: []const u8, b: []const u8) bool {
+/// Whether decoding takes one name for the other.
+pub fn namesMatch(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
         const nx = if (x == '-') '_' else std.ascii.toLower(x);

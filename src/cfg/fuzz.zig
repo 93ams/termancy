@@ -1538,6 +1538,164 @@ test "every key of a document is located" {
     }
 }
 
+// Editors: the outline, and the language server.
+
+const outline = @import("outline.zig");
+const lsp = @import("lsp.zig");
+
+/// Fails unless `outline` finds every key of `doc` that `spans` does, and each cursor it
+/// gives is in the text.
+fn expectOutline(arena: Allocator, format: Format, doc: []const u8, seed: u64) !usize {
+    const tree = format.parse(arena, doc, null) catch return 0;
+    const found = (try outline.read(arena, format, doc, null)).entries;
+    for (found) |entry| for ([_]?outline.Range{ entry.key, entry.value }) |one| {
+        const range = one orelse continue;
+        try testing.expect(range.start <= range.end and range.end <= doc.len);
+    };
+    var segments: std.ArrayList([]const u8) = .empty;
+    var checked: usize = 0;
+    try expectInOutline(arena, found, tree, &segments, &checked, format, doc, seed);
+    return checked;
+}
+
+/// Checks that `found` has `value`, which is at `segments`, or what is in it, all of that.
+fn expectInOutline(
+    arena: Allocator,
+    found: []const outline.Entry,
+    value: Value,
+    segments: *std.ArrayList([]const u8),
+    checked: *usize,
+    format: Format,
+    doc: []const u8,
+    seed: u64,
+) !void {
+    const n = segments.items.len;
+    const have = n == 0 or for (found) |entry| {
+        if (entry.path.len < n) continue;
+        for (entry.path[0..n], segments.items) |a, b| {
+            if (!std.mem.eql(u8, a, b)) break;
+        } else break true;
+    } else false;
+    if (!have) {
+        report(format, seed, try std.mem.join(arena, ".", segments.items), doc);
+        return error.TestKeyNotInOutline;
+    }
+    checked.* += 1;
+    switch (value) {
+        .table => |t| for (t.keys(), t.values()) |name, child| {
+            try segments.append(arena, name);
+            defer segments.items.len = n;
+            try expectInOutline(arena, found, child, segments, checked, format, doc, seed);
+        },
+        // In INI, a key written again adds to a list.
+        .array => |items| if (format != .ini) for (items.items, 0..) |child, i| {
+            try segments.append(arena, try std.fmt.allocPrint(arena, "{d}", .{i}));
+            defer segments.items.len = n;
+            try expectInOutline(arena, found, child, segments, checked, format, doc, seed);
+        },
+        else => {},
+    }
+}
+
+test "every key of a document is in its outline" {
+    // HCL and KDL have more than one way to say a path.
+    for ([_]Format{ .toml, .yaml, .json, .jsonc, .zon, .ini, .dotenv }) |format| {
+        const base: u64 = 0x0711_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
+        var checked: usize = 0;
+        for (0..600) |i| {
+            const seed = base + i;
+            var prng: std.Random.DefaultPrng = .init(seed);
+            const random = prng.random();
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const docs = corpus(format);
+            const sample = docs[random.uintLessThan(usize, docs.len)];
+            const doc = if (random.boolean()) sample else blk: {
+                var gen: Gen = .{ .random = random, .arena = a, .rules = .of(.toml) };
+                const tree = if (format == .dotenv) try dotenvTree(&gen, 0) else try gen.tree();
+                break :blk writeAlloc(a, format, tree) catch continue;
+            };
+            checked += try expectOutline(a, format, doc, seed);
+        }
+        try testing.expect(checked > 300);
+    }
+}
+
+test "what can be typed is found in any part of a document" {
+    for (std.enums.values(Format)) |format| for (corpus(format)) |doc| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const step = @max(1, doc.len / 200);
+        var at: usize = 0;
+        while (at <= doc.len) : (at += step) {
+            _ = arena.reset(.retain_capacity);
+            for ([_][]const u8{ doc[0..at], doc }) |part| try expectCursor(&arena, format, part, at);
+        }
+    };
+}
+
+/// Fails unless the cursor at `offset` has its word there.
+fn expectCursor(
+    arena: *std.heap.ArenaAllocator,
+    format: Format,
+    doc: []const u8,
+    offset: usize,
+) !void {
+    const cursor = (try outline.read(arena.allocator(), format, doc, offset)).cursor orelse return;
+    try testing.expect(cursor.word.start <= offset and offset <= cursor.word.end);
+    try testing.expect(cursor.word.end <= doc.len);
+}
+
+/// Completes, explains, and checks a document as it is typed, or handles any bytes as a
+/// session: errors are fine, a crash is not.
+fn fuzzLsp(_: void, smith: *testing.Smith) anyerror!void {
+    var buffer: [2048]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+
+    var raw: std.Io.Reader = .fixed(bytes);
+    lsp.serve(testing.allocator, testing.io, &raw, &out.writer, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
+    };
+
+    const formats_ = std.enums.values(Format);
+    const format = formats_[smith.valueRangeLessThan(u8, 0, formats_.len)];
+    const offset = smith.valueRangeAtMost(u16, 0, @intCast(bytes.len));
+    try expectCursor(&arena, format, bytes, offset);
+    const schema = try json.parse(a, lsp_schema, null);
+    // The first half of the time, the document is a schema for itself.
+    const own = if (smith.value(bool)) format.parse(a, bytes, null) catch schema else schema;
+    try lsp.exercise(a, format, bytes, offset, own);
+}
+
+const lsp_schema =
+    \\{"properties": {"a": {"type": "object", "properties": {"b": {"enum": [1, "x"]}}},
+    \\ "server": {"$ref": "#"}, "list": {"type": "array", "items": {"$ref": "#"}},
+    \\ "s": {"type": "string", "writeOnly": true, "default": "x"}}}
+;
+
+test "fuzz: lsp" {
+    try testing.fuzz({}, fuzzLsp, .{ .corpus = comptime &.{
+        lspInput("Content-Length: 37\r\n\r\n{\"id\": 1, \"method\": \"initialize\"}    "),
+        lspInput("[a]\nb = \"x\"\nserver.a = {b = 1}\n[[list]]\n"),
+        lspInput("a:\n  b: x\nlist:\n  - a: {b: [1, 2]}\n  - s: 'x'\n"),
+        lspInput("{\"a\": {\"b\": [1, {\"c\": null}]}, \"list\": []}"),
+        lspInput(".{ .a = .{ .b = .x }, .@\"c d\" = 1 }"),
+        lspInput("a \"b\" {\n  c = <<E\nx\nE\n  d 1 e=#true\n}\n"),
+    } });
+}
+
+fn lspInput(comptime doc: []const u8) []const u8 {
+    const len: [4]u8 = @bitCast(std.mem.nativeToLittle(u32, doc.len));
+    const input = len ++ doc[0..doc.len].*;
+    return &input;
+}
+
 // Encrypted envelopes.
 
 /// What the envelopes these tests start from seal, and under what passphrase.

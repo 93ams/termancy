@@ -219,7 +219,7 @@ pub fn validateFiles(ctx: *cli.Context, schema: ?cfg.Value, files: []const []con
             else => |e| return e,
         };
         var warnings: std.ArrayList(cfg.Diagnostic) = .empty;
-        try lint(ctx.arena, parsed.tree, schema, "", &warnings);
+        try cfg.schema.lint(ctx.arena, schema, parsed.tree, .{}, &warnings);
         for (warnings.items) |*warning| {
             if (ctx.quiet) break;
             try locate(ctx, file, parsed.text, parsed.format, warning);
@@ -249,84 +249,6 @@ fn parseKeepingText(ctx: *cli.Context, file: []const u8) !Parsed {
     };
     const text = try load.readSource(ctx, file);
     return .{ .tree = try load.parseText(ctx, file, text, format), .text = text, .format = format };
-}
-
-/// Words in a key's name that make its value a secret.
-const secret_words = [_][]const u8{
-    "password", "passwd", "secret", "token", "api_key", "apikey", "private_key",
-};
-
-/// Collects what parses but is likely a mistake: plain-text secrets, keys `schema` marks
-/// deprecated, and keys it does not declare that are close to ones it does. `prefix` is
-/// the dotted path of `tree`.
-fn lint(
-    arena: std.mem.Allocator,
-    tree: cfg.Value,
-    schema: ?cfg.Value,
-    prefix: []const u8,
-    out: *std.ArrayList(cfg.Diagnostic),
-) !void {
-    if (tree != .table) return;
-    const properties = if (schema) |s| switch (s) {
-        .table => |t| if (t.get("properties")) |p| if (p == .table) p.table else null else null,
-        else => null,
-    } else null;
-    // Where the schema rejects other keys, validating reports them; elsewhere they are
-    // allowed, so only one close to a declared key (a typo) is worth a warning.
-    const open = properties != null and schema.?.table.get("additionalProperties") == null and
-        schema.?.table.get("patternProperties") == null;
-    var it = tree.table.iterator();
-    while (it.next()) |entry| {
-        const name = entry.key_ptr.*;
-        const key = if (prefix.len == 0)
-            name
-        else
-            try std.mem.concat(arena, u8, &.{ prefix, ".", name });
-        const property: ?cfg.Value = if (properties) |p| p.get(name) else null;
-        const reference = prefix.len == 0 and cfg.schema.isReference(name, entry.value_ptr.*);
-        if (property == null and open and !reference) {
-            if (cli.internal.text.suggest(name, properties.?.keys())) |near| {
-                try out.append(arena, .{ .key = key, .message = try std.fmt.allocPrint(
-                    arena,
-                    "unknown key; did you mean '{s}'?",
-                    .{near},
-                ) });
-            }
-        }
-        if (property) |prop| if (prop == .table) {
-            if (prop.table.get("deprecated")) |d| if (d == .bool and d.bool) {
-                const reason = if (prop.table.get("deprecationMessage")) |m|
-                    if (m == .string) m.string else ""
-                else
-                    "";
-                const message = if (reason.len > 0)
-                    try std.mem.concat(arena, u8, &.{ "deprecated: ", reason })
-                else
-                    "deprecated";
-                try out.append(arena, .{ .key = key, .message = message });
-            };
-        };
-        switch (entry.value_ptr.*) {
-            .table => try lint(arena, entry.value_ptr.*, property, key, out),
-            .string => |text| if (isSecretName(name) and text.len > 0 and
-                !std.mem.startsWith(u8, text, "${"))
-            {
-                try out.append(arena, .{
-                    .key = key,
-                    .message = "a secret in plain text (use ${secret:...})",
-                });
-            },
-            else => {},
-        }
-    }
-}
-
-/// Whether a key named `name` (one part of a dotted key) looks like it holds a secret.
-fn isSecretName(name: []const u8) bool {
-    for (secret_words) |word| {
-        if (std.ascii.findIgnoreCase(name, word) != null) return true;
-    }
-    return false;
 }
 
 /// Prints a schema problem in `file` as `file:line:column: key: message`, with the line
@@ -495,7 +417,7 @@ fn runRedact(ctx: *cli.Context, flags: RedactFlags) !void {
 }
 
 /// Collects the key of every value under `value` (at the dotted key `prefix`) to redact:
-/// those under a key `isSecretName` picks or `extra` names, or under a secret table when
+/// those under a key `cfg.schema.isSecretName` picks or `extra` names, or under a secret table when
 /// `secret`. An array of scalars is redacted whole. Values that give nothing away are left
 /// out: empty strings, `${...}` references, and nulls.
 pub fn secretKeys(
@@ -515,7 +437,7 @@ pub fn secretKeys(
                 const named = for (extra) |wanted| {
                     if (std.mem.eql(u8, wanted, key)) break true;
                 } else false;
-                const child_secret = secret or named or isSecretName(name);
+                const child_secret = secret or named or cfg.schema.isSecretName(name);
                 try secretKeys(arena, entry.value_ptr.*, key, child_secret, extra, out);
             }
         },
