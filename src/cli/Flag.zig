@@ -90,6 +90,11 @@ prompt: ?[]const u8 = null,
 /// The value is a secret: a prompter should not echo it, and help, documentation, and
 /// error messages show `redacted` in place of its default or a value given for it.
 secret: bool = false,
+/// For a secret with `.from_file`, and the `--<name>-file` flag beside it: reads the value
+/// `-` stands for, or the file (`secret_input.zig`). Internal: built by `cli.flags`.
+from_file: ?@import("secret_input.zig").Resolve = null,
+/// For a `--<name>-file` flag, `<name>`: the long name of the flag it gives a value to.
+file_of: ?[]const u8 = null,
 /// Where else the value can be set, for help: `$PORT, port in app.toml` (a command's
 /// `.settings` `.sources`).
 also: []const u8 = "",

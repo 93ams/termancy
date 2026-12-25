@@ -237,6 +237,9 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
     }
     if (options.history_path) |file| repl.load(file);
     defer if (options.history_path) |file| repl.save(file);
+    // A secret read from standard input would swallow the lines to come.
+    var line_env = env;
+    line_env.stdin = .commands;
     while (true) {
         if (marking) repl.mark(mark_prompt, .{});
         const read = options.read_line orelse readLine;
@@ -250,7 +253,7 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
         if (isExit(options, line)) break;
         repl.remember(line) catch {};
         if (marking) repl.mark(mark_output, .{});
-        repl.status = app.executeLineIn(env, options.path, line);
+        repl.status = app.executeLineIn(line_env, options.path, line);
         env.out.flush() catch {};
         env.err.flush() catch {};
         if (marking) repl.mark("\x1b]133;D;{d}\x1b\\", .{repl.status});

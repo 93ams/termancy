@@ -145,6 +145,7 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.requires = &.{.cert}` | sibling fields that must be given with this one |
 | `.complete = .from(fn)` | values for shell completion, beyond an enum's choices, or `.files("toml")` / `.directories`; `.settings(Settings, Specs)` completes `key=value` for a `--set` flag: the settings' keys with their help, then a bool's or an enum's values |
 | `.prompt = "Port"` | ask for a missing required flag when the run is interactive |
+| `.from_file = true` | for a `.secret` flag: `--token -` reads it from standard input, and an added `--token-file path` from a file. See [Secrets off the command line](#secrets-off-the-command-line) |
 | `.feature = "APP_BETA"` | hidden until the feature is on |
 | `.internal = true` | state, such as a flow's, that is not a flag |
 
@@ -156,6 +157,34 @@ names (`--dry_run`, groups joined with `_`: `--cache_dir`) instead of kebab case
 field's `.name` and a group's `.separator` still win. A bool is negated by `--no-x` or
 `--no_x` under any naming (`--no_x` is the `.preserve` spelling); a flag really named `no_x`
 wins over the negation.
+
+### Secrets off the command line
+
+A value typed after `--token` ends up in the shell's history and in the process list. With
+`.from_file = true` on a flag whose spec is `.secret`:
+
+```sh
+pass show api | app login --token -
+app login --token-file ~/.config/app/token     # `-` is standard input here too
+```
+
+The value read is the flag's from then on: checked, counted as given for a required flag or a
+constraint, decoded, and redacted wherever a typed one is (`ctx.secretValues`, crash reports,
+usage errors). It wins over the flag's variable, as a typed one does. One line break at the end is
+dropped. An empty value, one over 64 KiB, and one holding a NUL byte are usage errors (exit 2),
+as is giving both `--token` and `--token-file`.
+
+- Only the command line is read this way: `APP_TOKEN=-` and a `-` in a configuration file are
+  the value `-`. On the command line a value that really is `-` has to come from a file.
+  Flags without `.from_file` take `-` as they always did.
+- Standard input has one reader. A second flag or an argument that is `-`, or a command with
+  `.reads_stdin = true` in its spec (one that reads it without being told by `-`), is a usage
+  error naming both. Afterwards `ctx.in` is null and nothing prompts.
+- A terminal is refused: typing there would show the value. Leave the flag out and give it a
+  `.prompt`, which asks without echo. Lines typed or piped into a `cli.repl` shell cannot
+  read standard input either; `--token-file` works there.
+
+### Types and spellings
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,
 `[]const T` (repeatable), and any type with `pub fn parse([]const u8) !T`, such as
@@ -290,6 +319,7 @@ Spec fields, each adding only what it names:
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
 | `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
+| `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
 | `.logging = true` | `-v` (more each time) and `--log-level`, on the command and every one under it, for `ctx.log(.debug, ...)` |
 | `.feature = "APP_BETA"` | hides the command until the feature is on |
 

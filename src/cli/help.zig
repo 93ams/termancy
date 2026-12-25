@@ -651,7 +651,9 @@ fn writeFlagLine(
 fn describeFlag(writer: *Writer, flag: *const Flag, options: Options) Writer.Error!void {
     const m = options.messages;
     const help_text = builtinHelp(m, flag) orelse options.tr(flag.help);
-    try writer.writeAll(help_text);
+    if (flag.file_of) |name| {
+        try Messages.render(writer, m.file_flag, &.{name});
+    } else try writer.writeAll(help_text);
     var separator: []const u8 = if (help_text.len > 0) " " else "";
     var buffer: [256]u8 = undefined;
     const note = options.theme.note;

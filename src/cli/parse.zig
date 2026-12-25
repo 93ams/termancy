@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const Command = @import("Command.zig");
 const Flag = @import("Flag.zig");
 const text = @import("text.zig");
+const secret_input = @import("secret_input.zig");
 const field = @import("field");
 const Messages = @import("Messages.zig");
 const i18n = @import("i18n.zig");
@@ -112,6 +113,9 @@ pub const Options = struct {
     promptable: bool = false,
     /// Values for flags given neither on the command line nor in the environment.
     defaults: ?Defaults = null,
+    /// Where a flag's `-` and `--<name>-file` read secrets from. Null, as for completion,
+    /// reads nothing and leaves them as they were typed.
+    secrets: ?*secret_input.Source = null,
 };
 
 /// Parses `args` (without the program name) against `root`. All memory comes from `arena`.
@@ -136,6 +140,7 @@ pub fn parse(
     };
     if (result.help or result.version) return result;
     try parser.checkVisible();
+    try parser.readSecrets();
     try parser.applyEnv();
     try parser.applyDefaults();
     try parser.checkValues();
@@ -454,6 +459,27 @@ const Parser = struct {
         }
     }
 
+    /// Reads the secrets given as `-` or by file, once for the whole command line, through
+    /// the flag so that only an app with such a flag links the reading.
+    fn readSecrets(p: *Parser) Error!void {
+        const source = p.options.secrets orelse return;
+        for (p.occurrences.items) |occurrence| {
+            const resolve = occurrence.flag.from_file orelse continue;
+            try resolve(.{
+                .arena = p.arena,
+                .source = source,
+                .messages = p.messages(),
+                .path = p.path.items,
+                .occurrences = p.occurrences.items,
+                .positionals = p.positionals.items,
+                .usage = p.usage,
+            });
+            // Nothing is left there to answer a question with.
+            if (source.used) p.options.promptable = false;
+            return;
+        }
+    }
+
     /// Adds an occurrence for each flag absent from the command line whose variable is
     /// set. A boolean's value is normalized; a counter's is the count.
     fn applyEnv(p: *Parser) Error!void {
@@ -474,7 +500,7 @@ const Parser = struct {
         const defaults = p.options.defaults orelse return;
         var it = visible(p.path.items);
         while (it.next()) |flag| {
-            if (p.given(flag)) continue;
+            if (p.given(flag) or flag.file_of != null) continue;
             const value = defaults.lookup(defaults.context, p.path.items, flag) orelse continue;
             try p.addFallback(flag, value, .config);
         }

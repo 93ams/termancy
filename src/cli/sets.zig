@@ -35,6 +35,7 @@ const Command = @import("Command.zig");
 const Context = @import("Context.zig");
 const values = @import("values.zig");
 const text = @import("text.zig");
+const secret_input = @import("secret_input.zig");
 
 /// A completer given to `.complete`: `.complete = .from(completeRegion)`.
 pub const Complete = struct {
@@ -243,6 +244,9 @@ pub fn FlagPlace(comptime Parent: type, comptime V: type) type {
         count: bool = false,
         /// A list field also splits each value on this byte.
         split: ?u8 = null,
+        /// A secret can also come from standard input, `--token -`, or from a file, with the
+        /// flag `--token-file` this adds. See `secret_input.zig`.
+        from_file: bool = false,
     };
 }
 
@@ -560,8 +564,34 @@ fn collect(
         if (field.getAt(Root, sub, &defaults)) |d| {
             if (!field.isRequired(Root, sub)) flag.write_default = defaultWriter(F, d.*);
         }
+        if (place.from_file) {
+            if (!flag.secret) @compileError("cli: --" ++ long ++
+                ": .from_file is for secrets; set .secret in the field's spec");
+            if (flag.kind != .value or list) @compileError("cli: --" ++ long ++
+                ": .from_file needs a field with one value, found " ++ @typeName(F));
+            flag.from_file = &secret_input.resolve;
+        }
         out.flags = out.flags ++ .{flag};
+        if (place.from_file) out.flags = out.flags ++ .{Flag{
+            .name = long ++ joiner(naming) ++ "file",
+            // No field has this name, so nothing decodes the path as a value.
+            .field = sub ++ "-file",
+            .owner = flag.owner,
+            .kind = .value,
+            .value_name = "path",
+            .help = "Read --" ++ long ++ " from this file",
+            .hidden = hide,
+            .feature = place.feature,
+            .complete = Complete.from(anyFile).call,
+            .accepts = values.checker([]const u8),
+            .from_file = &secret_input.resolve,
+            .file_of = long,
+        }};
     }
+}
+
+fn anyFile(_: *Context, _: []const u8) ![]const Command.Candidate {
+    return &.{.any_file};
 }
 
 fn oneOf(comptime checks: anytype) []const []const u8 {

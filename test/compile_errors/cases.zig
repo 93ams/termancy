@@ -93,6 +93,10 @@ const cases = [_]Case{
         .name = "columns_own_json",
         .message = "cli: .columns: columns_own_json.Row writes its own JSON (jsonStringify)",
     },
+    .{
+        .name = "from_file_not_secret",
+        .message = "cli: --token: .from_file is for secrets; set .secret in the field's spec",
+    },
     // `cfg`: `.zon` defaults are checked against the settings struct when imported.
     .{ .name = "zon_defaults_unknown_field", .message = "unexpected field 'prot'" },
     .{ .name = "zon_defaults_wrong_type", .message = "expected type 'u16'" },

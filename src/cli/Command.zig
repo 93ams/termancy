@@ -148,6 +148,9 @@ output: bool = false,
 /// The rows the command hands to `ctx.render` can be chosen from: `--fields`, `--sort`, and
 /// `-o csv`. `cli.command` builds it from `.columns = Row`, the rows' struct type.
 columns: ?*const @import("output.zig").Columns = null,
+/// The command reads standard input itself, so a secret flag cannot take its value from there
+/// (`--token -`, see `secret_input.zig`).
+reads_stdin: bool = false,
 /// Run without arguments at an interactive terminal, a command without a handler starts a
 /// shell (`repl.run`) on its subcommands instead of printing its help: `app` alone, or
 /// `app db`, then lines such as `migrate --dry-run`. Anywhere else, the help as before.

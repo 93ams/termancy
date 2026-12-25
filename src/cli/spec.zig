@@ -62,6 +62,7 @@ const spec_fields = [_][]const u8{
     "persistent_pre_run", "persistent_post_run", "topic",         "cleanup",
     "confirm",            "dry_run",             "output",        "feature",
     "logging",            "repl",                "exit_statuses", "columns",
+    "reads_stdin",
 };
 
 /// The flags `.confirm`, `.dry_run`, `.output`, and `.logging` add, and `App.color_flag`.
@@ -149,9 +150,10 @@ pub fn command(comptime spec: anytype) Command {
 
         var result: Command = .{ .name = spec.name };
         const plain = [_][]const u8{
-            "summary", "description", "aliases",    "examples",
-            "group",   "hidden",      "deprecated", "topic",
-            "dry_run", "output",      "feature",    "repl",
+            "summary",     "description", "aliases",    "examples",
+            "group",       "hidden",      "deprecated", "topic",
+            "dry_run",     "output",      "feature",    "repl",
+            "reads_stdin",
         };
         for (plain) |field| {
             if (@hasField(S, field)) @field(result, field) = @field(spec, field);
@@ -529,6 +531,7 @@ fn settled(
     for (&out) |*flag| {
         if (!std.mem.startsWith(u8, flag.field, name ++ ".")) continue;
         flag.required = false;
+        if (flag.file_of != null) continue;
         flag.key = flag.field[name.len + 1 ..];
         for (sources) |source| if (std.mem.eql(u8, source[0], flag.key.?)) {
             flag.also = source[1];

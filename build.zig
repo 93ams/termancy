@@ -96,9 +96,9 @@ const examples = [_]Example{
     },
     .{
         .name = "settings",
-        .args = &.{ "show", "--env", "production", "--file" },
+        .args = &.{ "show", "--env", "production", "--passphrase", "-", "--file" },
         .path_arg = "examples/settings/app.toml",
-        .env = &.{.{ "SETTINGS_PASSPHRASE", "example" }},
+        .stdin = "example\n",
         .stdout =
         \\database.password = <redacted>  # file (secrets.toml.enc)
         \\database.pool = 20  # file (app.production.toml)

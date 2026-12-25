@@ -125,7 +125,7 @@ const show_flags = cli.flags(ShowFlags, field.Set(.{field.Spec(ShowFlags){ .fiel
 } }}), .{ .fields = .{
     .env = .{ .short = 'e' },
     .profile = .{ .short = 'p' },
-    .passphrase = .{ .env = "SETTINGS_PASSPHRASE" },
+    .passphrase = .{ .env = "SETTINGS_PASSPHRASE", .from_file = true },
 } });
 
 fn show(ctx: *cli.Context, flags: ShowFlags) !void {
@@ -458,7 +458,11 @@ const seal_flags = cli.flags(SealFlags, field.Set(.{field.Spec(SealFlags){ .fiel
         .checks = &.{.min(8)},
     },
 } }}), .{ .fields = .{
-    .passphrase = .{ .env = "SETTINGS_PASSPHRASE", .prompt = "Passphrase" },
+    .passphrase = .{
+        .env = "SETTINGS_PASSPHRASE",
+        .prompt = "Passphrase",
+        .from_file = true,
+    },
 } });
 
 const SealArgs = struct { plain: []const u8 };

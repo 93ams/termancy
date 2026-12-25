@@ -100,6 +100,16 @@ exclusive_flags: []const u8 = "flags --{0} and --{1} cannot be used together",
 together_flags: []const u8 = "flags {0} must be used together",
 /// {0} the flags, comma-separated.
 one_required_flag: []const u8 = "one of the flags {0} is required",
+/// {0} a secret flag given `-`, {1} what else reads standard input: `--file -`, a command.
+stdin_twice: []const u8 = "flag --{0} cannot read standard input: {1} reads it too",
+/// {0} a secret flag, {1} the file or `stdin_name`, {2} why: a sentence below, or an error.
+secret_unread: []const u8 = "cannot read --{0} from {1}: {2}",
+stdin_name: []const u8 = "standard input",
+stdin_terminal: []const u8 = "it is a terminal, which would show the value",
+secret_empty: []const u8 = "it is empty",
+secret_nul: []const u8 = "it holds a NUL byte",
+/// {0} the most bytes.
+secret_too_long: []const u8 = "it is longer than {0} bytes",
 /// {0} the command path, {1} the minimum (1), {2} the count received.
 too_few_argument: []const u8 = "\"{0}\" requires at least {1} argument, received {2}",
 /// {0} the command path, {1} the minimum (not 1), {2} the count received.
@@ -196,6 +206,8 @@ dry_run_flag: []const u8 = "Show what would change, without changing anything",
 output_flag: []const u8 = "Output format",
 fields_flag: []const u8 = "Only these fields, in this order",
 sort_flag: []const u8 = "Order by this field; -<field> for descending",
+/// {0} the secret flag's name, for the help of `--{0}-file`.
+file_flag: []const u8 = "Read --{0} from this file",
 verbose_flag: []const u8 = "Log more: -v info, -vv debug, -vvv trace",
 log_level_flag: []const u8 = "The least severe log messages to show",
 color_flag: []const u8 = "When to use color",

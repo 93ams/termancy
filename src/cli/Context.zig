@@ -737,6 +737,7 @@ pub fn flagKeys(ctx: *Context) Allocator.Error![]const FlagRecord {
     var records: std.ArrayList(FlagRecord) = .empty;
     var it = parse.visible(ctx.path);
     while (it.next()) |flag| {
+        if (flag.file_of != null) continue;
         const key = recordKey(flag) orelse continue;
         try records.append(ctx.arena, .{ .name = flag.name, .value = "", .key = key });
     }

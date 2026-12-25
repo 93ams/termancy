@@ -24,6 +24,7 @@ const Command = @import("Command.zig");
 const Flag = @import("Flag.zig");
 const Context = @import("Context.zig");
 const parse = @import("parse.zig");
+const secret_input = @import("secret_input.zig");
 const help = @import("help.zig");
 const complete = @import("complete.zig");
 const shell = @import("field").shell;
@@ -183,6 +184,8 @@ pub const Environment = struct {
     /// The rows of the terminal standard output is; null when it is not one. Help taller
     /// than this goes through the pager, with `App.pager`.
     rows: ?u16 = null,
+    /// What `in` is to a secret flag given `-` (see `secret_input.zig`).
+    stdin: secret_input.Stdin = .free,
 };
 
 /// Runs the application as the process: arguments from `init`, output to the standard
@@ -205,9 +208,10 @@ pub fn run(app: App, init: std.process.Init) u8 {
     var err: LineFlushed = .{ .inner = &err_file.interface };
     var in_buffer: [1024]u8 = undefined;
     var in = terminal.standardStream(Io.File.stdin()).readerStreaming(init.io, &in_buffer);
+    const in_tty = Io.File.stdin().isTty(init.io) catch false;
     const interactive = terminal.interactive(
         init.environ_map,
-        Io.File.stdin().isTty(init.io) catch false,
+        in_tty,
         Io.File.stderr().isTty(init.io) catch false,
     );
     const columns = terminal.width(init.io, Io.File.stdout());
@@ -226,6 +230,7 @@ pub fn run(app: App, init: std.process.Init) u8 {
         .interactive = interactive,
         .terminal = if (interactive) Io.File.stdin() else null,
         .rows = if (columns != null) terminal.height(init.io, Io.File.stdout()) else null,
+        .stdin = if (in_tty) .terminal else .free,
     }, args);
     // A closed stdout (`app | head`) is not worth a second error.
     out.interface.flush() catch {};
@@ -476,6 +481,7 @@ fn executeIn(
     }
 
     var usage: parse.Usage = .{};
+    var secrets: secret_input.Source = .{ .io = env.io, .in = env.in, .stdin = env.stdin };
     const result = parse.parse(arena, root, effective, .{
         .environ = env.environ,
         .version = app.version != null,
@@ -485,6 +491,7 @@ fn executeIn(
         .translation = translation,
         .promptable = env.interactive and env.in != null,
         .defaults = app.defaults,
+        .secrets = &secrets,
     }, &usage) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.UsageError => {
@@ -494,6 +501,11 @@ fn executeIn(
             return app.reportUsage(arena, env, root, effective, usage);
         },
     };
+    if (secrets.used) {
+        env.in = null;
+        env.interactive = false;
+        env.terminal = null;
+    }
     if (colorChoice(result.occurrences)) |choice| switch (choice) {
         .auto => {},
         .always => {
