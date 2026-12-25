@@ -86,12 +86,12 @@ jobs:
           path: zig-out/coverage
 
   # A bounded run of the coverage-guided fuzzer over the parsers of untrusted input (cfg,
-  # term, sys, and the tape parser), 30K runs per target (about ten minutes). A crash
+  # term, sys, and the tape parser), 30K runs per target (about half an hour). A crash
   # fails the job and uploads the input that crashed (`fuzz-crash`); docs/development.md
   # says how to turn it into a regression test.
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2

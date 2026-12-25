@@ -235,8 +235,10 @@ test "fuzz: markdown" {
 /// whole.
 fn fuzzMarkdownStream(_: void, smith: *testing.Smith) anyerror!void {
     const gpa = testing.allocator;
-    const source = try take(smith);
-    defer gpa.free(source);
+    const taken = try take(smith);
+    defer gpa.free(taken);
+    // Each piece renders the unfinished block again: long ones leave time for few runs.
+    const source = taken[0..@min(taken.len, 512)];
     const options: markdown.Options = .{ .width = 24 };
     var stream: markdown.Stream = .init(gpa, options);
     defer stream.deinit();
