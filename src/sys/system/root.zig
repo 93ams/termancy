@@ -36,6 +36,9 @@ pub const timezone = @import("timezone.zig");
 /// Waiting for an `Io.Event` until it is set or a deadline really passes, through
 /// spurious wakeups.
 pub const event = @import("event.zig");
+/// Trying again after a failure: exponential backoff with jitter, a deadline, and a
+/// server's `Retry-After`.
+pub const retry = @import("retry.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -44,6 +47,7 @@ test {
     std.testing.refAllDecls(dirs);
     std.testing.refAllDecls(process);
     std.testing.refAllDecls(event);
+    std.testing.refAllDecls(retry);
     std.testing.refAllDecls(exe);
     std.testing.refAllDecls(env);
     std.testing.refAllDecls(signal);

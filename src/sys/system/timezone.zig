@@ -301,7 +301,7 @@ fn daysInMonth(year: i64, month: u8) i64 {
 }
 
 /// Days from 1970-01-01 to the date (Howard Hinnant's `days_from_civil`).
-fn daysFromCivil(year: i64, month: u8, day: u8) i64 {
+pub fn daysFromCivil(year: i64, month: u8, day: u8) i64 {
     const y = if (month <= 2) year - 1 else year;
     const era = @divFloor(y, 400);
     const yoe = y - era * 400;

@@ -1,6 +1,7 @@
 //! Downloading a URL to a file: written to `<path>.part` and renamed into place only once
 //! whole (and its SHA-256 checked, when given), resumed with `Range` after a dropped
-//! connection or an earlier run, retried with backoff on network errors and 5xx answers.
+//! connection or an earlier run, retried with backoff on network errors and 5xx answers
+//! (after the `Retry-After` such an answer gives, up to a minute).
 //!
 //! ```zig
 //! var client: std.http.Client = .{ .allocator = gpa, .io = io };
@@ -23,6 +24,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const http = std.http;
+const retry = @import("../system/retry.zig");
 
 /// How a request is made.
 pub const Request = struct {
@@ -160,7 +162,8 @@ pub const Options = struct {
     @"resume": bool = true,
     /// Attempts after the first, for network errors, timeouts, and 5xx answers.
     retries: u8 = 3,
-    /// The wait before the first retry, doubled before each one after it.
+    /// The wait before the first retry, doubled before each one after it. A 5xx answer's
+    /// `Retry-After` lengthens it, up to a minute.
     backoff: Io.Duration = .fromMilliseconds(500),
     /// Each attempt, connection to last byte. Needs an `Io` with concurrency; without it,
     /// attempts fail with `FetchFailed`.
@@ -206,26 +209,29 @@ pub fn download(
     const io = client.io;
     var names: Names = try .of(sub_path);
     var result: Result = .{ .size = 0, .attempts = 0 };
-    var backoff = options.backoff;
-    var tries: u32 = 0;
-    while (true) : (tries += 1) {
+    var backoff: retry.Backoff = .init(io, .{
+        .attempts = @as(u32, options.retries) + 1,
+        .delay = options.backoff,
+        .max_delay = .max,
+        .jitter = false,
+        .retryable = isTransient,
+    });
+    while (true) {
         result.attempts += 1;
+        var server_delay: ?Io.Duration = null;
         const attempt = if (options.timeout) |t|
-            withTimeout(io, t, attemptOnce, .{ client, url, dir, &names, options }, {}, ignore)
+            withTimeout(io, t, attemptOnce, .{
+                client, url, dir, &names, options, &server_delay,
+            }, {}, ignore)
         else
-            attemptOnce(client, url, dir, &names, options);
-        const got = attempt catch |err| switch (err) {
-            error.ConcurrencyUnavailable => return error.FetchFailed,
-            error.FetchFailed, error.Timeout, error.ServerError => {
-                if (tries == options.retries) {
-                    if (err == error.ServerError) return error.HttpStatus;
-                    return if (err == error.Timeout) error.Timeout else error.FetchFailed;
-                }
-                try io.sleep(backoff, .awake);
-                backoff = .{ .nanoseconds = backoff.nanoseconds * 2 };
-                continue;
-            },
-            else => |e| return e,
+            attemptOnce(client, url, dir, &names, options, &server_delay);
+        const got = attempt catch |err| {
+            if (try backoff.again(io, err, server_delay)) continue;
+            return switch (err) {
+                error.ConcurrencyUnavailable => error.FetchFailed,
+                error.ServerError => error.HttpStatus,
+                else => |e| e,
+            };
         };
         result.size = got.size;
         result.resumed = got.resumed;
@@ -233,6 +239,13 @@ pub fn download(
     }
     try finish(io, dir, &names, sub_path, options);
     return result;
+}
+
+fn isTransient(err: anyerror) bool {
+    return switch (err) {
+        error.FetchFailed, error.Timeout, error.ServerError => true,
+        else => false,
+    };
 }
 
 fn ignore(_: void, _: Got) void {}
@@ -307,12 +320,14 @@ const Got = struct { size: u64, resumed: u64 };
 const max_validator = 256;
 
 /// One request: continues the `.part` file when it can, else writes it from the start.
+/// `server_delay` is set to what a 5xx answer's `Retry-After` asks for.
 fn attemptOnce(
     client: *http.Client,
     url: []const u8,
     dir: Io.Dir,
     names: *Names,
     options: Options,
+    server_delay: *?Io.Duration,
 ) AttemptError!Got {
     const io = client.io;
     var validator_buffer: [max_validator]u8 = undefined;
@@ -346,7 +361,12 @@ fn attemptOnce(
         .not_found => return error.NotFound,
         else => |status| switch (status.class()) {
             .success => {},
-            .server_error => return error.ServerError,
+            .server_error => {
+                if (header(response.head, "retry-after")) |value| {
+                    server_delay.* = retry.retryAfter(value, .now(io, .real));
+                }
+                return error.ServerError;
+            },
             else => return error.HttpStatus,
         },
     }
@@ -394,6 +414,16 @@ fn attemptOnce(
     return .{ .size = done, .resumed = offset };
 }
 
+/// The value of the response's header `name`, the last when it is repeated.
+fn header(head: http.Client.Response.Head, name: []const u8) ?[]const u8 {
+    var value: ?[]const u8 = null;
+    var headers = head.iterateHeaders();
+    while (headers.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, name)) value = h.value;
+    }
+    return value;
+}
+
 /// The validator saved for the `.part` file, when both exist.
 fn readValidator(io: Io, dir: Io.Dir, names: *Names, buffer: []u8) ?[]const u8 {
     const text = dir.readFile(io, names.meta(), buffer) catch return null;
@@ -411,13 +441,8 @@ fn partSize(io: Io, dir: Io.Dir, names: *Names) u64 {
 /// Saves the response's strong `ETag`, else its `Last-Modified`, for a later `If-Range`;
 /// with neither, a partial file cannot be resumed.
 fn keepValidator(io: Io, dir: Io.Dir, names: *Names, head: http.Client.Response.Head) Error!void {
-    var etag: ?[]const u8 = null;
-    var modified: ?[]const u8 = null;
-    var headers = head.iterateHeaders();
-    while (headers.next()) |h| {
-        if (std.ascii.eqlIgnoreCase(h.name, "etag")) etag = h.value;
-        if (std.ascii.eqlIgnoreCase(h.name, "last-modified")) modified = h.value;
-    }
+    var etag = header(head, "etag");
+    const modified = header(head, "last-modified");
     // A weak ETag may not be used in If-Range (RFC 9110, 13.1.5).
     if (etag) |e| if (std.mem.startsWith(u8, e, "W/")) {
         etag = null;
@@ -455,6 +480,8 @@ const Script = struct {
     etag: ?[]const u8 = "\"v1\"",
     /// Answered 503 before the first success.
     failures: u32 = 0,
+    /// The `Retry-After` of those.
+    retry_after: ?[]const u8 = null,
     /// The first full answer stops after this many bytes and closes the connection.
     drop_after: ?usize = null,
     /// `drop_after` with a chunked body rather than a `Content-Length`.
@@ -508,8 +535,13 @@ const TestServer = struct {
         s.requests += 1;
         try io.sleep(s.script.delay, .awake);
         if (s.requests <= s.script.failures) {
+            const after: [1]http.Header = .{.{
+                .name = "retry-after",
+                .value = s.script.retry_after orelse "",
+            }};
             const busy: http.Server.Request.RespondOptions = .{
                 .status = .service_unavailable,
+                .extra_headers = if (s.script.retry_after != null) &after else &.{},
                 .keep_alive = false,
             };
             return request.respond("busy", busy);
@@ -683,6 +715,30 @@ test "a 503 is retried" {
     const result = try f.get(.{});
     try testing.expectEqual(3, result.attempts);
     try f.expectOut("0123456789abcdefghij");
+}
+
+test "waits double, and a 503's Retry-After is honored up to a minute" {
+    const FakeSleep = retry.FakeSleep;
+    const cases = [_]struct { after: ?[]const u8, waits: [3]i64 }{
+        .{ .after = null, .waits = .{ 1, 2, 4 } },
+        .{ .after = "7", .waits = .{ 7000, 7000, 7000 } },
+        .{ .after = "0", .waits = .{ 1, 2, 4 } },
+        .{ .after = "86400", .waits = .{ 60_000, 60_000, 60_000 } },
+        .{ .after = "Sun, 06 Nov 1994 08:49:37 GMT", .waits = .{ 1, 2, 4 } },
+        .{ .after = "soon", .waits = .{ 1, 2, 4 } },
+    };
+    for (cases) |case| {
+        var f: Fixture = undefined;
+        var serving = try fixture(&f, .{ .failures = 3, .retry_after = case.after });
+        defer f.deinit();
+        defer serving.cancel(testing.io);
+        f.client.io = FakeSleep.io();
+        try testing.expectEqual(4, (try f.get(.{})).attempts);
+        try testing.expectEqual(3, FakeSleep.count);
+        for (case.waits, FakeSleep.asked[0..3]) |want, asked| {
+            try testing.expectEqual(want, asked.toMilliseconds());
+        }
+    }
 }
 
 test "retries run out" {
