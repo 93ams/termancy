@@ -260,6 +260,8 @@ pub fn writeChosen(
     const row = table.selected().?;
     if (column == 0 or column > table.columns.len) return writeRecord(w, row, separator);
     const cell = if (column <= row.len) row[column - 1] else "";
+    // An empty cell is an empty line, for scripts, not CSV's `""`.
+    if (cell.len == 0) return w.writeByte('\n');
     try writeRecord(w, &.{cell}, separator);
 }
 

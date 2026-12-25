@@ -118,7 +118,12 @@ pub fn write(writer: *Writer, value: Value, options: WriteOptions) WriteError!vo
     if (rows.len > 0 and rows[0] == .array) {
         for (rows) |row| {
             if (row != .array) return error.Unrepresentable;
-            for (row.array.items, 0..) |item, i| {
+            const items = row.array.items;
+            if (items.len == 1 and isEmpty(items[0])) {
+                try writer.writeAll(lone_empty);
+                continue;
+            }
+            for (items, 0..) |item, i| {
                 if (i > 0) try writer.writeAll(options.separator);
                 try writeValue(writer, item, options.separator);
             }
@@ -145,12 +150,27 @@ pub fn write(writer: *Writer, value: Value, options: WriteOptions) WriteError!vo
     if (count == 0) return;
     try writeRecord(writer, names[0..count], options.separator);
     for (rows) |row| {
+        if (count == 1 and isEmpty(row.table.get(names[0]) orelse .null)) {
+            try writer.writeAll(lone_empty);
+            continue;
+        }
         for (names[0..count], 0..) |name, i| {
             if (i > 0) try writer.writeAll(options.separator);
             if (row.table.get(name)) |v| try writeValue(writer, v, options.separator);
         }
         try writer.writeByte('\n');
     }
+}
+
+/// A record of one empty field: unquoted it would be a blank line, which readers skip.
+const lone_empty = "\"\"\n";
+
+fn isEmpty(v: Value) bool {
+    return switch (v) {
+        .null => true,
+        .string => |s| s.len == 0,
+        else => false,
+    };
 }
 
 /// A scalar as one field: text quoted where it must be, null empty, the rest as `{f}`
@@ -299,12 +319,13 @@ pub const Reader = struct {
 };
 
 /// Writes `fields` as one record, quoting the fields that need it (as Go's `csv.Writer`
-/// does), and a line break.
+/// does), or a lone empty one (which Go leaves a blank line), and a line break.
 pub fn writeRecord(
     w: *Writer,
     fields: []const []const u8,
     separator: []const u8,
 ) Writer.Error!void {
+    if (fields.len == 1 and fields[0].len == 0) return w.writeAll(lone_empty);
     for (fields, 0..) |f, i| {
         if (i > 0) try w.writeAll(separator);
         try writeField(w, f, separator);
@@ -443,4 +464,18 @@ test "write: a header from every row's keys, and back" {
     try testing.expectError(error.Unrepresentable, write(&out.writer, .empty_table, .{}));
     const nested = try json.parse(a, "[{\"a\": [1]}]", null);
     try testing.expectError(error.Unrepresentable, write(&out.writer, nested, .{}));
+}
+
+test "write: a lone empty field is not a blank line, which would lose the row" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // A header with no name, an empty field and rows of text; then rows without a header.
+    for ([_][]const u8{ "\"\"\nweb\n", "a\n\"\"\nweb\n" }) |text| {
+        for ([_]bool{ true, false }) |header| {
+            const value = try parseWith(arena.allocator(), text, .{ .header = header }, null);
+            var out: Writer.Allocating = .init(arena.allocator());
+            try write(&out.writer, value, .{});
+            try testing.expectEqualStrings(text, out.written());
+        }
+    }
 }

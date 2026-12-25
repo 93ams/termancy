@@ -1004,6 +1004,8 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`cfg.csv` no longer loses a row** whose only field is empty: it is written `""`, not a
+  blank line, which readers skip.
 - **Canceling `sys.process.stream`, `tui.sources.process`, or a `cli` plugin** while it
   waits for the child to exit no longer leaves the child running; nor does
   `termancy ui spin --timeout` without a terminal.
