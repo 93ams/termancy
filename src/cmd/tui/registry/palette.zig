@@ -161,7 +161,8 @@ pub fn Palette(comptime Action: type) type {
         }
 
         /// Takes `msg`; returns the action enter picks. Esc sets `filter.status` to
-        /// `.canceled`. Never quits.
+        /// `.canceled`. Never quits, and has no command to return: a model that wants ctrl+v
+        /// to paste where the terminal lets it through returns `tui.Cmd.paste` for it.
         pub fn handle(p: *Self, msg: tui.Msg) ?Action {
             if (msg == .key) {
                 const key = msg.key;
@@ -184,6 +185,7 @@ pub fn Palette(comptime Action: type) type {
 
         /// As a program of its own: quits once an action is picked, or on esc.
         pub fn update(p: *Self, msg: tui.Msg) tui.Cmd {
+            if (msg == .key and msg.key.matches("ctrl+v")) return .paste;
             _ = p.handle(msg);
             return if (p.filter.status == .active) .none else .quit;
         }

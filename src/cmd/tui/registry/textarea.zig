@@ -276,6 +276,7 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
             if (area.searching()) {
+                if (area.search.?.wantsPaste(key)) return .paste;
                 _ = area.handleKey(key);
                 return .none;
             }

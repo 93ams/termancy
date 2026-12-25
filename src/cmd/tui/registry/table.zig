@@ -364,6 +364,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
         .key => |key| key,
         .paste => |text| {
             if (table.editor) |*editor| editor.insert(text) catch {};
+            table.fitEditor();
             return .none;
         },
         .mouse => |mouse| return table.handleMouse(mouse),
@@ -375,6 +376,10 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
         },
         else => return .none,
     };
+    // The terminal let the paste key through: read the clipboard into the cell.
+    if (table.editor != null and key.matches("ctrl+v") and table.keys.match(key) == null) {
+        return .paste;
+    }
     if (table.handleEditKey(key)) return .none;
     if (key.matches("esc") or key.matches("q") or key.matches("ctrl+q")) {
         table.status = .canceled;

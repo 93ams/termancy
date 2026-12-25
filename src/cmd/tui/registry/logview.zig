@@ -273,7 +273,9 @@ fn maxOffset(log: *const LogView) usize {
 pub fn update(log: *LogView, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
+            if (log.search.wantsPaste(key)) return .paste;
             if (log.typing) {
+                if (key.matches("ctrl+v")) return .paste;
                 log.typeQuery(key);
                 return .none;
             }

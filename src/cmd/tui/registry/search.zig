@@ -10,10 +10,12 @@
 //!     for (host.lines) |line| try items.add(line);
 //! }
 //! // In the host's update, while `search.open`:
+//! if (host.search.wantsPaste(key)) return .paste;
 //! switch (host.search.handleKey(key, host, .{ .item = host.top })) {
 //!     .moved => host.reveal(host.search.currentMatch().?),
 //!     else => {},
 //! }
+//! // And a `.paste` message goes to `search.paste`, as the key does.
 //! ```
 //!
 //! Matching: a query with no capital letter ignores ASCII case (smart case). With `regex`
@@ -299,8 +301,16 @@ pub fn handleKey(search: *Search, key: tui.input.Key, host: anytype, from: Posit
     return search.typed(host, from);
 }
 
-/// Inserts a paste into the line with the keys.
+/// Whether `key` is ctrl+v typed into the bar, for the host's update to answer with
+/// `tui.Cmd.paste` (the terminal let the key through instead of pasting).
+pub fn wantsPaste(search: *const Search, key: tui.input.Key) bool {
+    return search.open and !search.confirming and key.matches("ctrl+v") and
+        search.keys.match(key) == null;
+}
+
+/// Inserts a paste into the line with the keys; asking whether to replace, nothing.
 pub fn paste(search: *Search, text: []const u8, host: anytype, from: Position) Event {
+    if (search.confirming) return .none;
     if (search.on_replacement) {
         search.replacement.insert(text) catch {};
         return .none;

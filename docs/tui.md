@@ -88,7 +88,7 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 | `Cmd.after(id, delay)` | a timer that starts over each time it is asked for, to act once the user pauses |
 | `Cmd.cancelTimer(id)` | forgets the pending timers with that id; timers and jobs have separate ids |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
-| `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v in `input`, `textarea`, and `form` |
+| `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v while a text field is active in the registry's components |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
 

@@ -101,11 +101,17 @@ pub fn update(shell: *Shell, msg: tui.Msg) tui.Cmd {
                 shell.newer();
             } else if (key.matches("tab")) {
                 shell.complete();
+            } else if (key.matches("ctrl+v")) {
+                // The terminal let the paste key through: read the clipboard.
+                return .paste;
             } else if (shell.input.handleKey(key)) {
                 shell.choices = &.{};
             }
         },
-        .paste => |text| shell.input.insert(text) catch {},
+        .paste => |text| {
+            shell.input.insert(text) catch {};
+            shell.choices = &.{};
+        },
         else => {},
     }
     return .none;

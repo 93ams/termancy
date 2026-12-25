@@ -308,8 +308,15 @@ fn Searched(comptime Host: type) type {
         pub fn update(m: *Self, msg: tui.Msg) tui.Cmd {
             const key = switch (msg) {
                 .key => |key| key,
+                .paste => |text| {
+                    if (m.search.open) {
+                        m.reveal(m.search.paste(text, &m.host, .{ .item = m.host.cursor }));
+                    }
+                    return .none;
+                },
                 else => return .none,
             };
+            if (m.search.wantsPaste(key)) return .paste;
             const event = if (m.search.open)
                 m.search.handleKey(key, &m.host, .{ .item = m.host.cursor })
             else if (key.matches("/")) open: {
@@ -319,8 +326,12 @@ fn Searched(comptime Host: type) type {
                 m.search.go(.forward, .{ .item = m.host.cursor })
             else
                 return m.host.update(msg);
-            if (event == .moved) m.host.moveTo(m.search.currentMatch().?.item);
+            m.reveal(event);
             return .none;
+        }
+
+        fn reveal(m: *Self, event: Search.Event) void {
+            if (event == .moved) m.host.moveTo(m.search.currentMatch().?.item);
         }
 
         pub fn view(m: *const Self, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -554,11 +565,168 @@ test "the components survive a monkey at the keyboard and the mouse" {
     try monkeyComponents(150, 1);
 }
 
-test "ctrl+v in the editor reads the clipboard, through its textarea" {
-    const tui = @import("tui");
-    var d: tui.testing.Driver(Editor) = try .init(testing.allocator, .init(testing.allocator), .{});
-    defer d.deinit();
+/// Presses ctrl+v and answers the terminal's clipboard query with "a\nb".
+fn pasteKey(d: anytype) !void {
     try d.press("ctrl+v");
-    try d.feed("\x1b]52;c;aGk=\x07\x1b[?62;22c"); // the terminal's answer: "hi"
-    try testing.expectEqualStrings("hi", d.model().area.value());
+    try d.feed("\x1b]52;c;YQpi\x07\x1b[?62;22c");
+}
+
+/// Whether ctrl+v asks `model` for the clipboard.
+fn wantsPaste(model: anytype) !bool {
+    const tui = @import("tui");
+    const cmd = model.update(.{ .key = try tui.input.Key.parse("ctrl+v") });
+    return cmd.len == 1 and cmd.slice()[0] == .paste;
+}
+
+test "ctrl+v pastes where a text field is active, line breaks as spaces in one-line ones" {
+    const tui = @import("tui");
+    const gpa = testing.allocator;
+    const Driver = tui.testing.Driver;
+    {
+        var d: Driver(Editor) = try .init(gpa, .init(gpa), .{});
+        defer d.deinit();
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a\nb", d.model().area.value());
+        try d.press("ctrl+f");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().area.search.?.query.value());
+        try testing.expectEqualStrings("a\nb", d.model().area.value());
+    }
+    {
+        var d: Driver(Filter) = try .init(gpa, try .init(gpa, &.{ "a b", "c" }), .{});
+        defer d.deinit();
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().query.value());
+        try testing.expectEqual(1, d.model().matches.items.len);
+    }
+    {
+        const P = palette.Palette(enum { save });
+        const keys: P.Keymap = .{ .bindings = &.{
+            .{ .keys = &.{"ctrl+s"}, .action = .save, .help = "save" },
+        } };
+        var d: Driver(P) = try .init(gpa, try .init(gpa, keys), .{});
+        defer d.deinit();
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().filter.query.value());
+    }
+    {
+        var d: Driver(Shell) = try .init(gpa, .{ .input = .{ .gpa = gpa } }, .{});
+        defer d.deinit();
+        d.model().choices = &.{ "x", "y" };
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().value());
+        try testing.expectEqual(0, d.model().choices.len); // they were the old line's
+    }
+    {
+        var d: Driver(@import("pager.zig")) = try .init(gpa, try .init(gpa, "x\na b"), .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("/");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().search.query.value());
+    }
+    {
+        var d: Driver(LogView) = try .init(gpa, .init(gpa), .{});
+        defer d.deinit();
+        try d.model().appendCopy("a b");
+        try d.model().appendCopy("c");
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("ctrl+f");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().search.query.value());
+        try d.press("esc");
+        try d.press("/");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().query.value());
+        try testing.expectEqual(1, d.model().shown.items.len);
+    }
+    {
+        var d: Driver(DiffView) = try .init(gpa, try .init(gpa, "a b\n", "c\n"), .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("/");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().search.query.value());
+        try testing.expectEqual(1, d.model().search.matches.items.len);
+    }
+    {
+        var d: Driver(ColorPicker) = try .init(gpa, .{}, .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        d.model().switchTo(.rgb);
+        d.model().row = 3;
+        try testing.expect(try wantsPaste(d.model()));
+        try d.paste("#3366fF\n");
+        try testing.expectEqual(tui.Color.hex(0x3366ff), d.model().color);
+    }
+    {
+        var fields = [_]Form.Field{
+            .{ .label = "Size", .kind = .{ .select = .{ .options = &.{ "s", "a b" } } } },
+            .{ .label = "Sure", .kind = .{ .confirm = .{} } },
+        };
+        var d: Driver(Form) = try .init(gpa, .{ .fields = &fields }, .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("/");
+        try testing.expect(try wantsPaste(d.model()));
+        try d.paste("a b");
+        try testing.expectEqualStrings("a b", fields[0].kind.select.selected());
+    }
+    {
+        var roots = [_]Tree.Node{ .{ .label = "x" }, .{ .label = "a b" } };
+        var d: Driver(Searched(Tree)) = try .init(gpa, .{
+            .host = .{ .roots = &roots },
+            .search = .init(gpa),
+        }, .{});
+        defer d.deinit();
+        defer d.model().search.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("/");
+        try pasteKey(&d);
+        try testing.expectEqual(1, d.model().host.cursor);
+    }
+}
+
+test "ctrl+v and a paste edit the open cell of a table and a tree table" {
+    const tui = @import("tui");
+    const Cells = struct {
+        text: [16]u8 = undefined,
+        row: [1][]const u8 = .{"x"},
+
+        fn apply(context: ?*anyopaque, edit: Table.Edit) ?[]const u8 {
+            const cells: *@This() = @ptrCast(@alignCast(context.?));
+            @memcpy(cells.text[0..edit.text.len], edit.text);
+            cells.row[0] = cells.text[0..edit.text.len];
+            return null;
+        }
+    };
+    var cells: Cells = .{};
+    const table: Table = .{
+        .columns = &.{.{ .title = "N", .editable = .{} }},
+        .rows = &.{&cells.row},
+        .apply = .{ .context = &cells, .apply = Cells.apply },
+        .gpa = testing.allocator,
+    };
+    {
+        var d: tui.testing.Driver(Table) = try .init(testing.allocator, table, .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("enter");
+        try pasteKey(&d);
+        // The column grew with the text.
+        try d.expectFrameContains("│ xa b  │");
+        try d.press("enter");
+        try testing.expectEqualStrings("xa b", cells.row[0]);
+    }
+    cells.row[0] = "x";
+    var tt: TreeTable = try .init(testing.allocator, table);
+    _ = try tt.add(null, &cells.row, .{});
+    tt.sync();
+    var d: tui.testing.Driver(TreeTable) = try .init(testing.allocator, tt, .{});
+    defer d.deinit();
+    try testing.expect(!try wantsPaste(d.model()));
+    try d.press("enter");
+    try pasteKey(&d);
+    try d.press("enter");
+    try testing.expectEqualStrings("xa b", cells.row[0]);
 }

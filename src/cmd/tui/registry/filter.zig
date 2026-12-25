@@ -302,6 +302,9 @@ fn handleKey(filter: *Filter, key: tui.input.Key) tui.Cmd {
         if (key.matches("tab")) filter.move(1) else if (key.matches("shift+tab")) filter.move(-1);
     } else if (several and key.matches("ctrl+a")) {
         filter.toggleAll();
+    } else if (key.matches("ctrl+v")) {
+        // The terminal let the paste key through: read the clipboard.
+        return .paste;
     } else if (key.matches("up") or key.matches("ctrl+p")) {
         filter.move(-1);
     } else if (key.matches("down") or key.matches("ctrl+n")) {

@@ -800,6 +800,8 @@ pub const Dashboard = struct {
             d.table.moveBy(if (key.matches("up")) -1 else 1);
             d.showDetails();
             return .none;
+        } else if (key.matches("ctrl+v")) {
+            return .paste;
         } else {
             _ = d.query.handleKey(key);
         }

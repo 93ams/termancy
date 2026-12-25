@@ -330,6 +330,7 @@ fn columns(dv: *const DiffView) usize {
 pub fn update(dv: *DiffView, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
+            if (dv.search.wantsPaste(key)) return .paste;
             if (dv.search.open) {
                 dv.reveal(dv.search.handleKey(key, dv, dv.searchFrom()));
                 return .none;

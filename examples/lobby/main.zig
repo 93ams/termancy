@@ -128,6 +128,7 @@ pub const Lobby = struct {
                     }
                     return .none;
                 }
+                if (key.matches("ctrl+v")) return .paste;
                 _ = lobby.draft.handleKey(key);
             },
             .paste => |text| lobby.draft.insert(text) catch {},

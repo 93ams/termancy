@@ -146,6 +146,16 @@ pub const Select = struct {
         };
     }
 
+    /// Adds the printable ASCII of `text` to the filter, as much as fits.
+    fn typeFilter(s: *Select, text: []const u8) void {
+        for (text) |c| {
+            if (!std.ascii.isPrint(c) or s.filter_len == s.filter.len) continue;
+            s.filter[s.filter_len] = c;
+            s.filter_len += 1;
+        }
+        s.refilter();
+    }
+
     fn handleKey(s: *Select, key: tui.input.Key) bool {
         if (s.filtering) {
             if (key.matches("enter") or key.matches("esc")) {
@@ -159,11 +169,7 @@ pub const Select = struct {
                 return true;
             }
             if (key.printable()) |c| {
-                if (c < 0x80 and s.filter_len < s.filter.len) {
-                    s.filter[s.filter_len] = @intCast(c);
-                    s.filter_len += 1;
-                    s.refilter();
-                }
+                if (c < 0x80) s.typeFilter(&.{@intCast(c)});
                 return true;
             }
         }
@@ -412,6 +418,7 @@ pub fn update(form: *Form, msg: tui.Msg) tui.Cmd {
         .paste => |text| switch (form.fields[form.focus].kind) {
             .input => |*input| input.insert(text) catch {},
             .text => |*area| area.insert(text) catch {},
+            .select => |*s| if (s.filtering) s.typeFilter(text),
             else => {},
         },
         else => switch (form.fields[form.focus].kind) {
@@ -426,6 +433,7 @@ fn handleKey(form: *Form, key: tui.input.Key) tui.Cmd {
     const field = &form.fields[form.focus];
     // A select being filtered takes every key until enter or esc ends the filter.
     if (field.kind == .select and field.kind.select.filtering) {
+        if (key.matches("ctrl+v")) return .paste;
         _ = field.kind.select.handleKey(key);
         return .none;
     }

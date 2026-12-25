@@ -256,6 +256,7 @@ pub fn update(pager: *Pager, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
             pager.search.message = "";
+            if (pager.search.wantsPaste(key)) return .paste;
             if (pager.search.open) {
                 pager.searchKey(key);
                 return .none;

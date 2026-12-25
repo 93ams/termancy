@@ -149,10 +149,15 @@ pub fn rgb(picker: *const ColorPicker) Rgb {
 pub fn update(picker: *ColorPicker, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| {
-            if (picker.view_mode == .rgb and picker.row == 3) if (picker.typeHex(key)) return .none;
-            const action = picker.keys.match(key) orelse return .none;
+            if (picker.typing() and picker.typeHex(key)) return .none;
+            const action = picker.keys.match(key) orelse {
+                // The terminal let the paste key through: read the clipboard.
+                return if (picker.typing() and key.matches("ctrl+v")) .paste else .none;
+            };
             return picker.apply(action);
         },
+        // `#ff8800` and the like, on the hex row; anything else in it is skipped.
+        .paste => |text| if (picker.typing()) for (text) |c| picker.typeDigit(c),
         .mouse => |mouse| picker.click(mouse),
         else => {},
     }
@@ -284,15 +289,26 @@ fn typeHex(picker: *ColorPicker, key: tui.input.Key) bool {
     }
     const c = key.printable() orelse return false;
     if (c > 0x7f or !std.ascii.isHex(@intCast(c))) return false;
+    picker.typeDigit(@intCast(c));
+    return true;
+}
+
+/// Whether the keys type hex digits.
+fn typing(picker: *const ColorPicker) bool {
+    return picker.view_mode == .rgb and picker.row == 3;
+}
+
+/// Adds hex digit `c`, the sixth making the color; any other character does nothing.
+fn typeDigit(picker: *ColorPicker, c: u8) void {
+    if (!std.ascii.isHex(c)) return;
     if (picker.hex_len == 6) picker.hex_len = 0;
-    picker.hex[picker.hex_len] = std.ascii.toLower(@intCast(c));
+    picker.hex[picker.hex_len] = std.ascii.toLower(c);
     picker.hex_len += 1;
     if (picker.hex_len == 6) {
         const value = std.fmt.parseInt(u24, &picker.hex, 16) catch unreachable;
         picker.color = .hex(value);
         picker.hsv = toHsv(picker.rgb());
     }
-    return true;
 }
 
 fn click(picker: *ColorPicker, mouse: tui.input.Mouse) void {
