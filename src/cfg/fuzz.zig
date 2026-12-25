@@ -1630,7 +1630,9 @@ test "what can be typed is found in any part of a document" {
         var at: usize = 0;
         while (at <= doc.len) : (at += step) {
             _ = arena.reset(.retain_capacity);
-            for ([_][]const u8{ doc[0..at], doc }) |part| try expectCursor(&arena, format, part, at);
+            for ([_][]const u8{ doc[0..at], doc }) |part| {
+                try expectCursor(&arena, format, part, at);
+            }
         }
     };
 }

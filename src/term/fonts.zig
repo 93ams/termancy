@@ -89,8 +89,8 @@ pub fn directories(
     return dirs.items;
 }
 
-/// Every TrueType and OpenType face under `dirs` (recursively), by its names. Fonts that cannot be read
-/// are skipped.
+/// Every TrueType and OpenType face under `dirs` (recursively), by its names. Fonts that
+/// cannot be read are skipped.
 pub fn scan(arena: Allocator, io: Io, dirs: []const []const u8) Allocator.Error![]const Face {
     var faces: std.ArrayList(Face) = .empty;
     for (dirs) |root| {

@@ -192,7 +192,8 @@ fn pathFrom(ctx: *cli.Context, from: []const u8, to: []const u8) ![]const u8 {
     const dir = std.fs.path.dirname(from) orelse ".";
     const relative = try std.fs.path.relativeAlloc(ctx.arena, cwd, ctx.environ, dir, to);
     if (std.fs.path.sep != '/') std.mem.replaceScalar(u8, relative, std.fs.path.sep, '/');
-    if (std.fs.path.isAbsolute(relative) or std.mem.startsWith(u8, relative, "../")) return relative;
+    const outside = std.mem.startsWith(u8, relative, "../");
+    if (std.fs.path.isAbsolute(relative) or outside) return relative;
     return std.mem.concat(ctx.arena, u8, &.{ "./", relative });
 }
 

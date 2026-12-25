@@ -177,8 +177,8 @@ const Server = struct {
     fn send(s: *Server, message: anytype) (Io.Writer.Error || Allocator.Error)!void {
         var body: Io.Writer.Allocating = .init(s.gpa);
         defer body.deinit();
-        std.json.Stringify.value(message, .{ .emit_null_optional_fields = false }, &body.writer) catch
-            return error.OutOfMemory;
+        const how: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
+        std.json.Stringify.value(message, how, &body.writer) catch return error.OutOfMemory;
         try s.out.print("Content-Length: {d}\r\n\r\n{s}", .{ body.written().len, body.written() });
         try s.out.flush();
     }
@@ -260,7 +260,7 @@ const Server = struct {
                 .positionEncoding = s.encoding.name(),
                 .textDocumentSync = .{ .openClose = true, .change = 1, .save = true },
                 .completionProvider = .{
-                    .triggerCharacters = @as([]const []const u8, &.{ "\"", ".", ":", "=", "[", " " }),
+                    .triggerCharacters = [_][]const u8{ "\"", ".", ":", "=", "[", " " },
                 },
                 .hoverProvider = true,
             },
@@ -400,7 +400,8 @@ const Server = struct {
         // a URL.
         if (schema != null) return .{ .schema = schema };
         const at = std.mem.find(u8, source, name) orelse 0;
-        return .{ .schema = null, .unreadable = .{ .start = at, .end = @min(at + name.len, source.len) } };
+        const end = @min(at + name.len, source.len);
+        return .{ .schema = null, .unreadable = .{ .start = at, .end = end } };
     }
 
     /// Reads a schema's file, or takes it as it was read, when it has not changed; null when
@@ -553,7 +554,8 @@ const Lines = struct {
 
     /// Where the line's text ends.
     fn end(lines: *const Lines, line: usize) usize {
-        const next = if (line + 1 < lines.starts.len) lines.starts[line + 1] else return lines.source.len;
+        if (line + 1 == lines.starts.len) return lines.source.len;
+        const next = lines.starts[line + 1];
         const start = lines.starts[line];
         return start + std.mem.trimEnd(u8, lines.source[start..next], "\r\n").len;
     }
@@ -679,7 +681,8 @@ fn check(
         // A profile says only what differs, and may name others to build on.
         if (prefix.len > 0 and (problem.about == .missing or
             std.mem.eql(u8, problem.key, "inherits"))) continue;
-        const parts = [_][]const u8{ prefix, if (prefix.len > 0 and !root) "." else "", problem.key };
+        const dot = if (prefix.len > 0 and !root) "." else "";
+        const parts = [_][]const u8{ prefix, dot, problem.key };
         const key = try std.mem.concat(arena, u8, parts[0..if (root) 2 else 3]);
         try out.append(arena, .{
             .key = path.split(arena, key) catch |err| switch (err) {
@@ -786,6 +789,7 @@ fn complete(arena: Allocator, place: Place, markdown: bool) Allocator.Error![]co
         .start = start,
         .end = @max(start, @min(cursor.word.end, place.lines.end(line))),
     };
+    const before = source[place.lines.starts[line]..word.start];
     var c: Completion = .{
         .arena = arena,
         .format = format,
@@ -795,7 +799,7 @@ fn complete(arena: Allocator, place: Place, markdown: bool) Allocator.Error![]co
         .markdown = markdown,
         .span = place.lines.span(word),
         .typed = source[word.start..word.end],
-        .begins_line = std.mem.trim(u8, source[place.lines.starts[line]..word.start], " \t").len == 0,
+        .begins_line = std.mem.trim(u8, before, " \t").len == 0,
     };
     if (cursor.header > 0) try c.headers(rules, &.{}, 0);
     if (cursor.table) |table| {
@@ -845,7 +849,10 @@ const Completion = struct {
                 .value = about,
             } else null,
             .deprecated = if (new.rules.is("deprecated")) true else null,
-            .sortText = try std.fmt.allocPrint(c.arena, "{d}{d:0>4}", .{ @intFromBool(!new.first), n }),
+            .sortText = try std.fmt.allocPrint(c.arena, "{d}{d:0>4}", .{
+                @intFromBool(!new.first),
+                n,
+            }),
             .filterText = new.filter orelse if (quoted) new.token else new.label,
             .textEdit = .{
                 .range = c.span,
@@ -969,7 +976,10 @@ const Completion = struct {
         const rules = try c.rules.at(c.arena, here);
         const secret = rules.is("writeOnly");
         for (rules.list.items) |t| {
-            const alone: Rules = .{ .root = rules.root, .list = .fromOwnedSlice(try c.arena.dupe(Table, &.{t})) };
+            const alone: Rules = .{
+                .root = rules.root,
+                .list = .fromOwnedSlice(try c.arena.dupe(Table, &.{t})),
+            };
             if (t.get("const")) |value| try c.addValue(value, &alone);
             if (t.get("enum")) |all| if (all == .array) {
                 for (all.array.items) |value| try c.addValue(value, &alone);
@@ -1236,7 +1246,12 @@ const example = settings(Example, field.Set(.{
 
 /// Runs a session: `messages` are sent after a handshake, and before a shutdown; what the
 /// server sent after answering the first.
-fn session(arena: Allocator, options: Options, capabilities: []const u8, messages: []const []const u8) ![]const Json {
+fn session(
+    arena: Allocator,
+    options: Options,
+    capabilities: []const u8,
+    messages: []const []const u8,
+) ![]const Json {
     var input: std.ArrayList(u8) = .empty;
     const open = try std.fmt.allocPrint(arena,
         \\{{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {{"capabilities": {s}}}}}
@@ -1274,7 +1289,12 @@ fn answers(arena: Allocator, bytes: []const u8) ![]const Json {
 fn opening(arena: Allocator, uri: []const u8, source: []const u8) ![]const u8 {
     return std.json.Stringify.valueAlloc(arena, .{
         .method = "textDocument/didOpen",
-        .params = .{ .textDocument = .{ .uri = uri, .languageId = "", .version = 1, .text = source } },
+        .params = .{ .textDocument = .{
+            .uri = uri,
+            .languageId = "",
+            .version = 1,
+            .text = source,
+        } },
     }, .{});
 }
 
@@ -1333,7 +1353,9 @@ test "completion: keys that are not there yet, and values" {
     try expectItems("a.yaml", "|", &.{ "name: ", "token: ", "server:", "servers:" });
     try expectItems("a.yaml", "servers:\n  - |", &.{"url: "});
     try expectItems("a.yaml", "server:\n  level: |", &.{ "debug", "info" });
-    try expectItems("a.json", "{\"name\": 1, |}", &.{ "\"token\": ", "\"server\": ", "\"servers\": " });
+    try expectItems("a.json", "{\"name\": 1, |}", &.{
+        "\"token\": ", "\"server\": ", "\"servers\": ",
+    });
     try expectItems("a.json", "{\"server\": {\"le|\": 1}}", &.{
         "\"port\"", "\"host\"", "\"level\"", "\"tls\"", "\"old\"",
     });
@@ -1438,7 +1460,12 @@ test "problems: with their places, in UTF-16 or UTF-8" {
     }, "utf-8");
 }
 
-fn expectProblems(arena: Allocator, message: Json, want: []const []const u8, about: []const u8) !void {
+fn expectProblems(
+    arena: Allocator,
+    message: Json,
+    want: []const []const u8,
+    about: []const u8,
+) !void {
     const have = get(message, &.{ "params", "diagnostics" }).?.array.items;
     errdefer std.debug.print("{s}\n", .{about});
     for (have, 0..) |problem, i| {
@@ -1508,7 +1535,8 @@ test "documents change and close; what is not understood is answered" {
         ,
         \\{"method": "$/cancelRequest", "params": {"id": 1}}
         ,
-        \\{"id": "x", "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///a.toml"}}}
+        \\{"id": "x", "method": "textDocument/hover", "params": {"textDocument":
+        \\  {"uri": "file:///a.toml"}}}
         ,
         \\{"id": 3, "method": "workspace/symbol"}
         ,
@@ -1543,13 +1571,15 @@ test "a session that is not begun, not ended, or not one" {
         .{ "\r\n\r\n", error.InvalidHeader },
     }) |case| {
         var in: Io.Reader = .fixed(case[0]);
-        try testing.expectError(case[1], serve(testing.allocator, testing.io, &in, &out.writer, .{}));
+        const end = serve(testing.allocator, testing.io, &in, &out.writer, .{});
+        try testing.expectError(case[1], end);
     }
     try testing.expectEqualStrings("", out.written());
     const early = "{\"id\": 1, \"method\": \"shutdown\"}";
     const framed = std.fmt.comptimePrint("content-length:{d}\nX: y\n\n{s}", .{ early.len, early });
     var in: Io.Reader = .fixed(framed);
-    try testing.expectError(error.NotShutDown, serve(testing.allocator, testing.io, &in, &out.writer, .{}));
+    const end = serve(testing.allocator, testing.io, &in, &out.writer, .{});
+    try testing.expectError(error.NotShutDown, end);
     try testing.expect(std.mem.find(u8, out.written(), "-32002") != null);
 }
 

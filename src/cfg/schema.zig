@@ -830,7 +830,8 @@ const Validator = struct {
                 else
                     null;
                 if (near) |name| {
-                    try v.problemAbout(.key, child_key, "unknown key; did you mean '{s}'?", .{name});
+                    const hint = "unknown key; did you mean '{s}'?";
+                    try v.problemAbout(.key, child_key, hint, .{name});
                 } else {
                     try v.problemAbout(.key, child_key, "unknown key", .{});
                 }
@@ -897,7 +898,8 @@ pub const Rules = struct {
         for (rules.list.items) |have| if (have.keys().ptr == t.keys().ptr) return;
         try rules.list.append(arena, t);
         if (t.get("$ref")) |ref| if (ref == .string) {
-            if (try resolve(arena, rules.root, ref.string)) |to| try rules.add(arena, to, depth + 1);
+            const to = try resolve(arena, rules.root, ref.string);
+            if (to) |target| try rules.add(arena, target, depth + 1);
         };
         for ([_][]const u8{ "allOf", "anyOf", "oneOf" }) |keyword| {
             const all = t.get(keyword) orelse continue;
@@ -1165,8 +1167,8 @@ pub fn envExample(
 
 /// Writes a `.env.example` for a JSON Schema, as `envExample` does for a settings type:
 /// each property that is not an object with properties of its own, at any depth, as
-/// `NAME=default` (the name after `x-env`, where it has that) after its `description` (and its `deprecationMessage`); a `writeOnly`
-/// one (a secret) or one without a default left blank.
+/// `NAME=default` (the name after `x-env`, where it has that) after its `description` (and
+/// its `deprecationMessage`); a `writeOnly` one (a secret) or one without a default left blank.
 pub fn writeEnvExample(
     arena: Allocator,
     writer: *std.Io.Writer,
@@ -1680,7 +1682,11 @@ test "reference: as each format names its schema" {
         .{ .yaml, "---\n#yaml-language-server : a=b $schema=s.json x\na: [", "s.json" },
         .{ .yaml, "a: 1\n# yaml-language-server: $schema=s.json\n", null },
         .{ .yaml, "# yaml-language-server: schema=s.json\n", null },
-        .{ .json, "{\"a\": {\"$schema\": \"no\"}, \"$schema\": \"s\\u002ejson\", \"b\": ", "s.json" },
+        .{
+            .json,
+            "{\"a\": {\"$schema\": \"no\"}, \"$schema\": \"s\\u002ejson\", \"b\": ",
+            "s.json",
+        },
         .{ .json, "{\"$schema\": 1, \"a\": \"$schema\"}", null },
         .{ .json, "[\"$schema\"]", null },
         .{ .jsonc, "// c\n{ /* d */ \"$schema\": \"s.json\", // e\n /* open", "s.json" },

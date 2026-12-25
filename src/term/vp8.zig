@@ -313,7 +313,9 @@ const Frame = struct {
         for (0..f.rows) |row| {
             const coefficients = &partitions[row % partitions.len];
             var left: Context = .{};
-            for (above, 0..) |*top, column| try f.readMacroblock(coefficients, top, &left, column, row);
+            for (above, 0..) |*top, column| {
+                try f.readMacroblock(coefficients, top, &left, column, row);
+            }
             if (coefficients.ended or f.modes.ended) return error.InvalidImage;
         }
     }

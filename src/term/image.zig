@@ -1,5 +1,6 @@
 //! Images: pixels in memory, PNG written and read, animated GIFs written and read, and JPEG
-//! and WebP read (`decode` reads any of them), with no dependency (deflate is the standard library's).
+//! and WebP read (`decode` reads any of them), with no dependency (deflate is the standard
+//! library's).
 //! What `termancy record` and `freeze` write their pictures with, and what the terminal
 //! image protocols (`graphics`) read.
 //!

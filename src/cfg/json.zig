@@ -47,7 +47,11 @@ pub fn parseWithComments(arena: Allocator, source: []const u8, diag: ?*Diagnosti
 
 /// The string at `key` of the document's root object, read as far as the text parses, so
 /// that a file being typed still has it. Comments count as space.
-pub fn rootString(arena: Allocator, source: []const u8, key: []const u8) Allocator.Error!?[]const u8 {
+pub fn rootString(
+    arena: Allocator,
+    source: []const u8,
+    key: []const u8,
+) Allocator.Error!?[]const u8 {
     const plain = try arena.dupe(u8, source[bomLength(source)..]);
     _ = blankComments(plain);
     var scanner: std.json.Scanner = .initCompleteInput(arena, plain);

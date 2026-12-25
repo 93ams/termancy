@@ -224,7 +224,10 @@ const Reader = struct {
         if (text[0] == '"' or (text[0] == '\'' and r.format == .yaml)) {
             const parsed = switch (r.format) {
                 .yaml, .zon => r.format.parse(r.arena, text, null),
-                .toml => r.format.parse(r.arena, try std.mem.concat(r.arena, u8, &.{ "k=", text }), null),
+                .toml => toml: {
+                    const source = try std.mem.concat(r.arena, u8, &.{ "k=", text });
+                    break :toml r.format.parse(r.arena, source, null);
+                },
                 else => Format.parse(.json, r.arena, text, null),
             };
             if (parsed) |value| {
@@ -233,8 +236,8 @@ const Reader = struct {
             } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
         }
         if (text[0] == '"' or text[0] == '\'') {
-            const end = if (text.len > 1 and text[text.len - 1] == text[0]) text.len - 1 else text.len;
-            return text[1..end];
+            const closed = text.len > 1 and text[text.len - 1] == text[0];
+            return text[1 .. text.len - @intFromBool(closed)];
         }
         return text;
     }
@@ -267,14 +270,17 @@ const Reader = struct {
         var from = start;
         while (i < r.source.len) {
             const c = r.source[i];
-            if (c == '\n' and stack.items.len > 0 and r.format == .toml and r.nextStatement(i + 1)) {
+            if (c == '\n' and stack.items.len > 0 and r.format == .toml and
+                r.nextStatement(i + 1))
+            {
                 break;
             }
             if (std.ascii.isWhitespace(c)) {
                 i += 1;
                 continue;
             }
-            const top: ?*Bracket = if (stack.items.len > 0) &stack.items[stack.items.len - 1] else null;
+            const depth = stack.items.len;
+            const top: ?*Bracket = if (depth > 0) &stack.items[depth - 1] else null;
             if (r.comment(i)) |end| if (r.format != .yaml or i == 0 or
                 std.ascii.isWhitespace(r.source[i - 1]))
             {
@@ -365,7 +371,8 @@ const Reader = struct {
             from = i;
         }
         // Not closed: up to here it is what it is.
-        const top: ?*Bracket = if (stack.items.len > 0) &stack.items[stack.items.len - 1] else null;
+        const depth = stack.items.len;
+        const top: ?*Bracket = if (depth > 0) &stack.items[depth - 1] else null;
         r.at(.{ .start = from, .end = i }, try r.inside(top, r.gap()));
         for (stack.items) |*bracket| {
             try r.finish(bracket);
@@ -413,7 +420,8 @@ const Reader = struct {
     /// Where the word or quoted text at `i` ends; `i` when there is none.
     fn token(r: *const Reader, i: usize) usize {
         const c = r.source[i];
-        if (c == '"' or (c == '\'' and r.format != .json and r.format != .jsonc)) return r.quoted(i);
+        const single = r.format != .json and r.format != .jsonc;
+        if (c == '"' or (c == '\'' and single)) return r.quoted(i);
         if (r.format == .zon and r.startsWith(i, ".@\"")) return r.quoted(i + 2);
         if (r.format == .zon and r.startsWith(i, "\\\\")) return r.lineEnd(i);
         var k = i;
@@ -525,8 +533,8 @@ const Reader = struct {
         while (i < end and r.source[i] != ']') {
             i = if (r.source[i] == '"' or r.source[i] == '\'') @min(end, r.quoted(i)) else i + 1;
         }
-        const inner = r.skipBlank(start + brackets);
-        const word: Range = .{ .start = @min(inner, i), .end = @max(r.trimEnd(start, i), @min(inner, i)) };
+        const inner = @min(i, r.skipBlank(start + brackets));
+        const word: Range = .{ .start = inner, .end = @max(r.trimEnd(start, i), inner) };
         r.at(.{ .start = start + brackets, .end = i }, .{ .header = brackets, .word = word });
         r.at(.{ .start = start, .end = r.lineEnd(start) }, null);
         const close = @min(end, if (double and r.peek(i + 1) == ']') i + 2 else i + 1);
@@ -584,7 +592,8 @@ const Reader = struct {
         if (r.offset) |offset| if (key.holds(offset)) {
             var table = section;
             var word = key;
-            if (r.format == .toml) if (std.mem.findScalarLast(u8, r.source[key.start..offset], '.')) |dot| {
+            const typed_key = r.source[key.start..offset];
+            if (r.format == .toml) if (std.mem.findScalarLast(u8, typed_key, '.')) |dot| {
                 // The keys before the dot are the table's.
                 const before = r.source[key.start..][0..dot];
                 if (try r.dotted(before)) |outer| table = try r.under(section, outer);
@@ -603,7 +612,8 @@ const Reader = struct {
         const entry = try r.add(.{ .path = full, .key = key });
         const from = r.skipBlank(i + 1);
         if (from >= end or r.comment(from) != null) {
-            r.at(.{ .start = i + 1, .end = @min(from, r.lineEnd(i)) }, .{ .value = full, .word = r.gap() });
+            const blank: Range = .{ .start = i + 1, .end = @min(from, r.lineEnd(i)) };
+            r.at(blank, .{ .value = full, .word = r.gap() });
             r.at(.{ .start = i, .end = r.lineEnd(i) }, null);
             return end;
         }
@@ -830,7 +840,10 @@ const Reader = struct {
             // `flow` gives the last entry its value: this one.
             return r.flow(i, base);
         }
-        const value_end = if (c == '"' or c == '\'') r.quoted(i) else r.trimEnd(i, r.plainEnd(i, end));
+        const value_end = if (c == '"' or c == '\'')
+            r.quoted(i)
+        else
+            r.trimEnd(i, r.plainEnd(i, end));
         const value: Range = .{ .start = i, .end = value_end };
         r.entries.items[entry].value = value;
         var cursor = typed;
@@ -857,7 +870,8 @@ const Reader = struct {
         }
         if (std.mem.findScalar(u8, "[{#|>&*!%@`", c) != null) return null;
         for (i..end) |k| {
-            if (r.source[k] == '#' and k > i and std.ascii.isWhitespace(r.source[k - 1])) return null;
+            const spaced = k > i and std.ascii.isWhitespace(r.source[k - 1]);
+            if (r.source[k] == '#' and spaced) return null;
             if (r.source[k] == ':' and (k + 1 >= end or std.ascii.isWhitespace(r.source[k + 1]))) {
                 return if (k > i) k else null;
             }
@@ -921,7 +935,8 @@ const Reader = struct {
                 if (i > from) r.at(.{ .start = from + 1, .end = i }, none);
                 return i;
             }
-            if (i > from) r.at(.{ .start = from + 1, .end = i -| 1 }, if (words == 0) typed else null);
+            const first = if (words == 0) typed else null;
+            if (i > from) r.at(.{ .start = from + 1, .end = i -| 1 }, first);
             if (c == '{') {
                 r.at(.{ .start = i, .end = i }, null);
                 if (depth == max_depth) return r.source.len;

@@ -1,8 +1,8 @@
 //! TrueType and OpenType fonts: read a `.ttf` or `.otf` (or a face of a `.ttc` collection),
 //! find glyphs by codepoint, and rasterize them into anti-aliased coverage masks. Enough to draw a
 //! terminal screen as an image (`raster`), with no dependency: the outlines of the `glyf`
-//! table (simple and composite glyphs) or of the `CFF ` table (`cff.zig`), the `cmap` formats 4 and 12, horizontal metrics,
-//! and a scanline rasterizer that accumulates signed area (as font-rs does), exact for
+//! table (simple and composite glyphs) or of the `CFF ` table (`cff.zig`), the `cmap`
+//! formats 4 and 12, horizontal metrics, and a scanline rasterizer that accumulates signed area (as font-rs does), exact for
 //! straight edges and with curves flattened finely. Not read, and reported as
 //! `error.UnsupportedOutlines`: CFF2 outlines (variable `.otf` fonts) and bitmap fonts.
 //!
