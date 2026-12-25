@@ -82,6 +82,45 @@ const Check = struct {
         );
     }
 
+    /// A command that is run again when its files change.
+    fn watches(check: *const Check) !void {
+        const io = check.io;
+        const path = try std.fs.path.join(check.arena, &.{ check.dir, "watched" });
+        Io.Dir.cwd().deleteTree(io, path) catch {};
+        const dir = try Io.Dir.cwd().createDirPathOpen(io, path, .{});
+        const a = "a";
+        try dir.writeFile(io, .{ .sub_path = a, .data = "1" });
+        {
+            // Each run takes a minute, unless it is stopped for the next.
+            var run = try check.start(&.{ "build", "--watch", "--slow", path });
+            try run.expectStart("built 1\n");
+            try dir.writeFile(io, .{ .sub_path = a, .data = "2" });
+            try run.expectStart("built 1\nbuilt 2\n");
+            // The same again is no change; a new file is.
+            try dir.writeFile(io, .{ .sub_path = a, .data = "2" });
+            try io.sleep(.fromMilliseconds(500), .awake);
+            try dir.writeFile(io, .{ .sub_path = "b", .data = "" });
+            try run.expectStart("built 1\nbuilt 2\nbuilt 2\n");
+            try run.stop("built 1\nbuilt 2\nbuilt 2\n");
+        }
+        for ([_][]const u8{ "--write", "--fail" }) |how| {
+            // What a run writes itself causes one more, which writes it as it was.
+            const writes = how[2] == 'w';
+            try dir.writeFile(io, .{ .sub_path = a, .data = "3" });
+            var run = try check.start(&.{ "build", "--watch", how, path });
+            const first = if (writes) "built 3\nbuilt 3\n" else "built 3\n";
+            try run.expectStart(first);
+            try io.sleep(.fromMilliseconds(500), .awake);
+            try dir.writeFile(io, .{ .sub_path = a, .data = "4" });
+            const all = try std.mem.concat(check.arena, u8, &.{
+                first, if (writes) "built 4\nbuilt 4\n" else "built 4\n",
+            });
+            try run.expectStart(all);
+            try io.sleep(.fromMilliseconds(500), .awake);
+            try run.stop(all);
+        }
+    }
+
     fn expectOutput(
         check: *const Check,
         args: []const []const u8,
@@ -106,6 +145,25 @@ const Run = struct {
     child: std.process.Child,
     buffer: *Io.File.MultiReader.Buffer(1),
     reader: *Io.File.MultiReader,
+
+    /// Ends the process, which must end what it runs, having written `text`.
+    fn stop(run: *Run, text: []const u8) !void {
+        const io = run.check.io;
+        if (native_os == .windows) {
+            // Its descendants are ended with it.
+            run.child.stdout = null;
+            run.child.kill(io);
+        } else try std.posix.kill(run.child.id.?, .TERM);
+        const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } };
+        const deadline = timeout.toDeadline(io);
+        // Open for as long as anything that inherited it lives.
+        while (run.reader.fill(4096, deadline)) {} else |err| switch (err) {
+            error.EndOfStream => {},
+            else => return err,
+        }
+        try expect(std.mem.eql(u8, text, run.reader.reader(0).buffered()));
+        if (native_os != .windows) try expect(try run.end() == 128 + 15);
+    }
 
     /// Stops reading, and waits for the exit status.
     fn end(run: *Run) !u8 {
@@ -148,4 +206,5 @@ pub fn main(init: std.process.Init) !void {
     }
     try check.streams();
     try check.resumes();
+    try check.watches();
 }

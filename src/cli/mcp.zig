@@ -403,6 +403,7 @@ fn isBuiltin(flag: *const Flag) bool {
         english.color_flag,
         english.verbose_flag,
         english.log_level_flag,
+        english.watch_flag,
     }) |help| if (flag.help.ptr == help.ptr) return true;
     return false;
 }
@@ -1806,6 +1807,7 @@ const test_support = struct {
                 .flags = set_flags,
                 .args = SetArgs,
                 .mcp = .{ .title = "Set", .destructive = false },
+                .watch = .args,
                 .run = noop,
             }),
             spec.command(.{

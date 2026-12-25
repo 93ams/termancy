@@ -320,6 +320,7 @@ Spec fields, each adding only what it names:
 | `.confirm = "Delete it?"` | asks first, and `-y`/`--yes`; without a terminal it refuses rather than hangs. `.confirm = true` adds only `-y`/`--yes`, and the handler asks with `ctx.confirm(fmt, args)` |
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
 | `.resumable = true` | `--resume`, for a flow run with `runResumable`. See [Resuming a flow](#resuming-a-flow) |
+| `.watch = .args` | `--watch`, which runs the command again when files change. See [Watching files](#watching-files) |
 | `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. `ctx.rows(Row)` does it [for rows as they come](#rows-as-they-come). Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
@@ -447,6 +448,44 @@ that writes its own text for people must first check that `ctx.selection` is nul
 spreadsheet that opens the file may run it as a formula. The usual fix, a `'` in front, would
 corrupt the data for every other reader (each negative number among them). Import output that
 holds untrusted text as text columns.
+
+### Watching files
+
+```zig
+const lint = cli.command(.{ .name = "lint", .args = LintArgs, .watch = .args, .run = runLint });
+
+const build = cli.command(.{ .name = "build", .watch = sources, .run = runBuild });
+
+fn sources(ctx: *cli.Context) ![]const []const u8 {
+    return if (ctx.args.len > 0) ctx.args else &.{ "src", "build.conf" };
+}
+```
+
+`app lint --watch src` runs the command, waits until something under `src` changes, and runs it
+again, until Ctrl-C.
+
+- **What is watched:** `.args`, the positionals, or what a function returns, asked again before
+  each run. No paths mean the working directory. A directory stands for every file under it,
+  but for hidden ones (names that start with a dot). A path need not exist yet.
+- **Each run is a new process** of the app with the same arguments and no standard input, so it
+  cannot ask: give what it needs as flags, and `--yes` where it confirms. `ssh` or `sudo` asking
+  for a password in it at `/dev/tty` stops it on POSIX.
+- **Changes** count once the files have been quiet for 100 ms, or after a second without such a
+  pause. The run still going is stopped together with what it started: `SIGTERM`, then
+  `SIGKILL` after two seconds. `cleanup` hooks, which run on Ctrl-C, do not run for it.
+- After each run a line on standard error says that it waits, and the exit status when that was
+  not 0. `-q` leaves out the line after a success.
+- **Ctrl-C**, `SIGTERM`, and `SIGHUP` stop the run and exit with 128 and the signal's number.
+- **Contents are compared**, so saving a file as it was runs nothing (files over 1 MiB go by size
+  and time). A command that ends by writing among the files it watches runs once more, and then
+  rests if it wrote the same again. One that goes on after such a write is stopped by it, and
+  one whose output is new each time, with a date in it say, never rests: return paths without
+  the output. Leave out `zig-out` and `node_modules` too: every file is looked at after each
+  change, and every five seconds.
+- The kernel's notifications are used where there are any; network file systems are looked at
+  each second.
+- An MCP client is not offered `--watch`, `cli.testing` runs the command once, and WASI, without
+  processes, refuses it.
 
 ### Rows as they come
 

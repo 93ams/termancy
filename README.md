@@ -14,9 +14,9 @@ Zig **0.17.0**, standard library only.
 | [**`termancy`**](docs/termancy.md) | the program: config tooling, generators, shell-script widgets, glow, vhs, freeze | |
 
 `cli` and `tui` build on `term`, and `cli` and `cfg` on `field`; otherwise no library imports
-another, so `cli` and `cfg` work alone or together. `cfg`, `tui`, and `sys` share a small file
-watcher, `src/watch` (`sys.watch`), and `tui` and `sys` the stopping of child processes with
-what they started, `src/proctree` (`sys.process.Tree`); both import only `std`.
+another, so `cli` and `cfg` work alone or together. `cfg`, `cli`, `tui`, and `sys` share a small
+file watcher, `src/watch` (`sys.watch`), and `cli`, `tui`, and `sys` the stopping of child
+processes with what they started, `src/proctree` (`sys.process.Tree`); both import only `std`.
 
 [cobra]: https://github.com/spf13/cobra
 [viper]: https://github.com/spf13/viper

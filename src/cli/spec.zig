@@ -53,6 +53,7 @@ const i18n = @import("i18n.zig");
 const sets = @import("sets.zig");
 const output = @import("output.zig");
 const flow_state = @import("flow_state.zig");
+const watching = @import("watching.zig");
 const field_ = @import("field");
 
 const spec_fields = [_][]const u8{
@@ -63,11 +64,11 @@ const spec_fields = [_][]const u8{
     "persistent_pre_run", "persistent_post_run", "topic",         "cleanup",
     "confirm",            "dry_run",             "output",        "feature",
     "logging",            "repl",                "exit_statuses", "columns",
-    "reads_stdin",        "mcp",                 "resumable",
+    "reads_stdin",        "mcp",                 "resumable",     "watch",
 };
 
-/// The flags `.confirm`, `.dry_run`, `.output`, `.logging`, and `.resumable` add, and
-/// `App.color_flag`.
+/// The flags `.confirm`, `.dry_run`, `.output`, `.logging`, `.resumable`, and `.watch`
+/// add, and `App.color_flag`.
 const Builtins = struct {
     yes: bool = false,
     dry_run: bool = false,
@@ -76,6 +77,7 @@ const Builtins = struct {
     log_level: ?LogLevel = null,
     color: ColorChoice = .auto,
     @"resume": bool = false,
+    watch: bool = false,
 };
 
 const builtin_set = sets.flags(Builtins, field_.Set(.{field_.Spec(Builtins){ .fields = .{
@@ -86,6 +88,7 @@ const builtin_set = sets.flags(Builtins, field_.Set(.{field_.Spec(Builtins){ .fi
     .log_level = .{ .help = Messages.english.log_level_flag },
     .color = .{ .help = Messages.english.color_flag },
     .@"resume" = .{ .help = Messages.english.resume_flag },
+    .watch = .{ .help = Messages.english.watch_flag },
 } }}), .{ .fields = .{
     .yes = .{ .short = 'y' },
     .output = .{ .short = 'o' },
@@ -177,6 +180,19 @@ pub fn command(comptime spec: anytype) Command {
             result.confirm = spec.confirm;
         }
         if (@hasField(S, "args")) result.args = argsOf(spec.name, spec.args);
+        if (@hasField(S, "watch")) {
+            if (!@hasField(S, "run")) @compileError(where ++ ".watch needs a .run");
+            if (result.reads_stdin) @compileError(where ++
+                ".watch gives its runs no standard input, which .reads_stdin needs");
+            result.watch = .{
+                .paths = if (@TypeOf(spec.watch) == @EnumLiteral() and spec.watch == .args)
+                    watching.argPaths
+                else
+                    pathsFn(spec.watch),
+                .once = watching.once,
+                .run = watching.run,
+            };
+        }
         if (@hasField(S, "mcp")) {
             result.mcp = coerce(Command.Mcp, spec.mcp);
             if (!@hasField(S, "run")) @compileError(where ++ ".mcp needs a .run");
@@ -214,6 +230,7 @@ pub fn command(comptime spec: anytype) Command {
             .{ "dry_run", 1 },
             .{ "output", 2 },
             .{ "resumable", 6 },
+            .{ "watch", 7 },
         }) |pair| {
             const wanted = @hasField(S, pair[0]) and switch (@TypeOf(@field(spec, pair[0]))) {
                 bool => @field(spec, pair[0]),
@@ -559,6 +576,15 @@ fn settled(
     }
     const final = out;
     return &final;
+}
+
+/// `f`, whatever errors it names, as `Command.Watch.paths`.
+fn pathsFn(comptime f: anytype) *const fn (*Context) anyerror![]const []const u8 {
+    return struct {
+        fn paths(ctx: *Context) anyerror![]const []const u8 {
+            return f(ctx);
+        }
+    }.paths;
 }
 
 fn sourcesOf(comptime spec: anytype) []const [2][]const u8 {

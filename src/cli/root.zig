@@ -36,9 +36,10 @@
 //! ```
 //!
 //! The module imports `std`, `term` (for display widths, color detection, and the styles
-//! of `Theme`), `field` (specs, shared with `cfg`), and, for `mcp` alone, `proctree`. Flag types may follow the `parse`
-//! convention shared with `cfg` (`pub fn parse(text: []const u8) !T`), and
-//! `Context.changedFlags` returns records that `cfg.Config.bindFlags` accepts.
+//! of `Theme`), `field` (specs, shared with `cfg`), and, for `mcp` and `.watch` alone,
+//! `proctree` and `watch`. Flag types may follow the `parse` convention shared with `cfg`
+//! (`pub fn parse(text: []const u8) !T`), and `Context.changedFlags` returns
+//! records that `cfg.Config.bindFlags` accepts.
 
 const std = @import("std");
 
@@ -152,6 +153,7 @@ pub const internal = struct {
     pub const secret_input = @import("secret_input.zig");
     pub const progress = @import("progress.zig");
     pub const flow_state = @import("flow_state.zig");
+    pub const watching = @import("watching.zig");
 };
 
 const spec = internal.spec;
@@ -198,6 +200,7 @@ test {
     std.testing.refAllDecls(internal.secret_input);
     std.testing.refAllDecls(internal.progress);
     std.testing.refAllDecls(internal.flow_state);
+    std.testing.refAllDecls(internal.watching);
     std.testing.refAllDecls(flow);
     std.testing.refAllDecls(i18n.messages);
     std.testing.refAllDecls(version);

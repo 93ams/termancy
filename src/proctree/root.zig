@@ -18,7 +18,7 @@
 //! where `ssh`, `sudo`, and `git` ask for passwords. Children that talk to the user get
 //! `Reach.child`.
 //!
-//! Shared by `cli` (`cli.mcp`), `tui` (`sources.process`), and `sys`
+//! Shared by `cli` (`cli.mcp`, `.watch`), `tui` (`sources.process`), and `sys`
 //! (`sys.process`); it imports only `std`.
 
 const std = @import("std");

@@ -21,8 +21,8 @@
 //! backstop: a file reached through a symbolic link changes without its directory
 //! knowing.
 //!
-//! Imported by `cfg` (`Watch`), `tui` (`sources.follow`), and `sys` (`sys.watch`); it
-//! imports only `std`.
+//! Imported by `cfg` (`Watch`), `cli` (`.watch`), `tui` (`sources.follow`), and `sys`
+//! (`sys.watch`); it imports only `std`.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -30,7 +30,9 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const native_os = builtin.os.tag;
 
-/// A file to watch: `sub_path` relative to `dir`. It need not exist yet.
+/// A file to watch: `sub_path` relative to `dir`. It need not exist yet. `"src/."` is what
+/// happens in the directory `src`: files made, removed, and renamed there; their contents
+/// too, where the kernel reports a whole directory (Linux and Windows).
 pub const Path = struct { dir: Io.Dir, sub_path: []const u8 };
 
 pub const Options = struct {
@@ -295,7 +297,8 @@ const Inotify = struct {
                 // on; watch its parent if programs need that to stay native.
                 if (event.mask & gone != 0) return error.Unwatched;
                 const name = event.getName() orelse continue;
-                if (std.mem.eql(u8, name, std.fs.path.basename(e.sub_path))) found = true;
+                const wanted = std.fs.path.basename(e.sub_path);
+                if (std.mem.eql(u8, name, wanted) or std.mem.eql(u8, wanted, ".")) found = true;
             }
         }
         return found;
@@ -540,6 +543,26 @@ test "another file in the directory does not wake a Linux watcher" {
     defer f.deinit();
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "other", .data = "x" });
     try f.expectQuiet(50);
+}
+
+test "a directory's own path sees files made and removed in it" {
+    for ([_]Options{ .{}, .{ .native = false, .poll = .fromMilliseconds(5) } }) |options| {
+        if (options.native and native_os != .linux) continue; // compile-checked elsewhere
+        const io = testing.io;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(io, "d");
+        const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "d/." }};
+        var watcher: Watcher = try .init(io, testing.allocator, &paths, options);
+        defer watcher.deinit(io);
+        try testing.expectEqual(options.native, watcher.isNative());
+        try testing.expect(!try watcher.wait(io, .fromMilliseconds(20)));
+        try tmp.dir.writeFile(io, .{ .sub_path = "d/new", .data = "x" });
+        try testing.expect(try watcher.wait(io, .fromSeconds(5)));
+        while (try watcher.wait(io, .fromMilliseconds(20))) {}
+        try tmp.dir.deleteFile(io, "d/new");
+        try testing.expect(try watcher.wait(io, .fromSeconds(5)));
+    }
 }
 
 test "a wait that times out returns false after its timeout" {

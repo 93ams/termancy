@@ -1,5 +1,5 @@
 //! A `cli` app whose commands run for a while, for `test/run/check.zig`: rows written as they
-//! come, and a flow that is killed and resumed.
+//! come, a flow that is killed and resumed, and `--watch`.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -59,6 +59,25 @@ fn install(ctx: *cli.Context, flags: Install) !void {
     _ = try install_flow.runResumable(ctx, &state, .{});
 }
 
+const Build = struct {
+    /// Goes on for a minute.
+    slow: bool = false,
+    /// Writes among the files it reads.
+    write: bool = false,
+    fail: bool = false,
+};
+
+const BuildArgs = struct { dir: []const u8 };
+
+fn build(ctx: *cli.Context, flags: Build, args: BuildArgs) !void {
+    const dir = try std.Io.Dir.cwd().openDir(ctx.io, args.dir, .{});
+    const text = try dir.readFileAlloc(ctx.io, "a", ctx.arena, .unlimited);
+    try say(ctx, "built {s}\n", .{text});
+    if (flags.write) try dir.writeFile(ctx.io, .{ .sub_path = "out", .data = text });
+    if (flags.fail) return ctx.exit(3);
+    if (flags.slow) try ctx.io.sleep(.fromSeconds(60), .awake);
+}
+
 const root = cli.command(.{
     .name = "run-app",
     .subcommands = .{
@@ -70,6 +89,13 @@ const root = cli.command(.{
                 .fields = .{ .copied = .{ .internal = true } },
             }),
             .run = install,
+        }),
+        cli.command(.{
+            .name = "build",
+            .args = BuildArgs,
+            .flags = Build,
+            .watch = .args,
+            .run = build,
         }),
     },
 });

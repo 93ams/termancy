@@ -110,6 +110,11 @@ const cases = [_]Case{
         .name = "mcp_passthrough",
         .message = "cli.command(\"app\"): .mcp cannot offer a command with .passthrough",
     },
+    .{
+        .name = "watch_reads_stdin",
+        .message = "cli.command(\"app\"): .watch gives its runs no standard input, which " ++
+            ".reads_stdin needs",
+    },
     .{ .name = "mcp_unknown_hint", .message = "cli: unknown field 'readonly' in Command.Mcp" },
     // `cfg`: `.zon` defaults are checked against the settings struct when imported.
     .{ .name = "zon_defaults_unknown_field", .message = "unexpected field 'prot'" },

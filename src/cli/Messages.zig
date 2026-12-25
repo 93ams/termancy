@@ -176,6 +176,7 @@ flow_saved_differs: []const u8 = "what \"{0}\" saved is damaged or from another 
     "without --resume",
 /// {0} an error.
 flow_unsaved: []const u8 = "cannot save how far this gets, so --resume will not work: {0}",
+watch_unsupported: []const u8 = "--watch needs processes, which this system does not have",
 /// Between two runs under `--watch`.
 watch_waiting: []const u8 = "waiting for changes",
 /// {0} the exit status of the run, not 0.

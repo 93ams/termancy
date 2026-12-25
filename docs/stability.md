@@ -40,8 +40,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - **`tui` and `sys`** stay at 0.x after `cli` and `cfg` reach 1.0: they still change
   shape as the components and the operating-system support grow. Their breaking changes
   are listed in the CHANGELOG under **Breaking**. New there, and so the likeliest to
-  change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`, and
-  `sys.process.Options.reach`.
+  change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
+  `sys.process.Options.reach`, and a `sys.watch` path that names a directory's contents
+  (`"src/."`).
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,
@@ -73,6 +74,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   for a release.
 - `.resumable`, `Context.resuming`, and `Flow.runResumable`, with the file it writes: new, they
   stay outside until they have been used for a release.
+- `.watch` and `Command.Watch`: new, they stay outside until they have been used for a release.
 - `.from_file` and `.reads_stdin` (`Flag.from_file`, `Flag.file_of`, `Command.reads_stdin`,
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
 - `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until

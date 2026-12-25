@@ -20,6 +20,7 @@ pub const german: Messages = .{
     .flow_saved_differs = "was \"{0}\" gespeichert hat, ist beschädigt oder von einer anderen " ++
         "Version; ohne --resume ausführen",
     .flow_unsaved = "der Stand lässt sich nicht speichern, daher geht --resume nicht: {0}",
+    .watch_unsupported = "--watch braucht Prozesse, die es auf diesem System nicht gibt",
     .watch_waiting = "warte auf Änderungen",
     .watch_failed = "Exit-Status {0}; warte auf Änderungen",
     .resume_flag = "Dort weitermachen, wo der letzte Lauf stehen blieb",
@@ -181,6 +182,7 @@ pub const spanish: Messages = .{
     .flow_saved_differs = "lo que guardó \"{0}\" está dañado o es de otra versión; ejecútelo " ++
         "sin --resume",
     .flow_unsaved = "no se puede guardar el avance, así que --resume no funcionará: {0}",
+    .watch_unsupported = "--watch necesita procesos, que este sistema no tiene",
     .watch_waiting = "esperando cambios",
     .watch_failed = "estado de salida {0}; esperando cambios",
     .resume_flag = "Continuar donde se detuvo la última ejecución",
@@ -340,6 +342,7 @@ pub const french: Messages = .{
     .flow_saved_differs = "ce que « {0} » a enregistré est abîmé ou vient d'une autre version ; " ++
         "relancez sans --resume",
     .flow_unsaved = "impossible d'enregistrer l'avancement, --resume ne marchera donc pas : {0}",
+    .watch_unsupported = "--watch a besoin de processus, que ce système n'a pas",
     .watch_waiting = "en attente de changements",
     .watch_failed = "code de sortie {0} ; en attente de changements",
     .resume_flag = "Reprendre là où la dernière exécution s'est arrêtée",
@@ -501,6 +504,7 @@ pub const portuguese: Messages = .{
     .flow_saved_differs = "o que \"{0}\" salvou está danificado ou é de outra versão; execute " ++
         "sem --resume",
     .flow_unsaved = "não é possível salvar o progresso, então --resume não vai funcionar: {0}",
+    .watch_unsupported = "--watch precisa de processos, que este sistema não tem",
     .watch_waiting = "aguardando mudanças",
     .watch_failed = "status de saída {0}; aguardando mudanças",
     .resume_flag = "Continuar de onde a última execução parou",

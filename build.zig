@@ -391,11 +391,11 @@ fn library(comptime name: []const u8) usize {
 const Modules = struct {
     /// One per entry of `libraries`, in the same order.
     libs: [libraries.len]*std.Build.Module,
-    /// `src/watch`: the file watcher `cfg`, `tui`, and `sys` share. Not a library of its
-    /// own (`sys.watch` is its public name), so it is not exported.
+    /// `src/watch`: the file watcher `cfg`, `cli`, `tui`, and `sys` share. Not a library of
+    /// its own (`sys.watch` is its public name), so it is not exported.
     watch: *std.Build.Module,
     /// `src/proctree`: child processes stopped with what they started, shared by `cli`
-    /// (`cli.mcp`), `tui`, and `sys` (`sys.process.Tree`) in the same way.
+    /// (`cli.mcp`, `.watch`), `tui`, and `sys` (`sys.process.Tree`) in the same way.
     proctree: *std.Build.Module,
     termancy: *std.Build.Module,
 
@@ -406,8 +406,8 @@ const Modules = struct {
 
 /// The libraries that import `watch`.
 fn importsWatch(comptime name: []const u8) bool {
-    return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "tui") or
-        std.mem.eql(u8, name, "sys");
+    return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "cli") or
+        std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
 }
 
 /// The libraries that import `proctree`.

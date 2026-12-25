@@ -671,17 +671,23 @@ fn executeIn(
         .exit_statuses = app.exit_statuses,
         .plugins = app.pluginPrefix() != null,
     };
-    if (result.leaf().confirm) |question| {
+    const watch = if (leaf.watch) |watch| wanted: {
+        const given = std.mem.eql(u8, builtinValue(occurrences, "watch") orelse "", "true");
+        break :wanted if (given and !watch.once(&ctx)) watch else null;
+    } else null;
+    // Under `--watch` each run is asked for confirmation, not the loop.
+    if (watch == null) if (leaf.confirm) |question| {
         ctx.confirm("{s}", .{i18n.textIn(translation, question)}) catch |err| switch (err) {
             error.CommandFailed => return exit_failure,
             error.OutOfMemory => return error.OutOfMemory,
             error.WriteFailed => return error.WriteFailed,
         };
-    }
+    };
     defer ctx.releaseLocks();
     const crash_previous = if (comptime crash.wanted) try crash.remember(&ctx, args) else null;
     defer if (comptime crash.wanted) crash.forget(crash_previous);
-    app.runCommand(&ctx) catch |err| {
+    const ran = if (watch) |w| w.run(&ctx, args) else app.runCommand(&ctx);
+    ran catch |err| {
         if (err == error.Exit) return ctx.exit_status;
         if (err == error.Canceled) return exit_interrupted;
         return app.reportFailure(env, &ctx, err);
