@@ -460,6 +460,21 @@ fn modules(
     return .{ .libs = libs, .watch = watch, .proctree = proctree, .termancy = termancy };
 }
 
+/// The fuzz tests of `cli`, a module of their own that imports it.
+fn cliFuzz(
+    b: *std.Build,
+    from: Modules,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/cli/fuzz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "cli", .module = from.libs[library("cli")] }},
+    });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -504,9 +519,9 @@ pub fn build(b: *std.Build) void {
         .dependOn(&install_coverage.step);
 
     // The fuzzer's coverage instrumentation needs LLVM; without --fuzz this replays the
-    // corpora like `unit` does. The fuzz tests are in each library's `fuzz.zig`, and the
-    // tape parser's in its own test root, which `unit` runs too. ReleaseSafe: many more
-    // runs a second than Debug, with the same safety checks.
+    // corpora like `unit` does. The fuzz tests are in each library's `fuzz.zig`; `cli`'s and
+    // the tape parser's are test roots of their own, which `unit` runs too. ReleaseSafe: many
+    // more runs a second than Debug, with the same safety checks.
     const fuzz = b.step("fuzz", "Fuzz the parsers of untrusted input (--fuzz, or --fuzz=100K)");
     const tape_test_root: std.Build.Module.CreateOptions = .{
         .root_source_file = b.path("src/cmd/record/fuzz.zig"),
@@ -518,11 +533,14 @@ pub fn build(b: *std.Build) void {
     var tape_fuzz_root = tape_test_root;
     tape_fuzz_root.optimize = .ReleaseSafe;
     const safe = modules(b, target, .ReleaseSafe, false, build_options);
+    const mcp_tests = b.addTest(.{ .root_module = cliFuzz(b, host, target, optimize) });
+    unit.dependOn(&b.addRunArtifact(mcp_tests).step);
     for ([_]*std.Build.Module{
         safe.libs[library("term")],
         safe.libs[library("cfg")],
         safe.libs[library("sys")],
         b.createModule(tape_fuzz_root),
+        cliFuzz(b, safe, target, .ReleaseSafe),
     }) |module| {
         const fuzz_tests = b.addTest(.{ .root_module = module, .use_llvm = true });
         fuzz.dependOn(&b.addRunArtifact(fuzz_tests).step);
@@ -701,6 +719,27 @@ pub fn build(b: *std.Build) void {
     crash_check.addArtifactArg(crash_app);
     crash_check.expectExitCode(0);
     end_to_end.dependOn(&crash_check.step);
+    // `cli.mcp`: a client talking to an app over pipes.
+    const mcp_app = b.addExecutable(.{ .name = "mcp-app", .root_module = b.createModule(.{
+        .root_source_file = b.path("test/mcp/app.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "cli", .module = host.libs[library("cli")] },
+            .{ .name = "field", .module = host.libs[library("field")] },
+        },
+    }) });
+    const mcp_check = b.addRunArtifact(b.addExecutable(.{
+        .name = "mcp-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/mcp/check.zig"),
+            .target = b.graph.host,
+        }),
+    }));
+    _ = mcp_check.addOutputDirectoryArg("state");
+    mcp_check.addArtifactArg(mcp_app);
+    mcp_check.expectExitCode(0);
+    end_to_end.dependOn(&mcp_check.step);
 
     const rejected = b.step("compile-errors", "Check that cli rejects bad commands when compiling");
     compile_errors.addCases(b, rejected);

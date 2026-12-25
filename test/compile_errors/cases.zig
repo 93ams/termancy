@@ -97,6 +97,20 @@ const cases = [_]Case{
         .name = "from_file_not_secret",
         .message = "cli: --token: .from_file is for secrets; set .secret in the field's spec",
     },
+    .{
+        .name = "mcp_with_confirm",
+        .message = "cli.command(\"app\"): .mcp would skip its .confirm; " ++
+            "allow it with .skip_confirmation = true",
+    },
+    .{
+        .name = "mcp_reads_stdin",
+        .message = "cli.command(\"app\"): .mcp cannot offer a command that reads standard input",
+    },
+    .{
+        .name = "mcp_passthrough",
+        .message = "cli.command(\"app\"): .mcp cannot offer a command with .passthrough",
+    },
+    .{ .name = "mcp_unknown_hint", .message = "cli: unknown field 'readonly' in Command.Mcp" },
     // `cfg`: `.zon` defaults are checked against the settings struct when imported.
     .{ .name = "zon_defaults_unknown_field", .message = "unexpected field 'prot'" },
     .{ .name = "zon_defaults_wrong_type", .message = "expected type 'u16'" },

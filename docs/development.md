@@ -30,7 +30,7 @@ docs/                                         these pages
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
 | `zig build coverage` | line coverage of the unit tests with kcov, into `zig-out/coverage` |
-| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, and transport, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, and JPEG, TrueType, highlighting, regexes, and tapes (`--fuzz=200K` stops) |
+| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, and transport, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, and JPEG, TrueType, highlighting, regexes, tapes, and MCP messages (`--fuzz=200K` stops) |
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, `--help`'s startup time, and the bytes `tui` writes per frame for a spinner tick, a table scroll, and a keystroke (`bench/frames.zig`) |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`) |
@@ -94,7 +94,8 @@ Parsers are fuzzed with seeded generators: random trees must round-trip through 
 format, and random or mutated input must parse or fail with a positioned error, never crash
 (`src/cfg/fuzz.zig`); in-place edits of random documents must decline or read back exactly as
 intended. The same holds for `tui`'s input decoder, `cli`'s shell-style tokenizer, and
-everything in `src/term/fuzz.zig` and `src/sys/fuzz.zig`.
+everything in `src/term/fuzz.zig`, `src/sys/fuzz.zig`, and `src/cli/fuzz.zig` (the messages
+`cli.mcp` reads).
 
 Each parser is also a target for Zig's coverage-guided fuzzer; its seed corpus, and every
 input that once broke a parser, run with the unit tests. CI's `fuzz` job runs

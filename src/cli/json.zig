@@ -43,8 +43,10 @@
 //!   `usage`; required when `min > 0`;
 //! - `constraints` cannot be said in a plain tool schema; put them in the description.
 //!
-//! A call then becomes the argument list `path[1..]`, `--name value` per flag (one per list
-//! element; bare `--name` for a true boolean, `--no-name` for false), `--`, and `args`.
+//! A call then becomes the argument list `path[1..]`, `--name=value` per flag (one per list
+//! element; `--name=true` or `--name=false` for a boolean), `--`, and the positionals.
+//!
+//! `cli.mcp.command` does all of this for an app, as a Model Context Protocol server.
 
 const std = @import("std");
 const sets = @import("sets.zig");
@@ -99,12 +101,7 @@ fn command(json: *Stringify, path: *[max_depth]*const Command, depth: usize) Wri
     for (cmd.args.positionals) |positional| {
         try json.beginObject();
         try field(json, "name", positional.name);
-        try field(json, "type", switch (positional.value_type) {
-            .bool => "boolean",
-            .int => "integer",
-            .float => "number",
-            .string, .@"enum", .custom => "string",
-        });
+        try field(json, "type", valueType(positional.value_type));
         try field(json, "choices", positional.choices);
         try field(json, "required", positional.required);
         try field(json, "repeatable", positional.repeatable);
@@ -178,23 +175,28 @@ fn field(json: *Stringify, name: []const u8, value: anytype) Writer.Error!void {
     try json.write(value);
 }
 
-/// The JSON Schema type of one value of `flag`.
-fn schemaType(flag: *const Flag) []const u8 {
+/// The JSON Schema type of one value of `flag`. Internal: shared with `mcp.zig`.
+pub fn schemaType(flag: *const Flag) []const u8 {
     return switch (flag.kind) {
         .bool => "boolean",
         .count => "integer",
-        .value => switch (flag.value_type) {
-            .bool => "boolean",
-            .int => "integer",
-            .float => "number",
-            .string, .@"enum", .custom => "string",
-        },
+        .value => valueType(flag.value_type),
+    };
+}
+
+/// The JSON Schema type of a value of type `value_type`. Internal: shared with `mcp.zig`.
+pub fn valueType(value_type: Flag.ValueType) []const u8 {
+    return switch (value_type) {
+        .bool => "boolean",
+        .int => "integer",
+        .float => "number",
+        .string, .@"enum", .custom => "string",
     };
 }
 
 /// Whether a nearer flag of the same name hides `flag`; the visible iterator yields
-/// nearer flags first.
-fn isShadowed(path: []const *const Command, flag: *const Flag) bool {
+/// nearer flags first. Internal: shared with `mcp.zig`.
+pub fn isShadowed(path: []const *const Command, flag: *const Flag) bool {
     var it = parse.visible(path);
     while (it.next()) |candidate| {
         if (candidate == flag) return false;

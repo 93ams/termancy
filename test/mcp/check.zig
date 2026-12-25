@@ -1,0 +1,277 @@
+//! `zig build e2e`'s check of `cli.mcp`: starts `test/mcp/app.zig` as an MCP client does,
+//! over pipes, and talks to it.
+//!
+//! Arguments: `<dir> <mcp-app>`; `<dir>` is for the files the commands write.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
+const Value = std.json.Value;
+
+const meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," ++
+    "\"io.modelcontextprotocol/clientCapabilities\":{}}";
+
+const Client = struct {
+    arena: std.mem.Allocator,
+    io: Io,
+    child: std.process.Child,
+    buffer: Io.File.MultiReader.Buffer(1) = undefined,
+    reader: Io.File.MultiReader = undefined,
+
+    fn start(client: *Client, exe: []const u8, environ: *const std.process.Environ.Map) !void {
+        client.child = try std.process.spawn(client.io, .{
+            .argv = &.{ exe, "mcp" },
+            .environ_map = environ,
+            .stdin = .pipe,
+            .stdout = .pipe,
+        });
+        client.reader.init(
+            client.arena,
+            client.io,
+            client.buffer.toStreams(),
+            &.{client.child.stdout.?},
+        );
+    }
+
+    fn send(client: *Client, line: []const u8) !void {
+        try client.child.stdin.?.writeStreamingAll(client.io, line);
+        try client.child.stdin.?.writeStreamingAll(client.io, "\n");
+    }
+
+    fn call(client: *Client, id: u32, tool: []const u8, arguments: []const u8) !void {
+        try client.send(try std.fmt.allocPrint(
+            client.arena,
+            "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{{s}," ++
+                "\"name\":\"mcp-app_{s}\",\"arguments\":{s}}}}}",
+            .{ id, meta, tool, arguments },
+        ));
+    }
+
+    /// The next message; every line must be one.
+    fn receive(client: *Client) !std.json.ObjectMap {
+        const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } };
+        const deadline = timeout.toDeadline(client.io);
+        const r = client.reader.reader(0);
+        while (true) {
+            if (std.mem.indexOfScalar(u8, r.buffered(), '\n')) |end| {
+                const line = try client.arena.dupe(u8, r.buffered()[0..end]);
+                r.toss(end + 1);
+                const value = try std.json.parseFromSliceLeaky(Value, client.arena, line, .{});
+                return value.object;
+            }
+            try client.reader.fill(4096, deadline);
+        }
+    }
+
+    /// The result of the call `id`, which must be the next message.
+    fn result(client: *Client, id: u32) !std.json.ObjectMap {
+        const message = try client.receive();
+        try expect(message.get("id").?.integer == id);
+        return message.get("result").?.object;
+    }
+
+    fn text(client: *Client, id: u32, failed: bool, index: usize) ![]const u8 {
+        const got = try client.result(id);
+        try expect(got.get("isError").?.bool == failed);
+        return got.get("content").?.array.items[index].object.get("text").?.string;
+    }
+
+    /// Closes standard input and waits for the server to leave.
+    fn finish(client: *Client) !void {
+        client.child.stdin.?.close(client.io);
+        client.child.stdin = null;
+        const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } };
+        const deadline = timeout.toDeadline(client.io);
+        while (client.reader.fill(4096, deadline)) |_| {} else |err| {
+            if (err != error.EndOfStream) return err;
+        }
+        try expectText("", client.reader.reader(0).buffered());
+        client.reader.deinit();
+        const term = try client.child.wait(client.io);
+        try expect(term == .exited and term.exited == 0);
+    }
+};
+
+fn expect(ok: bool) !void {
+    if (!ok) return error.Unexpected;
+}
+
+fn expectText(want: []const u8, got: []const u8) !void {
+    if (std.mem.eql(u8, want, got)) return;
+    std.debug.print("expected:\n{s}\ngot:\n{s}\n", .{ want, got });
+    return error.Unexpected;
+}
+
+fn expectContains(text: []const u8, part: []const u8) !void {
+    if (std.mem.indexOf(u8, text, part) != null) return;
+    std.debug.print("expected to contain:\n{s}\ngot:\n{s}\n", .{ part, text });
+    return error.Unexpected;
+}
+
+/// Waits until `path` has something in it: the command writing it runs.
+fn waitForBeat(io: Io, path: []const u8) !void {
+    for (0..3000) |_| {
+        if (Io.Dir.cwd().statFile(io, path, .{})) |stat| {
+            if (stat.size > 0) return;
+        } else |_| {}
+        try io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.NeverStarted;
+}
+
+/// Waits until `path` stops growing: the command writing it is gone.
+fn waitForSilence(io: Io, path: []const u8) !void {
+    var size: u64 = 0;
+    for (0..60) |_| {
+        const now = (try Io.Dir.cwd().statFile(io, path, .{})).size;
+        if (now == size) return;
+        size = now;
+        // Many times what the command waits between two writes.
+        try io.sleep(.fromMilliseconds(500), .awake);
+    }
+    return error.StillRunning;
+}
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(arena);
+    const dir = args[1];
+    var environ: std.process.Environ.Map = .init(arena);
+    for ([_][]const u8{ "HOME", "XDG_STATE_HOME", "LOCALAPPDATA" }) |name| {
+        try environ.put(name, dir);
+    }
+    try environ.put("MCP_APP_TOKEN", "hunter2");
+    try environ.put("FORCE_COLOR", "3");
+
+    var client: Client = .{ .arena = arena, .io = io, .child = undefined };
+    try client.start(args[2], &environ);
+
+    // What is offered, and nothing of the secret.
+    try client.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{" ++
+        meta ++ "}}");
+    const tools = (try client.result(1)).get("tools").?.array.items;
+    const names = [_][]const u8{ "echo", "raw", "boom", "flood", "beat", "wipe" };
+    try expect(tools.len == names.len);
+    for (names, tools) |name, tool| {
+        try expectText(name, tool.object.get("name").?.string["mcp-app_".len..]);
+        const text = try std.json.Stringify.valueAlloc(arena, tool, .{});
+        try expect(std.mem.indexOf(u8, text, "token") == null);
+        try expect(std.mem.indexOf(u8, text, "hunter2") == null);
+    }
+
+    // Strings that look like flags, response files, and the end of flags stay what they are.
+    try client.call(2, "echo", "{\"name\":\"--force\",\"tag\":[\"-x\",\"--\",\"@nofile\"]," ++
+        "\"words\":[\"--force\",\"--token=x\",\"--\",\"-\",\"@nofile\",\"\"," ++
+        "\"a b\\n\\\"c\\\" é\"]}");
+    const echoed = try client.result(2);
+    const want =
+        \\{"name":"--force","tag":["-x","--","@nofile"],"count":1,"force":false,
+    ++
+        \\"words":["--force","--token=x","--","-","@nofile","","a b\n\"c\" é"],"token_len":7,
+    ++
+        \\"stdin_empty":true}
+    ;
+    try expectText(want, try std.json.Stringify.valueAlloc(
+        arena,
+        echoed.get("structuredContent").?,
+        .{},
+    ));
+    try expect(!echoed.get("isError").?.bool);
+    // The text is the same JSON.
+    const again = echoed.get("content").?.array.items[0].object.get("text").?.string;
+    try expectText(want, try std.json.Stringify.valueAlloc(
+        arena,
+        try std.json.parseFromSliceLeaky(Value, arena, again, .{}),
+        .{},
+    ));
+
+    // The command's own check, in its own words.
+    try client.call(3, "echo", "{\"count\":10}");
+    try expectContains(try client.text(3, true, 1), "at most 9");
+    try client.call(4, "echo", "{\"token\":\"x\"}");
+    try expectText(
+        "\"token\" is not an argument of mcp-app_echo",
+        try client.text(4, true, 0),
+    );
+    try client.call(5, "echo", "{\"token-file\":\"/etc/passwd\"}");
+    try expectText(
+        "\"token-file\" is not an argument of mcp-app_echo",
+        try client.text(5, true, 0),
+    );
+
+    // Bytes on file descriptor 1, a crash, and too much output reach the client as text.
+    try client.call(6, "raw", "{}");
+    try expectText("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n", try client.text(6, false, 0));
+    try client.call(7, "boom", "{}");
+    try expectContains(try client.text(7, true, 1), "boom");
+    try client.call(8, "flood", "{}");
+    try expectText(
+        "the command was stopped: it wrote more than 1048576 bytes; ask for less",
+        try client.text(8, true, 0),
+    );
+    try client.call(9, "wipe", "{}");
+    try expectText("wiped\n", try client.text(9, false, 0));
+
+    // Lines that are no messages: malformed, and longer than the server reads.
+    try client.send("{\"jsonrpc\":");
+    try expect((try client.receive()).get("error").?.object.get("code").?.integer == -32700);
+    const long = try arena.alloc(u8, 5 << 20);
+    @memset(long, 'x');
+    try client.send(long);
+    const too_long = try client.receive();
+    try expect(too_long.get("error").?.object.get("code").?.integer == -32600);
+    try expect(!too_long.contains("id"));
+
+    // A canceled call stops its command and is never answered, even one that ignores
+    // SIGTERM; calls run at once, and the server answers meanwhile.
+    for ([_][]const u8{ "false", "true" }, 0..) |stubborn, i| {
+        const id: u32 = @intCast(20 + i);
+        const path = try std.fs.path.join(arena, &.{ dir, stubborn });
+        // What an earlier run left would look like a command that runs.
+        Io.Dir.cwd().deleteFile(io, path) catch {};
+        try client.call(id, "beat", try std.fmt.allocPrint(
+            arena,
+            "{{\"file\":{f},\"stubborn\":{s}}}",
+            .{ std.json.fmt(path, .{}), stubborn },
+        ));
+        try waitForBeat(io, path);
+        try client.send(try std.fmt.allocPrint(
+            arena,
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"," ++
+                "\"params\":{{\"requestId\":{d}}}}}",
+            .{id},
+        ));
+        try client.call(id + 10, "wipe", "{}");
+        try expectText("wiped\n", try client.text(id + 10, false, 0));
+        try waitForSilence(io, path);
+    }
+
+    // The end of standard input stops what still runs, and the server leaves.
+    const last = try std.fs.path.join(arena, &.{ dir, "last" });
+    Io.Dir.cwd().deleteFile(io, last) catch {};
+    try client.call(40, "beat", try std.fmt.allocPrint(
+        arena,
+        "{{\"file\":{f}}}",
+        .{std.json.fmt(last, .{})},
+    ));
+    try waitForBeat(io, last);
+    try client.finish();
+    try waitForSilence(io, last);
+
+    // A client of an earlier revision.
+    var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };
+    try earlier.start(args[2], &environ);
+    try earlier.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":" ++
+        "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}," ++
+        "\"clientInfo\":{\"name\":\"check\",\"version\":\"1\"}}}");
+    const hello = try earlier.result(1);
+    try expectText("2025-11-25", hello.get("protocolVersion").?.string);
+    try expectText("0.1.0", hello.get("serverInfo").?.object.get("version").?.string);
+    try earlier.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+    try earlier.send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":" ++
+        "{\"name\":\"mcp-app_echo\",\"arguments\":{\"count\":2}}}");
+    const called = try earlier.result(2);
+    try expect(called.get("structuredContent").?.object.get("count").?.integer == 2);
+    try earlier.finish();
+}

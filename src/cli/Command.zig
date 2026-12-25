@@ -108,6 +108,25 @@ pub const Positional = struct {
     check: ?*const fn (text: []const u8) bool = null,
 };
 
+/// How `cli.mcp.command` offers a command as a tool; see `mcp.zig`. The hints are what the
+/// client is told, for it to decide what to ask the user before; null leaves the protocol's
+/// default. They are promises about the command, checked by nobody.
+pub const Mcp = struct {
+    /// A name for people; the tool's own is the command's path.
+    title: ?[]const u8 = null,
+    /// Changes nothing. Taken as false when not said.
+    read_only: ?bool = null,
+    /// May overwrite or delete, rather than only add. Taken as true when not said.
+    destructive: ?bool = null,
+    /// The same call twice does no more than once. Taken as false when not said.
+    idempotent: ?bool = null,
+    /// Deals with things outside its own data, such as the web. Taken as true when not said.
+    open_world: ?bool = null,
+    /// Offer a command that asks for confirmation (`.confirm`), and run it with `--yes`: a
+    /// model's call then does what a person would have been asked about first.
+    skip_confirmation: bool = false,
+};
+
 /// Relationships between a command's flags, by long name.
 pub const Constraints = struct {
     /// In each group, at most one flag may be given.
@@ -151,6 +170,9 @@ columns: ?*const @import("output.zig").Columns = null,
 /// The command reads standard input itself, so a secret flag cannot take its value from there
 /// (`--token -`, see `secret_input.zig`).
 reads_stdin: bool = false,
+/// The command is a tool for language models when the app has `cli.mcp.command`; null keeps
+/// it off the list.
+mcp: ?Mcp = null,
 /// Run without arguments at an interactive terminal, a command without a handler starts a
 /// shell (`repl.run`) on its subcommands instead of printing its help: `app` alone, or
 /// `app db`, then lines such as `migrate --dry-run`. Anywhere else, the help as before.

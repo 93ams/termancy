@@ -1,0 +1,122 @@
+//! A `cli` app served over MCP, for `test/mcp/check.zig`: `mcp-app mcp`.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const cli = @import("cli");
+const field = @import("field");
+
+const Global = struct { token: ?[]const u8 = null };
+const global_flags = cli.flags(
+    Global,
+    field.Set(.{field.Spec(Global){ .fields = .{ .token = .{ .secret = true } } }}),
+    .{ .fields = .{ .token = .{ .env = "MCP_APP_TOKEN", .from_file = true } } },
+);
+
+const EchoFlags = struct {
+    name: []const u8 = "",
+    tag: []const []const u8 = &.{},
+    count: u8 = 1,
+    force: bool = false,
+};
+const EchoSpecs = field.Set(.{field.Spec(EchoFlags){ .fields = .{
+    .count = .{ .checks = &.{.max(9)} },
+} }});
+const EchoArgs = struct { words: []const []const u8 = &.{} };
+
+/// Says what it was given, and whether anything can be read from standard input.
+fn echo(ctx: *cli.Context, flags: EchoFlags, args: EchoArgs) !void {
+    const token = (try ctx.flags(Global)).token orelse "";
+    var buffer: [16]u8 = undefined;
+    var in = std.Io.File.stdin().readerStreaming(ctx.io, &buffer);
+    try ctx.render(.{
+        .name = flags.name,
+        .tag = flags.tag,
+        .count = flags.count,
+        .force = flags.force,
+        .words = args.words,
+        .token_len = token.len,
+        .stdin_empty = if (in.interface.takeByte()) |_| false else |err| err == error.EndOfStream,
+    });
+}
+
+/// Writes around `ctx.out`, what would look like a message.
+fn raw(ctx: *cli.Context) !void {
+    try std.Io.File.stdout().writeStreamingAll(
+        ctx.io,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+    );
+}
+
+fn boom(_: *cli.Context) !void {
+    @panic("boom");
+}
+
+fn flood(ctx: *cli.Context) !void {
+    while (true) try ctx.out.writeAll("0123456789abcdef");
+}
+
+const BeatFlags = struct {
+    /// Ignore SIGTERM.
+    stubborn: bool = false,
+};
+const BeatArgs = struct { file: []const u8 };
+
+/// Appends to a file until it is stopped, so that a file that no longer grows says it was.
+fn beat(ctx: *cli.Context, flags: BeatFlags, args: BeatArgs) !void {
+    if (comptime builtin.os.tag != .windows) if (flags.stubborn) {
+        std.posix.sigaction(.TERM, &.{
+            .handler = .{ .handler = std.posix.SIG.IGN },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        }, null);
+    };
+    const file = try std.Io.Dir.cwd().createFile(ctx.io, args.file, .{});
+    defer file.close(ctx.io);
+    while (true) {
+        try file.writeStreamingAll(ctx.io, ".");
+        try ctx.io.sleep(.fromMilliseconds(20), .awake);
+    }
+}
+
+fn wipe(ctx: *cli.Context) !void {
+    try ctx.out.writeAll("wiped\n");
+}
+
+const root = cli.command(.{
+    .name = "mcp-app",
+    .persistent_flags = global_flags,
+    .subcommands = .{
+        cli.command(.{
+            .name = "echo",
+            .summary = "Say what was given",
+            .flags = cli.flags(EchoFlags, EchoSpecs, .{}),
+            .args = EchoArgs,
+            .output = true,
+            .mcp = .{ .read_only = true },
+            .run = echo,
+        }),
+        cli.command(.{ .name = "raw", .mcp = .{}, .run = raw }),
+        cli.command(.{ .name = "boom", .mcp = .{}, .run = boom }),
+        cli.command(.{ .name = "flood", .mcp = .{}, .run = flood }),
+        cli.command(.{
+            .name = "beat",
+            .flags = cli.flags(BeatFlags, field.none, .{}),
+            .args = BeatArgs,
+            .mcp = .{},
+            .run = beat,
+        }),
+        cli.command(.{
+            .name = "wipe",
+            .confirm = "Wipe everything?",
+            .mcp = .{ .skip_confirmation = true },
+            .run = wipe,
+        }),
+        cli.command(.{ .name = "private", .run = wipe }),
+        cli.mcp.command,
+    },
+});
+
+pub fn main(init: std.process.Init) u8 {
+    const app: cli.App = .{ .root = &root, .version = "0.1.0" };
+    return app.run(init);
+}

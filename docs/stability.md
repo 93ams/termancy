@@ -71,6 +71,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   it has been used for a release.
 - `.from_file` and `.reads_stdin` (`Flag.from_file`, `Flag.file_of`, `Command.reads_stdin`,
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
+- `cli.mcp`, `.mcp`, and `Command.Mcp`: new, they stay outside until they have been used for a
+  release. The protocol's own revisions may be added and dropped in any release.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,

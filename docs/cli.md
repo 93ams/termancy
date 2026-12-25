@@ -288,6 +288,8 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
   .sections = &.{.{ .title = "Configuration", .write = f }} })` adds the app's own sections,
   such as `cfg.Config.writeExplained` (each key, its value, and where it came from, secrets
   redacted). A copy of the command can be renamed or hidden.
+- **Tools for language models:** `cli.mcp.command` mounts `mcp`, a Model Context Protocol
+  server on standard input and output. See [MCP](#mcp).
 - **Installing:** `cli.install.command` and `cli.install.uninstall_command` mount `install`
   and `uninstall`. `install` copies the running executable into the user's own directory
   for programs (`$XDG_BIN_HOME` or `~/.local/bin`; `~/.local/bin` on macOS;
@@ -320,10 +322,60 @@ Spec fields, each adding only what it names:
 | `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
+| `.mcp = .{}` | the command is a tool of `cli.mcp.command`, with hints such as `.read_only = true`. See [MCP](#mcp) |
 | `.logging = true` | `-v` (more each time) and `--log-level`, on the command and every one under it, for `ctx.log(.debug, ...)` |
 | `.feature = "APP_BETA"` | hides the command until the feature is on |
 
 Under `App.run` each line a handler writes to `ctx.err` shows at once, without a flush.
+
+### MCP
+
+```zig
+const list = cli.command(.{
+    .name = "list",
+    .output = true,
+    .mcp = .{ .read_only = true },
+    .run = runList,
+});
+const root = cli.command(.{ .name = "app", .subcommands = .{ list, cli.mcp.command } });
+```
+
+A client configured to start `app mcp` then has the tool `app_list`. Nothing is offered that
+does not say `.mcp`. Its fields are the hints the protocol has for clients deciding what to ask
+the user: `.read_only`, `.destructive`, `.idempotent`, `.open_world`, and a `.title`; what is
+left out is not sent, and clients then assume the worst.
+
+- **Arguments** are the command's flags and positionals, by name, with their types, enums,
+  bounds, defaults, and help in the tool's schema. Positionals without a struct type are one
+  array, `args`. `--dry-run`, `--fields`, and `--sort` are arguments; `--output`, `--yes`,
+  `--color`, `-v`, and `--log-level` are not.
+- **Secrets** are never arguments, nor are their `--<name>-file` flags. The server refuses to
+  start when given one either way, since it would end up on the commands' command lines: set the
+  flag's variable, which the commands inherit.
+- **Persistent flags given to the server** (`app --profile dev mcp`) hold for every call, and
+  are then not arguments.
+- **Confirmation:** nobody is there to answer, so a command with `.confirm` cannot have `.mcp`,
+  a compile error, unless it says `.mcp = .{ .skip_confirmation = true }`. A call then runs it
+  with `--yes`. A handler that calls `ctx.confirm` without `.confirm` refuses, as in any run
+  without a terminal.
+- **A call is a process**, the app's own executable: a panic, a `chdir`, or a write around
+  `ctx.out` stays in it, and canceling a call can end it. Values are passed as
+  `--name=value` and after `--`, so none can become another flag. Standard input is empty.
+- **The result** is standard output, then standard error when there is any, as text without
+  escape sequences. A command with `.output` runs with `-o json`, and its result is also the
+  call's structured content (for clients of older revisions only when it is an object, not a
+  list). A non-zero exit status or a usage error is a failed call, which the model reads and can
+  correct.
+- **Limits:** a message is at most 4 MiB, and 8 calls run at once. A command that writes over
+  1 MiB is stopped and the call fails. `cli.mcp.commandWith(.{ .max_output = ..., .max_calls =
+  ..., .instructions = "..." })` changes the last two and tells the model what the tools are for.
+  There is no time limit; clients cancel. A command stopped has two seconds after SIGTERM. When
+  standard input ends, the calls still running are stopped without an answer.
+- **Revisions:** 2026-07-28, and 2025-11-25 and 2025-06-18 for clients that open with
+  `initialize`.
+
+`.mcp` cannot be given to a command with `.reads_stdin` or `.passthrough`. The server refuses to
+start when two commands would have the same tool name (`a b_c` and `a_b c`).
 
 ### Choosing columns
 

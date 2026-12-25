@@ -62,7 +62,7 @@ const spec_fields = [_][]const u8{
     "persistent_pre_run", "persistent_post_run", "topic",         "cleanup",
     "confirm",            "dry_run",             "output",        "feature",
     "logging",            "repl",                "exit_statuses", "columns",
-    "reads_stdin",
+    "reads_stdin",        "mcp",
 };
 
 /// The flags `.confirm`, `.dry_run`, `.output`, and `.logging` add, and `App.color_flag`.
@@ -173,6 +173,18 @@ pub fn command(comptime spec: anytype) Command {
             result.confirm = spec.confirm;
         }
         if (@hasField(S, "args")) result.args = argsOf(spec.name, spec.args);
+        if (@hasField(S, "mcp")) {
+            result.mcp = coerce(Command.Mcp, spec.mcp);
+            if (!@hasField(S, "run")) @compileError(where ++ ".mcp needs a .run");
+            if (result.reads_stdin) @compileError(where ++
+                ".mcp cannot offer a command that reads standard input");
+            if (result.args.passthrough) @compileError(where ++
+                ".mcp cannot offer a command with .passthrough");
+            const asks = @hasField(S, "confirm") and
+                (@TypeOf(spec.confirm) != bool or spec.confirm);
+            if (asks and !result.mcp.?.skip_confirmation) @compileError(where ++
+                ".mcp would skip its .confirm; allow it with .skip_confirmation = true");
+        }
         const Positionals: ?type = if (@hasField(S, "args") and @TypeOf(spec.args) == type)
             sets.ArgSet(spec.args)
         else

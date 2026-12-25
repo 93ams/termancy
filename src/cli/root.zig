@@ -104,6 +104,9 @@ pub const complete = @import("complete.zig");
 pub const docs = @import("docs.zig");
 /// A command tree as JSON, for tools that read it.
 pub const json = @import("json.zig");
+/// The app's commands as tools for language models, over the Model Context Protocol:
+/// `mcp.command`.
+pub const mcp = @import("mcp.zig");
 /// What the terminal is: its width, its colors, whether the run is interactive.
 pub const terminal = @import("terminal.zig");
 /// Ctrl-C as a request to stop: `App.cancel_on_interrupt`.
@@ -171,6 +174,7 @@ test {
     std.testing.refAllDecls(complete);
     std.testing.refAllDecls(docs);
     std.testing.refAllDecls(json);
+    std.testing.refAllDecls(mcp);
     std.testing.refAllDecls(internal.shell);
     std.testing.refAllDecls(internal.values);
     std.testing.refAllDecls(internal.text);
