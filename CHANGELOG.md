@@ -9,6 +9,10 @@ git history.
 
 ### Breaking
 
+- **`tui.sources.process` and canceled children:** a child that does not inherit standard
+  input runs in its own process group (a job object on Windows), so it cannot read
+  `/dev/tty` and canceling stops everything it started. A canceled or timed-out child that
+  ignores SIGTERM is killed after two seconds.
 - **`term.input.Report` has a `clipboard` variant, and `tui.Cmd.Item` a `paste` one:**
   exhaustive switches over them need branches.
 - **`table` and `textarea` components:** `textarea`'s `undo_steps` and `redo_steps` are one
@@ -244,6 +248,15 @@ git history.
 
 ### Added
 
+- **`sys.walk`:** walks a directory tree as git sees it (nested `.gitignore` files,
+  `info/exclude`, global excludes), with options for symbolic links, depth, kinds, and
+  hidden files; an unreadable directory is reported and the walk goes on. `sys.gitignore`
+  is the patterns alone.
+- **Stopping a process with everything it started:** `sys.process.Tree`, and
+  `Options.reach = .tree` for `sys.process.capture` (a process group on POSIX, a job object
+  on Windows).
+- **`sys.retry`:** backoff with jitter, a deadline, and `Retry-After`. `sys.download` uses
+  it, and honors a 5xx answer's `Retry-After`, up to a minute.
 - **`${secret:cmd:<command>}`** reads a secret from a program such as `op`, `vault`, `aws`,
   or `pass`. It is off until `Config.useSecretCommands`; only allowed programs run (no
   shell), with a timeout and a size cap, and the program's error output goes into the
@@ -991,6 +1004,9 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **Canceling `sys.process.stream`, `tui.sources.process`, or a `cli` plugin** while it
+  waits for the child to exit no longer leaves the child running; nor does
+  `termancy ui spin --timeout` without a terminal.
 - **`colorpicker` no longer panics** on down from its last RGB row (found by
   `testing.monkey`).
 - **CI's fuzz job fails when the fuzzer saves a crash** (Zig 0.17's `--fuzz=N` exits 0 on
