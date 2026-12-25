@@ -33,6 +33,7 @@
 //! reports its failures as `WriteFailed` or `TlsInitializationFailed`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const net = Io.net;
@@ -109,7 +110,8 @@ pub const InitError = error{
 /// Reads the variables. Proxies speak plain HTTP (`http://`, or no scheme); any other kind is
 /// an error, even one that `NO_PROXY` would make unused. A URL without a port means 1080, as
 /// with curl. `HTTP_PROXY` in capitals is ignored under CGI (when `REQUEST_METHOD` is set),
-/// where a request's `Proxy:` header would set it.
+/// where a request's `Proxy:` header would set it; on Windows, whose variables have no case,
+/// so is `http_proxy`.
 ///
 /// `gpa` must be thread-safe when the client is used from several tasks. `p` must not move
 /// until `deinit`. After an error there is nothing to `deinit`, but `failure` can be asked.
@@ -134,10 +136,13 @@ pub fn init(
         .message_len = 0,
     };
     errdefer p.freeArena();
-    const http_names: []const []const u8 = if (environ.contains("REQUEST_METHOD"))
-        &.{ "http_proxy", "all_proxy", "ALL_PROXY" }
+    const all_names: []const []const u8 = &.{ "all_proxy", "ALL_PROXY" };
+    const http_names = if (!environ.contains("REQUEST_METHOD"))
+        &[_][]const u8{ "http_proxy", "HTTP_PROXY" } ++ all_names
+    else if (builtin.os.tag == .windows) // where the two are one variable
+        all_names
     else
-        &.{ "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" };
+        &[_][]const u8{"http_proxy"} ++ all_names;
     p.http = try p.fromEnv(environ, http_names);
     p.https = try p.fromEnv(environ, &.{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" });
     var arena = p.arena.promote(gpa);
@@ -1215,8 +1220,9 @@ test "what cannot be used as a proxy is said, without its password" {
     try environ.put("ALL_PROXY", "socks5://me:hunter2@p.test:1");
     const gpa = testing.allocator;
     try testing.expectError(error.UnsupportedProxyScheme, p.init(gpa, testing.io, &environ));
+    const all_name = if (builtin.os.tag == .windows) "all_proxy" else "ALL_PROXY";
     try testing.expectEqualStrings(
-        "ALL_PROXY: socks5:// proxies are not supported, only http://",
+        all_name ++ ": socks5:// proxies are not supported, only http://",
         p.failure().?,
     );
     try environ.put("http_proxy", "http://me:hunter2@");
