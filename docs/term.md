@@ -36,3 +36,27 @@ try display.finish(.now(ctx.io, .awake));
 
 Tasks that report progress at the same time go through `display.update(io, context, change)`,
 which runs the change under the display's lock and redraws.
+
+## Markdown as it arrives
+
+`term.markdown.Stream` renders text that comes in pieces, such as a language model's answer,
+split anywhere:
+
+```zig
+var stream: term.markdown.Stream = .init(gpa, .{ .width = 80 });
+defer stream.deinit();
+while (try next()) |piece| {
+    try stream.append(piece);
+    show(try stream.render()); // all of it so far
+}
+stream.finish();
+show(try stream.render());
+```
+
+Each `render` renders only the block being written; the ones before it are kept. What is still
+open is drawn as if it were closed: `**bold` is bold, a fence is a code block, `[text](http` is
+the link's text, and `| a | b |` is the header of a table. A line that is only markup so far
+(`-`, `##`) waits for more, so a list item does not flash as a heading. After `finish`, the
+result is byte for byte what `term.markdown.render` writes for the whole text. A reference
+definition (`[label]: url`) that comes after the text using it has the document rendered
+again, as does `setOptions`, for a new width or style.

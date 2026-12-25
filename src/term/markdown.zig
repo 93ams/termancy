@@ -9,6 +9,9 @@
 //! ```zig
 //! try term.markdown.render(gpa, w, readme, .{ .width = 80, .style = .dark });
 //! ```
+//!
+//! Text that arrives in pieces, as a language model's answer does, goes through a `Stream`,
+//! which renders what has come so far without rendering it all again for each piece.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -351,9 +354,11 @@ pub fn render(
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var parser: BlockParser = .{ .arena = arena };
-    const normalized = try normalize(arena, source);
-    parser.collectDefinitions(normalized);
-    const blocks = try parser.parse(normalized);
+    var normalized: std.ArrayList(u8) = .empty;
+    var normalizer: Normalizer = .{};
+    try normalizer.write(arena, &normalized, source);
+    try parser.collectDefinitions(normalized.items);
+    const blocks = try parser.parse(normalized.items);
     var r: Renderer = .{
         .arena = arena,
         .options = options,
@@ -375,23 +380,309 @@ pub fn renderAlloc(
     return out.toOwnedSlice();
 }
 
+/// Markdown that arrives in pieces, rendered as it comes. Pieces may be split anywhere,
+/// inside a UTF-8 sequence too.
+///
+/// ```zig
+/// var stream: term.markdown.Stream = .init(gpa, .{ .width = 80 });
+/// defer stream.deinit();
+/// while (try next()) |piece| {
+///     try stream.append(piece);
+///     show(try stream.render());
+/// }
+/// stream.finish();
+/// show(try stream.render()); // what `render` writes for the whole text
+/// ```
+///
+/// The blocks before the last are finished: they are rendered once and kept, and a call to
+/// `render` renders again only the last one. Until `finish`, what is still open there is
+/// shown as if it were closed (emphasis, code, a link whose URL is being typed, the header
+/// of a table), and a line that is only markup so far (`-`, `##`, `|--`) is not shown yet.
+// shortcut: the last block is parsed and rendered whole again for each piece of it (of a
+// code block, only the lines still open are rendered), so one list, quote, or table of
+// megabytes is quadratic; keep its finished items if those are streamed.
+pub const Stream = struct {
+    gpa: Allocator,
+    options: Options,
+    /// The text so far, normalized.
+    text: std.ArrayList(u8) = .empty,
+    normalizer: Normalizer = .{},
+    finished: bool = false,
+    /// Rendered: the finished blocks, `kept` bytes of it, then the rest.
+    out: std.ArrayList(u8) = .empty,
+    kept: usize = 0,
+    /// The bytes of `text` whose blocks are finished and kept.
+    done: usize = 0,
+    /// When the last block is code: the bytes of it that are whole lines, rendered up to
+    /// `code_out` in `out`, and need not be rendered again.
+    code_read: usize = 0,
+    code_out: usize = 0,
+    /// The bytes of `text`, whole lines, whose definitions are in `definitions`.
+    read: usize = 0,
+    /// What `[label]: url` lines defined, copied into `arena`.
+    definitions: std.ArrayList(Definition) = .empty,
+    arena: std.heap.ArenaAllocator,
+    /// `out` is not what `text` renders to.
+    stale: bool = true,
+
+    /// An empty document. Free with `deinit`.
+    pub fn init(gpa: Allocator, options: Options) Stream {
+        return .{ .gpa = gpa, .options = options, .arena = .init(gpa) };
+    }
+
+    pub fn deinit(s: *Stream) void {
+        s.text.deinit(s.gpa);
+        s.out.deinit(s.gpa);
+        s.arena.deinit();
+        s.* = undefined;
+    }
+
+    /// Adds the next piece of the text; `render` shows it. Not after `finish`.
+    pub fn append(s: *Stream, piece: []const u8) Allocator.Error!void {
+        std.debug.assert(!s.finished);
+        try s.normalizer.write(s.gpa, &s.text, piece);
+        s.stale = true;
+    }
+
+    /// Ends the text: from here on `render` gives what `markdown.render` writes for all of
+    /// it, and what was left open is shown as it is.
+    pub fn finish(s: *Stream) void {
+        s.finished = true;
+        s.stale = true;
+    }
+
+    /// Changes the width or the style; everything is rendered again.
+    pub fn setOptions(s: *Stream, options: Options) void {
+        s.options = options;
+        s.restart();
+    }
+
+    fn restart(s: *Stream) void {
+        s.kept = 0;
+        s.done = 0;
+        s.code_read = 0;
+        s.stale = true;
+    }
+
+    /// The text so far, rendered; valid until the next call to the stream.
+    pub fn render(s: *Stream) Allocator.Error![]const u8 {
+        if (!s.stale) return s.out.items;
+        var arena_state: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const text = s.text.items;
+        const lines = if (s.finished)
+            text.len
+        else if (std.mem.lastIndexOfScalar(u8, text, '\n')) |end|
+            end + 1
+        else
+            0;
+        const more_lines = lines > s.read;
+        if (more_lines) try s.readDefinitions(text[s.read..lines]);
+        s.read = lines;
+
+        if (more_lines and !s.finished) {
+            // A block is finished once the next one starts on a whole line: nothing in the
+            // parser looks further than that.
+            var parser: BlockParser = .{ .arena = arena };
+            const blocks = try parser.parse(text[s.done..lines]);
+            if (blocks.len > 1) {
+                try s.write(arena, blocks[0 .. blocks.len - 1], null);
+                s.kept = s.out.items.len;
+                s.done = @intFromPtr(parser.last_block) - @intFromPtr(text.ptr);
+                s.code_read = 0;
+            }
+        }
+
+        var shown = text;
+        if (!s.finished) {
+            shown = text[0 .. text.len - partialUtf8(text)];
+            if (shown.len < lines or isMarkupOnly(shown[lines..])) shown = text[0..lines];
+        }
+        const rest = shown[s.done..];
+        var parser: BlockParser = .{ .arena = arena };
+        // The line after the last line break is not there yet: no empty line in open code.
+        const unended = !s.finished and std.mem.endsWith(u8, rest, "\n");
+        const blocks = try parser.parse(rest[0 .. rest.len - @intFromBool(unended)]);
+        var open: ?[*]const u8 = null;
+        if (!s.finished and blocks.len > 0 and !std.mem.endsWith(u8, rest, "\n\n")) {
+            const last = &blocks[blocks.len - 1];
+            // A table's header, before the line under it makes it one.
+            if (last.* == .paragraph and last.paragraph[0] == '|' and
+                std.mem.indexOfScalar(u8, last.paragraph, '\n') == null)
+            {
+                const header = try parser.cells(last.paragraph);
+                last.* = .{ .table = .{ .header = header, .aligns = &.{}, .rows = &.{} } };
+            }
+            const text_end = lastText(blocks);
+            open = text_end.ptr + text_end.len;
+        }
+        if (blocks.len == 1 and blocks[0] == .code and s.options.code == null) {
+            try s.writeCode(arena, blocks[0].code.language, blocks[0].code.text);
+        } else try s.write(arena, blocks, open);
+        if (s.kept > 0 or blocks.len > 0) try s.out.append(s.gpa, '\n');
+        s.stale = false;
+        return s.out.items;
+    }
+
+    /// Writes `blocks` after those kept; `open` is where the text of one still being
+    /// written ends.
+    fn write(
+        s: *Stream,
+        arena: Allocator,
+        blocks: []const Block,
+        open: ?[*]const u8,
+    ) Allocator.Error!void {
+        var r = s.renderer(arena);
+        r.open = open;
+        s.out.shrinkRetainingCapacity(s.kept);
+        if (s.kept == 0) try s.out.append(s.gpa, '\n');
+        if (s.kept > 0 and blocks.len > 0) try s.out.appendSlice(s.gpa, "\n\n");
+        var out: Writer.Allocating = .fromArrayList(s.gpa, &s.out);
+        defer s.out = out.toArrayList();
+        r.renderBlocks(&out.writer, blocks, s.options.style.margin, false) catch
+            return error.OutOfMemory;
+    }
+
+    /// `write` for a code block alone: only its lines from `code_read` are rendered, and
+    /// `code_read` moves past those that are whole.
+    fn writeCode(
+        s: *Stream,
+        arena: Allocator,
+        language: []const u8,
+        code: []const u8,
+    ) Allocator.Error!void {
+        // A line that was shown may be hidden again (`1`, then `1.`), and the break before it.
+        if (code.len < s.code_read) s.code_read = 0;
+        if (s.code_read == 0) {
+            try s.write(arena, &.{}, null);
+            if (s.kept > 0) try s.out.appendSlice(s.gpa, "\n\n");
+        } else s.out.shrinkRetainingCapacity(s.code_out);
+        const new = code[s.code_read..];
+        // Lines the lexer is between tokens after: more text does not color them anew.
+        var whole: usize = 0;
+        if (if (s.options.style.code_theme != null) highlight.language(language) else null) |l| {
+            var lexer: highlight.Lexer = .{ .source = new, .language = l };
+            while (lexer.next()) |token| {
+                if (std.mem.eql(u8, token.text, "\n")) whole = lexer.index;
+            }
+        } else if (std.mem.lastIndexOfScalar(u8, new, '\n')) |end| whole = end + 1;
+
+        var r = s.renderer(arena);
+        var out: Writer.Allocating = .fromArrayList(s.gpa, &s.out);
+        defer s.out = out.toArrayList();
+        const margin = s.options.style.margin;
+        if (whole > 0) {
+            r.renderCode(&out.writer, language, new[0 .. whole - 1], margin, "") catch
+                return error.OutOfMemory;
+            out.writer.writeByte('\n') catch return error.OutOfMemory;
+            s.code_read += whole;
+            s.code_out = out.written().len;
+        }
+        r.renderCode(&out.writer, language, new[whole..], margin, "") catch
+            return error.OutOfMemory;
+    }
+
+    fn renderer(s: *const Stream, arena: Allocator) Renderer {
+        return .{
+            .arena = arena,
+            .options = s.options,
+            .sheet = s.options.style,
+            .definitions = s.definitions.items,
+        };
+    }
+
+    /// Takes in the definitions of `lines`. One that finished text may refer to has it all
+    /// rendered again.
+    // shortcut: for each such definition, not only the blocks that use it; keep what labels
+    // each block looked up if documents with hundreds of them are streamed.
+    fn readDefinitions(s: *Stream, lines: []const u8) Allocator.Error!void {
+        const arena = s.arena.allocator();
+        var it = std.mem.splitScalar(u8, lines, '\n');
+        while (it.next()) |line| {
+            const d = definition(line) orelse continue;
+            if (lookup(s.definitions.items, d.label) != null) continue;
+            try s.definitions.append(arena, .{
+                .label = try arena.dupe(u8, d.label),
+                .url = try arena.dupe(u8, d.url),
+            });
+            const finished = s.text.items[0..s.done];
+            var from: usize = 0;
+            while (std.ascii.findIgnoreCasePos(finished, from, d.label)) |at| {
+                const end = at + d.label.len;
+                if (at > 0 and finished[at - 1] == '[' and end < finished.len and
+                    finished[end] == ']') break s.restart();
+                from = at + 1;
+            }
+        }
+    }
+};
+
+/// The bytes at the end of `text` that start a UTF-8 sequence and do not finish it.
+fn partialUtf8(text: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(text.len, 3)) : (back += 1) {
+        const c = text[text.len - back];
+        if (c & 0xc0 == 0x80) continue;
+        const len = std.unicode.utf8ByteSequenceLength(c) catch return 0;
+        return if (len > back) back else 0;
+    }
+    return 0;
+}
+
+/// Whether the line being written is so far only what may start a block, or underline one:
+/// what it will be is not known yet.
+fn isMarkupOnly(line: []const u8) bool {
+    const t = std.mem.trim(u8, line, " ");
+    if (std.mem.indexOfNone(u8, t, "-=*_+#>`~|: ") == null) return true;
+    const digits = std.mem.indexOfNone(u8, t, "0123456789") orelse return false;
+    return digits > 0 and digits + 1 == t.len and (t[digits] == '.' or t[digits] == ')');
+}
+
+/// The inline text `blocks` end in: where what is being written goes.
+fn lastText(blocks: []const Block) []const u8 {
+    if (blocks.len == 0) return "";
+    return switch (blocks[blocks.len - 1]) {
+        .heading => |h| h.text,
+        .paragraph => |text| text,
+        .quote => |inner| lastText(inner),
+        .list => |list| lastText(list.items[list.items.len - 1].blocks),
+        .table => |t| last: {
+            const row = if (t.rows.len > 0) t.rows[t.rows.len - 1] else t.header;
+            break :last row[row.len - 1];
+        },
+        .code, .rule, .html => "",
+    };
+}
+
 /// Tabs to four spaces and CR LF to LF, so the parser sees one kind of line. Other control
 /// characters are dropped: a document's own escapes (an OSC 52 setting the clipboard, a
 /// title) must not reach the terminal.
-fn normalize(arena: Allocator, source: []const u8) Allocator.Error![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    try out.ensureTotalCapacity(arena, source.len);
-    for (source, 0..) |c, i| switch (c) {
-        '\t' => try out.appendSlice(arena, "    "),
-        '\r' => {
-            const crlf = i + 1 < source.len and source[i + 1] == '\n';
-            if (!crlf) try out.append(arena, '\n');
-        },
-        0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f, 0x7f => {},
-        else => try out.append(arena, c),
-    };
-    return out.items;
-}
+const Normalizer = struct {
+    /// The last byte was a CR, whose line break is written: an LF now belongs to it.
+    after_cr: bool = false,
+
+    fn write(
+        n: *Normalizer,
+        gpa: Allocator,
+        out: *std.ArrayList(u8),
+        source: []const u8,
+    ) Allocator.Error!void {
+        // A tab takes the most room.
+        try out.ensureUnusedCapacity(gpa, source.len + 3 * std.mem.count(u8, source, "\t"));
+        for (source) |c| {
+            const after_cr = n.after_cr;
+            n.after_cr = c == '\r';
+            switch (c) {
+                '\t' => out.appendSliceAssumeCapacity("    "),
+                '\r' => out.appendAssumeCapacity('\n'),
+                '\n' => if (!after_cr) out.appendAssumeCapacity('\n'),
+                0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f, 0x7f => {},
+                else => out.appendAssumeCapacity(c),
+            }
+        }
+    }
+};
 
 const Block = union(enum) {
     heading: struct { level: u3, text: []const u8 },
@@ -418,33 +709,27 @@ const BlockParser = struct {
     /// Quotes and list items open inside each other; past `max_nesting`, their markers are
     /// text, so that nesting cannot exhaust the stack.
     depth: usize = 0,
+    /// The line the last block that is not inside another starts on.
+    last_block: [*]const u8 = undefined,
 
     const max_nesting = 64;
 
     /// Finds `[label]: url` lines anywhere, for reference links.
-    fn collectDefinitions(p: *BlockParser, text: []const u8) void {
+    fn collectDefinitions(p: *BlockParser, text: []const u8) Allocator.Error!void {
         var lines = std.mem.splitScalar(u8, text, '\n');
-        while (lines.next()) |raw| {
-            const line = std.mem.trim(u8, raw, " ");
-            if (line.len < 4 or line[0] != '[') continue;
-            const close = std.mem.indexOf(u8, line, "]:") orelse continue;
-            const label = line[1..close];
-            var url = std.mem.trim(u8, line[close + 2 ..], " ");
-            if (url.len == 0) continue;
-            if (std.mem.indexOfScalar(u8, url, ' ')) |space| url = url[0..space];
-            url = std.mem.trim(u8, url, "<>");
-            p.definitions.append(p.arena, .{ .label = label, .url = url }) catch return;
+        while (lines.next()) |line| {
+            if (definition(line)) |d| try p.definitions.append(p.arena, d);
         }
     }
 
-    fn parse(p: *BlockParser, text: []const u8) Allocator.Error![]const Block {
+    fn parse(p: *BlockParser, text: []const u8) Allocator.Error![]Block {
         var lines: std.ArrayList([]const u8) = .empty;
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| try lines.append(p.arena, line);
         return p.parseLines(lines.items);
     }
 
-    fn parseLines(p: *BlockParser, lines: []const []const u8) Allocator.Error![]const Block {
+    fn parseLines(p: *BlockParser, lines: []const []const u8) Allocator.Error![]Block {
         p.depth += 1;
         defer p.depth -= 1;
         const nest = p.depth < max_nesting;
@@ -463,6 +748,7 @@ const BlockParser = struct {
                 i += 1;
                 continue;
             }
+            if (p.depth == 1) p.last_block = line.ptr;
             if (indent >= 4) {
                 // Indented code: until a line indented less (blank lines kept inside).
                 var end = i;
@@ -710,6 +996,17 @@ const BlockParser = struct {
     }
 };
 
+/// What the line `raw` defines, as `[label]: url`.
+fn definition(raw: []const u8) ?Definition {
+    const line = std.mem.trim(u8, raw, " ");
+    if (line.len < 4 or line[0] != '[') return null;
+    const close = std.mem.indexOf(u8, line, "]:") orelse return null;
+    var url = std.mem.trim(u8, line[close + 2 ..], " ");
+    if (url.len == 0) return null;
+    if (std.mem.indexOfScalar(u8, url, ' ')) |space| url = url[0..space];
+    return .{ .label = line[1..close], .url = std.mem.trim(u8, url, "<>") };
+}
+
 const Marker = struct { ordered: bool, start: usize, len: usize };
 
 /// A list item's marker at the start of `line`: `-`, `*`, `+`, or digits and `.` or `)`,
@@ -828,6 +1125,9 @@ const Renderer = struct {
     options: Options,
     sheet: StyleSheet,
     definitions: []const Definition,
+    /// Where the text still being written ends (`Stream`): what is open there is drawn as
+    /// if it were closed.
+    open: ?[*]const u8 = null,
 
     fn renderBlocks(
         r: *Renderer,
@@ -995,7 +1295,12 @@ const Renderer = struct {
             if (custom) {} else if (lang) |l| {
                 try highlight.write(&highlighted.writer, text, l, theme);
             } else {
-                try r.sheet.code_block.style.paint(&highlighted.writer, text);
+                // Each line on its own, as `highlight.write` colors them.
+                var lines = std.mem.splitScalar(u8, text, '\n');
+                while (lines.next()) |line| {
+                    try r.sheet.code_block.style.paint(&highlighted.writer, line);
+                    if (lines.index != null) try highlighted.writer.writeByte('\n');
+                }
             }
         } else {
             try highlighted.writer.writeAll(text);
@@ -1123,6 +1428,7 @@ const Renderer = struct {
         style: Style,
     ) (Writer.Error || Allocator.Error)!void {
         const sheet = r.sheet;
+        const open = r.open == text.ptr + text.len;
         var plain_start: usize = 0;
         var i: usize = 0;
         while (i < text.len) {
@@ -1144,7 +1450,11 @@ const Renderer = struct {
                 '`' => {
                     var run: usize = 0;
                     while (run < rest.len and rest[run] == '`') run += 1;
-                    if (std.mem.indexOf(u8, rest[run..], rest[0..run])) |end| {
+                    const closed = std.mem.indexOf(u8, rest[run..], rest[0..run]);
+                    if (closed == null and open and run == rest.len) {
+                        try flush(w, text[plain_start..i], style, r);
+                        consumed = run;
+                    } else if (closed orelse if (open) rest.len - run else null) |end| {
                         try flush(w, text[plain_start..i], style, r);
                         var code = rest[run .. run + end];
                         const padded = code.len > 2 and code[0] == ' ' and
@@ -1158,10 +1468,14 @@ const Renderer = struct {
                             .{ sheet.code.prefix, code, sheet.code.suffix },
                         );
                         try code_style.paint(w, shown.written());
-                        consumed = run + end + run;
-                    } else consumed = null;
+                        consumed = @min(run + end + run, rest.len);
+                    }
                 },
-                '*', '_', '~' => if (emphasis(rest, i == 0 or isSpaceOrPunct(text[i - 1]))) |em| {
+                '*', '_', '~' => if (emphasis(
+                    rest,
+                    i == 0 or isSpaceOrPunct(text[i - 1]),
+                    open,
+                )) |em| {
                     try flush(w, text[plain_start..i], style, r);
                     var inner = style;
                     switch (em.kind) {
@@ -1174,19 +1488,29 @@ const Renderer = struct {
                         .strike => inherit(&inner, sheet.strikethrough),
                     }
                     try r.inlineSpan(w, rest[em.open .. em.open + em.inner], inner);
-                    consumed = em.open + em.inner + em.open;
+                    consumed = em.open + em.inner + em.close;
                 },
                 '!' => if (rest.len > 1 and rest[1] == '[') {
                     if (link(rest[1..], r.definitions)) |l| {
                         try flush(w, text[plain_start..i], style, r);
                         try r.writeImage(w, l.text, l.url, style);
                         consumed = 1 + l.len;
+                    } else if (if (open) unfinishedLink(rest[1..]) else null) |alt| {
+                        try flush(w, text[plain_start..i], style, r);
+                        try r.writeImage(w, alt, "", style);
+                        consumed = rest.len;
                     }
                 },
                 '[' => if (link(rest, r.definitions)) |l| {
                     try flush(w, text[plain_start..i], style, r);
                     try r.writeLink(w, l.text, l.url, style);
                     consumed = l.len;
+                } else if (if (open) unfinishedLink(rest) else null) |label| {
+                    try flush(w, text[plain_start..i], style, r);
+                    var label_style = style;
+                    inherit(&label_style, sheet.link_text);
+                    try r.inlineSpan(w, label, label_style);
+                    consumed = rest.len;
                 },
                 '<' => if (autolink(rest)) |url| {
                     try flush(w, text[plain_start..i], style, r);
@@ -1335,20 +1659,30 @@ fn isSpaceOrPunct(c: u8) bool {
 
 const Emphasis = struct {
     kind: enum { emph, strong, both, strike },
-    /// Delimiter length, and the length of what is between the delimiters.
+    /// The lengths of the opening delimiter, of what is between, and of the closing one.
     open: usize,
     inner: usize,
+    close: usize,
 };
 
 /// Emphasis starting at `rest[0]`: a run of `*`, `_`, or `~~`, text that does not start or
 /// end with a space, and the same run closing it. `_` does not open inside a word.
-fn emphasis(rest: []const u8, word_start: bool) ?Emphasis {
+/// `unfinished` text may still get its closing run: without one, all of it is emphasized.
+fn emphasis(rest: []const u8, word_start: bool, unfinished: bool) ?Emphasis {
     const c = rest[0];
     var run: usize = 0;
     while (run < rest.len and rest[run] == c) run += 1;
     if (c == '~' and run != 2) return null;
     if (c == '_' and !word_start) return null;
+    if (unfinished and run == rest.len) {
+        return .{ .kind = .emph, .open = run, .inner = 0, .close = 0 };
+    }
     const open: usize = @min(run, 3);
+    const kind: @FieldType(Emphasis, "kind") = if (c == '~') .strike else switch (open) {
+        1 => .emph,
+        2 => .strong,
+        else => .both,
+    };
     if (open >= rest.len or rest[open] == ' ' or rest[open] == '\n') return null;
     var k: usize = open;
     while (k + open <= rest.len) : (k += 1) {
@@ -1367,14 +1701,12 @@ fn emphasis(rest: []const u8, word_start: bool) ?Emphasis {
             continue;
         }
         if (c == '_' and k + open < rest.len and std.ascii.isAlphanumeric(rest[k + open])) continue;
-        const kind: @FieldType(Emphasis, "kind") = if (c == '~') .strike else switch (open) {
-            1 => .emph,
-            2 => .strong,
-            else => .both,
-        };
-        return .{ .kind = kind, .open = open, .inner = k - open };
+        return .{ .kind = kind, .open = open, .inner = k - open, .close = open };
     }
-    return null;
+    if (!unfinished) return null;
+    // A closing run may be there in part.
+    const inner = std.mem.trimEnd(u8, rest[open..], &.{c}).len;
+    return .{ .kind = kind, .open = open, .inner = inner, .close = rest.len - open - inner };
 }
 
 const Link = struct { text: []const u8, url: []const u8, len: usize };
@@ -1417,6 +1749,13 @@ fn link(rest: []const u8, definitions: []const Definition) ?Link {
     }
     const url = lookup(definitions, text) orelse return null;
     return .{ .text = text, .url = url, .len = end + 1 };
+}
+
+/// The text of `[text](url` whose closing parenthesis has not come yet.
+fn unfinishedLink(rest: []const u8) ?[]const u8 {
+    const end = std.mem.indexOf(u8, rest, "](") orelse return null;
+    if (std.mem.indexOfScalarPos(u8, rest, end, ')') != null) return null;
+    return rest[1..end];
 }
 
 fn lookup(definitions: []const Definition, label: []const u8) ?[]const u8 {
@@ -1711,4 +2050,128 @@ test "colors, highlighting, hyperlinks, and a JSON style sheet" {
     try testing.expectEqual(0, sheet.margin);
     try testing.expectEqualStrings("> ", sheet.h1.prefix);
     try testing.expectEqual(ansi.Color.hex(0xff0000), sheet.h1.style.fg);
+}
+
+/// Lines whose meaning depends on their neighbors, for documents made at random.
+// zig fmt: off
+const stream_lines = [_][]const u8{
+    "", "", "a word", "**bold** and *em", "closed* here", "- item", "- [x] task", "  - nested",
+    "    deep", "1. one", "2) two", "---", "===", "***", "| a | b |", "|---|:-:|",
+    "| `1|2` | é |", "```zig", "```", "const x = 1; // é", "/* open", "~~~", "> quote",
+    "> - in it", ">", "# Heading #", "## ", "[ref] and [a][Ref2]", "[ref]: http://r.x",
+    "[REF2]: <http://s.x>", "  [ref]: http://later.x", "[a](http://b.c \"t\") ![i](p.png)",
+    "<div>", "</div> text", "tab\tbed\r", "mac\rline", "日本語 😀 wide", "`code ``x`` ~~s~~",
+    "    indented", "\x1b[31mred &amp; :tada:", "https://e.com/a.", "-", "1.", "text  ", "~~~",
+    "```foo", "```diff", "+added", "```python", "\"\"\"doc", "s = `a", "\"b\\\\",
+};
+// zig fmt: on
+
+test "a stream split anywhere ends as the whole text renders, resized meanwhile too" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(0x5eed);
+    const random = prng.random();
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(gpa);
+    for (0..1500) |round| {
+        source.clearRetainingCapacity();
+        for (0..random.uintLessThan(usize, 24)) |_| {
+            try source.appendSlice(gpa, stream_lines[random.uintLessThan(usize, stream_lines.len)]);
+            try source.append(gpa, '\n');
+        }
+        if (random.boolean()) _ = source.pop();
+        const options: Options = .{
+            .width = 8 + random.uintLessThan(usize, 60),
+            .style = if (random.boolean()) .dark else .ascii,
+        };
+        var stream: Stream = .init(gpa, options);
+        defer stream.deinit();
+        const longest: usize = if (round % 3 == 0) 1 else 1 + random.uintLessThan(usize, 40);
+        var at: usize = 0;
+        while (at < source.items.len) {
+            const len = @min(random.uintLessThan(usize, longest) + 1, source.items.len - at);
+            try stream.append(source.items[at..][0..len]);
+            at += len;
+            if (random.uintLessThan(u8, 40) == 0) {
+                stream.setOptions(.{ .width = 30, .style = options.style });
+            }
+            if (random.uintLessThan(u8, 4) > 0) {
+                // Never half a character, whatever was cut.
+                try testing.expect(std.unicode.utf8ValidateSlice(try stream.render()));
+            }
+        }
+        if (stream.options.width != options.width) stream.setOptions(options);
+        stream.finish();
+        const whole = try renderAlloc(gpa, source.items, options);
+        defer gpa.free(whole);
+        testing.expectEqualStrings(whole, try stream.render()) catch |err| {
+            std.debug.print("source: {f}\n", .{std.ascii.hexEscape(source.items, .lower)});
+            return err;
+        };
+    }
+}
+
+/// What a stream shows after `text` has come, its end not.
+fn expectStreaming(expected: []const u8, text: []const u8) !void {
+    var stream: Stream = .init(testing.allocator, .{
+        .width = 40,
+        .style = .{ .margin = 0, .table_border = .ascii },
+    });
+    defer stream.deinit();
+    for (text) |c| {
+        try stream.append(&.{c});
+        _ = try stream.render();
+    }
+    try testing.expectEqualStrings(expected, try stream.render());
+}
+
+test "what is half written looks as if it were closed" {
+    const bold = "\x1b[1m";
+    try expectStreaming("\na " ++ bold ++ "b c\x1b[0m\n", "a **b c");
+    try expectStreaming("\na " ++ bold ++ "b c\x1b[0m\n", "a **b c*");
+    try expectStreaming("\na \n", "a **");
+    try expectStreaming("\n2 * 3 snake_\n", "2 * 3 snake_");
+    try expectStreaming("\na x y\n", "a `x y");
+    try expectStreaming("\nsee docs\n", "see [docs](https://exam");
+    try expectStreaming("\n[docs\n", "[docs");
+    // Not a heading for as long as the `-` of a list item is alone, nor a rule.
+    try expectStreaming("\nitems:\n", "items:\n-");
+    try expectStreaming("\nitems:\n\n• one\n", "items:\n- one");
+    try expectStreaming("\n• one\n", "- one\n2.");
+    // An open fence is code already; its closing marker does not flash.
+    try expectStreaming("\n  let x\n", "```\nlet x\n``");
+    // A table from its header on.
+    const header = "\n " ++ bold ++ "a\x1b[0m | " ++ bold ++ "b\x1b[0m\n";
+    try expectStreaming(header, "| a | b |");
+    try expectStreaming(header, "| a | b |\n|--");
+    try expectStreaming("\n中\n", "中\xe6\x96");
+    // A paragraph that has ended is what it is.
+    try expectStreaming("\n**a\n", "**a\n\n");
+}
+
+test "a definition that comes late reaches the text before it" {
+    try expectStreaming(
+        "\nref http://x.y\n\nmore\n\nend\n",
+        "[ref]\n\nmore\n\nend\n\n[REF]: http://x.y\n",
+    );
+}
+
+/// The bytes allocated to stream `line` `times` over, a word at a time.
+fn streamingCost(line: []const u8, times: usize) !usize {
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    var stream: Stream = .init(counting.allocator(), .{});
+    defer stream.deinit();
+    for (0..times) |_| {
+        var words = std.mem.splitScalar(u8, line, ' ');
+        while (words.next()) |word| {
+            try stream.append(word);
+            try stream.append(" ");
+            _ = try stream.render();
+        }
+    }
+    return counting.allocated_bytes;
+}
+
+test "streaming a document four times as long costs about four times as much" {
+    const line = "Some words of a paragraph, **bold** too.\n\n";
+    try testing.expect(try streamingCost(line, 200) < 5 * try streamingCost(line, 50));
 }

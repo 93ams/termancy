@@ -231,6 +231,36 @@ test "fuzz: markdown" {
     } ++ markdown_regressions);
 }
 
+/// A document streamed in pieces, their lengths taken from the input, ends as it renders
+/// whole.
+fn fuzzMarkdownStream(_: void, smith: *testing.Smith) anyerror!void {
+    const gpa = testing.allocator;
+    const source = try take(smith);
+    defer gpa.free(source);
+    const options: markdown.Options = .{ .width = 24 };
+    var stream: markdown.Stream = .init(gpa, options);
+    defer stream.deinit();
+    var at: usize = 0;
+    while (at < source.len) {
+        const len = @min(1 + (source[at] ^ at) % 61, source.len - at);
+        try stream.append(source[at..][0..len]);
+        at += len;
+        _ = try stream.render();
+    }
+    stream.finish();
+    const whole = try markdown.renderAlloc(gpa, source, options);
+    defer gpa.free(whole);
+    try testing.expectEqualStrings(whole, try stream.render());
+}
+
+test "fuzz: markdown streamed" {
+    try fuzzWith(fuzzMarkdownStream, &[_][]const u8{
+        "# T\n\n[ref] and **b**\n- a\n- b\n\n  c\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n" ++
+            "[ref]: https://e.com\n",
+        "Setext\n===\n\n    code\n\n\n    more\n<div>\r\n\n> q\nlazy\n> - x\n```zig\nx\n```\né\n",
+    } ++ markdown_regressions);
+}
+
 /// Inputs that once broke the renderer.
 const markdown_regressions = [_][]const u8{
     // Quotes and lists nested thousands deep overflowed the stack.

@@ -86,6 +86,11 @@ pub fn write(
 ) Writer.Error!void {
     var lexer: Lexer = .{ .source = source, .language = lang };
     while (lexer.next()) |token| {
+        // A line break has no color, so every line is colored alike on its own.
+        if (std.mem.eql(u8, token.text, "\n")) {
+            try w.writeByte('\n');
+            continue;
+        }
         const style = theme.styleOf(token.kind);
         try style.paint(w, token.text);
     }
