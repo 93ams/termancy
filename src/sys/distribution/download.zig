@@ -54,6 +54,7 @@ pub fn open(
 ) RequestError!http.Client.Request {
     const uri = std.Uri.parse(url) catch return error.InvalidUrl;
     if (how.https_only and !isHttps(uri)) return error.InvalidUrl;
+    if (!isHttps(uri)) try loadCertificates(client);
     var request = client.request(.GET, uri, .{
         .redirect_behavior = .init(how.max_redirects),
         .headers = .{
@@ -66,6 +67,31 @@ pub fn open(
     errdefer request.deinit();
     request.sendBodiless() catch |err| return failure(err);
     return request;
+}
+
+/// Loads the root certificates, which `request` does for an https URL only: in Zig 0.17.0 a
+/// client that has none panics when it is redirected from http to https (docs/zig-issues.md,
+/// issue 9). Without certificates on the system that redirect fails, and nothing else.
+fn loadCertificates(client: *http.Client) (Allocator.Error || Io.Cancelable)!void {
+    if (http.Client.disable_tls) return;
+    const io = client.io;
+    {
+        try client.ca_bundle_lock.lockShared(io);
+        defer client.ca_bundle_lock.unlockShared(io);
+        if (client.now != null) return;
+    }
+    const now = Io.Clock.real.now(io);
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    defer bundle.deinit(client.allocator);
+    bundle.rescan(client.allocator, io, now) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        else => {},
+    };
+    try client.ca_bundle_lock.lock(io);
+    defer client.ca_bundle_lock.unlock(io);
+    client.now = now;
+    std.mem.swap(std.crypto.Certificate.Bundle, &client.ca_bundle, &bundle);
 }
 
 /// The response's head, after following redirects (none to `http://` when `https_only`).
@@ -795,6 +821,43 @@ test "canceling a download" {
     const start = Io.Clock.awake.now(testing.io);
     try testing.expectError(error.Canceled, future.cancel(testing.io));
     try testing.expect(start.durationTo(Io.Clock.awake.now(testing.io)).toSeconds() < 5);
+}
+
+test "a redirect from http to https is followed: a failure here, not a panic" {
+    const io = testing.io;
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    const Server = struct {
+        /// Redirects to itself over https, then hangs up on the TLS handshake.
+        fn run(i: Io, l: *Io.net.Server) !void {
+            for (0..2) |n| {
+                const stream = try l.accept(i);
+                defer stream.close(i);
+                var buffer: [1024]u8 = undefined;
+                var reader = stream.reader(i, &buffer);
+                if (n == 1) return reader.interface.fill(1);
+                while (reader.interface.takeDelimiterInclusive('\n')) |line| {
+                    if (line.len <= 2) break;
+                } else |err| return err;
+                var writer = stream.writer(i, &.{});
+                try writer.interface.print("HTTP/1.1 301 Moved Permanently\r\nLocation: " ++
+                    "https://{f}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{
+                    l.socket.address,
+                });
+            }
+        }
+    };
+    var serving = try io.concurrent(Server.run, .{ io, &listener });
+    defer serving.cancel(io) catch {};
+    var client: http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var url: [64]u8 = undefined;
+    const plain = try std.fmt.bufPrint(&url, "http://{f}/", .{listener.socket.address});
+    const how: Request = .{ .https_only = false };
+    var request = try open(&client, plain, how, &.{});
+    defer request.deinit();
+    var redirect_buffer: [1024]u8 = undefined;
+    try testing.expectError(error.FetchFailed, receive(&request, &redirect_buffer, how));
 }
 
 test rangeStart {

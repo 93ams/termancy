@@ -229,7 +229,7 @@ pub const Remote = struct {
     }
 
     fn fetch(h: *Remote) Result {
-        const uri = std.Uri.parse(h.url) catch {
+        var uri = std.Uri.parse(h.url) catch {
             h.setProblem("not a URL: {s}", .{h.url});
             return error.InvalidUrl;
         };
@@ -241,19 +241,41 @@ pub const Remote = struct {
             conditions[0] = .{ .name = "if-modified-since", .value = date };
             break :c &conditions;
         } else &.{};
-        var request = h.client.request(.GET, uri, .{
-            .redirect_behavior = .init(h.options.max_redirects),
-            .headers = .{
-                .user_agent = .{ .override = h.options.user_agent },
-                .accept_encoding = .omit,
-            },
-            .extra_headers = if (h.body != null) condition else &.{},
-            .privileged_headers = h.options.headers,
-        }) catch |err| return h.failed(err);
-        defer request.deinit();
-        request.sendBodiless() catch |err| return h.failed(err);
-        var redirect_buffer: [8 * 1024]u8 = undefined;
-        var response = request.receiveHead(&redirect_buffer) catch |err| return h.failed(err);
+        // Redirects are followed here: in Zig 0.17.0 the client never sends
+        // `privileged_headers`, and panics when http leads to https (docs/zig-issues.md,
+        // issues 9 and 10).
+        var headers_left = h.options.headers;
+        var redirects_left = h.options.max_redirects;
+        var location_buffer: [8 * 1024]u8 = undefined;
+        var location_rest: []u8 = &location_buffer;
+        var request: ?std.http.Client.Request = null;
+        defer if (request) |*r| r.deinit();
+        var response = while (true) {
+            request = h.send(uri, headers_left, condition) catch |err| return h.failed(err);
+            const response = request.?.receiveHead(&.{}) catch |err| return h.failed(err);
+            switch (response.head.status) {
+                .moved_permanently,
+                .found,
+                .see_other,
+                .temporary_redirect,
+                .permanent_redirect,
+                => {},
+                else => break response,
+            }
+            if (redirects_left == 0) return h.failed(error.TooManyHttpRedirects);
+            redirects_left -= 1;
+            const location = response.head.location orelse
+                return h.failed(error.HttpRedirectLocationMissing);
+            if (location.len > location_rest.len)
+                return h.failed(error.HttpRedirectLocationOversize);
+            @memcpy(location_rest[0..location.len], location);
+            const next = uri.resolveInPlace(location.len, &location_rest) catch
+                return h.failed(error.HttpRedirectLocationInvalid);
+            if (!sameServer(uri, next)) headers_left = &.{};
+            uri = next;
+            request.?.deinit();
+            request = null;
+        };
         const status = response.head.status;
         if (status == .not_modified) return .not_modified;
         if (status.class() != .success) {
@@ -287,6 +309,31 @@ pub const Remote = struct {
         return .{ .document = document };
     }
 
+    /// Sends one GET, without following redirects.
+    fn send(
+        h: *Remote,
+        uri: std.Uri,
+        headers: []const std.http.Header,
+        condition: []const std.http.Header,
+    ) !std.http.Client.Request {
+        const extra = try std.mem.concat(h.gpa, std.http.Header, &.{
+            headers, if (h.body != null) condition else &.{},
+        });
+        defer h.gpa.free(extra);
+        var request = try h.client.request(.GET, uri, .{
+            .redirect_behavior = .unhandled,
+            .headers = .{
+                .user_agent = .{ .override = h.options.user_agent },
+                .accept_encoding = .omit,
+            },
+            .extra_headers = extra,
+        });
+        errdefer request.deinit();
+        try request.sendBodiless();
+        request.extra_headers = &.{}; // sent
+        return request;
+    }
+
     fn failed(h: *Remote, err: anyerror) (Error || Allocator.Error || Io.Cancelable) {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (err == error.Canceled) return error.Canceled;
@@ -299,6 +346,16 @@ pub const Remote = struct {
         return error.TooLarge;
     }
 };
+
+/// Whether a redirect from `a` to `b` stays on one server, which may then have the headers.
+fn sameServer(a: std.Uri, b: std.Uri) bool {
+    if (!std.ascii.eqlIgnoreCase(a.scheme, b.scheme) or a.port != b.port) return false;
+    var a_buffer: [Io.net.HostName.max_len]u8 = undefined;
+    var b_buffer: [Io.net.HostName.max_len]u8 = undefined;
+    const from = (a.host orelse return false).toRaw(&a_buffer) catch return false;
+    const to = (b.host orelse return false).toRaw(&b_buffer) catch return false;
+    return std.ascii.eqlIgnoreCase(from, to);
+}
 
 /// The format a media type names: its subtype without `x-`, or what follows `+`
 /// (`application/vnd.app+json`); parameters are ignored. Null for `text/plain` and others.
@@ -557,4 +614,99 @@ test "a document too large, too slow, or of no known format fails clearly" {
     defer slow.deinit();
     try std.testing.expectError(error.SourceFailed, config.loadFrom(io, slow.source(), &diag));
     try std.testing.expectEqualStrings("Timeout: no response within 50ms", diag.message);
+}
+
+test "a redirect from http to https is followed: a failure here, not a panic" {
+    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    const Server = struct {
+        /// Redirects to itself over https, then hangs up on the TLS handshake.
+        fn run(i: Io, l: *Io.net.Server) !void {
+            for (0..2) |n| {
+                const stream = try l.accept(i);
+                defer stream.close(i);
+                var buffer: [1024]u8 = undefined;
+                var reader = stream.reader(i, &buffer);
+                if (n == 1) return reader.interface.fill(1);
+                while (reader.interface.takeDelimiterInclusive('\n')) |line| {
+                    if (line.len <= 2) break;
+                } else |err| return err;
+                var writer = stream.writer(i, &.{});
+                try writer.interface.print("HTTP/1.1 301 Moved Permanently\r\nLocation: " ++
+                    "https://{f}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{
+                    l.socket.address,
+                });
+            }
+        }
+    };
+    var serving = try io.concurrent(Server.run, .{ io, &listener });
+    defer serving.cancel(io) catch {};
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = io };
+    defer client.deinit();
+    var url: [64]u8 = undefined;
+    const plain = try std.fmt.bufPrint(&url, "http://{f}/a.toml", .{listener.socket.address});
+    var remote: Remote = .init(std.testing.allocator, &client, plain, .{});
+    defer remote.deinit();
+    try std.testing.expectError(error.RequestFailed, remote.fetch());
+}
+
+test "headers go to the server they are for, and not to another a redirect leads to" {
+    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    const Server = struct {
+        listener: Io.net.Server,
+        answers: []const []const u8,
+        seen_buffer: [2048]u8 = undefined,
+        seen: usize = 0,
+
+        fn run(s: *@This(), i: Io) !void {
+            for (s.answers) |answer| {
+                const stream = try s.listener.accept(i);
+                defer stream.close(i);
+                var buffer: [1024]u8 = undefined;
+                var reader = stream.reader(i, &buffer);
+                while (reader.interface.takeDelimiterInclusive('\n')) |line| {
+                    @memcpy(s.seen_buffer[s.seen..][0..line.len], line);
+                    s.seen += line.len;
+                    if (line.len <= 2) break;
+                } else |err| return err;
+                var writer = stream.writer(i, &.{});
+                try writer.interface.writeAll(answer);
+            }
+        }
+    };
+    const any = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    const document = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\na = 1\n";
+    var other: Server = .{ .listener = try any.listen(io, .{}), .answers = &.{document} };
+    defer other.listener.deinit(io);
+    var elsewhere: [128]u8 = undefined;
+    var first: Server = .{ .listener = try any.listen(io, .{}), .answers = &.{
+        "HTTP/1.1 302 Found\r\nLocation: /b.toml\r\nConnection: close\r\n\r\n",
+        try std.fmt.bufPrint(&elsewhere, "HTTP/1.1 302 Found\r\nLocation: http://{f}/c.toml\r\n" ++
+            "Connection: close\r\n\r\n", .{other.listener.socket.address}),
+    } };
+    defer first.listener.deinit(io);
+    var serving_first = try io.concurrent(Server.run, .{ &first, io });
+    defer serving_first.cancel(io) catch {};
+    var serving_other = try io.concurrent(Server.run, .{ &other, io });
+    defer serving_other.cancel(io) catch {};
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = io };
+    defer client.deinit();
+    var url: [64]u8 = undefined;
+    const from = try std.fmt.bufPrint(&url, "http://{f}/a.toml", .{first.listener.socket.address});
+    var remote: Remote = .init(std.testing.allocator, &client, from, .{
+        .headers = &.{.{ .name = "authorization", .value = "Bearer t0ken" }},
+    });
+    defer remote.deinit();
+    var response = try remote.fetch();
+    defer response.document.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("a = 1\n", response.document.bytes);
+    const seen = first.seen_buffer[0..first.seen];
+    try std.testing.expectEqual(2, std.mem.count(u8, seen, "authorization: Bearer t0ken\r\n"));
+    try std.testing.expect(std.mem.indexOf(u8, seen, "GET /b.toml ") != null);
+    try std.testing.expect(std.mem.startsWith(u8, &other.seen_buffer, "GET /c.toml "));
+    const redirected = other.seen_buffer[0..other.seen];
+    try std.testing.expectEqual(null, std.mem.indexOf(u8, redirected, "t0ken"));
 }
