@@ -151,8 +151,8 @@ melt). Left from that list:
 
 | Item | Size | Notes |
 |---|---|---|
-| **More of SSH** | S | The server does sessions and opt-in port forwarding (`ssh -L`, `ssh -R`); the client checks `known_hosts`, logs in with Ed25519 keys or passwords, runs commands and terminals, and forwards `ssh -L`. The client also signs with the ssh-agent's Ed25519 keys (Unix sockets; Windows' named pipe is in [docs/windows.md](docs/windows.md)). It reads `~/.ssh/config` when asked, goes through jump hosts, and copies files over SFTP. Keyboard-interactive logins, RSA and ECDSA keys to log in with, `ProxyCommand`, and the client's side of `ssh -R` are not done. |
-| **WebP, and rarer JPEGs** | M | `term.image` reads PNG, GIF, and JPEG (baseline and progressive); WebP, and arithmetic-coded, lossless, and 12-bit JPEGs, are not read. |
+| **More of SSH** | S | Done: sessions, port forwarding (`ssh -L` from both sides, `ssh -R` in the server), agent forwarding, SFTP client and server, user certificates in the server, and in the client `known_hosts`, `~/.ssh/config` when asked, jump hosts, and logins with a password, an Ed25519 key, or the ssh-agent's (Unix sockets; Windows' named pipe is in [docs/windows.md](docs/windows.md)). Not done: in the client, keyboard-interactive logins, RSA and ECDSA keys and certificates to log in with, the hosts' certificates (`@cert-authority`), `ProxyCommand`, and `ssh -R`. |
+| **Rarer JPEGs** | S | `term.image` reads baseline and progressive JPEGs; arithmetic-coded, lossless, and 12-bit ones are not read. |
 
 A second pass over `backup/` brought over what was still worth having: secrets never
 shown by `cli` and scrubbed from logs by value, positional help, flag defaults from `cfg`,

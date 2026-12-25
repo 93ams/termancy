@@ -1,5 +1,5 @@
-//! Images: pixels in memory, PNG written and read, animated GIFs written, and JPEGs read
-//! (`decode` reads any of them), with no dependency (deflate is the standard library's).
+//! Images: pixels in memory, PNG written and read, animated GIFs written and read, and JPEG
+//! and WebP read (`decode` reads any of them), with no dependency (deflate is the standard library's).
 //! What `termancy record` and `freeze` write their pictures with, and what the terminal
 //! image protocols (`graphics`) read.
 //!
@@ -19,6 +19,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const flate = std.compress.flate;
+const webp = @import("webp.zig");
 
 /// A pixel. Alpha is 255 for opaque.
 pub const Rgba = struct {
@@ -300,7 +301,7 @@ fn writeChunk(w: *Writer, kind: *const [4]u8, data: []const u8) Writer.Error!voi
     try w.writeAll(&sum);
 }
 
-/// What decoding PNG or GIF can fail with.
+/// What decoding can fail with.
 pub const DecodeError = error{ InvalidImage, UnsupportedImage } || Allocator.Error;
 
 /// The most pixels a decoder produces (all of a GIF's frames together): 8192 by 8192.
@@ -1103,8 +1104,8 @@ fn unlzw(gpa: Allocator, stream: []const u8, min_code: u4, count: usize) DecodeE
     return out;
 }
 
-/// Reads any image this module reads, told apart by its first bytes: PNG, JPEG, or a GIF
-/// (its first frame).
+/// Reads any image this module reads, told apart by its first bytes: PNG, JPEG, WebP, or
+/// GIF (of an animation, the first frame).
 pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (std.mem.startsWith(u8, data, "GIF8")) {
         const frames = try gifFrames(gpa, data, 1);
@@ -1113,8 +1114,13 @@ pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
         return frames[0];
     }
     if (std.mem.startsWith(u8, data, "\xff\xd8\xff")) return readJpeg(gpa, data);
+    if (webp.is(data)) return webp.read(gpa, data);
     return readPng(gpa, data);
 }
+
+/// Reads a WebP: lossy and lossless, with alpha, and the first frame of an animation, on its
+/// canvas. The pixels are those libwebp gives.
+pub const readWebp = webp.read;
 
 /// Reads a JPEG: baseline, extended (8-bit), and progressive Huffman-coded DCT; grayscale,
 /// YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors; restart intervals; turned as

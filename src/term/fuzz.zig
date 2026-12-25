@@ -310,6 +310,39 @@ fn fuzzImage(_: void, smith: *testing.Smith) anyerror!void {
     }
 }
 
+/// Reads a WebP, made valid as a file whatever the fuzzer does to it.
+fn fuzzWebp(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len >= 12) {
+        @memcpy(bytes[0..4], "RIFF");
+        @memset(bytes[4..8], 0xff);
+        @memcpy(bytes[8..12], "WEBP");
+    }
+    // A few bytes make a whole picture of one color, which would take all of the time there is.
+    const room = try testing.allocator.alloc(u8, 4 << 20);
+    defer testing.allocator.free(room);
+    var small: std.heap.FixedBufferAllocator = .init(room);
+    if (image.readWebp(small.allocator(), bytes)) |img| {
+        try testing.expectEqual(img.width * img.height, img.pixels.len);
+    } else |err| switch (err) {
+        error.InvalidImage, error.UnsupportedImage, error.OutOfMemory => {},
+    }
+}
+
+test "fuzz: webp" {
+    try fuzzWith(fuzzWebp, &([_][]const u8{
+        @embedFile("testdata/webp/lossless.webp"),
+        @embedFile("testdata/webp/lossless_16.webp"),
+        @embedFile("testdata/webp/lossless_alpha.webp"),
+        @embedFile("testdata/webp/lossy.webp"),
+        @embedFile("testdata/webp/lossy_low.webp"),
+        @embedFile("testdata/webp/lossy_simple.webp"),
+        @embedFile("testdata/webp/lossy_alpha.webp"),
+        @embedFile("testdata/webp/animated.webp"),
+    } ++ webp_regressions));
+}
+
 test "fuzz: png, gif, and jpeg" {
     const gpa = testing.allocator;
     // Seeds from the encoders: an opaque image (RGB), one with alpha (RGBA), an animation.
@@ -393,6 +426,9 @@ test "fuzz: truetype" {
     };
     try fuzzWith(fuzzFont, &([_][]const u8{&tiny_font} ++ cff_fonts ++ font_regressions));
 }
+
+/// Inputs that once broke the WebP reader.
+const webp_regressions = [_][]const u8{};
 
 /// Inputs that once broke the font reader.
 const font_regressions = [_][]const u8{};

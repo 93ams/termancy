@@ -1,6 +1,6 @@
-//! `termancy image`: show a PNG, JPEG, or GIF in the terminal, the way the terminal draws images
-//! best: the kitty graphics protocol, iTerm2's inline images, sixels, or a mosaic of half
-//! blocks that works wherever colors do.
+//! `termancy image`: show a PNG, JPEG, WebP, or GIF in the terminal, the way the terminal
+//! draws images best: the kitty graphics protocol, iTerm2's inline images, sixels, or a
+//! mosaic of half blocks that works wherever colors do.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -28,14 +28,14 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
 
 pub const command = cli.command(.{
     .name = "image",
-    .summary = "Show a PNG, JPEG, or GIF in the terminal",
+    .summary = "Show a PNG, JPEG, WebP, or GIF in the terminal",
     .description =
-    \\Draw an image (PNG, JPEG, or a GIF's first frame; - for standard input) at the
-    \\cursor. The way is the terminal's best: the kitty graphics protocol (kitty, Ghostty),
-    \\iTerm2's inline images (iTerm2, WezTerm, VS Code), sixels (foot, mlterm, Windows
-    \\Terminal), or else half blocks, two pixels a cell, in as many colors as show. When
-    \\the environment does not say, auto asks the terminal (kitty's graphics query and the
-    \\device attributes), waiting at most 200 ms.
+    \\Draw an image (PNG, JPEG, WebP, or GIF; of an animation, the first frame; - for
+    \\standard input) at the cursor. The way is the terminal's best: the kitty graphics
+    \\protocol (kitty, Ghostty), iTerm2's inline images (iTerm2, WezTerm, VS Code), sixels
+    \\(foot, mlterm, Windows Terminal), or else half blocks, two pixels a cell, in as many
+    \\colors as show. When the environment does not say, auto asks the terminal (kitty's
+    \\graphics query and the device attributes), waiting at most 200 ms.
     ,
     .args = .{ .min = 1, .max = 1, .usage = "<file>" },
     .flags = flags_flags,
@@ -70,7 +70,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     var img = term.image.decode(ctx.gpa, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return ctx.fail(
-            "{s}: not a PNG, JPEG, or GIF this can read ({s})",
+            "{s}: not a PNG, JPEG, WebP, or GIF this can read ({s})",
             .{ path, @errorName(err) },
         ),
     };

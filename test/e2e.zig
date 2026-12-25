@@ -1685,7 +1685,7 @@ const cases = [_]Case{
             "tui\tComponents to copy into your project\n" ++
             "ui\tTerminal widgets for shell scripts, and demos of the components\n" ++
             "md\tRead Markdown in the terminal: a file, a URL, a repository's README\n" ++
-            "image\tShow a PNG, JPEG, or GIF in the terminal\n" ++
+            "image\tShow a PNG, JPEG, WebP, or GIF in the terminal\n" ++
             "freeze\tMake images of code and terminal output (freeze)\n" ++
             "record\tRecord terminal sessions from tapes, as GIFs and more (vhs)\n" ++
             "explain\tExplain the escape sequences in a program's output\n" ++

@@ -114,6 +114,8 @@ test {
     std.testing.refAllDecls(TrueType);
     std.testing.refAllDecls(@import("cff.zig"));
     std.testing.refAllDecls(image);
+    std.testing.refAllDecls(@import("webp.zig"));
+    std.testing.refAllDecls(@import("vp8.zig"));
     std.testing.refAllDecls(raster);
     std.testing.refAllDecls(fonts);
     std.testing.refAllDecls(Regex);
