@@ -1,6 +1,6 @@
 //! `termancy ssh`: Ed25519 keys made, shown, kept as words and restored from them (as
 //! Charm's keygen and melt), files signed and checked as `ssh-keygen -Y` does, and
-//! commands run on other machines, as `ssh host command`.
+//! commands run on other machines, as `ssh host command`, and files copied there and back.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -98,6 +98,7 @@ const RunFlags = struct {
     port: u16 = 22,
     known_hosts: ?[]const u8 = null,
     accept_new: bool = false,
+    config: ?[]const u8 = null,
     passphrase: []const u8 = "",
 };
 const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields = .{
@@ -107,10 +108,13 @@ const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields 
     .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts)" },
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
         "changed key is still refused" },
+    .config = .{ .help = "Read what this OpenSSH configuration (~/.ssh/config) says of the " ++
+        "host: its address, user, keys, and jump hosts" },
     .passphrase = passphrase_spec,
 } }}), .{ .fields = .{
     .identity = .{ .short = 'i' },
     .port = .{ .short = 'p' },
+    .config = .{ .short = 'F' },
     .passphrase = .{ .env = "TERMANCY_PASSPHRASE" },
 } });
 
@@ -129,6 +133,9 @@ pub const command = cli.command(.{
             \\with the command's exit status (255 when it has none). Standard input is not
             \\sent (as ssh -n). A host not in known_hosts is refused unless --accept-new,
             \\which records it; a changed key is always refused.
+            \\
+            \\No OpenSSH configuration is read unless -F names it. Nothing in one is ever run: a
+            \\host with a ProxyCommand is refused, and options not followed are warned of.
             ,
             .args = .{
                 .min = 1,
@@ -140,8 +147,37 @@ pub const command = cli.command(.{
             .examples =
             \\termancy ssh run alice@example.com -- uname -a
             \\termancy ssh run -p 2222 -i deploy_key --accept-new localhost -- uptime
+            \\termancy ssh run -F ~/.ssh/config db -- uptime
             ,
             .run = runRemote,
+        }),
+        cli.command(.{
+            .name = "get",
+            .summary = "Fetch a file from another machine over SFTP",
+            .description =
+            \\Connect as "run" does and fetch the file, under a temporary name until all of it
+            \\is here. It goes to the path given, into it if it is a directory, or here.
+            ,
+            .args = .{ .min = 1, .max = 2, .usage = "[user@]host:<path> [<path>]" },
+            .flags = run_flags,
+            .examples =
+            \\termancy ssh get alice@example.com:logs/app.log
+            ,
+            .run = getFile,
+        }),
+        cli.command(.{
+            .name = "put",
+            .summary = "Send a file to another machine over SFTP",
+            .description =
+            \\Connect as "run" does and send the file, under a temporary name until all of it
+            \\is there. Without a path, or with one that ends in /, it keeps its name.
+            ,
+            .args = .{ .min = 2, .max = 2, .usage = "<file> [user@]host:[<path>]" },
+            .flags = run_flags,
+            .examples =
+            \\termancy ssh put app.tar.gz alice@example.com:releases/
+            ,
+            .run = putFile,
         }),
         cli.command(.{
             .name = "keygen",
@@ -582,98 +618,261 @@ test checkSigner {
     try std.testing.expectError(error.UnknownOption, checkSigner("restrict", "file", now));
 }
 
+/// A server logged in to, and those it is reached through.
+const Remote = struct {
+    /// The host as the user gave it.
+    host: []const u8,
+    agent: ?*sys.ssh.Agent = null,
+    /// In the order they were connected; the last is the host.
+    hops: std.ArrayList(*sys.ssh.Client) = .empty,
+
+    fn open(ctx: *cli.Context, target: []const u8, flags: RunFlags) !Remote {
+        const at = std.mem.lastIndexOfScalar(u8, target, '@');
+        const host = if (at) |i| target[i + 1 ..] else target;
+        const given_user = if (at) |i| target[0..i] else null;
+        const local_user = ctx.environ.get("USER") orelse ctx.environ.get("USERNAME");
+        const home = ctx.environ.get("HOME") orelse ctx.environ.get("USERPROFILE") orelse "";
+
+        var hosts: []const sys.ssh.config.Host = &.{.{
+            .alias = host,
+            .hostname = host,
+            .port = flags.port,
+            .user = given_user orelse local_user orelse "",
+            .identity_files = &.{},
+            .identities_only = false,
+            .known_hosts_files = null,
+            .strict_host_key_checking = .yes,
+            .jumps = &.{},
+            .ignored = &.{},
+        }};
+        if (flags.config) |path| {
+            var problem: sys.ssh.config.Problem = .{};
+            hosts = sys.ssh.config.route(ctx.arena, ctx.io, .{
+                .path = path,
+                .host = host,
+                .user = given_user,
+                .port = if (ctx.isSet("port")) flags.port else null,
+                .home = home,
+                .local_user = local_user orelse "",
+                .problem = &problem,
+            }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unsupported => ctx.fail("{f}: not supported, and needed here", .{problem}),
+                error.InvalidConfig => ctx.fail("{f}: not valid", .{problem}),
+                else => ctx.fail("{s}: {t}", .{ path, err }),
+            };
+        }
+        var remote: Remote = .{ .host = host };
+        errdefer remote.close();
+        // An agent that cannot be reached is passed over, as ssh does.
+        const agent_path = ctx.environ.get("SSH_AUTH_SOCK") orelse sys.ssh.Agent.default_path;
+        if (agent_path) |sock|
+            remote.agent = sys.ssh.Agent.connect(ctx.gpa, ctx.io, sock) catch null;
+        for (hosts) |hop| {
+            if (hop.user.len == 0) return ctx.fail("give the user: user@{s}", .{hop.alias});
+            for (hop.ignored) |ignored| ctx.warn("{f}: not followed", .{ignored});
+            try remote.hops.append(ctx.arena, try remote.connect(ctx, hop, flags, home));
+        }
+        return remote;
+    }
+
+    fn close(remote: *Remote) void {
+        while (remote.hops.pop()) |client| client.close();
+        if (remote.agent) |agent| agent.close();
+    }
+
+    fn last(remote: *const Remote) *sys.ssh.Client {
+        return remote.hops.items[remote.hops.items.len - 1];
+    }
+
+    /// Connects to `hop` through the last one, or directly if it is the first.
+    fn connect(
+        remote: *Remote,
+        ctx: *cli.Context,
+        hop: sys.ssh.config.Host,
+        flags: RunFlags,
+        home: []const u8,
+    ) !*sys.ssh.Client {
+        const agent = if (hop.identities_only) null else remote.agent;
+        const host = hop.hostname;
+        const known_path = flags.known_hosts orelse known: {
+            const files = hop.known_hosts_files orelse
+                break :known try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "known_hosts" });
+            if (files.len == 0)
+                return ctx.fail("{s}: no known_hosts file to check its key with", .{host});
+            // shortcut: only the first is read; a host in another is unknown, so refused.
+            // Upgrade when `known_hosts.Verifier` takes several.
+            if (files.len > 1) ctx.warn("{s}: only {s} is read for its key", .{ host, files[0] });
+            break :known files[0];
+        };
+        var identities: std.ArrayList(keys.KeyPair) = .empty;
+        var default_identity: ?keys.KeyPair = null;
+        if (flags.identity) |path|
+            try identities.append(ctx.arena, try readPrivate(ctx, path, flags.passphrase, null));
+        for (hop.identity_files) |path| {
+            // As ssh does, one that is not there or will not open is passed over.
+            const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.FileNotFound => continue,
+                else => {
+                    ctx.warn("{s}: {t}: not tried", .{ path, err });
+                    continue;
+                },
+            };
+            try identities.append(ctx.arena, key);
+        }
+        if (identities.items.len == 0 and hop.identity_files.len == 0) {
+            const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "id_ed25519" });
+            if (Io.Dir.cwd().access(ctx.io, path, .{})) |_| {
+                // With an agent (which likely holds it), a key that will not open is skipped.
+                default_identity = if (agent == null)
+                    try readPrivate(ctx, path, flags.passphrase, null)
+                else
+                    tryPrivate(ctx, path, flags.passphrase) catch |err|
+                        if (err == error.OutOfMemory) return error.OutOfMemory else null;
+            } else |_| {}
+        }
+        var verifier: sys.ssh.known_hosts.Verifier = .{
+            .gpa = ctx.gpa,
+            .io = ctx.io,
+            .path = known_path,
+            .host = host,
+            .port = hop.port,
+            .policy = if (flags.accept_new)
+                .accept_new
+            else
+                hop.strict_host_key_checking.policy(),
+        };
+        const known = try verifier.read();
+        defer ctx.gpa.free(known);
+        var preference: [8][]const u8 = undefined;
+        const config: sys.ssh.Client.Config = .{
+            .user = hop.user,
+            .identities = identities.items,
+            .agent = agent,
+            .default_identity = default_identity,
+            .verify_host_key = sys.ssh.known_hosts.Verifier.check,
+            .context = &verifier,
+            .host_key_algorithms = sys.ssh.known_hosts.algorithms(
+                known,
+                host,
+                hop.port,
+                &sys.ssh.transport.host_key_algorithms,
+                &preference,
+            ),
+        };
+        const connected = if (remote.hops.items.len > 0)
+            remote.last().connectThrough(host, hop.port, config)
+        else connected: {
+            const stream = sys.ssh.connection.dial(ctx.io, host, hop.port) catch |err|
+                return ctx.fail("{s}:{d}: {s}", .{ host, hop.port, @errorName(err) });
+            break :connected sys.ssh.Client.connect(ctx.gpa, ctx.io, stream, config);
+        };
+        const new = connected catch |err| return switch (err) {
+            error.HostKeyRejected => switch (verifier.found) {
+                .unknown => ctx.fail(
+                    "{s}: unknown host key {s}; check it, then run again with --accept-new " ++
+                        "to record it in {s}",
+                    .{ host, verifier.fingerprint, known_path },
+                ),
+                .changed => ctx.fail(
+                    "{s}: the host key changed (now {s}): someone may be in between. If the " ++
+                        "change is expected, remove the old key from {s}",
+                    .{ host, verifier.fingerprint, known_path },
+                ),
+                .revoked => ctx.fail("{s}: the host key {s} is revoked", .{
+                    host,
+                    verifier.fingerprint,
+                }),
+                .known => ctx.fail("{s}: cannot read {s}", .{ host, known_path }),
+            },
+            error.AuthenticationFailed => ctx.fail("{s}@{s}: login refused", .{ hop.user, host }),
+            else => ctx.fail("{s}: {s}", .{ host, @errorName(err) }),
+        };
+        if (verifier.added) ctx.warn("added {s} ({s}) to {s}", .{
+            host,
+            verifier.fingerprint,
+            known_path,
+        });
+        return new;
+    }
+};
+
+/// `readPrivate` for a key that may be done without.
+fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.KeyPair {
+    const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
+    return keys.KeyPair.readPrivate(ctx.gpa, text, passphrase, null, ctx.arena);
+}
+
+/// `[user@]host:path`, the host in brackets if it is an IPv6 address.
+fn splitRemote(ctx: *cli.Context, text: []const u8) !struct { []const u8, []const u8 } {
+    // An `@` or `:` further on is the path's.
+    const mark = std.mem.indexOfAny(u8, text, "@:") orelse text.len;
+    const user_end = if (mark < text.len and text[mark] == '@') mark + 1 else 0;
+    if (std.mem.startsWith(u8, text[user_end..], "[")) {
+        if (std.mem.indexOf(u8, text, "]:")) |end| return .{
+            try std.mem.concat(ctx.arena, u8, &.{
+                text[0..user_end], text[user_end + 1 .. end],
+            }),
+            text[end + 2 ..],
+        };
+    } else if (std.mem.indexOfScalarPos(u8, text, user_end, ':')) |colon| {
+        if (colon > user_end) return .{ text[0..colon], text[colon + 1 ..] };
+    }
+    return ctx.usageError("{s}: not [user@]host:path", .{text});
+}
+
+fn getFile(ctx: *cli.Context, flags: RunFlags) !void {
+    const target, const path = try splitRemote(ctx, ctx.args[0]);
+    const name = std.fs.path.basenamePosix(path);
+    if (name.len == 0) return ctx.usageError("{s}: give the file's path", .{ctx.args[0]});
+    var to = if (ctx.args.len > 1) ctx.args[1] else name;
+    if (Io.Dir.cwd().statFile(ctx.io, to, .{})) |st| {
+        if (st.kind == .directory) to = try std.fs.path.join(ctx.arena, &.{ to, name });
+    } else |_| {}
+    var remote: Remote = try .open(ctx, target, flags);
+    defer remote.close();
+    var sftp = remote.last().sftp() catch |err|
+        return ctx.fail("{s}: no SFTP: {t}", .{ remote.host, err });
+    defer sftp.close();
+    sftp.get(path, .cwd(), to, .{ .progress = progressTo(ctx) }) catch |err|
+        return ctx.fail("{s}: {t}", .{ ctx.args[0], err });
+}
+
+fn putFile(ctx: *cli.Context, flags: RunFlags) !void {
+    const from = ctx.args[0];
+    const target, const path = try splitRemote(ctx, ctx.args[1]);
+    const named = path.len > 0 and path[path.len - 1] != '/';
+    const to = if (named)
+        path
+    else
+        try std.mem.concat(ctx.arena, u8, &.{ path, std.fs.path.basename(from) });
+    var remote: Remote = try .open(ctx, target, flags);
+    defer remote.close();
+    var sftp = remote.last().sftp() catch |err|
+        return ctx.fail("{s}: no SFTP: {t}", .{ remote.host, err });
+    defer sftp.close();
+    sftp.put(.cwd(), from, to, .{ .progress = progressTo(ctx) }) catch |err|
+        return ctx.fail("{s} to {s}: {t}", .{ from, ctx.args[1], err });
+}
+
+/// For a client of `mcp`: how far a transfer is.
+fn progressTo(ctx: *cli.Context) sys.ssh.SftpClient.Progress {
+    return .{ .context = ctx, .report = struct {
+        fn report(context: ?*anyopaque, done: u64, total: ?u64) void {
+            const to: *cli.Context = @ptrCast(@alignCast(context));
+            to.progress(done, total, "");
+        }
+    }.report };
+}
+
 fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
-    const target = ctx.args[0];
-    const at = std.mem.lastIndexOfScalar(u8, target, '@');
-    const host = if (at) |i| target[i + 1 ..] else target;
-    const user = if (at) |i| target[0..i] else ctx.environ.get("USER") orelse
-        ctx.environ.get("USERNAME") orelse return ctx.fail("give the user: user@host", .{});
     if (ctx.passthrough.len == 0) return ctx.fail("give the command after --", .{});
     const remote_command = try std.mem.join(ctx.arena, " ", ctx.passthrough);
-    const home = ctx.environ.get("HOME") orelse ctx.environ.get("USERPROFILE") orelse "";
-    const known_path = flags.known_hosts orelse
-        try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "known_hosts" });
-    // An agent that cannot be reached is passed over, as ssh does.
-    const agent_path = ctx.environ.get("SSH_AUTH_SOCK") orelse sys.ssh.Agent.default_path;
-    const agent: ?*sys.ssh.Agent = if (agent_path) |sock|
-        sys.ssh.Agent.connect(ctx.gpa, ctx.io, sock) catch null
-    else
-        null;
-    defer if (agent) |a| a.close();
-    var identity: ?keys.KeyPair = null;
-    var default_identity: ?keys.KeyPair = null;
-    if (flags.identity) |path| {
-        identity = try readPrivate(ctx, path, flags.passphrase, null);
-    } else {
-        const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "id_ed25519" });
-        if (Io.Dir.cwd().access(ctx.io, path, .{})) |_| {
-            // With an agent (which likely holds it), a key that will not open is skipped.
-            default_identity = if (agent == null)
-                try readPrivate(ctx, path, flags.passphrase, null)
-            else
-                keys.KeyPair.readPrivate(
-                    ctx.gpa,
-                    try readFile(ctx, path),
-                    flags.passphrase,
-                    null,
-                    ctx.arena,
-                ) catch |err| if (err == error.OutOfMemory) return err else null;
-        } else |_| {}
-    }
-    var verifier: sys.ssh.known_hosts.Verifier = .{
-        .gpa = ctx.gpa,
-        .io = ctx.io,
-        .path = known_path,
-        .host = host,
-        .port = flags.port,
-        .policy = if (flags.accept_new) .accept_new else .strict,
-    };
-    const known = try verifier.read();
-    defer ctx.gpa.free(known);
-    var preference: [8][]const u8 = undefined;
-    const stream = sys.ssh.connection.dial(ctx.io, host, flags.port) catch |err|
-        return ctx.fail("{s}:{d}: {s}", .{ host, flags.port, @errorName(err) });
-    const client = sys.ssh.Client.connect(ctx.gpa, ctx.io, stream, .{
-        .user = user,
-        .identity = identity,
-        .agent = agent,
-        .default_identity = default_identity,
-        .verify_host_key = sys.ssh.known_hosts.Verifier.check,
-        .context = &verifier,
-        .host_key_algorithms = sys.ssh.known_hosts.algorithms(
-            known,
-            host,
-            flags.port,
-            &sys.ssh.transport.host_key_algorithms,
-            &preference,
-        ),
-    }) catch |err| return switch (err) {
-        error.HostKeyRejected => switch (verifier.found) {
-            .unknown => ctx.fail(
-                "{s}: unknown host key {s}; check it, then run again with --accept-new " ++
-                    "to record it in {s}",
-                .{ host, verifier.fingerprint, known_path },
-            ),
-            .changed => ctx.fail(
-                "{s}: the host key changed (now {s}): someone may be in between. If the " ++
-                    "change is expected, remove the old key from {s}",
-                .{ host, verifier.fingerprint, known_path },
-            ),
-            .revoked => ctx.fail("{s}: the host key {s} is revoked", .{
-                host,
-                verifier.fingerprint,
-            }),
-            .known => ctx.fail("{s}: cannot read {s}", .{ host, known_path }),
-        },
-        error.AuthenticationFailed => ctx.fail("{s}@{s}: login refused", .{ user, host }),
-        else => ctx.fail("{s}: {s}", .{ host, @errorName(err) }),
-    };
-    defer client.close();
-    if (verifier.added) ctx.warn("added {s} ({s}) to {s}", .{
-        host,
-        verifier.fingerprint,
-        known_path,
-    });
+    var remote: Remote = try .open(ctx, ctx.args[0], flags);
+    defer remote.close();
+    const host = remote.host;
+    const client = remote.last();
     const session = client.session() catch |err|
         return ctx.fail("{s}: no session: {s}", .{ host, @errorName(err) });
     defer session.close();
@@ -760,4 +959,22 @@ test "verify --signers enforces a signer's namespaces and validity" {
     const as_ca = try cli.testing.run(app, &args, .{});
     defer as_ca.deinit();
     try testing.expectEqual(1, as_ca.status);
+}
+
+test splitRemote {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var ctx: cli.Context = undefined;
+    ctx.arena = arena.allocator();
+    for ([_][3][]const u8{
+        .{ "host:a/b", "host", "a/b" },
+        .{ "ann@host:", "ann@host", "" },
+        .{ "host:a@b:c", "host", "a@b:c" },
+        .{ "ann@[::1]:/x", "ann@::1", "/x" },
+    }) |case| {
+        const target, const path = try splitRemote(&ctx, case[0]);
+        try testing.expectEqualStrings(case[1], target);
+        try testing.expectEqualStrings(case[2], path);
+    }
 }

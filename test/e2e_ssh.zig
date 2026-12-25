@@ -3,6 +3,8 @@
 //! - `termancy ssh run` (our client) into `termancy serve`: an unknown host key is
 //!   refused, `--accept-new` records it, a changed one is refused, a stranger's key is
 //!   refused, and the command's output and exit status come back. Needs only `sh`.
+//! - `termancy ssh put` and `ssh get` with `termancy serve --sftp`, the host named by an
+//!   OpenSSH configuration.
 //! - OpenSSH's `ssh` into `termancy serve` with a key `termancy ssh keygen` made.
 //!   Skipped without `ssh`.
 //! - OpenSSH's `ssh` re-keying every kilobyte into `termancy serve`, its data intact.
@@ -112,6 +114,25 @@ const ours = setup ++
     \\printf '[127.0.0.1]:%s %s\n' $port "$(cut -d' ' -f1,2 other.pub)" >.ssh/known_hosts
     \\run -i client --accept-new alice@127.0.0.1 -- hello 2>/dev/null
     \\echo "changed $?"
+;
+
+/// Files sent and fetched, the host as an OpenSSH configuration names it.
+const copies = setupServing(" --sftp .") ++
+    \\printf 'Host box\n HostName 127.0.0.1\n Port %s\n User alice\n' $port >config
+    \\printf ' IdentityFile ~/client\n UserKnownHostsFile %s/known\n' "$dir" >>config
+    \\printf ' StrictHostKeyChecking accept-new\n Tunnel yes\n' >>config
+    \\printf 'Host odd\n ProxyCommand touch ran\n' >>config
+    \\head -c 300000 /dev/urandom >sent
+    \\mkdir there back
+    \\"$termancy" ssh put -F config sent box:there/ 2>err.log
+    \\echo "put $?"
+    \\grep -q "config:8: Tunnel: not followed" err.log && echo "warned"
+    \\"$termancy" ssh get -q -F config box:there/sent back
+    \\echo "get $?"
+    \\cmp sent back/sent && cmp sent there/sent && ls there
+    \\"$termancy" ssh get -q -F config box:none 2>&1
+    \\"$termancy" ssh get -F config odd:x 2>&1
+    \\[ -e ran ] || echo "not run"
 ;
 
 /// OpenSSH's options for every client below: no configuration, no host key checks.
@@ -252,6 +273,12 @@ pub fn addCases(
         \\
     );
     step.dependOn(&client.step);
+
+    const copying = shell(b, exe, sh, "e2e: termancy ssh put and get, with an ssh_config", copies);
+    copying.expectStdOutEqual("put 0\nwarned\nget 0\nsent\n" ++
+        "termancy: box:none: FileNotFound\n" ++
+        "termancy: config:10: ProxyCommand: not supported, and needed here\nnot run\n");
+    step.dependOn(&copying.step);
 
     const ignoring = shell(b, exe, sh, "e2e: termancy serve ends a program ignoring SIGHUP", stubborn);
     ignoring.expectStdOutEqual("ended\nstill serving\n");

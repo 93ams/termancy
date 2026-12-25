@@ -151,7 +151,7 @@ melt). Left from that list:
 
 | Item | Size | Notes |
 |---|---|---|
-| **More of SSH** | S | The server does sessions and opt-in port forwarding (`ssh -L`, `ssh -R`); the client checks `known_hosts`, logs in with Ed25519 keys or passwords, runs commands and terminals, and forwards `ssh -L`. The client also signs with the ssh-agent's Ed25519 keys (Unix sockets; Windows' named pipe is in [docs/windows.md](docs/windows.md)). Agent forwarding, SFTP, keyboard-interactive logins, certificates, and the client's side of `ssh -R` are not done. |
+| **More of SSH** | S | The server does sessions and opt-in port forwarding (`ssh -L`, `ssh -R`); the client checks `known_hosts`, logs in with Ed25519 keys or passwords, runs commands and terminals, and forwards `ssh -L`. The client also signs with the ssh-agent's Ed25519 keys (Unix sockets; Windows' named pipe is in [docs/windows.md](docs/windows.md)). It reads `~/.ssh/config` when asked, goes through jump hosts, and copies files over SFTP. Keyboard-interactive logins, RSA and ECDSA keys to log in with, `ProxyCommand`, and the client's side of `ssh -R` are not done. |
 | **WebP, and rarer JPEGs** | M | `term.image` reads PNG, GIF, and JPEG (baseline and progressive); WebP, and arithmetic-coded, lossless, and 12-bit JPEGs, are not read. |
 | **CFF fonts** | M | `TrueType` draws TrueType outlines; OpenType fonts with CFF outlines (`.otf`) are refused, so the recorder and freeze need a `.ttf` face. |
 
