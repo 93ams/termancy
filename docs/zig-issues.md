@@ -2,8 +2,8 @@
 
 Seven problems in Zig 0.17.0's standard library: six met while making termancy run on
 Windows, and one (issue 7) found by fuzzing, on every platform. Each is written up as an
-issue for [Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. None is
-filed yet.
+issue for [Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. We have
+filed none; others reported issue 7 before us.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issue 7 on
 2026-12-25 on Linux) with:
@@ -23,7 +23,7 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 4 | `Stream.shutdown` does not wake a read blocked on the same socket on Windows | new issue | hang |
 | 5 | `Dir.setTimestamps` panics on Windows | new issue | panic |
 | 6 | `Dir.rename` cannot move a running executable on Windows | new issue | wrong error, after 5 s of retries |
-| 7 | `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence | search for duplicates first | panic in safe modes; out-of-bounds read in `ReleaseFast` |
+| 7 | `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence | already open: [#38044](https://codeberg.org/ziglang/zig/issues/38044) | panic in safe modes; out-of-bounds read in `ReleaseFast` |
 
 Searched for duplicates on 2026-10-17. Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -500,7 +500,9 @@ needs `GENERIC_WRITE`, ask for it only when that operation does.
 
 `std.zig.string_literal.parseCharLiteral` takes the length of a character from its first
 byte and slices that many bytes without checking that the literal has them. `ZonGen` calls it
-for ZON read at run time, so a damaged or hostile file stops the program.
+for ZON read at run time, so a damaged or hostile file stops the program. Reported as
+[#38044](https://codeberg.org/ziglang/zig/issues/38044), open on 2026-12-25; Zig's `master`
+had the same code that day.
 
 ### Steps to reproduce
 
