@@ -9,6 +9,8 @@ git history.
 
 ### Breaking
 
+- **`cli.Context.render` can fail with `error.UsageFailed`,** for a value the user's
+  `--fields`, `--sort`, or `-o csv` cannot apply to.
 - **Components on narrow terminals:** an explicit `width` is bounded by the terminal's;
   `Viewport.terminal_width` is optional, null until a resize; `Table.widths` gives 0 for a
   column there is no room for, and left and right move between columns while some are left
@@ -255,6 +257,16 @@ git history.
 
 ### Added
 
+- **Choosing output columns:** `.columns = Row` gives a command with `.output` the flags
+  `--fields name,size` and `--sort size` (`--sort=-size` descending), and `-o csv`; an
+  unknown field is a usage error before the command runs, and completion offers the names.
+- **Secrets off the command line:** `.from_file` lets a secret flag be read from standard
+  input (`--token -`) or a file (`--token-file path`); `.reads_stdin` says a command reads
+  standard input itself.
+- **`cli.mcp.command`** serves the commands that opt in with `.mcp` as Model Context
+  Protocol tools over standard input and output (revisions 2026-07-28, 2025-11-25, and
+  2025-06-18). Each call runs in a process of its own, secrets are never arguments, and a
+  command with `.confirm` needs `.skip_confirmation`.
 - **Fitting text to the columns there are:** `term.layout.narrower`, `beside`, and `Flow`;
   `Style.paintWrapped`, `paintCut`, and `within`; `FullHelpOptions.width` stacks the full
   help's columns. `tui.testing.MonkeyOptions.fit_size` is the smallest terminal `fit` is
