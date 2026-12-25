@@ -36,7 +36,11 @@
 //! ended, if something it left in the background still holds its output. A canceled call is
 //! stopped with the processes it started: SIGTERM, then SIGKILL after two seconds; on Windows
 //! at once. When standard input ends, calls already received have a second to finish and be
-//! answered (`printf ... | app mcp`); then they are stopped, and the server exits.
+//! answered (`printf ... | app mcp`); then they are stopped, and the server exits. SIGTERM,
+//! SIGHUP, and SIGINT end the server at once, its calls stopped the same way with a second
+//! between the two signals, and it exits with 128 and the signal's number. A second signal of
+//! the same kind, or SIGKILL, ends it without that. On Windows, where nothing asks, the calls
+//! are in job objects that end with the server however it ends.
 //!
 //! ## Protocol
 //!
@@ -54,6 +58,7 @@ const Value = std.json.Value;
 const Command = @import("Command.zig");
 const Context = @import("Context.zig");
 const Flag = @import("Flag.zig");
+const interrupt = @import("interrupt.zig");
 const Messages = @import("Messages.zig");
 const json_zig = @import("json.zig");
 const parse = @import("parse.zig");
@@ -79,6 +84,9 @@ const max_message = 4 << 20;
 /// How long the calls still running when standard input ends have to finish. The protocol
 /// asks for a prompt exit then; clients (the official SDKs) send SIGTERM after two seconds.
 const end_grace: Io.Duration = .fromSeconds(1);
+/// How long a command has to end when the server was sent a signal: less than the two seconds
+/// after which clients (the official SDKs) follow it with SIGKILL.
+const signal_grace: Io.Duration = .fromSeconds(1);
 /// How long the pipes of a command that has ended are read, when something it started still
 /// holds them.
 const pipe_grace: Io.Duration = .fromMilliseconds(500);
@@ -157,7 +165,22 @@ fn serve(ctx: *Context, options: Options) !void {
         .executable = try std.process.executablePathAlloc(ctx.io, ctx.arena),
         .runner = runProcess,
     };
-    try server.run(in);
+    const Session = struct { server: *Server, in: *Io.Reader };
+    const session: Session = .{ .server = &server, .in = in };
+    const signals: interrupt.Termination = .install();
+    defer signals.uninstall();
+    if (comptime !interrupt.Termination.catches) return server.run(in);
+    // The signal ends the reading, as the end of standard input does, but at once.
+    interrupt.runUntil(ctx.io, &session, struct {
+        fn run(s: *const Session) anyerror!void {
+            return s.server.run(s.in);
+        }
+    }.run, interrupt.Termination.received) catch |err| {
+        if (err == error.Canceled and interrupt.Termination.received()) {
+            return ctx.exit(interrupt.Termination.status());
+        }
+        return err;
+    };
 }
 
 /// A command offered to the client.
@@ -1261,8 +1284,6 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
     if (comptime builtin.os.tag == .wasi) return error.Unsupported;
     const io = server.io;
     const argv = try std.mem.concat(arena, []const u8, &.{ &.{server.executable}, words });
-    // shortcut: a signal that kills the server leaves its commands running (clients close
-    // standard input first, which stops them); handle SIGTERM here if one does not.
     var tree: proctree.Tree = try .spawn(io, .{
         .argv = argv,
         .environ_map = server.environ,
@@ -1271,6 +1292,7 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
         .stderr = .pipe,
         .create_no_window = true,
     }, .tree);
+    tree.endWithParent();
     // Apart from the child, whose `wait` closes what it still has.
     var pipes = [_]Pipe{
         .{ .file = tree.child.stdout.? },
@@ -1282,7 +1304,10 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
     };
     tree.child.stdout = null;
     tree.child.stderr = null;
-    errdefer tree.stop(io);
+    errdefer tree.stopWithin(
+        io,
+        if (interrupt.Termination.received()) signal_grace else proctree.grace,
+    );
 
     const Race = union(enum) {
         ended: std.process.Child.WaitError!std.process.Child.Term,

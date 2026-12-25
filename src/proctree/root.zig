@@ -93,6 +93,11 @@ pub const Tree = struct {
     /// passed or, shortly, once the child has ended. Windows has no such request: it ends
     /// them at once. Does nothing after `wait` or `stop` returned. Not canceled.
     pub fn stop(tree: *Tree, io: Io) void {
+        tree.stopWithin(io, grace);
+    }
+
+    /// `stop` with a `limit` other than `grace`.
+    pub fn stopWithin(tree: *Tree, io: Io, limit: Io.Duration) void {
         const id = tree.child.id orelse return;
         if (is_windows) {
             if (tree.job) |job| _ = win.TerminateJobObject(job, 1);
@@ -108,7 +113,7 @@ pub const Tree = struct {
             posix.kill(target, .CONT) catch {};
             const step: Io.Duration = .fromMilliseconds(5);
             var waited: Io.Duration = .zero;
-            while (!hasEnded(id) and waited.nanoseconds < grace.nanoseconds) {
+            while (!hasEnded(id) and waited.nanoseconds < limit.nanoseconds) {
                 io.sleep(step, .awake) catch break;
                 waited.nanoseconds += step.nanoseconds;
             }
@@ -119,8 +124,18 @@ pub const Tree = struct {
         tree.closeJob();
     }
 
+    /// On Windows, has what `Reach.tree` covers end with this process however that ends,
+    /// `TerminateProcess` included, unless `wait` has returned. Nothing elsewhere: there
+    /// only a handler for the signal can `stop` it.
+    pub fn endWithParent(tree: *Tree) void {
+        if (!is_windows) return;
+        if (tree.job) |job| win.limit(job, win.breakaway_ok | win.kill_on_close);
+    }
+
     fn closeJob(tree: *Tree) void {
         if (!is_windows) return;
+        // What the child left behind runs on.
+        if (tree.job) |job| win.limit(job, win.breakaway_ok);
         if (tree.job) |job| std.os.windows.CloseHandle(job);
         tree.job = null;
     }
@@ -187,8 +202,15 @@ const win = struct {
         priority_class: windows.DWORD = 0,
         scheduling_class: windows.DWORD = 0,
     };
-    const basic_limits = 2; // JobObjectBasicLimitInformation
+    /// The basic limits alone do not take `kill_on_close`.
+    const ExtendedLimits = extern struct {
+        basic: BasicLimits,
+        io_counters: [6]u64 = @splat(0),
+        memory: [4]usize = @splat(0),
+    };
+    const extended_limits = 9; // JobObjectExtendedLimitInformation
     const breakaway_ok = 0x800; // JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    const kill_on_close = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 
     extern "kernel32" fn CreateJobObjectW(
         attributes: ?*anyopaque,
@@ -214,11 +236,15 @@ const win = struct {
     fn jobWith(process: windows.HANDLE) ?windows.HANDLE {
         const job = CreateJobObjectW(null, null) orelse return null;
         // Else a program that starts a daemon outside of its job could not any more.
-        const limits: BasicLimits = .{ .flags = breakaway_ok };
-        _ = SetInformationJobObject(job, basic_limits, &limits, @sizeOf(BasicLimits));
+        limit(job, breakaway_ok);
         if (AssignProcessToJobObject(job, process).toBool()) return job;
         windows.CloseHandle(job);
         return null;
+    }
+
+    fn limit(job: windows.HANDLE, flags: windows.DWORD) void {
+        const info: ExtendedLimits = .{ .basic = .{ .flags = flags } };
+        _ = SetInformationJobObject(job, extended_limits, &info, @sizeOf(ExtendedLimits));
     }
 };
 

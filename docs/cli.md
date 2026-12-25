@@ -375,6 +375,10 @@ left out is not sent, and clients then assume the worst.
 - **The end of standard input** ends the server. Calls already received have one second to finish
   and be answered, so `printf ... | app mcp` works; those still running then are stopped
   without an answer.
+- **Signals:** SIGTERM, SIGHUP, and SIGINT stop the running calls with what they started, SIGKILL
+  following after one second here, and the server exits with 128 and the signal's number (143 for
+  SIGTERM). After SIGKILL to the server, nothing can. On Windows a program is not asked to end:
+  the calls are in job objects that end with the server, `TerminateProcess` included.
 - **Revisions:** 2026-07-28, and 2025-11-25 and 2025-06-18 for clients that open with
   `initialize`.
 

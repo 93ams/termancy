@@ -99,7 +99,7 @@ fn detach(ctx: *cli.Context, flags: DetachFlags, args: BeatArgs) !void {
         .argv = &.{
             try std.process.executablePathAlloc(ctx.io, ctx.arena),
             "beat",
-            if (flags.wait) "--limit=0" else "--limit=500",
+            if (flags.wait) "--limit=1500" else "--limit=500",
             args.file,
         },
     });

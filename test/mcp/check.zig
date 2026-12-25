@@ -333,6 +333,45 @@ pub fn main(init: std.process.Init) !void {
     try expectText("wiped\n", try brief.text(2, false, 0));
     try brief.finish();
 
+    // A signal that ends the server stops its calls with what they started, one that ignores
+    // SIGTERM too, before clients send SIGKILL. On Windows, being terminated does.
+    const signals = if (builtin.os.tag == .windows)
+        [_]void{{}}
+    else
+        [_]std.posix.SIG{ .TERM, .HUP, .INT };
+    for (signals, 0..) |signal, i| {
+        var ended: Client = .{ .arena = arena, .io = io, .child = undefined };
+        try ended.start(args[2], &environ);
+        const child_file = try std.fmt.allocPrint(arena, "{s}/signaled-{d}", .{ dir, i });
+        const stubborn_file = try std.fmt.allocPrint(arena, "{s}/stubborn-{d}", .{ dir, i });
+        for ([_][]const u8{ child_file, stubborn_file }) |path| {
+            Io.Dir.cwd().deleteFile(io, path) catch {};
+        }
+        try ended.call(1, "detach", try std.fmt.allocPrint(
+            arena,
+            "{{\"file\":{f},\"wait\":true}}",
+            .{std.json.fmt(child_file, .{})},
+        ));
+        try ended.call(2, "beat", try std.fmt.allocPrint(
+            arena,
+            "{{\"file\":{f},\"stubborn\":true,\"limit\":1500}}",
+            .{std.json.fmt(stubborn_file, .{})},
+        ));
+        try waitForBeat(io, child_file);
+        try waitForBeat(io, stubborn_file);
+        const begun: Io.Timestamp = .now(io, .awake);
+        if (builtin.os.tag == .windows) {
+            ended.child.kill(io);
+        } else {
+            try std.posix.kill(ended.child.id.?, signal);
+            const term = try ended.child.wait(io);
+            try expect(term == .exited and term.exited == 128 + @backingInt(signal));
+            try expect(begun.untilNow(io, .awake).toMilliseconds() < 2000);
+        }
+        try waitForSilence(io, child_file);
+        try waitForSilence(io, stubborn_file);
+    }
+
     // A client of an earlier revision.
     var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };
     try earlier.start(args[2], &environ);

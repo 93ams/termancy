@@ -765,34 +765,7 @@ fn runCommand(app: App, ctx: *Context) anyerror!void {
     if (!app.cancel_on_interrupt or !interrupt.supported) return runWithCleanup(ctx);
     interrupt.install();
     defer interrupt.uninstall();
-    const Task = struct {
-        ctx: *Context,
-        done: std.atomic.Value(u32) = .init(0),
-
-        fn run(task: *@This()) anyerror!void {
-            defer {
-                task.done.store(1, .release);
-                task.ctx.io.futexWake(u32, &task.done.raw, 1);
-            }
-            return runWithCleanup(task.ctx);
-        }
-    };
-    var task: Task = .{ .ctx = ctx };
-    var future = ctx.io.concurrent(Task.run, .{&task}) catch return runWithCleanup(ctx);
-    const poll: Io.Timeout = .{ .duration = .{
-        .raw = .fromMilliseconds(50),
-        .clock = .awake,
-    } };
-    while (task.done.load(.acquire) == 0) {
-        if (interrupt.interrupted()) {
-            const result = future.cancel(ctx.io);
-            // A handler that caught `error.Canceled` and returned was still interrupted.
-            result catch |err| if (err != error.Canceled) return err;
-            return error.Canceled;
-        }
-        ctx.io.futexWaitTimeout(u32, &task.done.raw, 0, poll) catch {};
-    }
-    return future.await(ctx.io);
+    return interrupt.runUntil(ctx.io, ctx, runWithCleanup, interrupt.interrupted);
 }
 
 /// The handlers, then every `cleanup` hook on the path, leaf first, whatever happened.
