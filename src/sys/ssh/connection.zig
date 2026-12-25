@@ -65,6 +65,9 @@ pub const Channel = struct {
     refused: bool = false,
     sent_eof: bool = false,
     sent_close: bool = false,
+    /// Held from the check that the channel is still open to the message's sending: one
+    /// sent after our CLOSE would reach the next channel given the same number.
+    sending: Io.Mutex = .init,
     /// Close once both sides sent EOF (forwarded connections).
     close_after_eof: bool = false,
 
@@ -85,7 +88,7 @@ pub const Channel = struct {
             b[0] = msg.channel_window_adjust;
             std.mem.writeInt(u32, b[1..5], c.remote_id, .big);
             std.mem.writeInt(u32, b[5..9], adjust, .big);
-            c.mux.transport.send(&b) catch {};
+            c.send(&b) catch {};
         }
         return event;
     }
@@ -139,12 +142,20 @@ pub const Channel = struct {
         const m = c.mux;
         var rest = bytes;
         while (rest.len > 0) {
-            var n: usize = undefined;
             {
                 try m.lock.lock(m.io);
                 defer m.lock.unlock(m.io);
                 while (c.remote_window == 0 and !c.closed) try m.changed.wait(m.io, &m.lock);
+            }
+            try c.sending.lock(m.io);
+            defer c.sending.unlock(m.io);
+            var n: usize = undefined;
+            {
+                try m.lock.lock(m.io);
+                defer m.lock.unlock(m.io);
                 if (c.closed or c.sent_close or c.sent_eof) return error.Disconnected;
+                // Another writer took the window meanwhile.
+                if (c.remote_window == 0) continue;
                 n = @min(rest.len, c.remote_window, c.remote_max_packet, max_packet);
                 c.remote_window -= n;
             }
@@ -159,22 +170,42 @@ pub const Channel = struct {
         }
     }
 
+    /// Sends a message about the channel; error.Disconnected once this side closed it.
+    pub fn send(c: *Channel, payload: []const u8) transport.Error!void {
+        const m = c.mux;
+        try c.sending.lock(m.io);
+        defer c.sending.unlock(m.io);
+        {
+            m.lock.lockUncancelable(m.io);
+            defer m.lock.unlock(m.io);
+            if (c.sent_close) return error.Disconnected;
+        }
+        try m.transport.send(payload);
+    }
+
     /// Says no more data will come from this side (once).
     pub fn sendEof(c: *Channel) void {
         const m = c.mux;
-        m.lock.lockUncancelable(m.io);
-        const skip = c.sent_eof or c.sent_close or c.closed;
-        c.sent_eof = true;
-        const both = c.eof_seen and c.close_after_eof;
-        m.lock.unlock(m.io);
-        if (skip) return;
-        c.sendId(msg.channel_eof);
+        const both = sent: {
+            c.sending.lockUncancelable(m.io);
+            defer c.sending.unlock(m.io);
+            m.lock.lockUncancelable(m.io);
+            const skip = c.sent_eof or c.sent_close or c.closed;
+            c.sent_eof = true;
+            const both = c.eof_seen and c.close_after_eof;
+            m.lock.unlock(m.io);
+            if (skip) return;
+            c.sendId(msg.channel_eof);
+            break :sent both;
+        };
         if (both) c.close();
     }
 
     /// Closes this side (once); the channel is `closed` when they close theirs.
     pub fn close(c: *Channel) void {
         const m = c.mux;
+        c.sending.lockUncancelable(m.io);
+        defer c.sending.unlock(m.io);
         m.lock.lockUncancelable(m.io);
         const skip = c.sent_close or c.refused;
         c.sent_close = true;
@@ -221,7 +252,7 @@ pub const Channel = struct {
         try b.string(name);
         try b.boolean(want_reply);
         try b.raw(args);
-        try m.transport.send(b.bytes());
+        try c.send(b.bytes());
         if (!want_reply) return true;
         try m.lock.lock(m.io);
         defer m.lock.unlock(m.io);
@@ -519,4 +550,27 @@ fn pumpUp(c: *Channel, stream: Io.net.Stream) void {
         c.write(msg.channel_data, got) catch return;
         r.interface.toss(got.len);
     }
+}
+
+test "nothing follows our CLOSE: its number may be another channel's by then" {
+    const testing = std.testing;
+    var in: Io.Reader = .fixed("");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
+    defer t.deinit();
+    var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    var c: Channel = .{ .mux = &m, .remote_window = 100, .remote_max_packet = 100 };
+    defer c.deinit();
+    // Enough input that reading it asks for more window.
+    try c.inbox.appendNTimes(testing.allocator, 'x', window_size / 2 + 1);
+    c.close();
+    const sent = out.written().len;
+    try testing.expect(sent > 0);
+    try testing.expect(try c.next(.none) == .data);
+    c.sendEof();
+    try testing.expectError(error.Disconnected, c.write(msg.channel_data, "late"));
+    try testing.expectError(error.Disconnected, c.request("exit-status", false, ""));
+    c.close();
+    try testing.expectEqual(sent, out.written().len);
 }

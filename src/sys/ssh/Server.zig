@@ -629,7 +629,7 @@ const Connection = struct {
             if (std.mem.eql(u8, kind, "subsystem")) {
                 const name = try r.string();
                 if (conn.config.sftp == null or !std.mem.eql(u8, name, "sftp")) {
-                    if (want_reply) try conn.reply(c, false);
+                    if (want_reply) try reply(c, false);
                     return;
                 }
                 // A certificate's forced command runs instead, as under sshd: the files
@@ -644,7 +644,7 @@ const Connection = struct {
                 s.session.command = forced;
             }
             s.started = true;
-            if (want_reply) try conn.reply(c, true);
+            if (want_reply) try reply(c, true);
             // The handler waits on input this task reads, so it needs a task of its own.
             s.future = conn.io.concurrent(runHandler, .{s}) catch {
                 s.session.writeStderr("termancy: cannot start the session here\r\n") catch {};
@@ -653,14 +653,14 @@ const Connection = struct {
             };
             return;
         } else ok = false;
-        if (want_reply) try conn.reply(c, ok);
+        if (want_reply) try reply(c, ok);
     }
 
-    fn reply(conn: *Connection, c: *Channel, ok: bool) !void {
+    fn reply(c: *Channel, ok: bool) !void {
         var b: [5]u8 = undefined;
         b[0] = if (ok) msg.channel_success else msg.channel_failure;
         std.mem.writeInt(u32, b[1..5], c.remote_id, .big);
-        try conn.transport.send(&b);
+        c.send(&b) catch |err| if (err != error.Disconnected) return err;
     }
 
     fn runHandler(s: *Served) void {

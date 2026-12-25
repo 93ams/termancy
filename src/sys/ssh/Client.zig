@@ -322,7 +322,7 @@ fn refuse(c: *Client, payload: []const u8) !void {
             var b: [5]u8 = undefined;
             b[0] = msg.channel_failure;
             std.mem.writeInt(u32, b[1..5], ch.remote_id, .big);
-            try c.transport.send(&b);
+            ch.send(&b) catch |err| if (err != error.Disconnected) return err;
         },
         msg.channel_open => {
             const kind = try r.string();
