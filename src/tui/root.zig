@@ -18,6 +18,7 @@
 //! | `Messages`, `messages` | the components' sentences, English by default; other languages |
 //! | `plain` | line-by-line prompts for screen readers (`ACCESSIBLE`), as huh's accessible mode |
 //! | `History(T)` | undo and redo for a model, by snapshots or commands, grouped and joined |
+//! | `Stack(Screens)` | several screens: push one over another, hear how it ended |
 //! | `state` | what users adjust (split sizes, sort, tab, ...), saved as ZON and read back |
 //! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
@@ -143,6 +144,7 @@ pub const ReadClipboard = program.ReadClipboard;
 pub const FrameStats = program.FrameStats;
 const forward = @import("forward.zig");
 pub const Forward = forward.Forward;
+pub const Stack = @import("Stack.zig").Stack;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -166,6 +168,7 @@ test {
     std.testing.refAllDecls(state);
     std.testing.refAllDecls(clipboard);
     std.testing.refAllDecls(forward);
+    std.testing.refAllDecls(@import("Stack.zig"));
 }
 
 test "the example component in the header" {

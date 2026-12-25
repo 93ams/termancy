@@ -10,6 +10,7 @@ roles of Bubble Tea, Bubbles, huh, harmonica, and teatest.
 - [A program](#a-program)
 - [Running](#running)
 - [Commands](#commands)
+- [Several screens](#several-screens)
 - [Drawing](#drawing)
 - [Input and the terminal](#input-and-the-terminal)
 - [Serving over SSH or the browser](#serving-over-ssh-or-the-browser)
@@ -102,6 +103,32 @@ A search as the user types waits for a pause, then replaces the search under way
 A message or a result the model never receives goes to its `dropped(gpa, message)`, to be
 freed. A job whose `arg` points at memory it owns frees that itself; if it is canceled, or the
 program quits, before it began, the model's `unstarted(gpa, id, arg)` frees it instead.
+
+## Several screens
+
+`tui.Stack(Screens)` is a model made of others: `Screens` is a `union(enum)` of them, and the one
+on top is the program until it quits.
+
+```zig
+const Screen = union(enum) { menu: Menu, name: Input, sure: Confirm };
+const App = tui.Stack(Screen);
+
+var app: App = try .init(gpa, .{ .menu = .{} });
+defer app.deinit();
+const status = try tui.run(gpa, io, &app, .{ .environ = environ });
+```
+
+- Any model is a screen, a component too. One that opens others has a third parameter,
+  `update(menu, msg, stack: *App)`, and calls `stack.push(.{ .name = ... })`.
+- `Cmd.quit` ends the screen that returned it: the screen below is given it in `returned(menu,
+  screen: *Screen, stack)`, where its fields are its result, then its `deinit` is called. The
+  last screen's `quit` ends the program, as `return stack.quit()` does from any of them.
+- Input, the view, the cursor, and `stack.writeHelp` (the help line of a `keys` keymap) are the
+  top screen's. Ticks, and what `work` and `stream` send, reach the screen that asked for them,
+  covered or not; its timers and jobs end with it, so nothing reaches another screen late.
+- Every screen has its own timer and job ids; a job's must fit 16 bits. A job may still be
+  running once its screen is freed, so its `arg` must not point into the screen.
+- `stack.top()` and `stack.bottom()` are the screens, for tests and after the run.
 
 ## Drawing
 

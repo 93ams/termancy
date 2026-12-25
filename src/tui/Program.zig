@@ -201,7 +201,7 @@ pub const Cmd = struct {
             return .{ .first = id, .last = id };
         }
 
-        fn has(ids: Ids, id: u32) bool {
+        pub fn has(ids: Ids, id: u32) bool {
             return ids.first <= id and id <= ids.last;
         }
     };
@@ -240,7 +240,8 @@ pub const Cmd = struct {
     /// End the program after drawing the current view.
     pub const quit: Cmd = one(.quit);
 
-    fn one(item: Item) Cmd {
+    /// A command of one item.
+    pub fn one(item: Item) Cmd {
         var cmd: Cmd = .{};
         cmd.items[0] = item;
         cmd.len = 1;

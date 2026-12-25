@@ -199,6 +199,19 @@ frees what it keeps. The tests at the end of `src/cmd/tui/registry/table.zig` us
 Example: [`monitor`](../examples/monitor/main.zig) (tabs, a table, a keymap listed in the
 view); for a split, the tests at the end of `src/cmd/tui/registry/split.zig`.
 
+## Several screens
+
+A menu that opens a form that asks to be sure is a `tui.Stack` of screens:
+
+- the screens are a `union(enum)` of models, components as they are among them;
+- a screen that opens others takes the stack in its `update(screen, msg, stack)` and calls
+  `stack.push(.{ .delete = .{ ... } })`; the new one has the keys and the terminal until it
+  quits;
+- `returned(screen, ended, stack)` is given the screen that ended, to read its answer from;
+- jobs and timers end with the screen that started them, and never reach another.
+
+Example: [`trips`](../examples/trips/main.zig).
+
 ## Accessible prompts
 
 With `ACCESSIBLE` set to a true value, prompts become plain lines for screen readers:

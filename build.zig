@@ -211,6 +211,18 @@ const examples = [_]Example{
         ,
     },
     .{
+        .name = "trips",
+        .args = &.{"--snapshot"},
+        .stdout =
+        \\Trips
+        \\  Lisbon
+        \\> Oslo
+        \\
+        \\a add • d delete • q/esc quit
+        \\
+        ,
+    },
+    .{
         .name = "repos",
         .args = &.{ "list", "-o", "json", "-c" },
         .path_arg = "examples/repos/repos.toml",

@@ -25,6 +25,7 @@ pub const Split = @import("split.zig");
 pub const Table = @import("table.zig");
 pub const TreeTable = @import("treetable.zig");
 pub const Spinner = @import("spinner.zig");
+pub const Confirm = @import("confirm.zig");
 pub const Progress = @import("progress.zig");
 pub const List = @import("list.zig");
 pub const chart = @import("chart.zig");
@@ -406,7 +407,6 @@ test "hints click tabs' titles and list rows, which need nothing of their own" {
 /// `menu`, `palette`, `split`, `tooltip`, whose views take more).
 pub fn monkeyComponents(steps: usize, seed: u64) !void {
     const tui = @import("tui");
-    const Confirm = @import("confirm.zig");
     const Textarea = @import("textarea.zig");
     const Select = @import("select.zig");
     const MultiSelect = @import("multiselect.zig");
