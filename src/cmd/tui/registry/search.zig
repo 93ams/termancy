@@ -31,6 +31,9 @@
 //! replacement in: tab moves between them, enter replaces the current match (the host
 //! does it, on `.replace`) and alt+a, after asking y or n with the count, every match
 //! (`.replace_all`).
+//!
+//! The bar keeps to the columns its host gives it (`resize`): the lines typed in scroll
+//! sideways, and the count and the message take what is left, cut when it is too little.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -75,6 +78,8 @@ compiled: ?Compiled = null,
 scratch: std.ArrayList(u8) = .empty,
 joined: std.ArrayList(u8) = .empty,
 keys: tui.Keymap(Action) = default_keys,
+/// The columns the bar may take, from `resize`; null: as many as it needs.
+columns: ?usize = null,
 styles: Styles = .{},
 messages: *const tui.Messages = &.english,
 
@@ -203,6 +208,23 @@ pub fn restoreState(search: *Search, state: State) Allocator.Error!void {
     for (state.history[from..]) |entry| try search.remember(entry);
 }
 
+/// Keeps the bar within `columns`: a host calls it on `.resize`, with what it has.
+pub fn resize(search: *Search, columns: usize) void {
+    search.columns = columns;
+    search.replacement.resize(columns);
+    search.fitQuery();
+}
+
+/// Bounds the query so the count and the message after it show, but by no more than half.
+fn fitQuery(search: *Search) void {
+    const columns = search.columns orelse return;
+    var buffer: [256]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    search.writeSuffix(&w) catch {};
+    // A column of its own for the "…" of a suffix that is cut.
+    search.query.resize(@max(columns -| @max(tui.width.of(w.buffered()), 1), columns / 2));
+}
+
 /// Opens the bar on an empty query, the matches forgotten.
 pub fn openFind(search: *Search) void {
     search.clear();
@@ -246,6 +268,7 @@ pub fn currentMatch(search: *const Search) ?Match {
 /// replacing. `host` has `searchItems` (see the top of the file); `from` is where
 /// matching starts when no match is current, as the cursor or the top of the screen.
 pub fn handleKey(search: *Search, key: tui.input.Key, host: anytype, from: Position) Event {
+    defer search.fitQuery();
     search.message = "";
     if (search.confirming) {
         search.confirming = false;
@@ -311,6 +334,7 @@ pub fn wantsPaste(search: *const Search, key: tui.input.Key) bool {
 /// Inserts a paste into the line with the keys; asking whether to replace, nothing.
 pub fn paste(search: *Search, text: []const u8, host: anytype, from: Position) Event {
     if (search.confirming) return .none;
+    defer search.fitQuery();
     if (search.on_replacement) {
         search.replacement.insert(text) catch {};
         return .none;
@@ -555,9 +579,26 @@ pub fn view(search: *const Search, w: *Writer) Writer.Error!void {
         var question: Writer = .fixed(&buffer);
         const count = search.matches.items.len;
         tui.Messages.print(&question, search.messages.search_replace_all, .{count}) catch {};
-        return search.styles.message.paint(w, question.buffered());
+        return search.styles.message.paintCut(w, question.buffered(), search.columns);
     }
-    try search.query.view(w);
+    if (search.columns) |columns| {
+        var line: Writer.Allocating = .init(search.gpa);
+        defer line.deinit();
+        try search.query.view(&line.writer);
+        try search.writeSuffix(&line.writer);
+        try tui.width.truncate(w, line.written(), columns, "…");
+    } else {
+        try search.query.view(w);
+        try search.writeSuffix(w);
+    }
+    if (search.replacing) {
+        try w.writeByte('\n');
+        try search.replacement.view(w);
+    }
+}
+
+/// The count and the message, after the query.
+fn writeSuffix(search: *const Search, w: *Writer) Writer.Error!void {
     if (search.matches.items.len > 0) {
         try w.writeByte(' ');
         try search.writeCount(w);
@@ -565,10 +606,6 @@ pub fn view(search: *const Search, w: *Writer) Writer.Error!void {
     if (search.message.len > 0) {
         try w.writeAll("  ");
         try search.styles.message.paint(w, search.message);
-    }
-    if (search.replacing) {
-        try w.writeByte('\n');
-        try search.replacement.view(w);
     }
 }
 
@@ -590,6 +627,10 @@ const Lines = struct {
     pub fn update(host: *Lines, msg: tui.Msg) tui.Cmd {
         const key = switch (msg) {
             .key => |key| key,
+            .resize => |size| {
+                host.search.resize(size.width);
+                return .none;
+            },
             else => return .none,
         };
         if (!host.search.open) {
@@ -739,6 +780,25 @@ test "replacing: tab to the replacement, enter for one, alt+a for all after a y"
     try d.press("alt+a");
     try d.press("y");
     try testing.expectEqual(4, d.model().replaced);
+}
+
+test "the bar keeps to its columns: the query scrolls, then the message is cut" {
+    var d: Driver = undefined;
+    try startLines(&d, &.{"one two"});
+    defer finish(&d);
+    const search = &d.model().search;
+    search.styles = plain_styles;
+    search.query.styles = .{ .prompt = .{}, .cursor = .{} };
+    search.replacement.styles = search.query.styles;
+    try d.resize(.{ .width = 16, .height = 4 });
+    try d.press("ctrl+r");
+    try d.typeText("one t[w]");
+    try d.expectFrame("one two\n/one t[w]  1/1\n→ ");
+    try d.typeText("o and more");
+    try d.expectFrame("one two\n/d more   Patte…\n→ ");
+    try d.press("tab");
+    try d.typeText("a long replacement");
+    try d.expectFrame("one two\n/[w]o and more\n→ g replacement ");
 }
 
 test "the words come from messages" {

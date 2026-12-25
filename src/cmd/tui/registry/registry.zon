@@ -18,7 +18,7 @@
         .textarea = .{
             .summary = "A multi-line text editor that scrolls",
             .files = .{"textarea.zig"},
-            .requires = .{"search"},
+            .requires = .{ "input", "search" },
         },
         .editor = .{
             .summary = "A code editor: highlighting, diagnostics, brackets, auto-indent, find and replace",

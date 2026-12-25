@@ -57,7 +57,7 @@ line_numbers: bool = false,
 soft_wrap: bool = true,
 /// The first column shown, when not wrapping.
 x_offset: usize = 0,
-/// Columns the gutter takes: none without `line_numbers`.
+/// Columns the gutter takes: none without `line_numbers`, or on a screen too narrow for it.
 gutter: usize = 0,
 status: Status = .active,
 styles: Styles = .{},
@@ -180,6 +180,8 @@ fn wrap(pager: *Pager) Allocator.Error!void {
     // The number, at least four columns, then " │ ".
     const lines_total = std.mem.count(u8, pager.plain, "\n") + 1;
     pager.gutter = if (pager.line_numbers) @max(4, digits(lines_total)) + 3 else 0;
+    // A gutter wider than half the screen goes, for the text to have it.
+    if (2 * pager.gutter > pager.size.width) pager.gutter = 0;
     const limit = if (pager.soft_wrap) pager.textWidth() else std.math.maxInt(usize);
     const escapes = pager.escapes.items;
     var pen: Pen = .{};
@@ -268,6 +270,7 @@ pub fn update(pager: *Pager, msg: tui.Msg) tui.Cmd {
         },
         .resize => |size| {
             pager.size = size;
+            pager.search.resize(size.width);
             pager.wrap() catch {};
         },
         .mouse => |mouse| switch (mouse.button) {
@@ -411,7 +414,7 @@ pub fn view(pager: *const Pager, w: *Writer) Writer.Error!void {
     for (0..pager.bodyHeight()) |i| {
         const index = pager.offset + i;
         const row: ?Row = if (index < rows.len) rows[index] else null;
-        if (pager.line_numbers) try pager.writeGutter(&ink, base, row);
+        if (pager.gutter > 0) try pager.writeGutter(&ink, base, row);
         if (row) |r| {
             const from = pager.x_offset;
             const shown = if (pager.soft_wrap)
@@ -504,7 +507,7 @@ fn writeStatus(pager: *const Pager, ink: *Ink, base: Pen) Writer.Error!void {
     }
     if (pager.search.message.len > 0) {
         const message = pager.search.message;
-        try ink.write(over(base, .fromStyle(pager.styles.message)), message);
+        try pager.writeCut(ink, over(base, .fromStyle(pager.styles.message)), message);
         return ink.set(base);
     }
     const total = pager.rows.items.len;
@@ -512,9 +515,20 @@ fn writeStatus(pager: *const Pager, ink: *Ink, base: Pen) Writer.Error!void {
     const percent = if (total == 0) 100 else last * 100 / total;
     const first = @min(pager.offset + 1, total);
     var buffer: [80]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "{d}-{d} of {d} ({d}%)", .{ first, last, total, percent }) catch unreachable;
-    try ink.write(over(base, .fromStyle(pager.styles.status)), text);
+    const place = .{ first, last, total, percent };
+    var text = std.fmt.bufPrint(&buffer, "{d}-{d} of {d} ({d}%)", place) catch unreachable;
+    if (tui.width.of(text) > pager.size.width) {
+        text = std.fmt.bufPrint(&buffer, "{d}%", .{percent}) catch unreachable;
+    }
+    try pager.writeCut(ink, over(base, .fromStyle(pager.styles.status)), text);
     try ink.set(base);
+}
+
+/// Writes `text`, cut to the screen's width.
+fn writeCut(pager: *const Pager, ink: *Ink, pen: Pen, text: []const u8) Writer.Error!void {
+    if (pager.size.width == 0) return;
+    try ink.set(pen);
+    try tui.width.truncate(ink.w, text, pager.size.width, "…");
 }
 
 const testing = std.testing;
@@ -591,9 +605,9 @@ test "long lines wrap, and wrap again on resize" {
     var d: Driver = undefined;
     try startPager(&d, "alpha beta gamma\nx", .{ .width = 11, .height = 5 });
     defer finish(&d);
-    try d.expectFrame("alpha beta\ngamma\nx\n\n1-3 of 3 (100%)");
+    try d.expectFrame("alpha beta\ngamma\nx\n\n100%");
     try d.resize(.{ .width = 6, .height = 5 });
-    try d.expectFrame("alpha\nbeta\ngamma\nx\n1-4 of 4 (100%)");
+    try d.expectFrame("alpha\nbeta\ngamma\nx\n100%");
 }
 
 test "line numbers: blank where a line wraps on, ~ past the end" {
@@ -617,7 +631,7 @@ test "line numbers widen past 9999 lines" {
     try startWith(&d, pager, .{ .width = 20, .height = 3 });
     defer finish(&d);
     try d.press("G");
-    try d.expectFrame(" 9999 │ x\n10000 │ x\n9999-10000 of 10000 (100%)");
+    try d.expectFrame(" 9999 │ x\n10000 │ x\n100%");
 }
 
 test "without soft wrap, long lines are cut and scroll sideways" {
@@ -626,19 +640,19 @@ test "without soft wrap, long lines are cut and scroll sideways" {
     var d: Driver = undefined;
     try startWith(&d, pager, .{ .width = 6, .height = 3 });
     defer finish(&d);
-    try d.expectFrame("012345\nxy\n1-2 of 2 (100%)");
+    try d.expectFrame("012345\nxy\n100%");
     try d.press("right");
-    try d.expectFrame("6789ab\n\n1-2 of 2 (100%)");
+    try d.expectFrame("6789ab\n\n100%");
     try d.press("l");
-    try d.expectFrame("abcdef\n\n1-2 of 2 (100%)"); // as far as the widest line goes
+    try d.expectFrame("abcdef\n\n100%"); // as far as the widest line goes
     try d.press("left");
-    try d.expectFrame("456789\n\n1-2 of 2 (100%)");
+    try d.expectFrame("456789\n\n100%");
     try d.press("h");
     try d.press("h");
     try testing.expectEqual(0, d.model().x_offset);
     // A match off to the side scrolls into view.
     try searchFor(&d, "f");
-    try d.expectFrame("abcdef\n\n1-2 of 2 (100%)");
+    try d.expectFrame("abcdef\n\n100%");
     try expectBytes(&d, "abcde\x1b[7;38;5;212mf\x1b[0m");
 }
 
@@ -697,7 +711,7 @@ test "regular expressions, smart case, and a pattern that is none" {
     // Not a regular expression: searched for as typed, and said so.
     try searchFor(&d, "r(o");
     try testing.expectEqual(1, d.model().search.matches.items.len);
-    try d.expectFrameContains("Not a regular expression");
+    try d.expectFrameContains("Not a regular expre…");
     try expectBytes(&d, "er\x1b[7;38;5;212mr(o\x1b[0mr");
 }
 
@@ -705,7 +719,7 @@ test "a match a wrap breaks is highlighted on both rows" {
     var d: Driver = undefined;
     try startPager(&d, "abcdefgh", .{ .width = 4, .height = 4 });
     defer finish(&d);
-    try d.expectFrame("abcd\nefgh\n\n1-2 of 2 (100%)");
+    try d.expectFrame("abcd\nefgh\n\n100%");
     try searchFor(&d, "cdef");
     try expectBytes(&d, "ab\x1b[7;38;5;212mcd\x1b[0m");
     try expectBytes(&d, "\x1b[7;38;5;212mef\x1b[0mgh");
@@ -718,7 +732,7 @@ test "colored text keeps its colors across rows, and only the text is searched" 
     var d: Driver = undefined;
     try startPager(&d, text, .{ .width = 5, .height = 6 });
     defer finish(&d);
-    try d.expectFrame("ab cd\nef\nred\nplain\n31\n1-5 of 5 (100%)");
+    try d.expectFrame("ab cd\nef\nred\nplain\n31\n100%");
     try expectBytes(&d, "ab \x1b[31mcd\x1b[0m\n\x1b[31mef\x1b[0m\n\x1b[31mred\x1b[0m\nplain");
     try searchFor(&d, "31");
     try testing.expectEqual(1, d.model().search.matches.items.len);
@@ -734,13 +748,13 @@ test "sideways, colors and widths count only the text" {
     var d: Driver = undefined;
     try startWith(&d, pager, .{ .width = 6, .height = 2 });
     defer finish(&d);
-    try d.expectFrame("green \n1-1 of 1 (100%)");
+    try d.expectFrame("green \n100%");
     try d.press("right");
     // Still green, though the color began before the cut.
-    try d.expectFrame("and mo\n1-1 of 1 (100%)");
+    try d.expectFrame("and mo\n100%");
     try expectBytes(&d, "\x1b[32mand\x1b[0m mo");
     try d.press("l"); // as far as "green and more" goes
-    try d.expectFrame("d more\n1-1 of 1 (100%)");
+    try d.expectFrame("d more\n100%");
 }
 
 test "the text's style survives every other style" {
@@ -765,7 +779,7 @@ test "empty text" {
     var d: Driver = undefined;
     try startPager(&d, "", .{ .width = 10, .height = 2 });
     defer finish(&d);
-    try d.expectFrame("\n0-0 of 0 (100%)");
+    try d.expectFrame("\n100%");
 }
 
 test "the mouse wheel scrolls" {

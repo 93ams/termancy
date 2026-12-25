@@ -29,8 +29,9 @@
 //! length should not show either); `password` shows `mask` for each character.
 //! `cursorColumn` is where a real terminal cursor goes (`tui.Cursor`).
 //!
-//! With `width`, the input takes at most that many columns, prompt included: longer text
-//! scrolls sideways to keep the cursor in view (`offset` is where the view starts).
+//! The input takes at most `width` columns, prompt included, and never more than the
+//! terminal has (`terminal_width`, from `.resize`): longer text scrolls sideways to keep the
+//! cursor in view (`offset` is where the view starts).
 //!
 //! The cursor moves by grapheme cluster (see `tui.width`), so it never splits a character.
 //! The text grows with `gpa`; a keystroke that needs memory that is not there is dropped.
@@ -60,9 +61,12 @@ mask: []const u8 = "•",
 /// The most characters (grapheme clusters) the text may hold.
 char_limit: ?usize = null,
 /// The most columns the input takes, prompt and cursor included; longer text scrolls.
-/// Null: as wide as the text. Call `scroll` after changing it.
+/// Null: as wide as the text, up to the terminal. Call `scroll` after changing it.
 width: ?usize = null,
-/// Byte offset in `text` of the first character shown, when `width` cuts the text.
+/// The columns there are, which bound `width`: the terminal's, from the last resize, or
+/// what a parent gives the input (`resize`).
+terminal_width: ?usize = null,
+/// Byte offset in `text` of the first character shown, when the text is cut.
 offset: usize = 0,
 validate: ?Validator = null,
 /// Whether the cursor is drawn; a model holding several inputs focuses one.
@@ -156,7 +160,7 @@ pub fn acceptSuggestion(input: *Input) bool {
 /// The column of the cursor in the view: after the prompt and the text before it.
 pub fn cursorColumn(input: *const Input) usize {
     const before = input.value()[input.offset..input.cursor];
-    return tui.width.of(input.prompt) + input.shownWidth(before);
+    return input.promptColumns() + input.shownWidth(before);
 }
 
 /// The columns `text` takes as shown: masked, hidden, or as it is.
@@ -166,13 +170,30 @@ fn shownWidth(input: *const Input, text: []const u8) usize {
     return tui.width.of(text);
 }
 
-/// The columns `width` leaves for the text after the prompt, the cursor's included.
-fn textColumns(input: *const Input) ?usize {
-    const width = input.width orelse return null;
-    return @max(width -| tui.width.of(input.prompt), 1);
+/// The most columns a row takes; null before a resize, without a `width`.
+fn columnLimit(input: *const Input) ?usize {
+    return tui.layout.narrower(input.width, input.terminal_width);
 }
 
-/// Moves `offset` so the cursor shows within `width`, keeping as much text in view as
+/// The columns of the prompt, cut when it would leave the text too few.
+fn promptColumns(input: *const Input) usize {
+    const want = tui.width.of(input.prompt);
+    return tui.layout.beside(want, input.columnLimit() orelse return want);
+}
+
+/// The columns there are for the text after the prompt, the cursor's included.
+fn textColumns(input: *const Input) ?usize {
+    const limit = input.columnLimit() orelse return null;
+    return @max(limit -| input.promptColumns(), 1);
+}
+
+/// Bounds the input by `columns`, the space a parent has for it.
+pub fn resize(input: *Input, columns: usize) void {
+    input.terminal_width = columns;
+    input.scroll();
+}
+
+/// Moves `offset` so the cursor shows within the columns there are, keeping as much text in view as
 /// fits.
 pub fn scroll(input: *Input) void {
     const columns = input.textColumns() orelse {
@@ -326,6 +347,7 @@ pub fn update(input: *Input, msg: tui.Msg) tui.Cmd {
             _ = input.handleKey(key);
         },
         .paste => |text| input.insert(text) catch {},
+        .resize => |size| input.resize(size.width),
         else => {},
     }
     return .none;
@@ -447,7 +469,7 @@ fn erase(input: *Input, from: usize, to: usize, kind: Edit) void {
 }
 
 pub fn view(input: *const Input, w: *Writer) Writer.Error!void {
-    try input.styles.prompt.paint(w, input.prompt);
+    try writePrompt(w, input.prompt, input.styles.prompt, input.promptColumns());
     if (input.text.items.len == 0) {
         try input.writePlaceholder(w);
     } else {
@@ -455,8 +477,22 @@ pub fn view(input: *const Input, w: *Writer) Writer.Error!void {
     }
     if (input.message) |message| {
         try w.writeByte('\n');
-        try input.styles.message.paint(w, message);
+        try input.styles.message.paintWrapped(w, message, input.columnLimit());
     }
+}
+
+/// Writes `prompt`, cut to exactly `columns` when it is wider, so the cursor is where
+/// `cursorColumn` says.
+pub fn writePrompt(
+    w: *Writer,
+    prompt: []const u8,
+    style: tui.Style,
+    columns: usize,
+) Writer.Error!void {
+    if (tui.width.of(prompt) <= columns) return style.paint(w, prompt);
+    try style.writeSgr(w);
+    try tui.width.cut(w, prompt, 0, columns);
+    if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
 }
 
 fn writePlaceholder(input: *const Input, w: *Writer) Writer.Error!void {
@@ -487,7 +523,7 @@ fn writeText(input: *const Input, w: *Writer) Writer.Error!void {
         if (input.focused) try input.styles.cursor.paint(w, " ");
         return;
     }
-    // With a width, what fits from `offset`, and the cursor's column after it.
+    // Within a width, what fits from `offset`, and the cursor's column after it.
     var left = input.textColumns() orelse std.math.maxInt(usize);
     var it: tui.width.Iterator = .{ .bytes = text, .index = input.offset };
     var start = input.offset;
@@ -877,4 +913,42 @@ test "undo_limit keeps the latest steps, and 0 turns undo off" {
     try off.setValue("a");
     try testing.expect(!off.undo());
     try testing.expectEqualStrings("a", off.value());
+}
+
+test "without a width, a long paste scrolls within the terminal, the cursor in view" {
+    var d: Driver = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .styles = .{ .prompt = .{}, .cursor = .{} },
+    }, .{ .program = .{ .size = .{ .width = 12, .height = 4 } } });
+    defer d.deinit();
+    try d.paste("0123456789 中文字 end");
+    try d.expectFrame("> 文字 end ");
+    try testing.expectEqual(10, d.model().cursorColumn());
+    try d.press("home");
+    try d.expectFrame("> 0123456789");
+    try testing.expectEqual(2, d.model().cursorColumn());
+    // A width past the terminal's is the terminal's.
+    d.model().width = 50;
+    try d.press("end");
+    try d.expectFrame("> 文字 end ");
+    try d.resize(.{ .width = 40, .height = 4 });
+    try d.expectFrame("> 0123456789 中文字 end ");
+}
+
+test "a long prompt leaves room for the text, and a message wraps" {
+    var d: Driver = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .prompt = "Your full name: ",
+        .styles = .{ .prompt = .{}, .cursor = .{}, .message = .{} },
+        .validate = struct {
+            fn no(_: []const u8) ?[]const u8 {
+                return "not a name we know";
+            }
+        }.no,
+    }, .{ .program = .{ .size = .{ .width = 10, .height = 6 } } });
+    defer d.deinit();
+    try d.typeText("Grace");
+    try d.press("enter");
+    try d.expectFrame("Your face \nnot a name\nwe know");
+    try testing.expectEqual(9, d.model().cursorColumn());
 }

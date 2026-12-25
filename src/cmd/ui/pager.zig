@@ -371,8 +371,8 @@ test "--width and --height size the box, at most the terminal; its colors surviv
         "│ two        │\n" ++
         "│ three      │\n" ++
         "│            │\n" ++
-        "│ 1-3 of 3 … │\n" ++
+        "│ 100%       │\n" ++
         "╰────────────╯");
     // The status line blue and dim, then blue again.
-    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "\x1b[34m \x1b[2m1-3 of 3 …\x1b[0;34m") != null);
+    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "\x1b[34m \x1b[2m100%\x1b[0;34m") != null);
 }

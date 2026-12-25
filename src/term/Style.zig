@@ -256,6 +256,57 @@ pub fn paint(style: Style, w: *Writer, text: []const u8) Writer.Error!void {
     try w.writeAll(ansi.reset);
 }
 
+/// `paint`, with `text` word-wrapped to `columns` when it is wider (null: never), each row
+/// painted on its own.
+pub fn paintWrapped(
+    style: Style,
+    w: *Writer,
+    text: []const u8,
+    columns: ?usize,
+) Writer.Error!void {
+    const limit = @max(columns orelse return style.paint(w, text), 1);
+    if (display.of(text) <= limit) return style.paint(w, text);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        var rows: display.Wrapper = .init(line, limit);
+        while (rows.next()) |row| : (first = false) {
+            if (!first) try w.writeByte('\n');
+            try style.paint(w, row.bytes);
+        }
+    }
+}
+
+/// `paint`, with the single line `text` cut to `columns` (null: never), "…" marking the cut.
+pub fn paintCut(
+    style: Style,
+    w: *Writer,
+    text: []const u8,
+    columns: ?usize,
+) Writer.Error!void {
+    const limit = columns orelse return style.paint(w, text);
+    if (limit == 0) return;
+    if (display.of(text) <= limit) return style.paint(w, text);
+    try style.writeSgr(w);
+    try display.truncate(w, text, limit, "…");
+    if (style.hasSgr()) try w.writeAll(ansi.reset);
+}
+
+/// This style, or when `text` rendered in it is wider than `columns` (null: never), with a
+/// `width` that wraps the text so the whole block, border and margin included, fits.
+pub fn within(style: Style, columns: ?usize, text: []const u8) Style {
+    const limit = columns orelse return style;
+    if (style.size(text).width <= limit) return style;
+    const border: usize = if (style.border == null)
+        0
+    else
+        @as(usize, @intFromBool(style.border_sides.left)) + @intFromBool(style.border_sides.right);
+    var fitting = style;
+    fitting.width = limit -| (style.margin.left + style.margin.right + border);
+    fitting.max_width = limit;
+    return fitting;
+}
+
 /// Writes `text` laid out as a block in this style. Lines are separated by `\n`; there is
 /// no trailing newline.
 pub fn render(style: Style, w: *Writer, text: []const u8) Writer.Error!void {
@@ -754,6 +805,24 @@ test "render: borders" {
     const thick: Style = .{ .border = .thick, .margin = .{ .left = 1 } };
     try expectRender(" ┏━┓\n ┃x┃\n ┗━┛", thick, "x");
     try expectRender("╔══╗\n║中║\n╚══╝", .{ .border = .double }, "中");
+}
+
+test "paintWrapped, paintCut, and within keep to the columns" {
+    var buffer: [256]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    const bold: Style = .{ .bold = true };
+    try bold.paintWrapped(&w, "one two", 10);
+    try bold.paintWrapped(&w, "one two\nx", 4);
+    try testing.expectEqualStrings("\x1b[1mone two\x1b[0m" ++
+        "\x1b[1mone\x1b[0m\n\x1b[1mtwo\x1b[0m\n\x1b[1mx\x1b[0m", w.buffered());
+    w = .fixed(&buffer);
+    try bold.paintCut(&w, "one", 3);
+    try bold.paintCut(&w, "one two", 4);
+    try bold.paintCut(&w, "one", 0);
+    try testing.expectEqualStrings("\x1b[1mone\x1b[0m\x1b[1mone…\x1b[0m", w.buffered());
+    const box: Style = .{ .border = .rounded, .padding = .symmetric(0, 1) };
+    try testing.expectEqual(box, box.within(20, "one two"));
+    try testing.expectEqual(layout.Size{ .width = 8, .height = 4 }, box.within(8, "one two").size("one two"));
 }
 
 test "render: width wraps and aligns" {

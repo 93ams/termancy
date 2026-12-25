@@ -52,8 +52,10 @@ offset: usize = 0,
 x_offset: usize = 0,
 /// Rows of diff shown; null fits the terminal less the status line.
 height: ?usize = null,
-/// Columns; null takes the terminal's.
+/// Columns; null takes the terminal's, which bound them too.
 width: ?usize = null,
+/// The terminal's columns, from the last resize.
+terminal_width: ?usize = null,
 screen: tui.Size = .{ .width = 80, .height = 24 },
 keys: tui.Keymap(Action) = default_keys,
 styles: Styles = .{},
@@ -324,7 +326,8 @@ pub fn shown(dv: *const DiffView) usize {
 }
 
 fn columns(dv: *const DiffView) usize {
-    return @max(10, dv.width orelse dv.screen.width);
+    const limit = tui.layout.narrower(dv.width, dv.terminal_width) orelse dv.screen.width;
+    return @max(5, limit); // a column for each side of a split, around its line
 }
 
 pub fn update(dv: *DiffView, msg: tui.Msg) tui.Cmd {
@@ -350,6 +353,8 @@ pub fn update(dv: *DiffView, msg: tui.Msg) tui.Cmd {
         },
         .resize => |size| {
             dv.screen = size;
+            dv.terminal_width = size.width;
+            dv.search.resize(dv.columns());
             dv.scrollBy(0);
         },
         .paste => |text| if (dv.search.open) {
@@ -473,7 +478,7 @@ pub fn view(dv: *const DiffView, w: *Writer) Writer.Error!void {
     const all = dv.rows();
     const height = dv.shown();
     if (all.len == 0 or dv.unified_hunks.len == 0) {
-        try dv.styles.status.paint(w, dv.messages.no_differences);
+        try dv.styles.status.paintCut(w, dv.messages.no_differences, dv.columns());
         for (1..height) |_| try w.writeByte('\n');
     } else {
         const number_width = digits(@max(dv.old_lines.len, dv.new_lines.len));
@@ -489,20 +494,28 @@ pub fn view(dv: *const DiffView, w: *Writer) Writer.Error!void {
     }
     try w.writeByte('\n');
     if (dv.search.open) return dv.search.view(w);
-    var status: [256]u8 = undefined;
+    // The names, as far as they fit, before the numbers.
+    var numbers: [64]u8 = undefined;
     const max = dv.maxOffset();
     const percent = if (max == 0) 100 else dv.offset * 100 / max;
-    try dv.styles.status.paint(w, std.fmt.bufPrint(&status, "{s} → {s}  {d}/{d}  {d}%", .{
-        dv.old_name,
-        dv.new_name,
-        dv.currentHunk(),
-        dv.hunks().len,
-        percent,
-    }) catch "");
+    const place = .{ dv.currentHunk(), dv.hunks().len, percent };
+    const progress = std.fmt.bufPrint(&numbers, "  {d}/{d}  {d}%", place) catch "";
+    var names: [256]u8 = undefined;
+    const title = std.fmt.bufPrint(&names, "{s} → {s}", .{ dv.old_name, dv.new_name }) catch "";
+    var line: [1024]u8 = undefined;
+    var lw: Writer = .fixed(&line);
+    const room = dv.columns() -| tui.width.of(progress);
+    tui.width.truncate(&lw, title, room, "…") catch {};
+    lw.writeAll(progress) catch {};
+    var count: [128]u8 = undefined;
+    var cw: Writer = .fixed(&count);
     if (dv.search.active()) {
-        try w.writeAll("  ");
-        try dv.search.writeCount(w);
+        cw.writeAll("  ") catch {};
+        dv.search.writeCount(&cw) catch {};
     }
+    const used = tui.width.of(lw.buffered());
+    try dv.styles.status.paintCut(w, lw.buffered(), dv.columns());
+    if (used < dv.columns()) try tui.width.truncate(w, cw.buffered(), dv.columns() - used, "…");
 }
 
 fn digits(n: usize) usize {

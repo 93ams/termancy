@@ -304,6 +304,9 @@ pub fn update(log: *LogView, msg: tui.Msg) tui.Cmd {
         },
         .resize => |size| {
             log.screen = size;
+            log.search.resize(size.width);
+            // A column left for the "…" of a status that is cut.
+            log.query.resize(size.width -| 1);
             log.scrollBy(0);
         },
         else => {},
@@ -410,9 +413,12 @@ pub fn view(log: *const LogView, w: *Writer) Writer.Error!void {
     }
     try w.writeByte('\n');
     if (log.search.open) return log.search.view(w);
+    // One line of the filter and the status, the end cut where both do not fit.
+    var line: Writer.Allocating = .init(log.gpa);
+    defer line.deinit();
     if (log.typing or log.query.value().len > 0) {
-        try log.query.view(w);
-        try w.writeAll("  ");
+        try log.query.view(&line.writer);
+        try line.writer.writeAll("  ");
     }
     var buffer: [128]u8 = undefined;
     var status: Writer = .fixed(&buffer);
@@ -424,7 +430,8 @@ pub fn view(log: *const LogView, w: *Writer) Writer.Error!void {
         status.writeAll("  ") catch {};
         log.search.writeCount(&status) catch {};
     }
-    try log.styles.status.paint(w, status.buffered());
+    try log.styles.status.paint(&line.writer, status.buffered());
+    try tui.width.truncate(w, line.written(), width, "…");
 }
 
 const testing = std.testing;

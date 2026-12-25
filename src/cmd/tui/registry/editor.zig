@@ -54,7 +54,7 @@ diagnostics: []const Diagnostic = &.{},
 signs: bool = true,
 /// Take the terminal's size on a resize.
 fit: bool = false,
-/// The terminal's size, from the last resize, with `fit`.
+/// The terminal's size, from the last resize.
 screen: ?tui.Size = null,
 /// The tokens of the text, in order, as last highlighted.
 spans: std.ArrayList(Span) = .empty,
@@ -174,7 +174,9 @@ pub fn update(ed: *Editor, msg: tui.Msg) tui.Cmd {
         .resize => |size| ed.screen = size,
         else => {},
     }
-    const cmd = ed.area.update(msg);
+    var passed = msg;
+    if (msg == .resize) passed.resize.width -|= sign_width * @as(u16, @intFromBool(ed.signs));
+    const cmd = ed.area.update(passed);
     ed.refresh();
     return cmd;
 }
@@ -497,7 +499,8 @@ pub fn view(ed: *const Editor, w: *Writer) Writer.Error!void {
     const style = ed.styles.of(diagnostic.severity);
     try style.paint(w, sign(diagnostic.severity));
     try w.writeByte(' ');
-    try style.paint(w, diagnostic.message);
+    const columns: ?usize = if (ed.screen) |size| size.width -| 2 else null;
+    try style.paintCut(w, diagnostic.message, columns);
 }
 
 const testing = std.testing;

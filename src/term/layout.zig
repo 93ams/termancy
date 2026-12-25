@@ -37,6 +37,29 @@ pub fn size(block: []const u8) Size {
     return .{ .width = width.of(block), .height = std.mem.count(u8, block, "\n") + 1 };
 }
 
+/// The narrower of two widths, null being no limit: a width asked for, bounded by the
+/// terminal's once it is known.
+pub fn narrower(a: ?usize, b: ?usize) ?usize {
+    return @min(a orelse return b, b orelse return a);
+}
+
+/// Columns for a label or prompt `want` wide in a row of `total` whose rest needs room: all
+/// it wants, but leaving the rest four columns, or half of a row too narrow for that.
+pub fn beside(want: usize, total: usize) usize {
+    return @min(want, @max(total -| 4, total / 2));
+}
+
+test "narrower and beside" {
+    try testing.expectEqual(null, narrower(null, null));
+    try testing.expectEqual(3, narrower(null, 3));
+    try testing.expectEqual(3, narrower(3, null));
+    try testing.expectEqual(3, narrower(5, 3));
+    try testing.expectEqual(2, beside(2, 80));
+    try testing.expectEqual(6, beside(20, 10));
+    try testing.expectEqual(2, beside(20, 5));
+    try testing.expectEqual(0, beside(20, 1));
+}
+
 /// How much of a row or column one part of a `split` takes.
 pub const Constraint = union(enum) {
     /// Exactly this many cells, as far as there are.

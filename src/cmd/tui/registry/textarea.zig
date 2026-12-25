@@ -43,6 +43,7 @@ const std = @import("std");
 const tui = @import("tui");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
+const Input = @import("input.zig");
 const Search = @import("search.zig");
 
 pub const Status = enum { active, submitted, canceled };
@@ -62,8 +63,11 @@ char_limit: ?usize = null,
 /// The most lines (rows, with `width`) shown; null shows them all.
 height: ?usize = null,
 /// The most columns a row takes, prompt and line number included: longer lines wrap.
-/// Null: lines are as long as they are. Call `scroll` after changing it.
+/// Null: up to the terminal's. Call `scroll` after changing it.
 width: ?usize = null,
+/// The columns there are, which bound `width`: the terminal's, from the last resize, or
+/// what a parent gives the textarea in a `.resize`.
+terminal_width: ?usize = null,
 /// The most lines the text may have: what is typed or pasted stops at a line break past
 /// them.
 max_lines: ?usize = null,
@@ -295,6 +299,10 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
         .paste => |text| if (area.searching()) {
             area.searchEvent(area.search.?.paste(text, area, .{ .at = area.cursor }));
         } else area.insert(text) catch {},
+        .resize => |size| {
+            area.terminal_width = size.width;
+            area.scroll();
+        },
         else => {},
     }
     return .none;
@@ -402,10 +410,18 @@ fn moveLine(area: *Textarea, direction: Direction) void {
 
 /// Scrolls so the cursor's row is shown.
 pub fn scroll(area: *Textarea) void {
+    area.fitSearch();
     const height = area.height orelse return;
     const row = area.cursorRow();
     if (row < area.offset) area.offset = row;
     if (row >= area.offset + height) area.offset = row + 1 - @max(height, 1);
+}
+
+/// Gives the search bar the textarea's columns.
+fn fitSearch(area: *Textarea) void {
+    const search = &(area.search orelse return);
+    const limit = area.columnLimit() orelse return;
+    if (search.columns != limit) search.resize(limit);
 }
 
 /// One row of the view: a line, or with `width` the part of one that fits.
@@ -450,7 +466,8 @@ pub const Rows = struct {
 
 /// The end of a row from `start`: up to the last space that fits in `columns`, or for a
 /// word longer than that, as many characters as fit (at least one). A space at the edge
-/// stays on the row, in the column kept for the cursor.
+/// stays on the row, in the column kept for the cursor, unless it ends the line: the
+/// cursor has no column after it then, so it goes to the next row.
 fn rowEnd(line: []const u8, start: usize, columns: usize) usize {
     var it: tui.width.Iterator = .{ .bytes = line, .index = start };
     var used: usize = 0;
@@ -459,7 +476,7 @@ fn rowEnd(line: []const u8, start: usize, columns: usize) usize {
     while (it.next()) |cluster| {
         const space = cluster.bytes[0] == ' ';
         if (used + cluster.width > columns and end > start) {
-            if (space) return it.index;
+            if (space) return if (it.index < line.len) it.index else end;
             return if (after_space > start) after_space else end;
         }
         used += cluster.width;
@@ -474,20 +491,33 @@ pub fn viewRows(area: *const Textarea) Rows {
     return .{ .text = area.value(), .columns = area.textColumns() };
 }
 
-/// The columns a row has for text: `width` less the prompt, the line number, and a column
-/// for the cursor at the end of a full row.
-fn textColumns(area: *const Textarea) usize {
-    const width = area.width orelse return std.math.maxInt(usize);
-    return @max(width -| tui.width.of(area.prompt) -| area.gutter() -| 1, 1);
+/// The most columns a row takes; null before a resize, without a `width`.
+fn columnLimit(area: *const Textarea) ?usize {
+    return tui.layout.narrower(area.width, area.terminal_width);
 }
 
-/// The columns the line numbers take, a space after them included.
+/// The columns of the prompt, cut when it would leave the text too few.
+fn promptColumns(area: *const Textarea) usize {
+    const want = tui.width.of(area.prompt);
+    return tui.layout.beside(want, area.columnLimit() orelse return want);
+}
+
+/// The columns a row has for text: those there are less the prompt, the line number, and a
+/// column for the cursor at the end of a full row.
+fn textColumns(area: *const Textarea) usize {
+    const limit = area.columnLimit() orelse return std.math.maxInt(usize);
+    return @max(limit -| area.promptColumns() -| area.gutter() -| 1, 1);
+}
+
+/// The columns the line numbers take, a space after them included; none where they would
+/// take half of what the prompt leaves.
 fn gutter(area: *const Textarea) usize {
     if (!area.line_numbers) return 0;
     var digits: usize = 1;
     var n = std.mem.count(u8, area.value(), "\n") + 1;
     while (n >= 10) : (n /= 10) digits += 1;
-    return digits + 1;
+    const limit = area.columnLimit() orelse return digits + 1;
+    return if (2 * (digits + 1) >= limit -| area.promptColumns()) 0 else digits + 1;
 }
 
 /// The row the cursor is on, from the first.
@@ -514,7 +544,7 @@ pub fn cursorPosition(area: *const Textarea) Position {
     const before = tui.width.of(text[start..area.cursor]);
     return .{
         .row = index -| area.offset,
-        .column = tui.width.of(area.prompt) + area.gutter() + before,
+        .column = area.promptColumns() + area.gutter() + before,
     };
 }
 
@@ -562,7 +592,7 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
         shown += 1;
         const on_line = area.focused and row.start >= line.start and row.end <= line.end;
         try writeGutter(w, styler, if (row.first) number - 1 else null);
-        try area.styles.prompt.paint(w, area.prompt);
+        try Input.writePrompt(w, area.prompt, area.styles.prompt, area.promptColumns());
         try area.writeNumber(w, if (row.first) number else null, on_line);
         if (text.len == 0) {
             try area.writePlaceholder(w);
@@ -575,9 +605,9 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
     while (shown < height) : (shown += 1) {
         try w.writeByte('\n');
         try writeGutter(w, styler, null);
-        try area.styles.prompt.paint(w, area.prompt);
+        try Input.writePrompt(w, area.prompt, area.styles.prompt, area.promptColumns());
         try area.writeNumber(w, null, false);
-        try area.styles.end_of_buffer.paint(w, filler);
+        try area.styles.end_of_buffer.paintCut(w, filler, area.textColumns());
     }
 }
 
@@ -686,6 +716,7 @@ fn searchKey(area: *Textarea, key: tui.input.Key) bool {
         search.useMessages(area.messages);
         area.search = search;
     }
+    area.fitSearch();
     if (replace) area.search.?.openReplace() else area.search.?.openFind();
     return true;
 }
@@ -1143,4 +1174,40 @@ test "without searchable, ctrl+f still moves right" {
     try testing.expect(area.handleKey(try .parse("ctrl+f")));
     try testing.expectEqual(1, area.cursor);
     try testing.expect(area.search == null);
+}
+
+test "without a width, lines wrap at the terminal's, the prompt and numbers giving way" {
+    var d: Driver = undefined;
+    try startArea(&d, .{
+        .gpa = testing.allocator,
+        .prompt = "| ",
+        .line_numbers = true,
+        .styles = .{ .prompt = .{}, .cursor = .{}, .line_number = .{} },
+    });
+    defer d.deinit();
+    try d.resize(.{ .width = 12, .height = 8 });
+    try d.typeText("one two three");
+    try d.expectFrame("| 1 one two \n|   three ");
+    try testing.expectEqual(Position{ .row = 1, .column = 9 }, d.model().cursorPosition());
+    // Too narrow for the numbers.
+    d.model().prompt = "a long prompt ";
+    try d.resize(.{ .width = 8, .height = 8 });
+    try d.expectFrame("a loone \na lotwo \na lothr\na loee ");
+    try testing.expectEqual(Position{ .row = 3, .column = 6 }, d.model().cursorPosition());
+}
+
+test "a space at the edge that ends the line goes to the next row, with the cursor" {
+    var d: Driver = undefined;
+    try startArea(&d, .{
+        .gpa = testing.allocator,
+        .prompt = "",
+        .styles = .{ .cursor = .{} },
+    });
+    defer d.deinit();
+    try d.resize(.{ .width = 5, .height = 8 });
+    try d.typeText("abcd ");
+    try d.expectFrame("abcd\n  ");
+    try testing.expectEqual(Position{ .row = 1, .column = 1 }, d.model().cursorPosition());
+    try d.typeText("e");
+    try d.expectFrame("abcd \ne ");
 }
