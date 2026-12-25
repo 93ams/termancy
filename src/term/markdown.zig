@@ -38,6 +38,9 @@ pub const Options = struct {
     /// Highlights code blocks before the built-in languages do, such as TextMate grammars
     /// (`highlight.Grammar.Set.highlighter`).
     code: ?Highlighter = null,
+    /// Mark where paragraphs are broken to fit (`wrap_mark`), so that text selected in a
+    /// frame is copied as the lines it was; not for output to a terminal.
+    mark_wraps: bool = false,
 };
 
 /// A highlighter of code blocks: `write` writes one and returns true, or returns false for
@@ -1385,7 +1388,11 @@ const Renderer = struct {
         room: usize,
     ) (Writer.Error || Allocator.Error)!void {
         var wrapped: Writer.Allocating = .init(r.arena);
-        try display.wrapStyled(&wrapped.writer, text, @max(room, 10));
+        const limit = @max(room, 10);
+        if (r.options.mark_wraps)
+            try display.wrapStyledMarked(&wrapped.writer, text, limit)
+        else
+            try display.wrapStyled(&wrapped.writer, text, limit);
         var lines = std.mem.splitScalar(u8, wrapped.written(), '\n');
         var first = true;
         while (lines.next()) |line| {

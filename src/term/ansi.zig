@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 const Writer = std.Io.Writer;
 const capability = @import("capability.zig");
 const zone = @import("zone.zig");
+const wrap_mark = @import("wrap_mark.zig");
 
 /// Control Sequence Introducer.
 pub const csi = "\x1b[";
@@ -727,8 +728,8 @@ pub fn strip(w: *Writer, text: []const u8) Writer.Error!void {
 
 /// Writes `text` with its SGR colors lowered to what `level` can show: RGB to the nearest
 /// palette entry, palette entries to the nearest ANSI color, and, at `.none`, colors
-/// dropped while bold, underline, and the other attributes stay. Zone marks (`zone`) are
-/// dropped; other escapes pass through.
+/// dropped while bold, underline, and the other attributes stay. Zone marks (`zone`) and
+/// wrap marks (`wrap_mark`) are dropped; other escapes pass through.
 pub fn downsample(w: *Writer, text: []const u8, level: capability.Color) Writer.Error!void {
     var i: usize = 0;
     while (i < text.len) {
@@ -737,7 +738,7 @@ pub fn downsample(w: *Writer, text: []const u8, level: capability.Color) Writer.
         if (next == text.len) break;
         const len = sequenceLen(text[next..]);
         const sequence = text[next..][0..len];
-        if (zone.isMark(sequence)) {
+        if (zone.isMark(sequence) or wrap_mark.isMark(sequence)) {
             // Not for the terminal.
         } else if (level == .truecolor or !isSgr(sequence)) {
             try w.writeAll(sequence);
@@ -1047,7 +1048,8 @@ test "Color.writeParams" {
 test "downsample and strip drop zone marks" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    const marked = osc ++ "7700;1;2" ++ st ++ "x" ++ osc ++ "7700" ++ st ++ osc ++ "2;t" ++ st;
+    const marked = osc ++ "7700;1;2" ++ st ++ "x" ++ osc ++ "7700" ++ st ++
+        osc ++ "7702;1" ++ st ++ osc ++ "2;t" ++ st;
     try downsample(&out.writer, marked, .ansi256);
     try testing.expectEqualStrings("x" ++ osc ++ "2;t" ++ st, out.written());
     out.clearRetainingCapacity();

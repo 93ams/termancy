@@ -739,6 +739,41 @@ test "ctrl+v pastes where a text field is active, line breaks as spaces in one-l
     }
 }
 
+/// Selects all `model` shows of `text` in a narrow full-screen program: it is copied as it
+/// was, whatever rows it took.
+fn expectSelectedWhole(comptime Model: type, model: Model, text: []const u8) !void {
+    const tui = @import("tui");
+    var d: tui.testing.Driver(Model) = try .init(testing.allocator, model, .{ .program = .{
+        .alt_screen = true,
+        .mouse = true,
+        .size = .{ .width = 16, .height = 9 },
+        .selection = .{},
+    } });
+    defer d.deinit();
+    try d.drag(.{ .x = 0, .y = 0 }, .{ .x = 15, .y = 7 });
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try d.program.selection.write(&d.program.cells, &out.writer);
+    try testing.expectEqualStrings(text, std.mem.trim(u8, out.written(), " \n"));
+}
+
+test "a line a component wraps is copied as one line" {
+    const Pager = @import("pager.zig");
+    const Viewport = @import("viewport.zig");
+    const Textarea = @import("textarea.zig");
+    const gpa = testing.allocator;
+    const text = "some words of a line,  then more\nand another";
+    try expectSelectedWhole(Viewport, .{ .content = text, .height = 8 }, text);
+    try expectSelectedWhole(Pager, try .init(gpa, text), text);
+    try expectSelectedWhole(Markdown, .{
+        .gpa = gpa,
+        .source = "some words of a line, then more",
+    }, "some words of a line, then more");
+    var area: Textarea = .{ .gpa = gpa, .prompt = "┃ " };
+    try area.setValue(text);
+    try expectSelectedWhole(Textarea, area, "┃ some words of a line,  then more\n┃ and another");
+}
+
 test "ctrl+v and a paste edit the open cell of a table and a tree table" {
     const tui = @import("tui");
     const Cells = struct {

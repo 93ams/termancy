@@ -14,8 +14,9 @@
 //! SGR colors and attributes (`Pen`), OSC 8 hyperlinks, `\n` to start a row, and tabs to
 //! the next multiple of 8. Zone marks (`zone`) take no cells and are recorded in `zones`;
 //! images placed with `graphics.place` are recorded in `graphics`, with their escape
-//! sequences, where their first cell is. Other escape sequences take no cells and are
-//! dropped.
+//! sequences, where their first cell is; where a line was broken to fit, by a view that
+//! marks it (`wrap_mark`) or by `layout` itself, is recorded in `wraps`. Other escape
+//! sequences take no cells and are dropped.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -27,6 +28,7 @@ const display = @import("width.zig");
 const Parser = @import("Parser.zig");
 const Pen = @import("Pen.zig");
 const vt = @import("vt.zig");
+const wrap_mark = @import("wrap_mark.zig");
 const zone = @import("zone.zig");
 const placed_images = @import("graphics.zig");
 
@@ -48,6 +50,11 @@ zones: zone.Map = .{},
 graphics: std.ArrayList(Graphic) = .empty,
 /// Their escape sequences, one after another.
 graphic_bytes: std.ArrayList(u8) = .empty,
+/// Where lines were broken to fit, in order.
+wraps: std.ArrayList(Wrap) = .empty,
+
+/// An end or a start of broken text, `column` being the one after or of the text there.
+pub const Wrap = struct { row: usize, column: usize, mark: wrap_mark.Mark };
 
 /// An image placed at `row`, `column`, covering `columns` by `rows` cells.
 pub const Graphic = struct {
@@ -97,6 +104,7 @@ pub fn deinit(b: *Buffer) void {
     b.zones.deinit(b.gpa);
     b.graphics.deinit(b.gpa);
     b.graphic_bytes.deinit(b.gpa);
+    b.wraps.deinit(b.gpa);
     b.* = undefined;
 }
 
@@ -114,6 +122,7 @@ pub fn reset(b: *Buffer, width: usize, rows: usize) Allocator.Error!void {
     b.zones.spans.clearRetainingCapacity();
     b.graphics.clearRetainingCapacity();
     b.graphic_bytes.clearRetainingCapacity();
+    b.wraps.clearRetainingCapacity();
     try b.addRows(rows);
 }
 
@@ -145,6 +154,14 @@ pub fn window(b: *Buffer, first: usize, count: usize) void {
             i += 1;
         }
     }
+    var marks: usize = 0;
+    for (b.wraps.items) |wrap| {
+        if (wrap.row < start or wrap.row - start >= kept) continue;
+        b.wraps.items[marks] = wrap;
+        b.wraps.items[marks].row -= start;
+        marks += 1;
+    }
+    b.wraps.shrinkRetainingCapacity(marks);
     // shortcut: an image partly outside the rows kept is dropped, not cut; crop it (kitty's
     // source rectangle) if scrolled images must show in part.
     var g: usize = 0;
@@ -259,7 +276,9 @@ const TextWriter = struct {
         if (tw.c + cluster_width > tw.right) {
             if (!tw.wrap) return;
             if (cluster_width > tw.right - tw.left) return;
+            try tw.wrapMark(.{ .end = 0 });
             try tw.newline();
+            try tw.wrapMark(.start);
             try tw.carryParts();
         }
         const b = tw.buffer;
@@ -279,6 +298,10 @@ const TextWriter = struct {
             .link = tw.link,
         };
         tw.c += cluster_width;
+    }
+
+    fn wrapMark(tw: *TextWriter, m: wrap_mark.Mark) Allocator.Error!void {
+        try tw.buffer.wraps.append(tw.buffer.gpa, .{ .row = tw.r, .column = tw.c, .mark = m });
     }
 
     /// Ends the open parts where the row's text ends.
@@ -380,6 +403,12 @@ const TextWriter = struct {
             }
             if (zone.Mark.parse(data)) |m| {
                 s.tw.mark(m) catch {
+                    s.failed = true;
+                };
+                return;
+            }
+            if (wrap_mark.Mark.parse(data)) |m| {
+                s.tw.wrapMark(m) catch {
                     s.failed = true;
                 };
                 return;

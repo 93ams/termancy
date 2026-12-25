@@ -221,6 +221,11 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   through OSC 52 on release or on `y` (`Selection.Options` sets the modifiers a press
   needs, the copy key, and whether release copies). Escape, a click, a resize, or a change
   to the text under it clears it. Clicks and the press of a drag still reach the model.
+  A line broken to fit is copied as the one line it was: those the frame itself wraps, and
+  those of `viewport`, `pager`, `textarea`, `editor`, and `markdown`, with the spaces
+  dropped at the break put back. A view of your own marks its breaks with
+  `term.width.Row.writeMarked` (or `wrapStyledMarked`, or `term.wrap_mark`); text beside
+  other text stays on its rows unless a rectangle selects it alone.
 - `Options.queries` asks the terminal for its colors (dark or light, `Rgb.isDark`), whether it
   knows a mode, and the kitty keyboard protocol; replies arrive as `.report` messages.
 - `Program.Options.kitty_keyboard` asks the terminal for the kitty keyboard protocol, for

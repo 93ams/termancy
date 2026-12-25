@@ -65,6 +65,7 @@ pub const golden = @import("golden.zig");
 pub const diff = @import("diff.zig");
 pub const Buffer = @import("Buffer.zig");
 pub const zone = @import("zone.zig");
+pub const wrap_mark = @import("wrap_mark.zig");
 pub const Renderer = @import("Renderer.zig");
 pub const Canvas = @import("Canvas.zig");
 pub const Layer = Canvas.Layer;

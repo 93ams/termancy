@@ -10,6 +10,8 @@
 //! over the frame and copied, through OSC 52, on release (`copy_on_release`) or on
 //! `copy_key`. Escape, a click, a resize, or a change to the text in it clears it.
 //!
+//! A line that was broken to fit the screen is copied as one line (`term.wrap_mark`).
+//!
 //! The press of a drag, and clicks, still reach the model; the motion and release of a
 //! drag, the copy key, and Escape while something is selected do not.
 
@@ -222,18 +224,58 @@ fn wordEnd(b: *const Buffer, r: usize, c: usize) usize {
     return end;
 }
 
+/// Whether row `r`, of which `here` is selected, goes on from the row above, of which `above`
+/// is: the columns where its text starts and where that above ended, and the spaces the
+/// break took the place of. Only when all the text on both rows is that line's, past its
+/// margins and a lead repeated on each row (a quote's bar): what stands beside it stays on
+/// rows of its own.
+fn continued(b: *const Buffer, r: usize, above: Columns, here: Columns) ?struct {
+    start: usize,
+    end: usize,
+    spaces: usize,
+} {
+    const start = for (b.wraps.items) |wrap| {
+        if (wrap.row != r or wrap.mark != .start) continue;
+        if (wrap.column < here.start or wrap.column > here.end) continue;
+        const lead = for (here.start..wrap.column) |c| {
+            const cell = b.at(r, c);
+            if (cell.isBlank()) continue;
+            const text = cell.bytes();
+            const repeated = std.mem.eql(u8, text, b.at(r - 1, c).bytes());
+            if (!repeated or text.len == 0 or std.ascii.isAlphanumeric(text[0])) break false;
+        } else true;
+        if (lead) break wrap.column;
+    } else return null;
+    for (b.wraps.items) |wrap| {
+        if (wrap.row != r - 1 or wrap.mark != .end) continue;
+        if (wrap.column <= above.start or wrap.column > above.end + 1) continue;
+        for (wrap.column..above.end + 1) |c| {
+            if (!b.at(r - 1, c).isBlank()) break;
+        } else return .{ .start = start, .end = wrap.column, .spaces = wrap.mark.end };
+    }
+    return null;
+}
+
 /// Writes the selected text of `b`: each row's cells, trailing spaces trimmed, rows apart
-/// by `\n`.
+/// by `\n`, but a line that was broken to fit (`Buffer.wraps`) in one piece, the spaces the
+/// break dropped put back.
 pub fn write(s: *const Selection, b: *const Buffer, w: *Io.Writer) Io.Writer.Error!void {
-    // shortcut: a line the terminal wrapped is copied as two lines, since `Buffer` keeps
-    // no record of wraps; record them when long wrapped lines are copied.
-    var first = true;
+    var above: ?Columns = null;
+    var spaces: usize = 0;
     for (0..b.rows) |r| {
         const cells = s.span(b, r) orelse continue;
-        if (!first) try w.writeByte('\n');
-        first = false;
-        var spaces: usize = 0;
-        for (cells.start..cells.end + 1) |c| {
+        var start = cells.start;
+        if (above) |last| {
+            if (continued(b, r, last, cells)) |line| {
+                start = line.start;
+                spaces = spaces - (last.end + 1 - line.end) + line.spaces;
+            } else {
+                try w.writeByte('\n');
+                spaces = 0;
+            }
+        }
+        above = cells;
+        for (start..cells.end + 1) |c| {
             const cell = b.at(r, c);
             if (cell.tail) continue;
             if (cell.isBlank()) {
@@ -311,6 +353,61 @@ test "text: reading order, rectangles, words, lines, wide characters, trailing s
     s.anchor = .{ .x = 1, .y = 2 };
     s.head = .{ .x = 2, .y = 2 };
     try expectSelected(&s, &b, "漢字");
+}
+
+/// `text` laid out and wholly selected, `rectangle` its columns when given.
+fn expectCopied(expected: []const u8, text: []const u8, width: usize, rectangle: ?Columns) !void {
+    var b: Buffer = .init(testing.allocator);
+    defer b.deinit();
+    try b.layout(text, .{ .width = width });
+    const s: Selection = .{
+        .shown = true,
+        .anchor = .{ .x = if (rectangle) |r| r.start else 0 },
+        .head = .{ .x = if (rectangle) |r| r.end else width - 1, .y = b.rows - 1 },
+        .rectangle = rectangle != null,
+    };
+    try expectSelected(&s, &b, expected);
+}
+
+test "a line wrapped to fit is copied as one line" {
+    // By the terminal: the spaces at the break are the line's own.
+    try expectCopied("abcdefghij\nk", "abcdefghij\nk", 4, null);
+    try expectCopied("abc  def", "abc  def", 4, null);
+    try expectCopied("abc漢字", "abc漢字", 4, null); // a column left over at the break
+    // By a view, between words: the spaces dropped are put back.
+    const gpa = testing.allocator;
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const source = "- one two  three four five\n- six\n\n> quoted text wraps too\n\n" ++
+        "last *words of* it";
+    try term.markdown.render(gpa, &out.writer, source, .{
+        .width = 16,
+        .style = .ascii,
+        .mark_wraps = true,
+    });
+    const page = std.mem.trim(u8, out.written(), "\n");
+    try expectCopied(
+        "  * one two  three four five\n  * six\n\n  | quoted text wraps too\n\n  last words of it",
+        page,
+        16,
+        null,
+    );
+    // Beside other text, a rectangle of the column alone joins its lines, as the whole rows
+    // do not: the other column's text is between them.
+    var beside: Io.Writer.Allocating = .init(gpa);
+    defer beside.deinit();
+    var rows: term.width.Wrapper = .init("a long line", 6);
+    while (rows.next()) |row| {
+        if (row.continues) try beside.writer.writeByte('\n');
+        try beside.writer.writeAll("menu ");
+        try row.writeMarked(&beside.writer);
+    }
+    try expectCopied("a long line", beside.written(), 12, .{ .start = 5, .end = 11 });
+    try expectCopied("menu a long\nmenu line", beside.written(), 12, null);
+    try expectCopied("a lo\nline", beside.written(), 12, .{ .start = 5, .end = 8 });
+    // The top row of a scrolled view goes on from a row that is not there.
+    const start = "\x1b]7702\x1b\\";
+    try expectCopied("title\nrest", "title\n" ++ start ++ "rest", 12, null);
 }
 
 test "paint: reverse video, cleared when the text under it changes" {

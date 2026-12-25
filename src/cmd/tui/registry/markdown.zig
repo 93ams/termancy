@@ -73,6 +73,7 @@ pub fn deinit(doc: *Markdown) void {
 pub fn layout(doc: *Markdown, width: usize) Allocator.Error!void {
     var options = doc.options;
     options.width = @min(width, doc.max_width);
+    options.mark_wraps = true;
     doc.rendered.clearRetainingCapacity();
     var out: Writer.Allocating = .fromArrayList(doc.gpa, &doc.rendered);
     doc.renderWithImages(&out.writer, options) catch {

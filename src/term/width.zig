@@ -20,6 +20,7 @@ const assert = std.debug.assert;
 const Writer = std.Io.Writer;
 const ansi = @import("ansi.zig");
 const Parser = @import("Parser.zig");
+const wrap_mark = @import("wrap_mark.zig");
 const Pen = @import("Pen.zig");
 const tables = @import("unicode_tables.zig");
 
@@ -253,6 +254,18 @@ pub fn truncate(
 pub const Row = struct {
     bytes: []const u8,
     width: usize,
+    /// It goes on from the row before it.
+    continues: bool = false,
+    /// The line goes on in the next row, this many spaces dropped between them.
+    wraps: ?usize = null,
+
+    /// Writes the row's text with the marks (`wrap_mark`) that let a selection copy the
+    /// line whole.
+    pub fn writeMarked(row: Row, w: *Writer) Writer.Error!void {
+        if (row.continues) try wrap_mark.start(w);
+        try w.writeAll(row.bytes);
+        if (row.wraps) |spaces| try wrap_mark.end(w, spaces);
+    }
 };
 
 /// Word-wraps one line (no `\n`) into rows of at most `limit` columns. Breaks at spaces,
@@ -297,7 +310,7 @@ pub const Wrapper = struct {
         }
         wr.index = end;
         while (wr.index < wr.line.len and wr.line[wr.index] == ' ') wr.index += 1;
-        return .{ .bytes = wr.line[start..end], .width = width };
+        return wr.row(start, end, width);
     }
 
     /// A row of as many clusters from `start` as fit, at least one.
@@ -313,7 +326,17 @@ pub const Wrapper = struct {
         }
         // Escapes right after the cut belong to the text they introduce, on the next row.
         wr.index = end;
-        return .{ .bytes = wr.line[start..end], .width = width };
+        return wr.row(start, end, width);
+    }
+
+    /// The row from `start` to `end`, the next one starting at `index`.
+    fn row(wr: *const Wrapper, start: usize, end: usize, width: usize) Row {
+        return .{
+            .bytes = wr.line[start..end],
+            .width = width,
+            .continues = start > 0,
+            .wraps = if (wr.index < wr.line.len) wr.index - end else null,
+        };
     }
 
     const Run = struct { end: usize, width: usize };
@@ -468,6 +491,15 @@ pub const Carry = struct {
 /// in boxes) and still look as they did in one piece. A `limit` of null keeps the lines as
 /// they are, only making each whole.
 pub fn wrapStyled(w: *Writer, text: []const u8, limit: ?usize) Writer.Error!void {
+    return wrapWhole(w, text, limit, false);
+}
+
+/// `wrapStyled`, the breaks marked (`wrap_mark`): for a frame, whose text can be selected.
+pub fn wrapStyledMarked(w: *Writer, text: []const u8, limit: ?usize) Writer.Error!void {
+    return wrapWhole(w, text, limit, true);
+}
+
+fn wrapWhole(w: *Writer, text: []const u8, limit: ?usize, marked: bool) Writer.Error!void {
     var carry: Carry = .{};
     var lines = std.mem.splitScalar(u8, text, '\n');
     var first = true;
@@ -476,10 +508,12 @@ pub fn wrapStyled(w: *Writer, text: []const u8, limit: ?usize) Writer.Error!void
         while (wrapper.next()) |row| {
             if (!first) try w.writeByte('\n');
             first = false;
+            if (marked and row.continues) try wrap_mark.start(w);
             try carry.open(w);
             try w.writeAll(row.bytes);
             carry.feed(row.bytes);
             try carry.close(w);
+            if (marked) if (row.wraps) |spaces| try wrap_mark.end(w, spaces);
         }
         // The spaces dropped at the breaks may hold escapes too; none are expected, but
         // the line's own escapes are already counted row by row.

@@ -607,7 +607,9 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
         if (text.len == 0) {
             try area.writePlaceholder(w);
         } else {
+            if (!row.first) try tui.term.wrap_mark.start(w);
             try area.writeRow(w, row, on_line, styler);
+            if (!row.last) try tui.term.wrap_mark.end(w, 0);
         }
     }
     const filler = area.end_of_buffer orelse return;
@@ -1049,7 +1051,11 @@ test "width wraps between words, and cuts a longer word" {
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try area.view(&out.writer);
-    try testing.expectEqualStrings("> ab \n> cd \n> ef \n> abcd\n> efg", out.written());
+    // The rows a line is broken into are marked, for copying it whole.
+    var plain: Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    try tui.ansi.strip(&plain.writer, out.written());
+    try testing.expectEqualStrings("> ab \n> cd \n> ef \n> abcd\n> efg", plain.written());
 }
 
 test "max_lines stops the text at a line break past it" {

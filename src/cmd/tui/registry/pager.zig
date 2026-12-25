@@ -72,6 +72,8 @@ pub const Row = struct {
     bytes: []const u8,
     /// The line's number, from 1, on its first row; 0 on the rows it wraps onto.
     line: usize,
+    /// The line goes on in the next row, this many spaces dropped between them.
+    wraps: ?usize = null,
     /// The text's colors where the row starts.
     pen: Pen = .{},
 };
@@ -203,6 +205,7 @@ fn wrap(pager: *Pager) Allocator.Error!void {
             try pager.rows.append(pager.gpa, .{
                 .bytes = row.bytes,
                 .line = if (first) number else 0,
+                .wraps = row.wraps,
                 .pen = pen,
             });
         }
@@ -421,9 +424,11 @@ pub fn view(pager: *const Pager, w: *Writer) Writer.Error!void {
                 r.bytes
             else
                 columns(r.bytes, from, from + pager.textWidth());
+            if (r.line == 0) try tui.term.wrap_mark.start(w);
             try pager.writeSpan(&ink, base, r, shown);
         }
         try ink.set(base);
+        if (row) |r| if (r.wraps) |spaces| try tui.term.wrap_mark.end(w, spaces);
         try w.writeByte('\n');
     }
     try pager.writeStatus(&ink, base);
@@ -733,13 +738,17 @@ test "colored text keeps its colors across rows, and only the text is searched" 
     try startPager(&d, text, .{ .width = 5, .height = 6 });
     defer finish(&d);
     try d.expectFrame("ab cd\nef\nred\nplain\n31\n100%");
-    try expectBytes(&d, "ab \x1b[31mcd\x1b[0m\n\x1b[31mef\x1b[0m\n\x1b[31mred\x1b[0m\nplain");
+    // Where a row breaks a line, the marks for copying it whole.
+    const wrapped = "\x1b]7702;1\x1b\\\n\x1b]7702\x1b\\";
+    try expectBytes(&d, "ab \x1b[31mcd\x1b[0m" ++ wrapped ++ "\x1b[31mef\x1b[0m\n" ++
+        "\x1b[31mred\x1b[0m" ++ wrapped ++ "plain");
     try searchFor(&d, "31");
     try testing.expectEqual(1, d.model().search.matches.items.len);
     try searchFor(&d, "d e");
     try testing.expectEqual(1, d.model().search.matches.items.len);
     // The highlight replaces the red, which comes back after it.
-    try expectBytes(&d, "c\x1b[7;38;5;212md\x1b[0m\n\x1b[7;38;5;212me\x1b[0;31mf");
+    try expectBytes(&d, "c\x1b[7;38;5;212md\x1b[0m" ++ wrapped ++
+        "\x1b[7;38;5;212me\x1b[0;31mf");
 }
 
 test "sideways, colors and widths count only the text" {

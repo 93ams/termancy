@@ -166,12 +166,12 @@ pub fn view(viewport: *const Viewport, w: *Writer) Writer.Error!void {
         if (i > 0) try w.writeByte('\n');
         const row = it.next() orelse continue;
         if (viewport.wrap) {
-            try w.writeAll(row);
+            try row.writeMarked(w);
         } else {
             const from = viewport.x_offset;
-            try tui.width.cut(w, row, from, from + viewport.columns());
+            try tui.width.cut(w, row.bytes, from, from + viewport.columns());
         }
-        if (std.mem.indexOfScalar(u8, row, 0x1b) != null) try w.writeAll(tui.ansi.reset);
+        if (std.mem.indexOfScalar(u8, row.bytes, 0x1b) != null) try w.writeAll(tui.ansi.reset);
     }
 }
 
@@ -190,11 +190,11 @@ const Rows = struct {
     wrapper: ?tui.width.Wrapper = null,
     empty: bool,
 
-    fn next(r: *Rows) ?[]const u8 {
+    fn next(r: *Rows) ?tui.width.Row {
         if (r.empty) return null;
         while (true) {
             if (r.wrapper) |*wrapper| {
-                if (wrapper.next()) |row| return row.bytes;
+                if (wrapper.next()) |row| return row;
                 r.wrapper = null;
             }
             const line = r.lines.next() orelse return null;

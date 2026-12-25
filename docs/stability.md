@@ -89,7 +89,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `term.layout.narrower`, `term.layout.beside`, `term.layout.Flow`, `Style.paintWrapped`,
   `Style.paintCut`, and `Style.within`: new, they stay outside until they have been used for
   a release.
-- `term.markdown.Stream`: new, it stays outside until it has been used for a release.
+- `term.markdown.Stream`, `term.markdown.Options.mark_wraps`, `term.wrap_mark`,
+  `term.Buffer.wraps`, `term.width.Row.writeMarked`, `term.width.wrapStyledMarked`, and
+  `term.width.partialEnd`: new, they stay outside until they have been used for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.
 - The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig
