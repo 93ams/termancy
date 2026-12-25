@@ -10,10 +10,10 @@ const load = @import("load.zig");
 const query = @import("query.zig");
 const edit = @import("edit.zig");
 
-const group = "File Commands";
+pub const group = "File Commands";
 
 /// A file format as the command line spells it: `env` for dotenv, as in `--output`.
-const FileFormat = enum {
+pub const FileFormat = enum {
     json,
     yaml,
     toml,
@@ -27,7 +27,7 @@ const FileFormat = enum {
     tsv,
     plist,
 
-    fn toCfg(format: FileFormat) cfg.Format {
+    pub fn toCfg(format: FileFormat) cfg.Format {
         return switch (format) {
             .json => .json,
             .yaml => .yaml,
@@ -497,7 +497,7 @@ fn runRedact(ctx: *cli.Context, flags: RedactFlags) !void {
 /// those under a key `isSecretName` picks or `extra` names, or under a secret table when
 /// `secret`. An array of scalars is redacted whole. Values that give nothing away are left
 /// out: empty strings, `${...}` references, and nulls.
-fn secretKeys(
+pub fn secretKeys(
     arena: std.mem.Allocator,
     value: cfg.Value,
     prefix: []const u8,

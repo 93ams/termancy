@@ -192,7 +192,7 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   keymap the program has, and `keymap.useKeys` (`Keymap.rebind`) gives a component its
   new keys, which its help line then shows; a key an override takes leaves the other
   actions. The components with a `keys` keymap: `calendar`, `chat`, `colorpicker`,
-  `combobox`, `diffview`, `editor`, `image`, `logview`, `menu`, `search`, `table` (its editing keys),
+  `combobox`, `diffview`, `editor`, `image`, `jsonview`, `logview`, `menu`, `search`, `table` (its editing keys),
   `treetable`, and `terminal`.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
 - `tui.zone` maps mouse clicks, as bubblezone does: a view marks parts of its text
@@ -238,7 +238,7 @@ variable `termancy ui` and the `prompts` component follow. `tui.run` follows it 
 *tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
 `filter`, `combobox`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number, then a
 cell of it to change),
-`filepicker` (a typed path), `datepicker` (a typed `YYYY-MM-DD`), `colorpicker` (a typed color), `diffview` (the diff in the unified format), `logview` (the lines shown), `chat` (the messages, then a typed one), `image` (its alt text), `calendar` (its marked dates read out), and
+`filepicker` (a typed path), `datepicker` (a typed `YYYY-MM-DD`), `colorpicker` (a typed color), `diffview` (the diff in the unified format), `logview` (the lines shown), `chat` (the messages, then a typed one), `jsonview` (the document as JSON), `image` (its alt text), `calendar` (its marked dates read out), and
 `form` have it; a model of your own can forward it to the component it wraps.
 
 ## Serving over SSH or the browser
@@ -317,6 +317,7 @@ next to something that needs room), and `Flow` (items in rows, like words), with
 | `diffview` | two texts compared side by side or unified (`term.diff`): changed words highlighted, line numbers, n/N between hunks |
 | `image` | a picture in a box of cells, to fill, contain, or cover it: kitty (by id), iTerm2, sixel, or half blocks, or its alt text without a protocol; drawn again only when it moves |
 | `logview` | a log fed line by line (`tui.sources.follow`): levels detected and colored, a typed filter, a lowest level, following the tail, a cap on lines kept |
+| `jsonview` | a `std.json.Value` as a tree that folds: types colored, all of it searched (`search`), folded parts included, y and p copy a value or its path (as `termancy cfg get` takes it); only the rows on the screen are written. `termancy cfg view` is it over every configuration format |
 | `chat` | a conversation: messages of a user, an assistant, and the system, Markdown or plain, each drawn as it arrives (`term.markdown.Stream`) with only those on the screen laid out; it follows the end until scrolled up; a box to write in (`textarea`), and y copies a message as it was written. It hands over what the user sends (`takeSent`) and knows no provider |
 | `tooltip`, `menu` | a note beside the part the pointer rests on, after a delay; a context menu opened by a right click or shift+f10, with separators, disabled items, and shortcuts, chosen by keys, a click, or the pointer, closed by esc or a click outside |
 | `hints` | keyboard hints, as vimium's: a key (ctrl+space) labels every clickable part of the screen (each zone's part) with home-row letters, and typing a label clicks it as the mouse would; `Hints.Wrap(App)` wraps a whole program |

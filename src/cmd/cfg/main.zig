@@ -9,6 +9,7 @@ const files = @import("files.zig");
 const tools = @import("tools.zig");
 const profile = @import("profile.zig");
 const secret = @import("secret.zig");
+const view = @import("view.zig");
 
 pub const command = cli.command(.{
     .name = "cfg",
@@ -35,6 +36,7 @@ pub const command = cli.command(.{
         edit.set,
         edit.unset,
         tools.edit,
+        view.command,
         files.convert,
         files.validate,
         files.fmt,
@@ -57,4 +59,5 @@ test {
     std.testing.refAllDecls(tools);
     std.testing.refAllDecls(profile);
     std.testing.refAllDecls(secret);
+    std.testing.refAllDecls(view);
 }

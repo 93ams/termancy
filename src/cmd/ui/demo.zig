@@ -15,6 +15,7 @@ const registry = struct {
     const Input = @import("../tui/registry/input.zig");
     const Textarea = @import("../tui/registry/textarea.zig");
     const Editor = @import("../tui/registry/editor.zig");
+    const JsonView = @import("../tui/registry/jsonview.zig");
     const List = @import("../tui/registry/list.zig");
     const Select = @import("../tui/registry/select.zig");
     const MultiSelect = @import("../tui/registry/multiselect.zig");
@@ -83,6 +84,7 @@ const demos = [_]Demo{
     .{ .name = "flow", .run = flowDemo },
     .{ .name = "form", .run = formDemo },
     .{ .name = "input", .run = input },
+    .{ .name = "jsonview", .run = jsonview },
     .{ .name = "list", .run = list },
     .{ .name = "markdown", .run = markdownDemo },
     .{ .name = "multiprogress", .run = multiprogress },
@@ -408,6 +410,19 @@ fn input(r: *Runner) !void {
     };
     defer model.deinit();
     try r.show(registry.Input, &model, term.inline_options);
+}
+
+fn jsonview(r: *Runner) !void {
+    const document = try std.json.parseFromSliceLeaky(std.json.Value, r.ctx.arena,
+        \\{"name": "termancy", "private": false, "servers": [
+        \\  {"host": "a.example", "port": 8080, "tags": ["eu", "blue"]},
+        \\  {"host": "b.example", "port": 8081, "tags": []}],
+        \\ "limits": {"cpu": 0.5, "memory": "512MiB", "disk": null}}
+    , .{});
+    var model: registry.JsonView = try .init(r.ctx.gpa, &document);
+    defer model.deinit();
+    model.setAllOpen(true);
+    try r.show(registry.JsonView, &model, .{ .alt_screen = true, .mouse = true });
 }
 
 fn list(r: *Runner) !void {

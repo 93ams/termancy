@@ -70,6 +70,7 @@ const cfg_subcommands =
     "set\tSet a value in the config file\n" ++
     "unset\tRemove a key from the config file\n" ++
     "edit\tOpen the config file in your editor, and check it before saving\n" ++
+    "view\tBrowse a file as a tree: fold, search, copy values and their keys\n" ++
     "convert\tConvert a file to another format\n" ++
     "validate\tCheck that files parse, and match a schema\n" ++
     "fmt\tRewrite files in canonical form\n" ++
@@ -513,6 +514,28 @@ const cases = [_]Case{
             "auth:\n  tokens: [a, b]\n",
         .stdout = "# Bug.\nuser: ada # me\napi_key: <redacted>\ndb:\n  url: <redacted>\n" ++
             "auth:\n  tokens: <redacted>\n",
+    },
+    // view, standard output not being a terminal
+    .{
+        .name = "view prints the file, its secrets hidden",
+        .args = &.{ "cfg", "view", "lint.toml", "-o", "json", "--secret", "name" },
+        .stdout =
+        \\{
+        \\  "name": "<redacted>",
+        \\  "db": {
+        \\    "password": "<redacted>",
+        \\    "token": "${secret:env:DB_TOKEN}",
+        \\    "old_port": 5
+        \\  }
+        \\}
+        \\
+        ,
+    },
+    .{
+        .name = "view standard input, revealed",
+        .args = &.{ "cfg", "view", "-", "--from", "json", "--reveal" },
+        .stdin = "{\"token\":\"t\",\"a\":[1,2]}",
+        .stdout = "token: t\na:\n  - 1\n  - 2\n",
     },
     .{
         .name = "redact standard input needs --from",
@@ -2657,7 +2680,7 @@ const color_help = "Text color (0-255, #rrggbb, or a name such as red or bright-
 const bash_cases = [_]ShellCase{
     .{
         .words = &.{ "cfg", "" },
-        .stdout = "get\nquery\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\n" ++
+        .stdout = "get\nquery\nkeys\nshow\nexplain\nenv\nprofile\nset\nunset\nedit\nview\n" ++
             "convert\nvalidate\nfmt\nredact\ndiff\n" ++
             "encrypt\ndecrypt\nsecret\nmerge\ninit\nschema\n",
     },

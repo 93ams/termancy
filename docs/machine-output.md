@@ -75,6 +75,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 | `cfg diff <old> <new>` | *script-stable*: `- key = value` for a key only in `<old>`, `+ key = value` for one only in `<new>`, both lines for a changed value; sorted by key. Exit 0 when the same, 1 when different, as diff(1) |
 | `cfg diff -o json` | `[{"key": string, "change": "added" \| "removed" \| "changed", "old": any, "new": any}, ...]`, sorted by key. `old` is `null` for an added key, `new` for a removed one |
 | `cfg show -o systemd` | *script-stable*: `[Service]`, then `Environment="NAME=value"` per key, named as `-o env` names them (`SERVER__PORT`); `"`, `\` and `%` escaped as unit files require |
+| `cfg view <file>` | when standard output is not a terminal, the file as `cfg get` prints a table (`-o json`: one JSON object), secret-looking values `"<redacted>"` unless `--reveal` |
 | `cfg diff --layer A --layer B` | as `cfg diff`, comparing two layers of the loaded configuration |
 | `cfg schema infer` | a JSON Schema (draft-07) document |
 | `cfg env` | *script-stable*: one assignment per key, sorted by key: `export NAME='value'` (`--shell sh`), `set -gx NAME 'value'` (`fish`), or `$env:NAME = 'value'` (`powershell`). Names as `--env-prefix` reads them; arrays of scalars joined with `,`; nulls left out. Values are quoted so that evaluating the output runs nothing |

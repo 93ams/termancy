@@ -52,6 +52,7 @@ termancy dirs                                  # where config, cache, and state 
 | `env` (`--prefix`, `--shell sh\|fish\|powershell`) | the configuration as variable exports, quoted to be safe to evaluate |
 | `set <key> <value>`, `unset <key>` | edit a file in place, atomically, keeping comments |
 | `edit [file]` | open it in `$EDITOR`; saved only when it parses, as visudo does |
+| `view <file\|->` (`--from`, `--secret <key>`, `--reveal`) | browse a file of any format as a tree: fold, search, copy a value or the key `get` takes; secret-looking values hidden as by `redact`. Not at a terminal, it prints the file in the `-o` format |
 | `convert <file\|->` | change format |
 | `validate <file>...` (`--schema`) | check files, or without files the effective configuration; warns about plain-text secrets and deprecated keys |
 | `fmt <file>...` (`--sort`) | format, keeping comments |

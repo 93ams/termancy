@@ -42,6 +42,7 @@ pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
 pub const Image = @import("image.zig");
+pub const JsonView = @import("jsonview.zig");
 pub const LogView = @import("logview.zig");
 pub const DiffView = @import("diffview.zig");
 pub const ColorPicker = @import("colorpicker.zig");
@@ -85,6 +86,7 @@ pub const files = [_]File{
     .{ .name = "hints.zig", .source = @embedFile("hints.zig") },
     .{ .name = "image.zig", .source = @embedFile("image.zig") },
     .{ .name = "input.zig", .source = @embedFile("input.zig") },
+    .{ .name = "jsonview.zig", .source = @embedFile("jsonview.zig") },
     .{ .name = "list.zig", .source = @embedFile("list.zig") },
     .{ .name = "logview.zig", .source = @embedFile("logview.zig") },
     .{ .name = "markdown.zig", .source = @embedFile("markdown.zig") },
@@ -134,6 +136,7 @@ test {
     std.testing.refAllDecls(@import("hints.zig"));
     std.testing.refAllDecls(@import("image.zig"));
     std.testing.refAllDecls(@import("input.zig"));
+    std.testing.refAllDecls(@import("jsonview.zig"));
     std.testing.refAllDecls(@import("list.zig"));
     std.testing.refAllDecls(@import("logview.zig"));
     std.testing.refAllDecls(@import("markdown.zig"));
@@ -197,7 +200,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
         @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
         @import("hints.zig"),         @import("devtools.zig"),          @import("combobox.zig"),
-        @import("chat.zig"),
+        @import("chat.zig"),          @import("jsonview.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -502,6 +505,20 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             if (row >= @max(c.screen.height, 2)) return "the cursor is below the terminal";
             return textareaCursor(&c.input);
         }
+        fn jsonview(a: std.mem.Allocator) !JsonView {
+            const Json = std.json.Value;
+            const Doc = struct {
+                var inner = [_]Json{ .null, .{ .string = "one\ttwo" } };
+                var values = [_]Json{
+                    .{ .integer = 12 },
+                    .{ .array = .fromOwnedSlice(undefined, &inner) },
+                    .{ .bool = true },
+                    .{ .string = "words, more than fit the terminal, 日本語" },
+                };
+                const document: Json = .{ .array = .fromOwnedSlice(undefined, &values) };
+            };
+            return .init(a, &Doc.document);
+        }
         fn chat(a: std.mem.Allocator) !Chat {
             var c: Chat = .init(a);
             errdefer c.deinit();
@@ -600,6 +617,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Viewport, viewport, S.options(Viewport, steps, seed));
     try m(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown, steps, seed));
     try m(Pager, S.pager, S.options(Pager, steps, seed));
+    try m(JsonView, S.jsonview, S.options(JsonView, steps, seed));
     try m(Chat, S.chat, S.options(Chat, steps, seed));
     try m(LogView, S.logview, S.options(LogView, steps, seed));
     try m(DiffView, S.diffview, S.options(DiffView, steps, seed));
@@ -706,6 +724,15 @@ test "ctrl+v pastes where a text field is active, line breaks as spaces in one-l
         try testing.expectEqualStrings("a\nb", d.model().input.value());
         try d.press("esc");
         try testing.expect(!try wantsPaste(d.model()));
+    }
+    {
+        var d: Driver(JsonView) = try .init(gpa, try .init(gpa, &.{ .string = "a b" }), .{});
+        defer d.deinit();
+        try testing.expect(!try wantsPaste(d.model()));
+        try d.press("/");
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().search.query.value());
+        try testing.expectEqual(1, d.model().search.matches.items.len);
     }
     {
         var d: Driver(LogView) = try .init(gpa, .init(gpa), .{});
