@@ -93,6 +93,10 @@ const Reader = struct {
         if (!range.holds(offset)) return;
         r.offset = null;
         r.cursor = what;
+        // Among the blanks around a word, there is nothing yet.
+        if (r.cursor) |*c| if (!c.word.holds(offset)) {
+            c.word = .{ .start = offset, .end = offset };
+        };
     }
 
     /// The cursor where there is nothing yet.
@@ -1061,6 +1065,8 @@ test "TOML: what can be typed where" {
     try expectCursor(.toml, "[server]\nmode = \"de|\nport = 1", null, "server.mode", "\"de");
     try expectCursor(.toml, "server.tls.ce|rt = 1", "server.tls", null, "cert");
     try expectCursor(.toml, "server.|", "server", null, "");
+    try expectCursor(.toml, "server. | port", "server", null, "");
+    try expectCursor(.toml, "[ | server ]", null, null, "");
     try expectCursor(.toml, "[[servers]]\na = 1\n[[servers]]\nb|", "servers.1", null, "b");
     try expectCursor(.toml, "[ser|ver]", null, null, "server");
     try expectCursor(.toml, "a = { b = |, c = 1 }", null, "a.b", "");

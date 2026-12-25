@@ -49,7 +49,7 @@ pub const Error = error{
     NotShutDown,
     /// What came was not a message, so that where the next begins is not known.
     InvalidHeader,
-} || Io.Reader.Error || Io.Writer.Error || Allocator.Error;
+} || Io.Reader.Error || Io.Writer.Error || Allocator.Error || Io.Cancelable;
 
 /// The longest message read; a longer one is passed over and answered with an error.
 const max_message = 32 << 20;
@@ -406,10 +406,11 @@ const Server = struct {
 
     /// Reads a schema's file, or takes it as it was read, when it has not changed; null when
     /// it cannot be read.
-    fn load(s: *Server, file: []const u8) Allocator.Error!?Value {
+    fn load(s: *Server, file: []const u8) (Allocator.Error || Io.Cancelable)!?Value {
         const cwd: Io.Dir = .cwd();
         // Anything but a file could keep the server waiting, or never end.
-        const stat = cwd.statFile(s.io, file, .{}) catch return null;
+        const stat = cwd.statFile(s.io, file, .{}) catch |err|
+            return if (err == error.Canceled) error.Canceled else null;
         if (stat.kind != .file or stat.size > max_schema) return null;
         if (s.files.getPtr(file)) |loaded| {
             if (loaded.modified.nanoseconds == stat.mtime.nanoseconds and
@@ -429,6 +430,7 @@ const Server = struct {
         const source = cwd.readFileAlloc(s.io, file, arena, .limited(max_schema)) catch |err|
             switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
                 else => return null,
             };
         const parsed = (Format.fromPath(file) orelse Format.json).parse(arena, source, null);
@@ -620,7 +622,7 @@ fn diagnose(
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => {
             try out.append(arena, .{
-                .range = wordAt(source, offsetOf(source, diagnostic)),
+                .range = shownAt(source, offsetOf(source, diagnostic)),
                 .warning = false,
                 .message = diagnostic.message,
             });
@@ -731,7 +733,8 @@ fn rangeOf(
         if (place.exact) return wordAt(source, place.offset);
     }
     if (best) |entry| return entry.key;
-    return .{ .start = 0, .end = 0 };
+    // The document's: at its first key, or what is there in place of one.
+    return if (entries.len > 0) entries[0].key else shownAt(source, 0);
 }
 
 fn samePath(a: Path, b: Path) bool {
@@ -754,6 +757,20 @@ fn wordAt(source: []const u8, start: usize) Range {
     while (end < source.len and (std.ascii.isAlphanumeric(source[end]) or source[end] >= 0x80 or
         source[end] == '_' or source[end] == '-')) end += 1;
     if (end == start and end < source.len and source[end] != '\n' and source[end] != '\r') end += 1;
+    return .{ .start = start, .end = end };
+}
+
+/// The word at an offset; the last one before it where there is none, as at a line's end,
+/// for editors show nothing of an empty range.
+fn shownAt(source: []const u8, at: usize) Range {
+    const here = wordAt(source, at);
+    if (here.end > here.start) return here;
+    const end = std.mem.trimEnd(u8, source[0..at], " \t\r\n").len;
+    if (end == 0) return here;
+    var start = end - 1;
+    while (start > 0 and source[start] & 0xc0 == 0x80) start -= 1;
+    while (start > 0 and !std.ascii.isWhitespace(source[start - 1]) and
+        std.ascii.isAlphanumeric(source[start])) start -= 1;
     return .{ .start = start, .end = end };
 }
 
@@ -1441,6 +1458,7 @@ test "problems: with their places, in UTF-16 or UTF-8" {
         .{ "a.toml", "[server]\nhost = 'x'\n[profiles.dev]\ninherits = 'a'\nname = 1", &.{
             "4:7-4:8 1 expected string, found an integer",
         } },
+        .{ "a.toml", "[server]\nhost\n", &.{"1:0-1:4 1 expected '=' after a key"} },
         .{ "a.toml", "name = 'x'\nport = = 1", &.{"1:7-1:8 1 expected a value"} },
         .{ "a.toml", "[server]\nhost = 'x'\n[[servers]]\n[[servers]]\nurl = 1", &.{
             "4:6-4:7 1 expected string, found an integer",

@@ -94,6 +94,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `term.layout.narrower`, `term.layout.beside`, `term.layout.Flow`, `Style.paintWrapped`,
   `Style.paintCut`, and `Style.within`: new, they stay outside until they have been used for
   a release.
+- `term.image.readWebp`: new.
 - `term.markdown.Stream`, `term.markdown.Options.mark_wraps`, `term.wrap_mark`,
   `term.Buffer.wraps`, `term.width.Row.writeMarked`, `term.width.wrapStyledMarked`, and
   `term.width.partialEnd`: new, they stay outside until they have been used for a release.

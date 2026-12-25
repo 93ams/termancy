@@ -123,7 +123,7 @@ const lsp_answers = lspSession(&.{
     ++
         \\"uri":"file:///nowhere/app.yaml","version":7,"diagnostics":[{"range":{"start":
     ++
-        \\{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,
+        \\{"line":0,"character":0},"end":{"line":0,"character":6}},"severity":1,
     ++
         \\"source":"termancy","message":"'name' is missing"},{"range":{"start":{"line":1,
     ++

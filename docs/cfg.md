@@ -297,7 +297,11 @@ are lists) is reported too
 (TOML and YAML reject it while parsing).
 
 `cfg.schema.write(settings, arena, writer)` emits JSON Schema (draft-07), and `cfg.schema.validate`
-checks an untyped tree against one.
+checks an untyped tree against one, following each `$ref` within it. `cfg.schema.lint` adds what
+conforms but is likely a mistake: keys the schema does not declare, deprecated ones, secrets in
+plain text. Each `Diagnostic` says which key, and `.about` whether it is the key, its value, or
+that it is missing. A setting's own variable (a place's `.env`) is in the schema as `x-env`
+(`cfg.schema.env_key`). `cfg.schema.Rules` finds what a schema says about any one key.
 
 A file can name its schema, and editors then complete and check it: `#:schema <ref>` at the top
 of TOML (taplo, Even Better TOML), `# yaml-language-server: $schema=<ref>` at the top of YAML
