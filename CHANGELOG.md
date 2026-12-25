@@ -257,6 +257,15 @@ git history.
 
 ### Added
 
+- **`ctx.rows(Row)`** writes rows as they come, page by page, in every output format, with
+  `--fields`; an error midway closes the list, so JSON and YAML stay valid documents.
+- **Resumable flows:** `.resumable` and `Flow.runResumable` add `--resume`, which goes on where
+  a failed, interrupted, or killed flow stopped. Secrets are never saved, but asked for again.
+- **`.watch` on a command** adds `--watch`, which runs it again when its files change.
+- **`cli.mcp`:** progress from `ctx.progress`, and read-only commands as resources
+  (`Options.resources`).
+- **`sys.process.Tree.stopWithin` and `endWithParent`;** a `sys.watch` path `"dir/."` watches a
+  directory's contents.
 - **`form` and `settings` scroll:** a form with more rows than the terminal shows the rows
   around the focused field, and in a list too tall for the terminal, those around its cursor.
 - **`cli.mcp.commandWith(.{ .timeout = ... })`** stops a call that runs longer, with what it
@@ -1040,6 +1049,8 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`cli.mcp` ended by SIGTERM, SIGHUP, or Ctrl-C** no longer leaves the commands of running
+  calls behind; on Windows they end with the server.
 - **A damaged ZON file no longer crashes the program:** a character literal cut inside a
   UTF-8 sequence is a syntax error in `cfg`, and gives the defaults in `tui.state`; Zig's
   parser read past its end (docs/zig-issues.md, issue 7).
