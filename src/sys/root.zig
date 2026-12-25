@@ -62,6 +62,7 @@ pub const remote = distribution.remote;
 /// `download(client, url, dir, sub_path, options)`: see `distribution.download`.
 pub const download = distribution.download.download;
 pub const update_notice = distribution.update_notice;
+pub const Proxy = distribution.Proxy;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list

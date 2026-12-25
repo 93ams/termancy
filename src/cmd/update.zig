@@ -9,6 +9,7 @@ const field = @import("field");
 const sys = @import("sys");
 const live = @import("term").live;
 const version = @import("../main.zig").version;
+const proxies = @import("proxy.zig");
 
 const update = sys.update;
 
@@ -46,7 +47,8 @@ pub const command = cli.command(.{
     \\
     \\Without --yes, asks for confirmation on the terminal; without one (or under CI) it
     \\refuses instead, before any network access, so a script never waits on a prompt.
-    \\-v logs the URLs, the archive chosen, and the checks made.
+    \\-v logs the URLs, the archive chosen, and the checks made. HTTPS_PROXY and NO_PROXY are
+    \\honored, as curl does.
     \\
     \\At a terminal, termancy says after any command when a newer release is out, from a
     \\lookup made at most once a day while a command runs (never waited for, so a quick
@@ -93,8 +95,12 @@ fn run(ctx: *cli.Context, flags: UpdateFlags) !void {
     // Without a terminal, refused (or, with --yes, allowed) before any network access; the
     // question is never asked there.
     if (!flags.check and !ctx.interactive) try ctx.confirm("", .{});
-    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io };
+    var proxy: sys.Proxy = undefined;
+    try proxies.init(ctx, &proxy);
+    defer proxy.deinit();
+    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = proxy.io() };
     defer client.deinit();
+    errdefer proxies.explain(ctx, &proxy);
     var lookup: update.HttpTransport = .{
         .client = &client,
         .timeout = timeout,
@@ -442,6 +448,7 @@ fn applyFailed(ctx: *cli.Context, plan: update.Plan, err: update.ApplyError) Rep
 /// `TERMANCY_NO_UPDATE_NOTICE`, `NO_UPDATE_NOTIFIER`, or under CI; `update.channel` (and
 /// `TERMANCY_CHANNEL`) says whether pre-releases count. `main` starts and finishes it.
 pub const Notice = struct {
+    proxy: sys.Proxy = undefined,
     client: std.http.Client = undefined,
     http: update.HttpTransport = undefined,
     inner: sys.update_notice.Notice = undefined,
@@ -457,7 +464,9 @@ pub const Notice = struct {
         const args = init.minimal.args.toSlice(init.arena.allocator()) catch return;
         if (args.len > 1 and std.mem.eql(u8, args[1], "update")) return;
         const channel = noticeChannel(io, init.gpa, init.environ_map) orelse return;
-        n.client = .{ .allocator = init.gpa, .io = io };
+        // A proxy that cannot be used is reported by the commands that need the network.
+        n.proxy.init(init.gpa, io, init.environ_map) catch return;
+        n.client = .{ .allocator = init.gpa, .io = n.proxy.io() };
         n.http = .{
             .client = &n.client,
             .timeout = timeout,
@@ -479,6 +488,7 @@ pub const Notice = struct {
         var stderr = std.Io.File.stderr().writer(io, &buffer);
         n.inner.finish(&stderr.interface);
         n.client.deinit();
+        n.proxy.deinit();
         n.started = false;
     }
 };

@@ -1,12 +1,13 @@
 # Zig issues found while building termancy
 
-Seven problems in Zig 0.17.0's standard library: six met while making termancy run on
-Windows, and one (issue 7) found by fuzzing, on every platform. Each is written up as an
-issue for [Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. We have
-filed none; others reported issue 7 before us.
+Ten problems in Zig 0.17.0's standard library: six met while making termancy run on
+Windows, one (issue 7) found by fuzzing, and three (issues 8 to 10) in `std.http.Client`, on
+every platform. Each is written up as an issue for
+[Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. We have filed none;
+others reported issues 7 and 10, and part of issue 8, before us.
 
-All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issue 7 on
-2026-12-25 on Linux) with:
+All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
+10 on 2026-12-25 on Linux) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -24,8 +25,11 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 5 | `Dir.setTimestamps` panics on Windows | new issue | panic |
 | 6 | `Dir.rename` cannot move a running executable on Windows | new issue | wrong error, after 5 s of retries |
 | 7 | `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence | already open: [#38044](https://codeberg.org/ziglang/zig/issues/38044) | panic in safe modes; out-of-bounds read in `ReleaseFast` |
+| 8 | `std.http.Client` sends https requests to a proxy unencrypted | comment on [#35294](https://codeberg.org/ziglang/zig/issues/35294) | requests and credentials in the clear |
+| 9 | `std.http.Client` panics when redirected from http to https | new issue | panic in safe modes; illegal behaviour in `ReleaseFast` |
+| 10 | `std.http.Client` never sends `privileged_headers` | already open: [#37024](https://codeberg.org/ziglang/zig/issues/37024) | requests without their credentials |
 
-Searched for duplicates on 2026-10-17. Related but different:
+Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
 bookkeeping bug, on the net receive fast path),
 [#36047](https://codeberg.org/ziglang/zig/issues/36047) (`ConcurrencyUnavailable` for UDP
@@ -534,3 +538,133 @@ After computing `n`, fail with `.invalid_unicode_codepoint` when `inner.len < n`
 
 termancy refuses such a literal before the parser sees it (`src/cfg/zon.zig`,
 `src/tui/state.zig`).
+
+---
+
+## 8. `std.http.Client` sends https requests to a proxy unencrypted
+
+**Labels:** bug, lib/std, http, security
+
+### Description
+
+With `https_proxy` set (by hand, or by `initDefaultProxies` from `HTTPS_PROXY`),
+`Client.connect` gets several things wrong, two of which send what the caller asked to be
+encrypted in the clear:
+
+1. `connectProxied` makes the connection with the proxy's own protocol and returns it as it
+   is once the proxy has answered `CONNECT` with 200. For an `http://` proxy it is a plain
+   connection, and the https request goes into the tunnel without TLS. Reported as
+   [#35294](https://codeberg.org/ziglang/zig/issues/35294) (open on 2026-12-25; `master` had
+   the same code that day).
+2. When the proxy refuses `CONNECT`, `connect` falls back to forwarding: it sends
+   `GET https://host/path` with every header to the proxy, in the clear.
+3. `CONNECT` carries no `Proxy-Authorization`, so a proxy that wants credentials always
+   refuses, which leads to 2.
+4. A proxy without a scheme (`proxy.example.com:3128`, which curl accepts) or with one other
+   than `http` and `https` (`socks5://`) is ignored without an error, and the request goes
+   out directly; `127.0.0.1:3128` is `error.UriMissingHost`.
+5. `NO_PROXY` is not read.
+
+### Steps to reproduce
+
+Run any server that prints what it reads and answers `HTTP/1.1 200 OK\r\n\r\n` to a
+`CONNECT` (or 403, for the second case) as `HTTPS_PROXY=http://user:pw@127.0.0.1:<port>`, and:
+
+```zig
+const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    var client: std.http.Client = .{ .allocator = init.gpa, .io = init.io };
+    defer client.deinit();
+    try client.initDefaultProxies(init.arena.allocator(), init.environ_map);
+    _ = try client.fetch(.{
+        .location = .{ .url = "https://a.test/secret" },
+        .headers = .{ .authorization = .{ .override = "Bearer TOKEN" } },
+    });
+}
+```
+
+### Expected behaviour
+
+A TLS handshake inside the tunnel, and an error when there is no tunnel.
+
+### Actual behaviour
+
+What the proxy reads after its 200:
+
+```
+GET /secret HTTP/1.1
+host: a.test
+authorization: Bearer TOKEN
+```
+
+and after a 403, on a second connection:
+
+```
+GET https://a.test/secret HTTP/1.1
+host: a.test
+authorization: Bearer TOKEN
+```
+
+### Suggested fix
+
+Create the `Tls` connection over the tunnel's stream for the target's protocol, return an
+error rather than fall back when that protocol is TLS, and send `Proxy-Authorization` with
+`CONNECT`.
+
+termancy never sets the client's proxies. `sys.Proxy` (`src/sys/distribution/Proxy.zig`) gives
+the client an `Io` that connects through the proxy, over which it does its own TLS.
+
+---
+
+## 9. `std.http.Client` panics when redirected from http to https
+
+**Labels:** bug, lib/std, http
+
+### Description
+
+`Client.request` loads the certificate bundle and sets `client.now` when the URL is https.
+`Request.redirect` connects to the new location without doing so, so a client whose first
+https request is a redirect from http reaches `Connection.Tls.create` with `now` null. A
+server decides whether that happens. `master` had the same code on 2026-12-25.
+[#37616](https://codeberg.org/ziglang/zig/issues/37616), another null value in `fetch`, is in
+`getReadError`.
+
+### Steps to reproduce
+
+Fetch an `http://` URL whose server answers `301` with a `Location` that is https, with a new
+client: `try client.fetch(.{ .location = .{ .url = "http://..." } })`.
+
+### Expected behaviour
+
+The redirect is followed.
+
+### Actual behaviour
+
+```
+panic: attempt to use null value
+lib/std/http/Client.zig:352:51: in create
+lib/std/http/Client.zig:1466:45: in connectTcpOptions
+lib/std/http/Client.zig:1267:52: in redirect
+```
+
+### Suggested fix
+
+Move the loading of the bundle from `request` to `connectTcpOptions`, for the TLS protocol.
+
+termancy loads the certificates before a plain http request (`src/sys/distribution/download.zig`),
+or follows redirects itself (`src/cfg/http.zig`).
+
+---
+
+## 10. `std.http.Client` never sends `privileged_headers`
+
+**Labels:** bug, lib/std, http
+
+`Request.sendHead` writes `extra_headers` only. `privileged_headers`, which `redirect` is
+careful to clear when it leads to another domain, are never written, on the first request
+either. Reported as [#37024](https://codeberg.org/ziglang/zig/issues/37024), open on
+2026-12-25; `master` had the same code that day.
+
+termancy sends such headers as `extra_headers` and follows redirects itself
+(`src/cfg/http.zig`).

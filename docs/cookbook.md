@@ -32,6 +32,31 @@ Follow a file as `tail -f` does and browse it full screen:
 
 Example: [`logs`](../examples/logs/main.zig) (`zig-out/bin/logs app.log`, or `--demo`).
 
+## Going through an HTTP proxy
+
+Everything here that makes requests takes your `std.http.Client`. Give the client the `Io` of
+a `sys.Proxy`, and it goes through the proxy that `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and
+`NO_PROXY` name, as curl reads them:
+
+```zig
+var proxy: sys.Proxy = undefined; // stays in place while the client is used
+proxy.init(ctx.gpa, ctx.io, ctx.environ) catch |err| switch (err) {
+    error.OutOfMemory => return error.OutOfMemory,
+    else => return ctx.fail("{s}", .{proxy.failure().?}),
+};
+defer proxy.deinit();
+var client: std.http.Client = .{ .allocator = ctx.gpa, .io = proxy.io() };
+defer client.deinit();
+```
+
+- https requests are encrypted end to end inside a `CONNECT` tunnel, with the certificate
+  checked against the target's name; http ones are forwarded;
+- a proxy that refuses, or cannot be reached, is an error, and `proxy.failure()` says why:
+  nothing is sent directly or in the clear instead. A `socks5://` or `https://` proxy is
+  refused by `init`;
+- `client.initDefaultProxies` is not a substitute: in Zig 0.17.0 it sends https requests to the
+  proxy unencrypted ([issue 8](zig-issues.md)).
+
 ## Telling users a new version is out
 
 An app on `cli` and `sys` prints "brew 1.3.0 is available (this is 1.2.0); run `brew
@@ -39,7 +64,10 @@ update`" after a command, at most one lookup a day, never waiting for it:
 
 ```zig
 pub fn main(init: std.process.Init) u8 {
-    var client: std.http.Client = .{ .allocator = init.gpa, .io = init.io };
+    var proxy: sys.Proxy = undefined;
+    proxy.init(init.gpa, init.io, init.environ_map) catch return app.run(init); // no lookup
+    defer proxy.deinit();
+    var client: std.http.Client = .{ .allocator = init.gpa, .io = proxy.io() };
     defer client.deinit();
     var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(10) };
     var notice: sys.update_notice.Notice = undefined;

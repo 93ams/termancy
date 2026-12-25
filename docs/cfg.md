@@ -206,6 +206,10 @@ defer remote.deinit();
 try config.loadFrom(io, remote.source(), &diag);
 ```
 
+Behind an HTTP proxy, give the client the `Io` of a `sys.Proxy`
+([cookbook](cookbook.md#going-through-an-http-proxy)); `cfg` does not read the environment for
+it.
+
 `sys.remote.get` is the other way: an ETag cache on disk that serves the last copy offline.
 
 ## Reading

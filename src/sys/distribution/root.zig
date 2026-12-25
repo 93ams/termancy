@@ -20,6 +20,8 @@ pub const manifests = @import("manifests.zig");
 pub const remote = @import("remote.zig");
 /// A URL to a file: resumed, retried, checked, renamed into place.
 pub const download = @import("download.zig");
+/// `HTTPS_PROXY` and the like for `std.http.Client`, as an `Io` that connects through them.
+pub const Proxy = @import("Proxy.zig");
 /// A "new version available" line after a command, from a cached, concurrent lookup.
 pub const update_notice = @import("update_notice.zig");
 
@@ -34,4 +36,5 @@ test {
     std.testing.refAllDecls(remote);
     std.testing.refAllDecls(download);
     std.testing.refAllDecls(update_notice);
+    std.testing.refAllDecls(Proxy);
 }

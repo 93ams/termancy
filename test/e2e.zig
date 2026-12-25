@@ -1616,6 +1616,13 @@ const cases = [_]Case{
         .status = 1,
     },
     .{
+        .name = "a proxy that cannot be used is an error, not gone around",
+        .args = &.{ "md", "https://a.invalid/x.md" },
+        .env = &.{.{ "https_proxy", "socks5://me:hunter2@127.0.0.1:1080" }},
+        .stderr = "termancy: https_proxy: socks5:// proxies are not supported, only http://\n",
+        .status = 1,
+    },
+    .{
         .name = "dirs reports errors as JSON under -o json",
         .args = &.{ "dirs", "a/b", "-o", "json" },
         .stderr = "{\"error\":\"invalid app name \\\"a/b\\\": it names a directory, so it " ++

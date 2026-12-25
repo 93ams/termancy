@@ -3,7 +3,7 @@
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
-//! certificates; update patches; and `.gitignore` files.
+//! certificates; update patches; `.gitignore` files; and proxies' URLs, exceptions, and answers.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -21,6 +21,7 @@ const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
 const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
+const Proxy = @import("distribution/Proxy.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -702,4 +703,49 @@ const gitignore_seeds = [_][]const u8{
 
 test "fuzz: .gitignore patterns" {
     try fuzzWith(fuzzGitignore, &gitignore_seeds);
+}
+
+// Proxies.
+
+/// A proxy's URL, up to the first line break; `NO_PROXY`, up to the next; then its answer to
+/// `CONNECT`. What a URL gives makes one well-formed header line, an exempt host stays exempt
+/// with more exceptions, and an answer read in parts says what it says whole.
+fn fuzzProxy(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    const url = lines.first();
+    const list = lines.next() orelse "";
+    const answer = lines.rest();
+    if (Proxy.parseServer(arena, url)) |server| {
+        try testing.expect(server.host.len > 0);
+        try testing.expectEqual(null, std.mem.indexOfAny(u8, server.host, "\r\n /@"));
+        const line = server.authorization;
+        try testing.expectEqual(@intFromBool(line.len > 0), std.mem.count(u8, line, "\n"));
+        const more = try std.mem.concat(arena, u8, &.{ list, ",", server.host });
+        try testing.expect(Proxy.isExempt(more, server.host, server.port));
+    } else |err| if (err == error.OutOfMemory) return err;
+    if (Proxy.isExempt(list, "a.b.example.com", 443)) {
+        const more = try std.mem.concat(arena, u8, &.{ "x,", list });
+        try testing.expect(Proxy.isExempt(more, "a.b.example.com", 443));
+    }
+    _ = Proxy.isExempt(list, "10.1.2.3", 80);
+    const whole = Proxy.parseReply(answer) catch null;
+    if (whole != null) for (0..answer.len) |n| {
+        const part = try Proxy.parseReply(answer[0..n]) orelse continue;
+        try testing.expectEqual(whole.?, part);
+    };
+}
+
+test "fuzz: proxies" {
+    try fuzzWith(fuzzProxy, &.{
+        "http://me:p%40ss@proxy.corp:3128/\n.corp,10.0.0.0/8,[fd00::1]:80,*.x.test:8080\n" ++
+            "HTTP/1.1 200 OK\r\nA: b\r\n\r\n",
+        "[::1]:8080\n* 1.2.3.4/33\nHTTP/1.0 407 Who\r\n\r\n<html>",
+        "socks5://x\nexample.com:443\nHTTP/1.1 100\r\n\r\n",
+        "1.2.3.43.\n1.2.3.4\n", // a dot after an address
+    });
 }

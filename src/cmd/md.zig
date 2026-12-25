@@ -8,6 +8,7 @@ const cli = @import("cli");
 const field = @import("field");
 const tui = @import("tui");
 const sys = @import("sys");
+const proxies = @import("proxy.zig");
 const term = @import("ui/term.zig");
 const registry = @import("tui/registry/root.zig");
 const Allocator = std.mem.Allocator;
@@ -184,6 +185,10 @@ fn repository(source: []const u8) ?Repository {
 }
 
 fn fetch(ctx: *cli.Context, source: []const u8) !Document {
+    var proxy: sys.Proxy = undefined;
+    try proxies.init(ctx, &proxy);
+    defer proxy.deinit();
+    errdefer proxies.explain(ctx, &proxy);
     var spinner: tui.term.live.Spinner = .{
         .title = try std.fmt.allocPrint(ctx.arena, "fetching {s}", .{source}),
     };
@@ -192,7 +197,7 @@ fn fetch(ctx: *cli.Context, source: []const u8) !Document {
     display.start(ctx.io) catch {};
     // Gone before the document shows, or a failure is printed.
     defer display.clear() catch {};
-    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io };
+    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = proxy.io() };
     defer client.deinit();
     var http: sys.remote.HttpFetcher = .{ .client = &client, .user_agent = "termancy-md" };
     const limit = 16 << 20;

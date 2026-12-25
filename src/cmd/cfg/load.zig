@@ -5,6 +5,7 @@ const cli = @import("cli");
 const field = @import("field");
 const cfg = @import("cfg");
 const sys = @import("sys");
+const proxies = @import("../proxy.zig");
 
 /// How results are printed. `text` is for people: scalars bare, structures as YAML.
 pub const Output = enum { text, json, yaml, toml, zon, env, ini, systemd };
@@ -158,8 +159,12 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
     var cache = std.Io.Dir.cwd().createDirPathOpen(ctx.io, cache_path, .{}) catch |err|
         return ctx.fail("{s}: {s}", .{ cache_path, @errorName(err) });
     defer cache.close(ctx.io);
-    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io };
+    var proxy: sys.Proxy = undefined;
+    try proxies.init(ctx, &proxy);
+    defer proxy.deinit();
+    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = proxy.io() };
     defer client.deinit();
+    errdefer proxies.explain(ctx, &proxy);
     var http: sys.remote.HttpFetcher = .{ .client = &client };
     const file = sys.remote.get(
         ctx.io,
@@ -176,7 +181,10 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
             error.FetchFailed => ctx.fail("{s}: cannot be fetched, and is not cached", .{url}),
         };
     defer ctx.gpa.free(file.bytes);
-    if (file.stale) ctx.warn("{s}: cannot be fetched; using the copy cached earlier", .{url});
+    if (file.stale) {
+        ctx.warn("{s}: cannot be fetched; using the copy cached earlier", .{url});
+        proxies.explain(ctx, &proxy);
+    }
     var diag: cfg.Diagnostic = .{};
     config.loadText(url, file.bytes, format, &diag) catch |err| switch (err) {
         error.SyntaxError => return ctx.fail("{s}:{f}", .{ url, diag }),
