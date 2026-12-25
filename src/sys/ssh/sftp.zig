@@ -1,12 +1,14 @@
 //! An SFTP server (version 3, draft-ietf-secsh-filexfer-02), for `Server`'s `sftp`
-//! subsystem: what `sftp` and `scp` (which speaks SFTP since OpenSSH 9) use. The client
+//! subsystem: what `sftp` and `scp` (which speaks SFTP since OpenSSH 9) use; the client's side
+//! is `SftpClient`. The client
 //! sees `Config.root` as `/`, as under sshd's `ChrootDirectory`: `..` stops at the root,
 //! `REALPATH` answers with paths under `/`, and a path whose symbolic links lead outside
 //! the root is refused (`sandbox.Policy`). Symbolic links are neither read nor made
 //! (`READLINK` and `SYMLINK` are unsupported), so a client cannot plant one.
 //!
 //! Requests: `OPEN`, `CLOSE`, `READ`, `WRITE`, `STAT`, `LSTAT`, `FSTAT`, `SETSTAT`,
-//! `FSETSTAT`, `OPENDIR`, `READDIR`, `REMOVE`, `MKDIR`, `RMDIR`, `REALPATH`, `RENAME`;
+//! `FSETSTAT`, `OPENDIR`, `READDIR`, `REMOVE`, `MKDIR`, `RMDIR`, `REALPATH`, `RENAME`,
+//! and `posix-rename@openssh.com`, the extension whose rename replaces;
 //! others are answered `OP_UNSUPPORTED`. With `read_only`, everything that would change a
 //! file is answered `PERMISSION_DENIED`.
 
@@ -50,6 +52,7 @@ pub const fxp = struct {
     pub const data = 103;
     pub const name = 104;
     pub const attrs = 105;
+    pub const extended = 200;
 };
 
 /// `STATUS` codes.
@@ -61,20 +64,28 @@ pub const Status = enum(u32) {
     failure = 4,
     bad_message = 5,
     op_unsupported = 8,
+    _,
 };
 
-const open_read = 0x01;
-const open_write = 0x02;
-const open_append = 0x04;
-const open_creat = 0x08;
-const open_trunc = 0x10;
-const open_excl = 0x20;
+/// OpenSSH's rename that replaces what has the new name, as `rename` of POSIX.
+pub const posix_rename = "posix-rename@openssh.com";
 
-const attr_size = 0x01;
-const attr_uidgid = 0x02;
-const attr_permissions = 0x04;
-const attr_acmodtime = 0x08;
-const attr_extended = 0x80000000;
+/// `OPEN`'s flags.
+pub const open_flags = struct {
+    pub const read = 0x01;
+    pub const write = 0x02;
+    pub const append = 0x04;
+    pub const creat = 0x08;
+    pub const trunc = 0x10;
+    pub const excl = 0x20;
+};
+
+/// Which attributes follow.
+pub const attr_size = 0x01;
+pub const attr_uidgid = 0x02;
+pub const attr_permissions = 0x04;
+pub const attr_acmodtime = 0x08;
+pub const attr_extended = 0x80000000;
 
 /// The longest packet taken (OpenSSH's own limit).
 pub const max_packet = 256 * 1024;
@@ -153,6 +164,8 @@ const State = struct {
         if (kind == fxp.init) {
             const b = try s.begin(fxp.version);
             try b.int(3);
+            try b.string(posix_rename);
+            try b.string("1");
             return s.end();
         }
         const id = r.int() catch return;
@@ -166,7 +179,7 @@ const State = struct {
     fn request(s: *State, kind: u8, id: u32, r: *wire.Reader) !void {
         const changes = switch (kind) {
             fxp.write, fxp.setstat, fxp.fsetstat, fxp.remove => true,
-            fxp.mkdir, fxp.rmdir, fxp.rename => true,
+            fxp.mkdir, fxp.rmdir, fxp.rename, fxp.extended => true,
             else => false,
         };
         if (changes and s.read_only) return error.ReadOnly;
@@ -176,15 +189,16 @@ const State = struct {
                 defer s.gpa.free(path.host);
                 const flags = try r.int();
                 const attrs = try readAttrs(r);
-                const changing = open_write | open_append | open_creat | open_trunc;
+                const changing = open_flags.write | open_flags.append | open_flags.creat |
+                    open_flags.trunc;
                 if (s.read_only and flags & changing != 0) return error.ReadOnly;
-                const read = flags & open_read != 0;
-                const write = flags & (open_write | open_append) != 0;
-                const file = if (flags & open_creat != 0)
+                const read = flags & open_flags.read != 0;
+                const write = flags & (open_flags.write | open_flags.append) != 0;
+                const file = if (flags & open_flags.creat != 0)
                     try Io.Dir.cwd().createFile(s.io, path.host, .{
                         .read = read,
-                        .truncate = flags & open_trunc != 0,
-                        .exclusive = flags & open_excl != 0,
+                        .truncate = flags & open_flags.trunc != 0,
+                        .exclusive = flags & open_flags.excl != 0,
                         .permissions = attrs.permissions orelse .default_file,
                     })
                 else
@@ -194,11 +208,11 @@ const State = struct {
                         else if (write) .write_only else .read_only,
                     });
                 errdefer file.close(s.io);
-                if (flags & open_trunc != 0 and flags & open_creat == 0)
+                if (flags & open_flags.trunc != 0 and flags & open_flags.creat == 0)
                     try file.setLength(s.io, 0);
                 try s.sendHandle(id, .{ .file = .{
                     .file = file,
-                    .append = flags & open_append != 0,
+                    .append = flags & open_flags.append != 0,
                 } });
             },
             fxp.close => {
@@ -309,15 +323,20 @@ const State = struct {
                 try b.int(0);
                 s.end();
             },
-            fxp.rename => {
+            fxp.rename, fxp.extended => {
+                const replace = kind == fxp.extended;
+                if (replace and !std.mem.eql(u8, try r.string(), posix_rename))
+                    return s.status(id, .op_unsupported, "not supported");
                 const from = try s.resolve(try r.string());
                 defer s.gpa.free(from.host);
                 const to = try s.resolve(try r.string());
                 defer s.gpa.free(to.host);
-                // Version 3 renames never replace (OpenSSH's posix-rename extension does).
-                if (Io.Dir.cwd().statFile(s.io, to.host, .{ .follow_symlinks = false })) |_| {
-                    return error.PathAlreadyExists;
-                } else |err| if (err != error.FileNotFound) return err;
+                // Version 3 renames never replace; the extension does.
+                if (!replace) {
+                    if (Io.Dir.cwd().statFile(s.io, to.host, .{ .follow_symlinks = false })) |_| {
+                        return error.PathAlreadyExists;
+                    } else |err| if (err != error.FileNotFound) return err;
+                }
                 try Io.Dir.rename(.cwd(), from.host, .cwd(), to.host, s.io);
                 try s.status(id, .ok, "");
             },
@@ -689,12 +708,12 @@ test "a session: write, read back, list, rename, remove, and the root's walls" {
     const handle_str = try S.s(&parts, handle0);
     try q.b.string(&.{ fxp.init, 0, 0, 0, 3 });
     // 1: create /a.txt, 2: write, 3: close
-    const create = open_write | open_creat | open_trunc;
+    const create = open_flags.write | open_flags.creat | open_flags.trunc;
     try q.add(fxp.open, &.{ try S.s(&parts, "/a.txt"), &u32be(create), &u32be(0) });
     try q.add(fxp.write, &.{ handle_str, &u64be(0), try S.s(&parts, "hello sftp") });
     try q.add(fxp.close, &.{handle_str});
     // 4: open to read, 5: read, 6: read past the end, 7: close
-    try q.add(fxp.open, &.{ try S.s(&parts, "a.txt"), &u32be(open_read), &u32be(0) });
+    try q.add(fxp.open, &.{ try S.s(&parts, "a.txt"), &u32be(open_flags.read), &u32be(0) });
     try q.add(fxp.read, &.{ handle_str, &u64be(6), &u32be(100) });
     try q.add(fxp.read, &.{ handle_str, &u64be(10), &u32be(100) });
     try q.add(fxp.close, &.{handle_str});
@@ -756,11 +775,11 @@ test "read-only: changes refused, reads allowed" {
     defer gpa.free(g);
     var q: Requests = .{};
     defer q.b.deinit();
-    try q.add(fxp.open, &.{ f, &u32be(open_write | open_trunc), &u32be(0) });
+    try q.add(fxp.open, &.{ f, &u32be(open_flags.write | open_flags.trunc), &u32be(0) });
     try q.add(fxp.remove, &.{f});
     try q.add(fxp.rename, &.{ f, g });
     try q.add(fxp.mkdir, &.{ g, &u32be(0) });
-    try q.add(fxp.open, &.{ f, &u32be(open_read), &u32be(0) });
+    try q.add(fxp.open, &.{ f, &u32be(open_flags.read), &u32be(0) });
     var session: FakeSession = .{ .input = q.b.bytes() };
     defer session.output.deinit(gpa);
     try serve(gpa, testing.io, &session, .{ .root = root, .read_only = true });
@@ -799,7 +818,7 @@ test "a packet split across messages, and one too long" {
     } };
     defer split.output.deinit(gpa);
     try serve(gpa, testing.io, &split, .{ .root = root });
-    try testing.expectEqual(2 * 9, split.output.items.len);
+    try testing.expectEqual(2 * (9 + 28 + 5), split.output.items.len);
     var long: Split = .{ .parts = &.{&.{ 0x7f, 0, 0, 0 }} };
     defer long.output.deinit(gpa);
     try testing.expectError(error.ProtocolError, serve(gpa, testing.io, &long, .{ .root = root }));
@@ -821,7 +840,7 @@ test "a dangling symbolic link out of the root is not followed to make a file" {
     defer gpa.free(under);
     const dir = try str("/up/dir");
     defer gpa.free(dir);
-    const create = open_write | open_creat | open_trunc;
+    const create = open_flags.write | open_flags.creat | open_flags.trunc;
     var q: Requests = .{};
     defer q.b.deinit();
     try q.add(fxp.open, &.{ dangle, &u32be(create), &u32be(0) });

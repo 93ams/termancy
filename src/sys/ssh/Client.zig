@@ -28,6 +28,7 @@ const keys = @import("keys.zig");
 const transport_layer = @import("transport.zig");
 const connection = @import("connection.zig");
 const Agent = @import("Agent.zig");
+const SftpClient = @import("SftpClient.zig");
 const Transport = transport_layer.Transport;
 const Channel = connection.Channel;
 const msg = transport_layer.msg;
@@ -506,6 +507,43 @@ pub const Session = struct {
 /// Opens a session.
 pub fn session(c: *Client) !Session {
     return .{ .client = c, .channel = try c.openChannel("session", "") };
+}
+
+/// Opens a session with the server's SFTP subsystem; close it before the client.
+pub fn sftp(c: *Client) !SftpClient {
+    const s = try c.session();
+    var name: wire.Builder = .init(c.gpa);
+    defer name.deinit();
+    {
+        errdefer s.close();
+        try name.string("sftp");
+        if (!try s.channel.request("subsystem", true, name.bytes())) return error.Refused;
+    }
+    return SftpClient.init(c.gpa, c.io, .{
+        .context = s.channel,
+        .read = sftpRead,
+        .write = sftpWrite,
+        .close = sftpClose,
+    });
+}
+
+fn sftpRead(context: *anyopaque) transport_layer.Error![]const u8 {
+    const channel: *Channel = @ptrCast(@alignCast(context));
+    while (true) switch (try channel.next(.none)) {
+        .data => |d| return d,
+        .eof, .closed => return "",
+        else => {},
+    };
+}
+
+fn sftpWrite(context: *anyopaque, bytes: []const u8) transport_layer.Error!void {
+    const channel: *Channel = @ptrCast(@alignCast(context));
+    return channel.write(msg.channel_data, bytes);
+}
+
+fn sftpClose(context: *anyopaque) void {
+    const channel: *Channel = @ptrCast(@alignCast(context));
+    finishChannel(@fieldParentPtr("mux", channel.mux), channel);
 }
 
 pub const Result = struct {

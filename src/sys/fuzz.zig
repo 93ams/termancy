@@ -3,8 +3,8 @@
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
-//! certificates; `ssh_config` files; update patches; `.gitignore` files; proxies' URLs,
-//! exceptions, and answers; cache entries; and OTLP's headers variable.
+//! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
+//! files; proxies' URLs, exceptions, and answers; cache entries; and OTLP's headers variable.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -21,6 +21,8 @@ const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
 const config = @import("ssh/config.zig");
+const SftpClient = @import("ssh/SftpClient.zig");
+const sftp = @import("ssh/sftp.zig");
 const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
@@ -832,3 +834,86 @@ test "fuzz: ssh_config" {
 
 /// Inputs that once broke the configuration parser.
 const config_regressions = [_][]const u8{};
+
+// SFTP servers.
+
+/// Answers each request with what the input holds next: a kind and a length, then that many
+/// bytes after the request's own id.
+const SftpAnswers = struct {
+    rest: []const u8,
+    ids: std.ArrayList([4]u8) = .empty,
+    packet: wire.Builder = .init(testing.allocator),
+
+    fn write(context: *anyopaque, bytes: []const u8) transport.Error!void {
+        const a: *SftpAnswers = @ptrCast(@alignCast(context));
+        try a.ids.append(testing.allocator, bytes[5..9].*);
+    }
+
+    fn read(context: *anyopaque) transport.Error![]const u8 {
+        const a: *SftpAnswers = @ptrCast(@alignCast(context));
+        if (a.rest.len < 2 or a.ids.items.len == 0) return "";
+        const id = a.ids.swapRemove(a.rest[0] % a.ids.items.len);
+        const len: usize = @min(a.rest[1], a.rest.len - 2);
+        a.packet.list.clearRetainingCapacity();
+        try a.packet.int(@intCast(5 + len));
+        try a.packet.byte(switch (a.rest[0] >> 5) {
+            0 => sftp.fxp.status,
+            1 => sftp.fxp.handle,
+            2 => sftp.fxp.data,
+            3 => sftp.fxp.name,
+            4 => sftp.fxp.attrs,
+            5 => sftp.fxp.version,
+            else => a.rest[0],
+        });
+        try a.packet.raw(&id);
+        try a.packet.raw(a.rest[2..][0..len]);
+        a.rest = a.rest[2 + len ..];
+        return a.packet.bytes();
+    }
+
+    fn close(_: *anyopaque) void {}
+};
+
+/// Whatever a server answers, a call ends, names listed are names, and what is read fits.
+fn fuzzSftpClient(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var answers: SftpAnswers = .{ .rest = bytes };
+    defer answers.ids.deinit(testing.allocator);
+    defer answers.packet.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var s = SftpClient.init(testing.allocator, testing.io, .{
+        .context = &answers,
+        .read = SftpAnswers.read,
+        .write = SftpAnswers.write,
+        .close = SftpAnswers.close,
+    }) catch |err| return if (err == error.OutOfMemory) err;
+    defer s.close();
+    while (!s.broken) {
+        for (s.list(arena_state.allocator(), "d") catch &.{}) |entry| {
+            try testing.expect(entry.name.len > 0);
+            try testing.expectEqual(null, std.mem.indexOfAny(u8, entry.name, "/\x00"));
+        }
+        _ = s.stat("f") catch {};
+        var file = s.open("f", .{ .write = true }) catch continue;
+        defer file.close();
+        const buffer = try testing.allocator.alloc(u8, 100_000);
+        defer testing.allocator.free(buffer);
+        const n = file.read(buffer) catch 0;
+        try testing.expect(n <= buffer.len);
+        file.write(buffer) catch {};
+        s.rename("a", "b") catch {};
+    }
+}
+
+test "fuzz: SFTP answers" {
+    const start = "\xa0\x00"; // the version
+    try fuzzWith(fuzzSftpClient, &.{
+        start ++ "\x20\x05\x00\x00\x00\x01h" ++ "\x60\x11\x00\x00\x00\x01\x00\x00\x00\x01a" ++
+            "\x00\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x04\x00\x00\x00\x01",
+        start ++ "\x00\x04\x00\x00\x00\x02" ++ "\x80\x0c\x00\x00\x00\x01" ++
+            "\x00\x00\x00\x00\x00\x00\x00\x00" ++
+            "\x20\x05\x00\x00\x00\x01h" ++ "\x40\x06\x00\x00\x00\x02hi",
+    });
+}

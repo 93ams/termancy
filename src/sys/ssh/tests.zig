@@ -10,8 +10,10 @@ const keys = @import("keys.zig");
 const known_hosts = @import("known_hosts.zig");
 const Server = @import("Server.zig");
 const Client = @import("Client.zig");
+const SftpClient = @import("SftpClient.zig");
 const Agent = @import("Agent.zig");
 const wire = @import("wire.zig");
+const transport = @import("transport.zig");
 
 const big = 5 * 1024 * 1024;
 
@@ -392,6 +394,179 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
     const back = try r.interface.allocRemaining(testing.allocator, .limited(64));
     defer testing.allocator.free(back);
     try testing.expectEqualStrings("ping through the tunnel", back);
+}
+
+/// Speaks SFTP with the server in `sftp`, or with OpenSSH's over a subprocess's pipes.
+fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const at = struct {
+        base: []const u8,
+        arena: std.mem.Allocator,
+        fn at(self: @This(), name: []const u8) ![]const u8 {
+            return std.mem.concat(self.arena, u8, &.{ self.base, "/", name });
+        }
+    }{ .base = base, .arena = arena };
+
+    const data = try arena.alloc(u8, 3 * 1024 * 1024 + 17);
+    var random: std.Random.DefaultPrng = .init(7);
+    random.random().bytes(data);
+    try tmp.writeFile(testing.io, .{ .sub_path = "local", .data = data });
+    const Seen = struct {
+        done: u64 = 0,
+        total: ?u64 = 0,
+        fn report(context: ?*anyopaque, done: u64, total: ?u64) void {
+            const seen: *@This() = @ptrCast(@alignCast(context));
+            seen.* = .{ .done = done, .total = total };
+        }
+    };
+    var seen: Seen = .{};
+    const progress: SftpClient.Progress = .{ .context = &seen, .report = Seen.report };
+
+    try testing.expect(s.can_replace);
+    try s.mkdir(try at.at("d"));
+    try testing.expectError(error.RemoteFailure, s.mkdir(try at.at("d")));
+    try testing.expectError(error.FileNotFound, s.stat(try at.at("none")));
+    try testing.expectEqual(.directory, (try s.stat(try at.at("d"))).kind);
+    try s.put(tmp, "local", try at.at("d/f"), .{ .progress = progress, .mode = 0o600 });
+    try testing.expectEqual(Seen{ .done = data.len, .total = data.len }, seen);
+    const st = try s.lstat(try at.at("d/f"));
+    try testing.expectEqual(data.len, st.size.?);
+    if (builtin.os.tag != .windows) try testing.expectEqual(0o600, st.mode.?);
+
+    seen = .{};
+    try s.get(try at.at("d/f"), tmp, "back", .{ .progress = progress });
+    try testing.expectEqual(Seen{ .done = data.len, .total = data.len }, seen);
+    const back = try tmp.readFileAlloc(testing.io, "back", arena, .unlimited);
+    try testing.expectEqualSlices(u8, data, back);
+
+    // Put again: replaced, and nothing left beside it.
+    try tmp.writeFile(testing.io, .{ .sub_path = "local", .data = "less" });
+    try s.put(tmp, "local", try at.at("d/f"), .{});
+    try testing.expectError(error.FileNotFound, s.put(tmp, "local", try at.at("no/f"), .{}));
+    try testing.expectError(error.FileNotFound, s.get(try at.at("no"), tmp, "back", .{}));
+    try s.mkdir(try at.at("d/sub"));
+    try testing.expectError(error.IsDir, s.get(try at.at("d/sub"), tmp, "back", .{}));
+    const over_directory = s.put(tmp, "local", try at.at("d/sub"), .{});
+    try testing.expectError(error.RemoteFailure, over_directory);
+    try s.put(tmp, "local", try at.at("d/sub/g"), .{});
+    const entries = try s.list(arena, try at.at("d"));
+    try testing.expectEqual(2, entries.len);
+    for (entries) |entry| {
+        const dir = std.mem.eql(u8, entry.name, "sub");
+        try testing.expect(dir or std.mem.eql(u8, entry.name, "f"));
+        const kind: SftpClient.Stat.Kind = if (dir) .directory else .file;
+        try testing.expectEqual(kind, entry.stat.kind);
+    }
+
+    try tmp.createDir(testing.io, "tree", .default_dir);
+    const tree = try tmp.openDir(testing.io, "tree", .{});
+    defer tree.close(testing.io);
+    try testing.expectEqual(2, (try s.getTree(try at.at("d"), tree, .{})).files);
+    try testing.expectEqualStrings(
+        "less",
+        try tree.readFileAlloc(testing.io, "sub/g", arena, .unlimited),
+    );
+
+    var f = try s.open(try at.at("d/f"), .{ .write = true });
+    try f.write("mo");
+    f.offset = 0;
+    var buffer: [10]u8 = undefined;
+    try testing.expectEqualStrings("moss", buffer[0..try f.read(&buffer)]);
+    try f.finish();
+
+    try testing.expectError(error.RemoteFailure, s.rmdir(try at.at("d")));
+    try s.rename(try at.at("d/f"), try at.at("d/sub/g"));
+    try s.remove(try at.at("d/sub/g"));
+    try s.rmdir(try at.at("d/sub"));
+    try s.rmdir(try at.at("d"));
+}
+
+test "sftp: files and directories, through a session" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDir(testing.io, "root", .default_dir);
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPathFile(testing.io, "root", &buffer)];
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .sftp = .{ .root = root },
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const client = try f.connect(.{ .user = "a", .verify_host_key = trust });
+    defer client.close();
+    {
+        var s = try client.sftp();
+        defer s.close();
+        try checkSftp(&s, "", tmp.dir);
+    }
+    // The connection is still good for more, and a server without it says so.
+    var again = try client.sftp();
+    again.close();
+    var bare: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
+        .listener = undefined,
+    };
+    try bare.start();
+    defer bare.stop();
+    const other = try bare.connect(.{ .user = "a", .verify_host_key = trust });
+    defer other.close();
+    try testing.expectError(error.Refused, other.sftp());
+}
+
+test "sftp: OpenSSH's sftp-server, where there is one" {
+    const program = for ([_][]const u8{
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+    }) |path| {
+        if (Io.Dir.cwd().access(testing.io, path, .{})) |_| break path else |_| {}
+    } else return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(testing.io, &buffer)];
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{program},
+        .stdin = .pipe,
+        .stdout = .pipe,
+    });
+    defer child.kill(testing.io);
+    const Pipes = struct {
+        child: *std.process.Child,
+        buffer: [4096]u8 = undefined,
+
+        fn read(context: *anyopaque) transport.Error![]const u8 {
+            const p: *@This() = @ptrCast(@alignCast(context));
+            const n = p.child.stdout.?.readStreaming(testing.io, &.{&p.buffer}) catch |err|
+                return if (err == error.EndOfStream) "" else error.ReadFailed;
+            return p.buffer[0..n];
+        }
+
+        fn write(context: *anyopaque, bytes: []const u8) transport.Error!void {
+            const p: *@This() = @ptrCast(@alignCast(context));
+            p.child.stdin.?.writeStreamingAll(testing.io, bytes) catch return error.WriteFailed;
+        }
+
+        fn close(_: *anyopaque) void {}
+    };
+    var pipes: Pipes = .{ .child = &child };
+    var s: SftpClient = try .init(testing.allocator, testing.io, .{
+        .context = &pipes,
+        .read = Pipes.read,
+        .write = Pipes.write,
+        .close = Pipes.close,
+    });
+    defer s.close();
+    try checkSftp(&s, root, tmp.dir);
 }
 
 fn allowSecond(_: ?*anyopaque, _: []const u8, key: keys.PublicKey) bool {

@@ -11,6 +11,7 @@
 //! | `config` | OpenSSH's `~/.ssh/config`: what it says of a host, jump hosts included |
 //! | `certificate` | OpenSSH user certificates, checked against trusted CAs |
 //! | `sftp` | an SFTP v3 server, rooted at a directory |
+//! | `SftpClient` | the client's side of SFTP: files and directories, `Client.sftp` |
 //! | `connection` | channels and their windows, for either side |
 //! | `transport` | the transport layer: key exchange (ML-KEM hybrid), ciphers |
 //! | `wire` | SSH's data types, read and written |
@@ -25,6 +26,7 @@ pub const known_hosts = @import("known_hosts.zig");
 pub const config = @import("config.zig");
 pub const certificate = @import("certificate.zig");
 pub const sftp = @import("sftp.zig");
+pub const SftpClient = @import("SftpClient.zig");
 pub const Server = @import("Server.zig");
 pub const Session = Server.Session;
 pub const Client = @import("Client.zig");
@@ -41,6 +43,7 @@ test {
     std.testing.refAllDecls(config);
     std.testing.refAllDecls(certificate);
     std.testing.refAllDecls(sftp);
+    std.testing.refAllDecls(SftpClient);
     std.testing.refAllDecls(connection);
     _ = @import("tests.zig");
 }

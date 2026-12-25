@@ -59,6 +59,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `known_hosts` | |
 | `config` | OpenSSH's `~/.ssh/config` for one host (`resolve`), or it and its jump hosts in the order to connect (`route`), checked against `ssh -G`. The caller names the file; nothing else is read but its `Include`s, and nothing in it is run. A `ProxyCommand`, `CanonicalizeHostname`, or `Match exec` (and other criteria not evaluated) that applies to the host is `error.Unsupported`, with the file and line; other options not followed are in `Host.ignored` |
 | `certificate` | `ssh-ed25519-cert-v01@openssh.com` user certificates: CA signature, principals, validity, `force-command`, `source-address`; other critical options refused; the `permit-*` extensions for agent and port forwarding and terminals, which `Server` enforces |
+| `SftpClient` | SFTP over a session (`client.sftp()`), or over any link to a server: `open` with `read` and `write` (64 blocks on their way at once, so a slow round trip does not slow a transfer), `stat`, `list`, `mkdir`, `remove`, `rename` (which replaces, atomically, where the server has `posix-rename@openssh.com`), and whole files: `get` and `put` with progress, each under a temporary name until it is whole, and `getTree`. A name the server lists is never a path |
 | `sftp` | SFTP v3 server rooted at a directory (`..` stops at its `/`, symbolic links out refused), read-only on request |
 | `mnemonic` | BIP 39 words for a secret, as melt |
 
