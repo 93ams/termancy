@@ -761,8 +761,9 @@ fn inverse(plane: *const Plane, at: usize, in: *const Block) void {
         fn turn(a: i32, b: i32, c: i32, d: i32) [4]i32 {
             const even = a + c;
             const odd = a - c;
-            const e = (b * 35468 >> 16) - (d * 20091 >> 16) - d;
-            const f = (b * 20091 >> 16) + b + (d * 35468 >> 16);
+            // Wrapping: coefficients no encoder writes are too large for this.
+            const e = (b *% 35468 >> 16) - (d *% 20091 >> 16) - d;
+            const f = (b *% 20091 >> 16) + b + (d *% 35468 >> 16);
             return .{ even + f, odd + e, odd - e, even - f };
         }
     }.turn;
@@ -772,6 +773,14 @@ fn inverse(plane: *const Plane, at: usize, in: *const Block) void {
         const line = plane.samples[at + y * plane.stride ..][0..4];
         const row = turn(t[0][y] + 4, t[1][y], t[2][y], t[3][y]);
         for (line, row) |*v, add| v.* = clamp(v.* + (add >> 3));
+    }
+}
+
+test inverse {
+    // The largest coefficients there are: any samples will do, but no overflow.
+    for ([_]i16{ std.math.minInt(i16), std.math.maxInt(i16) }) |v| {
+        var samples: [16]u8 = @splat(128);
+        inverse(&.{ .samples = &samples, .stride = 4 }, 0, &@as(Block, @splat(v)));
     }
 }
 
