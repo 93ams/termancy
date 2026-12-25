@@ -370,8 +370,8 @@ left out is not sent, and clients then assume the worst.
 - **Limits:** a message is at most 4 MiB, and 8 calls run at once. A command that writes over
   1 MiB is stopped and the call fails. `cli.mcp.commandWith(.{ .max_output = ..., .max_calls =
   ..., .instructions = "..." })` changes the last two and tells the model what the tools are for.
-  There is no time limit; clients cancel. A command is stopped with what it started: SIGTERM,
-  and SIGKILL two seconds later; at once on Windows.
+  There is no time limit unless you set `.timeout` there; clients cancel. A command is stopped
+  with what it started: SIGTERM, and SIGKILL two seconds later; at once on Windows.
 - **The end of standard input** ends the server. Calls already received have one second to finish
   and be answered, so `printf ... | app mcp` works; those still running then are stopped
   without an answer.

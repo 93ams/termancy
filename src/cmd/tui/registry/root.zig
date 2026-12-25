@@ -448,9 +448,6 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                     Calendar, DatePicker => .{ .width = Calendar.width, .height = 8 },
                     // `# ` and six digits; the names of its views take rows of their own.
                     ColorPicker => .{ .width = 8, .height = 16 },
-                    // A form does not scroll: one whose fields need more rows than the
-                    // terminal has is taller. Its lines still fit.
-                    Form => .{ .width = floor.width, .height = std.math.maxInt(u16) },
                     else => floor,
                 },
                 .invariant = switch (M) {

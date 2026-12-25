@@ -69,6 +69,9 @@ pub const Options = struct {
     max_output: usize = 1 << 20,
     /// Calls running at once; one more is refused with a result saying so.
     max_calls: usize = 8,
+    /// A command that runs longer is stopped and the call fails; null waits as long as it
+    /// takes, or until the client cancels.
+    timeout: ?Io.Duration = null,
 };
 
 /// The longest message read; a longer one is skipped and answered with an error.
@@ -997,6 +1000,11 @@ const Server = struct {
                     "the command was stopped: it wrote more than {d} bytes; ask for less",
                     .{server.options.max_output},
                 ) catch "the command was stopped: it wrote too much",
+                error.Timeout => std.fmt.allocPrint(
+                    arena,
+                    "the command was stopped: it ran longer than {f}",
+                    .{server.options.timeout.?},
+                ) catch "the command was stopped: it ran too long",
                 else => std.fmt.allocPrint(arena, "the command could not run: {t}", .{err}) catch
                     "the command could not run",
             };
@@ -1280,14 +1288,18 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
         ended: std.process.Child.WaitError!std.process.Child.Term,
         read: anyerror!void,
         late: Io.Cancelable!void,
+        timed_out: Io.Cancelable!void,
     };
-    var slots: [4]Race = undefined;
+    var slots: [5]Race = undefined;
     var race: Io.Select(Race) = .init(io, &slots);
     defer race.cancelDiscard();
     try race.concurrent(.ended, proctree.Tree.wait, .{ &tree, io });
     // A task per pipe: `Io.File.MultiReader` reads both in one, but on Windows (Zig 0.17.0)
     // stopping it waits for a byte from a pipe that may never have one.
     for (&pipes) |*pipe| try race.concurrent(.read, Pipe.read, .{ pipe, server });
+    if (server.options.timeout) |timeout| {
+        try race.concurrent(.timed_out, Io.sleep, .{ io, timeout, .awake });
+    }
     var term: ?std.process.Child.Term = null;
     var open: usize = pipes.len;
     while (term == null or open > 0) switch (try race.await()) {
@@ -1303,6 +1315,11 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
         .late => |result| {
             try result;
             break;
+        },
+        // Once the command has ended, `late` bounds the rest.
+        .timed_out => |result| {
+            try result;
+            if (term == null) return error.Timeout;
         },
     };
     race.cancelDiscard();

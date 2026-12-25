@@ -280,9 +280,8 @@ in a model, less what the rest of the view takes of it. A `width` you set is bou
 Text wraps or is cut with `…`, text inputs scroll sideways to the cursor, bars shrink, and a
 table leaves out the columns farthest from the focused one (left and right reach them; h and
 l in a `treetable`). `zig build monkey` checks this down to 6 columns by 8 rows, but for
-`calendar` and `datepicker` (20 columns), `colorpicker` (8 columns by 16 rows), and the
-height of a `form`, which does not scroll: give it `pages` where its fields need more rows
-than there are. `term.layout` has the parts to do the same: `narrower`, `beside` (a label
+`calendar` and `datepicker` (20 columns) and `colorpicker` (8 columns by 16 rows). A `form`
+with more rows than there are scrolls to the focused field. `term.layout` has the parts to do the same: `narrower`, `beside` (a label
 next to something that needs room), and `Flow` (items in rows, like words), with
 `Style.paintWrapped`, `Style.paintCut`, and `Style.within`.
 

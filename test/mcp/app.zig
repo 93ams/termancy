@@ -162,8 +162,16 @@ const root = cli.command(.{
         }),
         cli.command(.{ .name = "private", .run = wipe }),
         cli.mcp.command,
+        brief,
     },
 });
+
+/// `mcp`, which stops a call after half a second.
+const brief = named: {
+    var command = cli.mcp.commandWith(.{ .timeout = .fromMilliseconds(500) });
+    command.name = "mcp-brief";
+    break :named command;
+};
 
 pub fn main(init: std.process.Init) u8 {
     const app: cli.App = .{ .root = &root, .version = "0.1.0" };

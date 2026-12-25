@@ -19,8 +19,17 @@ const Client = struct {
     reader: Io.File.MultiReader = undefined,
 
     fn start(client: *Client, exe: []const u8, environ: *const std.process.Environ.Map) !void {
+        return client.startAs("mcp", exe, environ);
+    }
+
+    fn startAs(
+        client: *Client,
+        name: []const u8,
+        exe: []const u8,
+        environ: *const std.process.Environ.Map,
+    ) !void {
         client.child = try std.process.spawn(client.io, .{
-            .argv = &.{ exe, "mcp" },
+            .argv = &.{ exe, name },
             .environ_map = environ,
             .stdin = .pipe,
             .stdout = .pipe,
@@ -303,6 +312,26 @@ pub fn main(init: std.process.Init) !void {
     piped.child.stdin = null;
     try expectText("slow\n", try piped.text(1, false, 0));
     try piped.finish();
+
+    // With `.timeout`, a command that runs longer is stopped, with what it started, and the
+    // call fails; a quicker one is not touched.
+    var brief: Client = .{ .arena = arena, .io = io, .child = undefined };
+    try brief.startAs("mcp-brief", args[2], &environ);
+    const late = try std.fs.path.join(arena, &.{ dir, "late" });
+    Io.Dir.cwd().deleteFile(io, late) catch {};
+    try brief.call(1, "detach", try std.fmt.allocPrint(
+        arena,
+        "{{\"file\":{f},\"wait\":true}}",
+        .{std.json.fmt(late, .{})},
+    ));
+    try expectText(
+        "the command was stopped: it ran longer than 500ms",
+        try brief.text(1, true, 0),
+    );
+    try waitForSilence(io, late);
+    try brief.call(2, "wipe", "{}");
+    try expectText("wiped\n", try brief.text(2, false, 0));
+    try brief.finish();
 
     // A client of an earlier revision.
     var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };

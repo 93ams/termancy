@@ -38,6 +38,9 @@
 //! `catppuccin`, `base16`, and `base`, each `Styles.fromTheme` of the `tui.Theme` of that
 //! name; `useTheme` gives the form and its inputs, texts, and file pickers any theme.
 //!
+//! A form with more rows than the terminal scrolls: it shows the rows around the focused
+//! field, and in a list too tall for the terminal, those around its cursor.
+//!
 //! The fields are borrowed: the form points at the caller's array, which must outlive it.
 
 const std = @import("std");
@@ -283,6 +286,8 @@ show_help: bool = true,
 column_width: usize = 30,
 /// The terminal's width, from the last resize.
 terminal_width: ?usize = null,
+/// Its height; a taller form scrolls to the focused field.
+terminal_height: ?usize = null,
 status: Status = .active,
 /// Why the focused field is not valid, for the kinds without a message of their own.
 problem: ?[]const u8 = null,
@@ -436,14 +441,22 @@ pub fn update(form: *Form, msg: tui.Msg) tui.Cmd {
 /// Gives every field the columns there are for it.
 fn resize(form: *Form, size: tui.Size) void {
     form.terminal_width = size.width;
+    form.terminal_height = size.height;
     var within = size;
     within.width = @intCast(form.columns().?);
-    for (form.fields) |*field| switch (field.kind) {
-        .input => |*input| input.resize(within.width),
-        .text => |*area| _ = area.update(.{ .resize = within }),
-        .file => |picker| _ = picker.update(.{ .resize = within }),
-        else => {},
-    };
+    const wrapped: tui.Style = .{ .width = within.width };
+    for (form.fields) |*field| {
+        // Less the rows of its label, so that a text or a file picker shows beside it.
+        var above = wrapped.size(field.label).height;
+        if (field.description.len > 0) above += wrapped.size(field.description).height;
+        within.height = @max(size.height -| @as(u16, @intCast(@min(above, 64))), 1);
+        switch (field.kind) {
+            .input => |*input| input.resize(within.width),
+            .text => |*area| _ = area.update(.{ .resize = within }),
+            .file => |picker| _ = picker.update(.{ .resize = within }),
+            else => {},
+        }
+    }
 }
 
 /// The columns there are for a field: the terminal's, or a page's in the `columns` layout.
@@ -732,22 +745,86 @@ fn problemOf(form: *const Form, i: usize) []const u8 {
 }
 
 pub fn view(form: *const Form, w: *Writer) Writer.Error!void {
+    var rows: Rows = .{ .out = w };
+    if (form.terminal_height) |height| {
+        // Drawn once to count the rows and find the focused field's.
+        var none: Writer.Discarding = .init(&.{});
+        var all: Rows = .{ .out = &none.writer };
+        try form.draw(&all);
+        rows.from = all.start(height);
+        rows.to = rows.from + @max(height, 1);
+    }
+    try form.draw(&rows);
+}
+
+/// The rows a form is drawn in, of which only those from `from` to `to` are written.
+const Rows = struct {
+    out: *Writer,
+    from: usize = 0,
+    to: usize = std.math.maxInt(usize),
+    /// The row being written.
+    row: usize = 0,
+    /// The focused field's rows, and the one to show when they are too many.
+    first: usize = 0,
+    last: usize = 0,
+    cursor: ?usize = null,
+    interface: Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+
+    /// The first row to show on a terminal of `height` rows: the focused field amid what
+    /// is around it.
+    fn start(rows: *const Rows, height: usize) usize {
+        const total = rows.row + 1;
+        if (total <= height or height == 0) return 0;
+        const field = rows.last + 1 - rows.first;
+        const from = if (field <= height)
+            rows.first -| (height - field) / 2
+        else
+            @max(rows.first, (rows.cursor orelse rows.last) + 1 -| height);
+        return @min(from, total - height);
+    }
+
+    fn drain(w: *Writer, data: []const []const u8, splat: usize) Writer.Error!usize {
+        const rows: *Rows = @alignCast(@fieldParentPtr("interface", w));
+        var written: usize = 0;
+        for (data[0 .. data.len - 1]) |chunk| {
+            try rows.write(chunk);
+            written += chunk.len;
+        }
+        const last = data[data.len - 1];
+        for (0..splat) |_| try rows.write(last);
+        return written + last.len * splat;
+    }
+
+    fn write(rows: *Rows, bytes: []const u8) Writer.Error!void {
+        var lines = std.mem.splitScalar(u8, bytes, '\n');
+        while (lines.next()) |line| {
+            const shown = rows.from <= rows.row and rows.row < rows.to;
+            if (shown) try rows.out.writeAll(line);
+            if (lines.peek() == null) return;
+            rows.row += 1;
+            if (shown and rows.row < rows.to) try rows.out.writeByte('\n');
+        }
+    }
+};
+
+fn draw(form: *const Form, rows: *Rows) Writer.Error!void {
+    const w = &rows.interface;
     if (form.title.len > 0) {
         try form.styles.title.paintWrapped(w, form.title, form.terminal_width);
         try w.writeAll("\n\n");
     }
     if (form.pages.len == 0) {
-        try form.viewRange(w, 0, form.fields.len);
+        try form.viewRange(rows, 0, form.fields.len);
     } else switch (form.layout) {
         .pages => {
             const page = form.pageOf(form.focus);
-            try form.viewPage(w, page);
+            try form.viewPage(rows, page);
         },
         .stack => for (0..form.pages.len) |page| {
             if (page > 0) try w.writeAll("\n\n");
-            try form.viewPage(w, page);
+            try form.viewPage(rows, page);
         },
-        .columns => |n| try form.viewColumns(w, @max(n, 1)),
+        .columns => |n| try form.viewColumns(rows, @max(n, 1)),
     }
     if (form.show_help) {
         try w.writeAll("\n\n");
@@ -775,7 +852,8 @@ fn tooFew(form: *const Form) []const u8 {
     return form.too_few_message orelse form.messages.too_few;
 }
 
-fn viewPage(form: *const Form, w: *Writer, page: usize) Writer.Error!void {
+fn viewPage(form: *const Form, rows: *Rows, page: usize) Writer.Error!void {
+    const w = &rows.interface;
     const p = form.pages[page];
     if (p.title.len > 0) {
         try form.styles.title.paintWrapped(w, p.title, form.columns());
@@ -787,10 +865,11 @@ fn viewPage(form: *const Form, w: *Writer, page: usize) Writer.Error!void {
         try w.writeByte('\n');
     }
     const range = form.pageRange(page);
-    try form.viewRange(w, range.start, range.end);
+    try form.viewRange(rows, range.start, range.end);
 }
 
-fn viewColumns(form: *const Form, w: *Writer, wanted: usize) Writer.Error!void {
+fn viewColumns(form: *const Form, rows: *Rows, wanted: usize) Writer.Error!void {
+    const w = &rows.interface;
     // Each page drawn as a block `column_width` wide, the blocks of a row joined side by
     // side, `wanted` pages a row (four at most, and as many as fit).
     const page_width = tui.layout.narrower(form.column_width, form.terminal_width).?;
@@ -805,7 +884,13 @@ fn viewColumns(form: *const Form, w: *Writer, wanted: usize) Writer.Error!void {
         for (0..count) |i| {
             var raw: [4096]u8 = undefined;
             var block: Writer = .fixed(&raw);
-            form.viewPage(&block, page + i) catch {};
+            var block_rows: Rows = .{ .out = &block };
+            form.viewPage(&block_rows, page + i) catch {};
+            if (form.pageOf(form.focus) == page + i) {
+                rows.first = rows.row + block_rows.first;
+                rows.last = rows.row + block_rows.last;
+                if (block_rows.cursor) |cursor| rows.cursor = rows.row + cursor;
+            }
             var out: Writer = .fixed(&storage[i]);
             const style: tui.Style = .{
                 .width = page_width,
@@ -819,7 +904,8 @@ fn viewColumns(form: *const Form, w: *Writer, wanted: usize) Writer.Error!void {
     }
 }
 
-fn viewRange(form: *const Form, w: *Writer, from: usize, to: usize) Writer.Error!void {
+fn viewRange(form: *const Form, rows: *Rows, from: usize, to: usize) Writer.Error!void {
+    const w = &rows.interface;
     var first = true;
     for (from..to) |i| {
         const field = &form.fields[i];
@@ -827,6 +913,10 @@ fn viewRange(form: *const Form, w: *Writer, from: usize, to: usize) Writer.Error
         if (!first) try w.writeAll("\n\n");
         first = false;
         const focused = i == form.focus;
+        if (focused) rows.first = rows.row;
+        defer if (focused) {
+            rows.last = rows.row;
+        };
         const label = if (focused and field.takesFocus())
             form.styles.focused_label
         else
@@ -848,8 +938,8 @@ fn viewRange(form: *const Form, w: *Writer, from: usize, to: usize) Writer.Error
             .input => |*input| try input.view(w),
             .text => |*area| try area.view(w),
             .choice => |choice| try form.viewChoice(w, choice),
-            .select => |*s| try form.viewSelect(w, s, focused),
-            .multi_select => |*m| try form.viewMultiSelect(w, m, focused),
+            .select => |*s| try form.viewSelect(rows, s, focused),
+            .multi_select => |*m| try form.viewMultiSelect(rows, m, focused),
             .confirm => |c| try form.viewConfirm(w, c, focused),
             .file => |picker| if (focused) {
                 try picker.view(w);
@@ -889,10 +979,11 @@ fn viewChoice(form: *const Form, w: *Writer, choice: Choice) Writer.Error!void {
 
 fn viewSelect(
     form: *const Form,
-    w: *Writer,
+    rows: *Rows,
     s: *const Select,
     focused: bool,
 ) Writer.Error!void {
+    const w = &rows.interface;
     if (!focused) return form.styles.chosen.paintCut(w, s.selected(), form.columns());
     const room = form.roomAfter(2);
     if (s.filtering or s.filter_len > 0) {
@@ -908,6 +999,7 @@ fn viewSelect(
         if (shown > 0) try w.writeByte('\n');
         shown += 1;
         if (i == s.index) {
+            rows.cursor = rows.row;
             try form.styles.cursor.paint(w, "> ");
             try form.styles.chosen.paintCut(w, s.options[i], room);
         } else {
@@ -919,10 +1011,11 @@ fn viewSelect(
 
 fn viewMultiSelect(
     form: *const Form,
-    w: *Writer,
+    rows: *Rows,
     m: *const MultiSelect,
     focused: bool,
 ) Writer.Error!void {
+    const w = &rows.interface;
     if (!focused) {
         var flow: tui.layout.Flow = .{ .columns = form.columns() };
         for (m.options, 0..) |option, i| if (m.isChosen(i)) {
@@ -935,6 +1028,7 @@ fn viewMultiSelect(
     const room = form.roomAfter(6);
     for (m.options[0..@min(m.options.len, 64)], 0..) |option, i| {
         if (i > 0) try w.writeByte('\n');
+        if (i == m.cursor) rows.cursor = rows.row;
         if (i == m.cursor) try form.styles.cursor.paint(w, "> ") else try w.writeAll("  ");
         if (m.isChosen(i)) {
             try form.styles.chosen.paint(w, "[•] ");
@@ -1283,6 +1377,48 @@ test "a narrow terminal: labels wrap, options and buttons break into rows, colum
     try d.resize(.{ .width = 40, .height = 30 });
     try expectTrimmed(&d, "Your full name *  Sure\n> Ada Lovelace     Certainly\n" ++
         "                   Never\nSize\n[small]  medium\n large\n");
+}
+
+test "a form taller than the terminal scrolls to the focused field, and to a list's cursor" {
+    var fields = [_]Field{
+        .{ .label = "One", .kind = .{ .confirm = .{} } },
+        .{ .label = "Many", .kind = .{ .multi_select = .{
+            .options = &.{ "a", "b", "c", "d", "e", "f", "g" },
+        } } },
+        .{ .label = "Two", .kind = .{ .confirm = .{} } },
+        .{ .label = "Text", .kind = .{ .text = .{ .gpa = testing.allocator, .prompt = "" } } },
+    };
+    defer for (&fields) |*field| field.deinit();
+    var d: tui.testing.Driver(Form) = try .init(testing.allocator, .{
+        .fields = &fields,
+        .show_help = false,
+        .styles = plain,
+    }, .{ .program = .{ .size = .{ .width = 20, .height = 5 } } });
+    defer d.deinit();
+    const form = d.model();
+    try expectTrimmed(&d, "One\n Yes   No\n\nMany\nnone\n");
+    // Seven options in five rows: the label first, then the rows down to the cursor.
+    try d.press("tab");
+    try expectTrimmed(&d, "Many\n> [ ] a\n  [ ] b\n  [ ] c\n  [ ] d\n");
+    for (0..5) |_| try d.press("down");
+    try expectTrimmed(&d, "  [ ] b\n  [ ] c\n  [ ] d\n  [ ] e\n> [ ] f\n");
+    // With what is around it, where there is room.
+    try d.press("tab");
+    try testing.expectEqual(2, form.focus);
+    try expectTrimmed(&d, "\nTwo\n Yes   No\n\nText\n");
+    // A text keeps a row for its label, and never takes more than the terminal has.
+    try d.press("tab");
+    for (0..9) |_| try d.press("ctrl+j");
+    try d.typeText("end");
+    const text = try d.frameText(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.startsWith(u8, text, "Text"));
+    try testing.expect(std.mem.indexOf(u8, text, "end") != null);
+    try testing.expectEqual(5, tui.layout.size(text).height);
+    // Whole again on a tall terminal.
+    try d.resize(.{ .width = 20, .height = 60 });
+    try d.expectFrameContains("One");
+    try d.expectFrameContains("end");
 }
 
 /// The frame without its rows' trailing spaces.

@@ -257,6 +257,10 @@ git history.
 
 ### Added
 
+- **`form` and `settings` scroll:** a form with more rows than the terminal shows the rows
+  around the focused field, and in a list too tall for the terminal, those around its cursor.
+- **`cli.mcp.commandWith(.{ .timeout = ... })`** stops a call that runs longer, with what it
+  started, and tells the model; without it calls have no time limit, as before.
 - **Choosing output columns:** `.columns = Row` gives a command with `.output` the flags
   `--fields name,size` and `--sort size` (`--sort=-size` descending), and `-o csv`; an
   unknown field is a usage error before the command runs, and completion offers the names.
