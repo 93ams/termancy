@@ -25,6 +25,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Sink = @import("Program.zig").Sink;
 const watch = @import("watch");
+const proctree = @import("proctree");
 
 /// The longest line sent whole; longer ones arrive in pieces this long.
 pub const max_line = 4096;
@@ -41,8 +42,14 @@ pub const Output = union(enum) {
 
 /// Runs a child process with `options` (its standard output and error piped, whatever
 /// they say), sending each line it writes to either as it comes, both read concurrently,
-/// then its exit. Canceling kills the child. Pass `.stdin = .ignore` unless the child
-/// should read the terminal the program is reading.
+/// then its exit. Canceling stops the child: `SIGTERM`, and `SIGKILL` two seconds later if
+/// it still runs (at once on Windows).
+///
+/// Pass `.stdin = .ignore` unless the child should read the terminal the program is
+/// reading. Then, unless `options` sets a `pgid`, canceling stops what the child started
+/// too, for which on POSIX the child gets a process group of its own: it cannot read
+/// `/dev/tty` either (it is stopped until canceled), and Ctrl-Z leaves it running. With
+/// `.stdin = .inherit` the child shares the program's group and is stopped alone.
 pub fn process(
     comptime App: type,
     io: Io,
@@ -54,16 +61,15 @@ pub fn process(
     var spawn = options;
     spawn.stdout = .pipe;
     spawn.stderr = .pipe;
-    var child = try std.process.spawn(io, spawn);
-    // shortcut: kills the child alone, not processes it started; kill its process group if
-    // children that outlive it matter.
-    errdefer child.kill(io);
+    const shares = spawn.stdin == .inherit or spawn.pgid != null;
+    var tree: proctree.Tree = try .spawn(io, spawn, if (shares) .child else .tree);
+    errdefer tree.stop(io);
     const Errors = Pump(App, wrap, .stderr);
-    var errors = try io.concurrent(Errors.run, .{ io, gpa, child.stderr.?, sink });
+    var errors = try io.concurrent(Errors.run, .{ io, gpa, tree.child.stderr.?, sink });
     defer _ = errors.cancel(io) catch {};
-    try Pump(App, wrap, .stdout).run(io, gpa, child.stdout.?, sink);
+    try Pump(App, wrap, .stdout).run(io, gpa, tree.child.stdout.?, sink);
     try errors.await(io);
-    try sink.send(wrap(.{ .exit = try child.wait(io) }));
+    try sink.send(wrap(.{ .exit = try tree.wait(io) }));
 }
 
 /// Sends the lines of a child's pipe as `tag`.
@@ -366,6 +372,72 @@ test "canceling a process stream kills the child" {
     const pid = try std.fmt.parseInt(std.posix.pid_t, c.items.items[0].stdout, 10);
     try testing.expectError(error.Canceled, future.cancel(testing.io));
     // Killed and reaped: there is no such process any more.
+    const probe: std.posix.SIG = @fromBackingInt(@intCast(0));
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, probe));
+}
+
+test "canceling a process stream stops what the child started, unless it has the terminal" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const Run = struct {
+        fn run(stdin: std.process.SpawnOptions.StdIo, sink: Sink(Output)) !void {
+            return process(Output, testing.io, testing.allocator, .{
+                .argv = &.{ "/bin/sh", "-c", "sleep 60 & echo $!; wait" },
+                .stdin = stdin,
+            }, sink, same(Output));
+        }
+    };
+    for ([_]std.process.SpawnOptions.StdIo{ .ignore, .inherit }) |stdin| {
+        var c: Collector(Output) = .{};
+        defer c.deinit();
+        var future = try testing.io.concurrent(Run.run, .{ stdin, c.sink() });
+        defer _ = future.cancel(testing.io) catch {};
+        try c.wait(1);
+        const pid = try std.fmt.parseInt(std.posix.pid_t, c.items.items[0].stdout, 10);
+        try testing.expectError(error.Canceled, future.cancel(testing.io));
+        if (stdin == .inherit) {
+            // As before; the signal finds it, so it was still there to clean up.
+            try std.posix.kill(pid, .KILL);
+            continue;
+        }
+        // Only init reaps it: ended is enough.
+        for (0..1000) |_| {
+            if (!isRunning(pid)) break;
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        } else return error.StillRunning;
+    }
+}
+
+/// Whether `pid` still runs: a zombie that no one has reaped yet does not (told apart on
+/// Linux only).
+fn isRunning(pid: std.posix.pid_t) bool {
+    const probe: std.posix.SIG = @fromBackingInt(@intCast(0));
+    std.posix.kill(pid, probe) catch return false;
+    if (builtin.os.tag != .linux) return true;
+    var path_buffer: [32]u8 = undefined;
+    var buffer: [512]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buffer, "/proc/{d}/stat", .{pid}) catch unreachable;
+    const stat = Io.Dir.cwd().readFile(testing.io, path, &buffer) catch return false;
+    return stat[std.mem.lastIndexOfScalar(u8, stat, ')').? + 2] != 'Z';
+}
+
+test "canceling a process that closed its output while it runs kills it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var c: Collector(Output) = .{};
+    defer c.deinit();
+    const Run = struct {
+        fn run(sink: Sink(Output)) !void {
+            return process(Output, testing.io, testing.allocator, .{
+                .argv = &.{ "/bin/sh", "-c", "echo $$; exec 1>&- 2>&-; exec sleep 60" },
+                .stdin = .ignore,
+            }, sink, same(Output));
+        }
+    };
+    var future = try testing.io.concurrent(Run.run, .{c.sink()});
+    defer _ = future.cancel(testing.io) catch {};
+    try c.wait(1);
+    try testing.io.sleep(.fromMilliseconds(50), .awake); // waiting for its exit
+    const pid = try std.fmt.parseInt(std.posix.pid_t, c.items.items[0].stdout, 10);
+    try testing.expectError(error.Canceled, future.cancel(testing.io));
     const probe: std.posix.SIG = @fromBackingInt(@intCast(0));
     try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, probe));
 }

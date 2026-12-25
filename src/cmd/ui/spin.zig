@@ -206,10 +206,10 @@ fn runPlain(ctx: *cli.Context, flags: Flags) !void {
     var job = Job.spawn(ctx.gpa, io, ctx.args, .{}) catch |err| return spawnFailed(ctx, err);
     defer job.deinit();
     const child = &job.process.child;
-    if (flags.timeout.ns == 0) return exitWith(ctx, sys.process.exitStatus(try child.wait(io)));
+    if (flags.timeout.ns == 0) return exitWith(ctx, try waitStatus(child, io));
     var done: Io.Event = .unset;
     var task = io.concurrent(waitAndSet, .{ &job, &done }) catch
-        return exitWith(ctx, sys.process.exitStatus(try child.wait(io)));
+        return exitWith(ctx, try waitStatus(child, io));
     const timeout: Io.Timeout = .{ .duration = .{ .raw = flags.timeout.toIo(), .clock = .awake } };
     // Not `done.waitTimeout`: it also returns on a spurious wakeup, which would report a
     // timeout and stop the command early.
@@ -227,9 +227,14 @@ fn runPlain(ctx: *cli.Context, flags: Flags) !void {
     return exitWith(ctx, sys.process.exitStatus(try task.await(io)));
 }
 
+/// How the command ended, as a shell reports it.
+fn waitStatus(child: *Child, io: Io) Child.WaitError!u8 {
+    return sys.process.exitStatus(try sys.process.waitFor(child, io));
+}
+
 fn waitAndSet(job: *Job, done: *Io.Event) Child.WaitError!Child.Term {
     defer done.set(job.io);
-    return job.process.child.wait(job.io);
+    return sys.process.waitFor(&job.process.child, job.io);
 }
 
 const SpawnFailure = cli.Context.Exit || std.process.SpawnError || Io.Writer.Error;
@@ -341,7 +346,7 @@ pub const Job = struct {
                 } else if (child.stderr) |err| {
                     try job.read(1, .{err}, .{&job.stderr}, false);
                 }
-                return sys.process.exitStatus(try child.wait(job.io));
+                return sys.process.exitStatus(try sys.process.waitFor(child, job.io));
             },
             .pty => |*pty| {
                 try job.read(2, .{ pty.output, pty.errors.? }, .{ &job.stdout, &job.stderr }, true);
@@ -664,6 +669,18 @@ test "Job.stop ends the command's whole process group" {
     const ended = try job.finish();
     try testing.expectEqual(128 + 15, ended);
     try testing.expectEqualStrings("", job.stdout.items);
+}
+
+test "Job.stop reaches a command whose wait was canceled, as --timeout does" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var job = try Job.spawn(testing.allocator, testing.io, &.{ "sleep", "30" }, .{});
+    defer job.deinit();
+    var done: Io.Event = .unset;
+    var task = try testing.io.concurrent(waitAndSet, .{ &job, &done });
+    try testing.io.sleep(.fromMilliseconds(20), .awake);
+    try testing.expectError(error.Canceled, task.cancel(testing.io));
+    job.stop(false);
+    try testing.expectEqual(128 + 15, try job.finish());
 }
 
 test "the spinner, the title on either side, and the output under it" {

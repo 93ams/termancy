@@ -40,7 +40,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - **`tui` and `sys`** stay at 0.x after `cli` and `cfg` reach 1.0: they still change
   shape as the components and the operating-system support grow. Their breaking changes
   are listed in the CHANGELOG under **Breaking**. New there, and so the likeliest to
-  change: `sys.retry`.
+  change: `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`, and
+  `sys.process.Options.reach`.
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,

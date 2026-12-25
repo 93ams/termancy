@@ -12,7 +12,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `dirs` | XDG, macOS, and Windows known folders |
 | `exe` | |
 | `env` | CI detection, `DO_NOT_TRACK`, elevation |
-| `process` | capture, stream, `which`, `$EDITOR`, open a URL |
+| `process` | capture, stream, `which`, `$EDITOR`, open a URL; a canceled or timed-out child gets `SIGTERM`, then `SIGKILL` after two seconds, and with `Options.reach = .tree`, or as a `Tree` of your own (`spawn`, `wait`, `stop`), so does what it started: a process group on POSIX, a job object on Windows (ended at once). A group of its own cuts a child off from the terminal (Ctrl-C, password prompts at `/dev/tty`), so `.tree` is not the default |
 | `signal` | Ctrl-C as a flag, exit 130 |
 | `files` | atomic writes, lock files, a 0600 state store |
 | `daemon` | |

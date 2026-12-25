@@ -380,10 +380,13 @@ const Modules = struct {
     /// `src/watch`: the file watcher `cfg`, `tui`, and `sys` share. Not a library of its
     /// own (`sys.watch` is its public name), so it is not exported.
     watch: *std.Build.Module,
+    /// `src/proctree`: child processes stopped with what they started, shared by `tui` and
+    /// `sys` (`sys.process.Tree`) in the same way.
+    proctree: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 2]*std.Build.Module {
-        return m.libs ++ [_]*std.Build.Module{ m.watch, m.termancy };
+    fn all(m: Modules) [libraries.len + 3]*std.Build.Module {
+        return m.libs ++ [_]*std.Build.Module{ m.watch, m.proctree, m.termancy };
     }
 };
 
@@ -391,6 +394,11 @@ const Modules = struct {
 fn importsWatch(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "tui") or
         std.mem.eql(u8, name, "sys");
+}
+
+/// The libraries that import `proctree`.
+fn importsProctree(comptime name: []const u8) bool {
+    return comptime std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
 }
 
 /// The modules for one target. `exported` registers the libraries as modules other
@@ -409,6 +417,11 @@ fn modules(
         .target = target,
         .optimize = optimize,
     });
+    const proctree = b.createModule(.{
+        .root_source_file = b.path("src/proctree/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -420,6 +433,7 @@ fn modules(
             lib.*.addImport(dependency, libs[library(dependency)]);
         }
         if (importsWatch(name)) lib.*.addImport("watch", watch);
+        if (importsProctree(name)) lib.*.addImport("proctree", proctree);
         import.* = .{ .name = name, .module = lib.* };
     }
     const termancy = b.createModule(.{
@@ -429,7 +443,7 @@ fn modules(
         .imports = b.allocator.dupe(std.Build.Module.Import, &imports) catch @panic("OOM"),
     });
     termancy.addImport("build_options", build_options);
-    return .{ .libs = libs, .watch = watch, .termancy = termancy };
+    return .{ .libs = libs, .watch = watch, .proctree = proctree, .termancy = termancy };
 }
 
 pub fn build(b: *std.Build) void {

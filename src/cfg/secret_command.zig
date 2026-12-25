@@ -160,6 +160,9 @@ fn runSystem(
     argv: []const []const u8,
     options: *const Options,
 ) anyerror!Output {
+    // On a timeout this ends the program alone, not what it started: for that it would need
+    // a process group of its own, in which `op` or `pass` could not ask for a password at
+    // the terminal, nor Ctrl-C reach it.
     const result = try std.process.run(arena, io, .{
         .argv = argv,
         .stdout_limit = .limited(options.max_bytes),

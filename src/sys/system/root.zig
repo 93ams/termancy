@@ -2,7 +2,7 @@
 //! the executable, the environment, child processes, signals, files, daemons, the process
 //! title, and shared libraries.
 //!
-//! Imports only `std` and `builtin`. Nothing here starts a thread or a timer, or touches the
+//! Imports only `std`, `builtin`, and `proctree`. Nothing here starts a thread or a timer, or touches the
 //! file system, unless the function called says it does.
 
 const std = @import("std");
@@ -10,7 +10,8 @@ const std = @import("std");
 /// Config, cache, data, state, runtime, bin, and temp directories per OS; the config
 /// search path.
 pub const dirs = @import("dirs.zig");
-/// Run children captured (with a timeout) or streamed; `which`; the editor, also for a
+/// Run children captured (with a timeout) or streamed, and stopped alone or with what
+/// they started; `which`; the editor, also for a
 /// string; opening URLs; PID liveness.
 pub const process = @import("process.zig");
 /// The path of the running executable.

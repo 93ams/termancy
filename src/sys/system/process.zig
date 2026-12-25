@@ -14,6 +14,7 @@ const Io = std.Io;
 const Environ = std.process.Environ;
 const dirs = @import("dirs.zig");
 const files = @import("files.zig");
+const proctree = @import("proctree");
 
 /// The operating system whose conventions to follow.
 pub const Os = dirs.Os;
@@ -37,6 +38,17 @@ pub fn exitStatus(term: Term) u8 {
     };
 }
 
+/// A child process that can be stopped together with what it started: `Tree.spawn`,
+/// `wait`, `stop`.
+pub const Tree = proctree.Tree;
+
+/// What `Tree.stop` stops: the child alone, or its whole tree. `proctree` says what a
+/// tree costs a child that uses the terminal.
+pub const Reach = proctree.Reach;
+
+/// `child.wait(io)` after whose cancellation `child.kill(io)` still works.
+pub const waitFor = proctree.waitFor;
+
 /// Options shared by `capture` and `stream`.
 pub const Options = struct {
     /// The child's working directory; `null` inherits the parent's.
@@ -47,10 +59,17 @@ pub const Options = struct {
     stdout_limit: Io.Limit = .limited(16 * 1024 * 1024),
     /// `capture` fails with `error.StreamTooLong` when standard error exceeds this.
     stderr_limit: Io.Limit = .limited(1024 * 1024),
-    /// `capture` kills the child and fails with `error.Timeout` when its output streams are
+    /// `capture` stops the child and fails with `error.Timeout` when its output streams are
     /// still open this long after the start (monotonic clock). A child that closes both
     /// streams and keeps running is still waited for. `stream` ignores it.
     timeout: ?Io.Duration = null,
+    /// What `capture` stops when it is canceled, times out, or reads too much. `.tree`
+    /// also stops what the child started (`sh -c "a | b"`, a build tool's compilers), but
+    /// then on POSIX the child is in a process group of its own: Ctrl-C at the terminal
+    /// reaches this process only, which must cancel the capture or leave the child
+    /// running, and the child is stopped if it asks for a password at `/dev/tty`, as
+    /// `ssh`, `sudo`, and `git` do. `stream` ignores it: its child has the terminal.
+    reach: Reach = .child,
 };
 
 /// What a captured child wrote, and how it ended.
@@ -72,7 +91,7 @@ pub const Output = struct {
 };
 
 /// Errors from `capture`. `error.Timeout` means `Options.timeout` passed and the child was
-/// killed.
+/// stopped.
 pub const CaptureError = std.process.RunError;
 
 /// Errors from `stream`.
@@ -80,6 +99,8 @@ pub const StreamError = std.process.SpawnError || std.process.Child.WaitError;
 
 /// Runs `argv` with standard input closed to `/dev/null` (`NUL`) and standard output and
 /// error collected, then waits. A non-zero exit is not an error; inspect `Output.term`.
+/// On any error the child is stopped: `SIGTERM`, and `SIGKILL` two seconds later if it
+/// still runs (at once on Windows). What it started is too, with `Options.reach`.
 pub fn capture(
     gpa: Allocator,
     io: Io,
@@ -87,32 +108,55 @@ pub fn capture(
     options: Options,
 ) CaptureError!Output {
     assert(argv.len > 0);
-    const result = try std.process.run(gpa, io, .{
+    // `std.process.run`, with a `Tree`.
+    var tree: Tree = try .spawn(io, .{
         .argv = argv,
         .cwd = cwdOf(options),
         .environ_map = options.environ,
-        .stdout_limit = options.stdout_limit,
-        .stderr_limit = options.stderr_limit,
-        // A deadline, not a duration: `run` applies it to every read, and a duration would
-        // restart with each chunk of output.
-        .timeout = if (options.timeout) |duration| .{
-            .deadline = .fromNow(io, .{ .raw = duration, .clock = .awake }),
-        } else .none,
-    });
-    return .{ .term = result.term, .stdout = result.stdout, .stderr = result.stderr };
+        .create_no_window = true,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    }, options.reach);
+    defer tree.stop(io);
+    var buffer: Io.File.MultiReader.Buffer(2) = undefined;
+    var reader: Io.File.MultiReader = undefined;
+    const pipes = [_]Io.File{ tree.child.stdout.?, tree.child.stderr.? };
+    reader.init(gpa, io, buffer.toStreams(), &pipes);
+    defer reader.deinit();
+    // A deadline, not a duration, which would restart with each chunk of output.
+    const timeout: Io.Timeout = if (options.timeout) |duration| .{
+        .deadline = .fromNow(io, .{ .raw = duration, .clock = .awake }),
+    } else .none;
+    while (reader.fill(64, timeout)) |_| {
+        for ([_]Io.Limit{ options.stdout_limit, options.stderr_limit }, 0..) |limit, i| {
+            const most = limit.toInt() orelse continue;
+            if (reader.reader(i).buffered().len > most) return error.StreamTooLong;
+        }
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
+    }
+    try reader.checkAnyError();
+    const term = try tree.wait(io);
+    const stdout = try reader.toOwnedSlice(0);
+    errdefer gpa.free(stdout);
+    return .{ .term = term, .stdout = stdout, .stderr = try reader.toOwnedSlice(1) };
 }
 
 /// Runs `argv` with the parent's standard streams, so the child talks to the terminal
-/// directly (an editor, a pager, a nested shell), then waits.
+/// directly (an editor, a pager, a nested shell), then waits. The child stays in this
+/// process's group, so that Ctrl-C and reading the terminal work as if it were run alone;
+/// canceled, `stream` stops the child, not what it started.
 pub fn stream(io: Io, argv: []const []const u8, options: Options) StreamError!Term {
     assert(argv.len > 0);
-    var child = try std.process.spawn(io, .{
+    var tree: Tree = try .spawn(io, .{
         .argv = argv,
         .cwd = cwdOf(options),
         .environ_map = options.environ,
-    });
-    errdefer child.kill(io);
-    return child.wait(io);
+    }, .child);
+    errdefer tree.stop(io);
+    return tree.wait(io);
 }
 
 fn cwdOf(options: Options) std.process.Child.Cwd {
@@ -439,14 +483,14 @@ pub const OpenUrlError = StreamError || error{
 pub fn openUrl(io: Io, url: []const u8) OpenUrlError!void {
     if (!isSafeUrl(url)) return error.InvalidUrl;
     const argv = openArgv(native, url);
-    var child = try std.process.spawn(io, .{
+    var tree: Tree = try .spawn(io, .{
         .argv = argv.slice(),
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
-    });
-    errdefer child.kill(io);
-    const term = try child.wait(io);
+    }, .child); // the browser it started is the user's
+    errdefer tree.stop(io);
+    const term = try tree.wait(io);
     if (!term.success()) return error.OpenFailed;
 }
 
@@ -852,6 +896,95 @@ test "capture kills a child that outlives its timeout" {
     const quick = try capture(testing.allocator, io, fast, .{ .timeout = .fromSeconds(30) });
     defer quick.deinit(testing.allocator);
     try testing.expectEqualStrings("ok", std.mem.trimEnd(u8, quick.stdout, "\r\n"));
+}
+
+/// Whether `pid` still runs: a zombie that no one has reaped yet does not.
+fn isRunning(pid: Pid) bool {
+    var path_buffer: [32]u8 = undefined;
+    var buffer: [512]u8 = undefined;
+    if (native != .linux) return isAlive(pid);
+    const path = std.fmt.bufPrint(&path_buffer, "/proc/{d}/stat", .{pid}) catch unreachable;
+    const stat = Io.Dir.cwd().readFile(testing.io, path, &buffer) catch return false;
+    const state = stat[std.mem.lastIndexOfScalar(u8, stat, ')').? + 2];
+    return state != 'Z' and state != 'X';
+}
+
+test "capture stops what the child started when it times out or is canceled, if asked" {
+    if (!std.process.can_spawn or native == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var dir = try TestDir.init();
+    defer dir.deinit();
+    const Run = struct {
+        fn run(cwd: []const u8, options: Options) CaptureError!Output {
+            var how = options;
+            how.cwd = cwd;
+            const script = "sleep 60 & echo $! > pid.part; mv pid.part pid; wait";
+            return capture(testing.allocator, testing.io, &.{ "/bin/sh", "-c", script }, how);
+        }
+    };
+    const Case = struct { options: Options, cancel: bool, survives: bool };
+    for ([_]Case{
+        .{
+            .options = .{ .reach = .tree, .timeout = .fromSeconds(1) },
+            .cancel = false,
+            .survives = false,
+        },
+        .{ .options = .{ .reach = .tree }, .cancel = true, .survives = false },
+        // The default leaves it: `reach` says why.
+        .{ .options = .{}, .cancel = true, .survives = true },
+    }) |case| {
+        var future = try io.concurrent(Run.run, .{ dir.path, case.options });
+        defer if (future.cancel(io)) |output| output.deinit(gpa) else |_| {};
+        var buffer: [32]u8 = undefined;
+        const text = for (0..1000) |_| {
+            break dir.tmp.dir.readFile(io, "pid", &buffer) catch {
+                try io.sleep(.fromMilliseconds(5), .awake);
+                continue;
+            };
+        } else return error.Timeout;
+        const pid = try std.fmt.parseInt(Pid, std.mem.trim(u8, text, "\n"), 10);
+        try dir.tmp.dir.deleteFile(io, "pid");
+        if (case.cancel) {
+            try testing.expectError(error.Canceled, future.cancel(io));
+        } else {
+            try testing.expectError(error.Timeout, future.await(io));
+        }
+        if (case.survives) {
+            defer std.posix.kill(@intCast(pid), .KILL) catch {};
+            try testing.expect(isRunning(pid));
+            continue;
+        }
+        for (0..1000) |_| {
+            if (!isRunning(pid)) break;
+            try io.sleep(.fromMilliseconds(5), .awake);
+        } else return error.StillRunning;
+    }
+}
+
+test "canceling a stream stops the child it waits for" {
+    if (!std.process.can_spawn or native == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    var dir = try TestDir.init();
+    defer dir.deinit();
+    const Run = struct {
+        fn run(cwd: []const u8) StreamError!Term {
+            const script = "echo $$ > pid.part; mv pid.part pid; exec sleep 60";
+            return stream(testing.io, &.{ "/bin/sh", "-c", script }, .{ .cwd = cwd });
+        }
+    };
+    var future = try io.concurrent(Run.run, .{dir.path});
+    defer _ = future.cancel(io) catch {};
+    var buffer: [32]u8 = undefined;
+    const text = for (0..1000) |_| {
+        break dir.tmp.dir.readFile(io, "pid", &buffer) catch {
+            try io.sleep(.fromMilliseconds(5), .awake);
+            continue;
+        };
+    } else return error.Timeout;
+    const pid = try std.fmt.parseInt(Pid, std.mem.trim(u8, text, "\n"), 10);
+    try testing.expectError(error.Canceled, future.cancel(io));
+    try testing.expect(!isAlive(pid)); // reaped too
 }
 
 test "editText round-trips through the editor and leaves nothing behind" {
