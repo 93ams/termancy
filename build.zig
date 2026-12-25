@@ -394,8 +394,8 @@ const Modules = struct {
     /// `src/watch`: the file watcher `cfg`, `tui`, and `sys` share. Not a library of its
     /// own (`sys.watch` is its public name), so it is not exported.
     watch: *std.Build.Module,
-    /// `src/proctree`: child processes stopped with what they started, shared by `tui` and
-    /// `sys` (`sys.process.Tree`) in the same way.
+    /// `src/proctree`: child processes stopped with what they started, shared by `cli`
+    /// (`cli.mcp`), `tui`, and `sys` (`sys.process.Tree`) in the same way.
     proctree: *std.Build.Module,
     termancy: *std.Build.Module,
 
@@ -412,7 +412,8 @@ fn importsWatch(comptime name: []const u8) bool {
 
 /// The libraries that import `proctree`.
 fn importsProctree(comptime name: []const u8) bool {
-    return comptime std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
+    return comptime std.mem.eql(u8, name, "cli") or std.mem.eql(u8, name, "tui") or
+        std.mem.eql(u8, name, "sys");
 }
 
 /// The modules for one target. `exported` registers the libraries as modules other

@@ -39,6 +39,13 @@ fn echo(ctx: *cli.Context, flags: EchoFlags, args: EchoArgs) !void {
     });
 }
 
+const Row = struct { name: []const u8, size: u32 };
+
+fn list(ctx: *cli.Context) !void {
+    const rows = [_]Row{ .{ .name = "a", .size = 1 }, .{ .name = "b", .size = 20 } };
+    try ctx.render(@as([]const Row, &rows));
+}
+
 /// Writes around `ctx.out`, what would look like a message.
 fn raw(ctx: *cli.Context) !void {
     try std.Io.File.stdout().writeStreamingAll(
@@ -58,6 +65,8 @@ fn flood(ctx: *cli.Context) !void {
 const BeatFlags = struct {
     /// Ignore SIGTERM.
     stubborn: bool = false,
+    /// Stop after so many; 0 for never.
+    limit: u32 = 0,
 };
 const BeatArgs = struct { file: []const u8 };
 
@@ -72,10 +81,35 @@ fn beat(ctx: *cli.Context, flags: BeatFlags, args: BeatArgs) !void {
     };
     const file = try std.Io.Dir.cwd().createFile(ctx.io, args.file, .{});
     defer file.close(ctx.io);
-    while (true) {
+    var n: u32 = 0;
+    while (flags.limit == 0 or n < flags.limit) : (n += 1) {
         try file.writeStreamingAll(ctx.io, ".");
         try ctx.io.sleep(.fromMilliseconds(20), .awake);
     }
+}
+
+const DetachFlags = struct {
+    /// Stay until the other ends.
+    wait: bool = false,
+};
+
+/// Leaves `beat` running with this command's standard output.
+fn detach(ctx: *cli.Context, flags: DetachFlags, args: BeatArgs) !void {
+    var child = try std.process.spawn(ctx.io, .{
+        .argv = &.{
+            try std.process.executablePathAlloc(ctx.io, ctx.arena),
+            "beat",
+            if (flags.wait) "--limit=0" else "--limit=500",
+            args.file,
+        },
+    });
+    if (flags.wait) _ = try child.wait(ctx.io);
+    try ctx.out.writeAll("detached\n");
+}
+
+fn slow(ctx: *cli.Context) !void {
+    try ctx.io.sleep(.fromMilliseconds(100), .awake);
+    try ctx.out.writeAll("slow\n");
 }
 
 fn wipe(ctx: *cli.Context) !void {
@@ -95,6 +129,13 @@ const root = cli.command(.{
             .mcp = .{ .read_only = true },
             .run = echo,
         }),
+        cli.command(.{
+            .name = "list",
+            .output = true,
+            .columns = Row,
+            .mcp = .{ .read_only = true, .title = "List" },
+            .run = list,
+        }),
         cli.command(.{ .name = "raw", .mcp = .{}, .run = raw }),
         cli.command(.{ .name = "boom", .mcp = .{}, .run = boom }),
         cli.command(.{ .name = "flood", .mcp = .{}, .run = flood }),
@@ -105,6 +146,14 @@ const root = cli.command(.{
             .mcp = .{},
             .run = beat,
         }),
+        cli.command(.{
+            .name = "detach",
+            .flags = cli.flags(DetachFlags, field.none, .{}),
+            .args = BeatArgs,
+            .mcp = .{},
+            .run = detach,
+        }),
+        cli.command(.{ .name = "slow", .mcp = .{}, .run = slow }),
         cli.command(.{
             .name = "wipe",
             .confirm = "Wipe everything?",

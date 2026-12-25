@@ -145,12 +145,13 @@ pub fn addCases(b: *std.Build, step: *std.Build.Step) void {
         run.addPrefixedFileArg("-Mroot=", b.path(b.fmt("test/compile_errors/{s}.zig", .{
             case.name,
         })));
-        run.addArgs(&.{ "--dep", "term", "--dep", "field" });
+        run.addArgs(&.{ "--dep", "term", "--dep", "field", "--dep", "proctree" });
         run.addPrefixedFileArg("-Mcli=", cli_root);
         run.addArgs(&.{ "--dep", "term" });
         run.addPrefixedFileArg("-Mtui=", tui_root);
         run.addPrefixedFileArg("-Mterm=", term_root);
         run.addPrefixedFileArg("-Mfield=", field_root);
+        run.addPrefixedFileArg("-Mproctree=", b.path("src/proctree/root.zig"));
         // The library's other files are inputs too, but are not named on the command line;
         // rerunning every time is cheaper than keeping a list of them here.
         run.has_side_effects = true;

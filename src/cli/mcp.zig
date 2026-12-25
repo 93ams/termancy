@@ -32,8 +32,11 @@
 //! Its standard input is empty and nothing prompts. Standard output is the result's text and,
 //! for a command with `.output` (which runs with `--output=json`), its structured content;
 //! standard error is a second text. A non-zero exit status, usage errors included, is a
-//! result with `isError`. A canceled call, and every call when standard input ends, gets
-//! SIGTERM, then SIGKILL after `grace`, with the processes it started.
+//! result with `isError`. The result is what was written by half a second after the command
+//! ended, if something it left in the background still holds its output. A canceled call is
+//! stopped with the processes it started: SIGTERM, then SIGKILL after two seconds; on Windows
+//! at once. When standard input ends, calls already received have a second to finish and be
+//! answered (`printf ... | app mcp`); then they are stopped, and the server exits.
 //!
 //! ## Protocol
 //!
@@ -54,6 +57,7 @@ const Flag = @import("Flag.zig");
 const Messages = @import("Messages.zig");
 const json_zig = @import("json.zig");
 const parse = @import("parse.zig");
+const proctree = @import("proctree");
 const spec = @import("spec.zig");
 
 /// What `commandWith` changes.
@@ -69,8 +73,12 @@ pub const Options = struct {
 
 /// The longest message read; a longer one is skipped and answered with an error.
 const max_message = 4 << 20;
-/// How long a stopped command has between SIGTERM and SIGKILL.
-const grace: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } };
+/// How long the calls still running when standard input ends have to finish. The protocol
+/// asks for a prompt exit then; clients (the official SDKs) send SIGTERM after two seconds.
+const end_grace: Io.Duration = .fromSeconds(1);
+/// How long the pipes of a command that has ended are read, when something it started still
+/// holds them.
+const pipe_grace: Io.Duration = .fromMilliseconds(500);
 
 /// The revision without a handshake: every request names it in `_meta`.
 const modern_version = "2026-07-28";
@@ -689,7 +697,7 @@ const Server = struct {
     calls: std.ArrayList(*Call) = .empty,
     /// Calls whose commands have not ended, canceled ones included.
     active: std.atomic.Value(usize) = .init(0),
-    /// Canceled calls being stopped, which can take `grace`; the reader does not wait.
+    /// Canceled calls being stopped, which can take two seconds; the reader does not wait.
     stopping: Io.Group = .init,
 
     fn run(server: *Server, in: *Io.Reader) !void {
@@ -720,8 +728,20 @@ const Server = struct {
             const ended = if (in.takeByte()) |_| false else |_| true;
             const message = std.mem.trim(u8, line.written(), " \t\r");
             if (fits and message.len > 0) try server.receive(message);
-            if (ended) return;
+            if (ended) return server.settle();
             if (server.isBroken()) return error.WriteFailed;
+        }
+    }
+
+    /// Lets the calls still running finish, for `end_grace` at most.
+    fn settle(server: *Server) void {
+        const step: Io.Duration = .fromMilliseconds(5);
+        var waited: Io.Duration = .zero;
+        while (waited.nanoseconds < end_grace.nanoseconds) {
+            server.reap();
+            if (server.calls.items.len == 0) return;
+            server.io.sleep(step, .awake) catch return;
+            waited.nanoseconds += step.nanoseconds;
         }
     }
 
@@ -1233,60 +1253,85 @@ fn runProcess(server: *Server, arena: Allocator, words: []const []const u8) anye
     if (comptime builtin.os.tag == .wasi) return error.Unsupported;
     const io = server.io;
     const argv = try std.mem.concat(arena, []const u8, &.{ &.{server.executable}, words });
-    var child = try std.process.spawn(io, .{
+    // shortcut: a signal that kills the server leaves its commands running (clients close
+    // standard input first, which stops them); handle SIGTERM here if one does not.
+    var tree: proctree.Tree = try .spawn(io, .{
         .argv = argv,
         .environ_map = server.environ,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
         .create_no_window = true,
-        // A group of its own, so that stopping it stops what it started.
-        // shortcut: a signal that kills the server leaves its commands running (clients close
-        // standard input first, which stops them); handle SIGTERM here if one does not.
-        .pgid = if (builtin.os.tag == .windows) null else 0,
-    });
-    defer child.kill(io);
-    var buffer: Io.File.MultiReader.Buffer(2) = undefined;
-    var reader: Io.File.MultiReader = undefined;
-    reader.init(server.gpa, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-    defer reader.deinit();
-    errdefer stopProcess(io, &child, &reader);
-    while (reader.fill(4096, .none)) |_| {
-        for (0..2) |i| {
-            if (reader.reader(i).bufferedLen() > server.options.max_output) {
-                return error.StreamTooLong;
-            }
-        }
-    } else |err| switch (err) {
-        error.EndOfStream => {},
-        else => |e| return e,
-    }
-    try reader.checkAnyError();
-    const term = try child.wait(io);
+    }, .tree);
+    // Apart from the child, whose `wait` closes what it still has.
+    var pipes = [_]Pipe{
+        .{ .file = tree.child.stdout.? },
+        .{ .file = tree.child.stderr.? },
+    };
+    defer for (&pipes) |*pipe| {
+        pipe.file.close(io);
+        pipe.text.deinit(server.gpa);
+    };
+    tree.child.stdout = null;
+    tree.child.stderr = null;
+    errdefer tree.stop(io);
+
+    const Race = union(enum) {
+        ended: std.process.Child.WaitError!std.process.Child.Term,
+        read: anyerror!void,
+        late: Io.Cancelable!void,
+    };
+    var slots: [4]Race = undefined;
+    var race: Io.Select(Race) = .init(io, &slots);
+    defer race.cancelDiscard();
+    try race.concurrent(.ended, proctree.Tree.wait, .{ &tree, io });
+    // A task per pipe: `Io.File.MultiReader` reads both in one, but on Windows (Zig 0.17.0)
+    // stopping it waits for a byte from a pipe that may never have one.
+    for (&pipes) |*pipe| try race.concurrent(.read, Pipe.read, .{ pipe, server });
+    var term: ?std.process.Child.Term = null;
+    var open: usize = pipes.len;
+    while (term == null or open > 0) switch (try race.await()) {
+        .ended => |result| {
+            term = try result;
+            // What it left in the background may hold the pipes for as long as it likes.
+            try race.concurrent(.late, Io.sleep, .{ io, pipe_grace, .awake });
+        },
+        .read => |result| {
+            try result;
+            open -= 1;
+        },
+        .late => |result| {
+            try result;
+            break;
+        },
+    };
+    race.cancelDiscard();
     return .{
-        .stdout = try arena.dupe(u8, reader.reader(0).buffered()),
-        .stderr = try arena.dupe(u8, reader.reader(1).buffered()),
-        .term = term,
+        .stdout = try arena.dupe(u8, pipes[0].text.items),
+        .stderr = try arena.dupe(u8, pipes[1].text.items),
+        .term = term.?,
     };
 }
 
-/// Ends the command and what it started: SIGTERM, then SIGKILL once its output ends or
-/// after `grace`. The caller reaps it.
-fn stopProcess(
-    io: Io,
-    child: *std.process.Child,
-    reader: *Io.File.MultiReader,
-) void {
-    // `kill`, which the caller runs next, terminates at once there.
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
-    const group = child.id orelse return;
-    std.posix.kill(-group, .TERM) catch {};
-    const deadline = grace.toDeadline(io);
-    while (reader.fill(4096, deadline)) |_| {
-        for (0..2) |i| reader.reader(i).tossBuffered();
-    } else |_| {}
-    std.posix.kill(-group, .KILL) catch {};
-}
+/// One of a command's output streams, and what came from it.
+const Pipe = struct {
+    file: Io.File,
+    text: std.ArrayList(u8) = .empty,
+
+    /// Reads to the end.
+    fn read(pipe: *Pipe, server: *Server) anyerror!void {
+        while (true) {
+            try pipe.text.ensureUnusedCapacity(server.gpa, 4096);
+            const room = pipe.text.unusedCapacitySlice();
+            const n = pipe.file.readStreaming(server.io, &.{room}) catch |err| switch (err) {
+                error.EndOfStream => return,
+                else => |e| return e,
+            };
+            pipe.text.items.len += n;
+            if (pipe.text.items.len > server.options.max_output) return error.StreamTooLong;
+        }
+    }
+};
 
 const testing = std.testing;
 const sets = @import("sets.zig");

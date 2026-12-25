@@ -365,12 +365,16 @@ left out is not sent, and clients then assume the worst.
   escape sequences. A command with `.output` runs with `-o json`, and its result is also the
   call's structured content (for clients of older revisions only when it is an object, not a
   list). A non-zero exit status or a usage error is a failed call, which the model reads and can
-  correct.
+  correct. When a command ends but leaves something in the background that holds its output, the
+  result is what came within half a second.
 - **Limits:** a message is at most 4 MiB, and 8 calls run at once. A command that writes over
   1 MiB is stopped and the call fails. `cli.mcp.commandWith(.{ .max_output = ..., .max_calls =
   ..., .instructions = "..." })` changes the last two and tells the model what the tools are for.
-  There is no time limit; clients cancel. A command stopped has two seconds after SIGTERM. When
-  standard input ends, the calls still running are stopped without an answer.
+  There is no time limit; clients cancel. A command is stopped with what it started: SIGTERM,
+  and SIGKILL two seconds later; at once on Windows.
+- **The end of standard input** ends the server. Calls already received have one second to finish
+  and be answered, so `printf ... | app mcp` works; those still running then are stopped
+  without an answer.
 - **Revisions:** 2026-07-28, and 2025-11-25 and 2025-06-18 for clients that open with
   `initialize`.
 

@@ -78,7 +78,7 @@ const Client = struct {
 
     /// Closes standard input and waits for the server to leave.
     fn finish(client: *Client) !void {
-        client.child.stdin.?.close(client.io);
+        if (client.child.stdin) |in| in.close(client.io);
         client.child.stdin = null;
         const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } };
         const deadline = timeout.toDeadline(client.io);
@@ -151,7 +151,9 @@ pub fn main(init: std.process.Init) !void {
     try client.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{" ++
         meta ++ "}}");
     const tools = (try client.result(1)).get("tools").?.array.items;
-    const names = [_][]const u8{ "echo", "raw", "boom", "flood", "beat", "wipe" };
+    const names = [_][]const u8{
+        "echo", "list", "raw", "boom", "flood", "beat", "detach", "slow", "wipe",
+    };
     try expect(tools.len == names.len);
     for (names, tools) |name, tool| {
         try expectText(name, tool.object.get("name").?.string["mcp-app_".len..]);
@@ -183,6 +185,14 @@ pub fn main(init: std.process.Init) !void {
     try expectText(want, try std.json.Stringify.valueAlloc(
         arena,
         try std.json.parseFromSliceLeaky(Value, arena, again, .{}),
+        .{},
+    ));
+
+    // A list, its fields chosen and sorted.
+    try client.call(10, "list", "{\"fields\":[\"size\"],\"sort\":\"-size\"}");
+    try expectText("[{\"size\":20},{\"size\":1}]", try std.json.Stringify.valueAlloc(
+        arena,
+        (try client.result(10)).get("structuredContent").?,
         .{},
     ));
 
@@ -247,6 +257,32 @@ pub fn main(init: std.process.Init) !void {
         try waitForSilence(io, path);
     }
 
+    // What a command leaves in the background neither holds its result back nor is stopped
+    // with it; canceled, both are.
+    const left = try std.fs.path.join(arena, &.{ dir, "left" });
+    Io.Dir.cwd().deleteFile(io, left) catch {};
+    const left_arguments = try std.fmt.allocPrint(
+        arena,
+        "{{\"file\":{f}}}",
+        .{std.json.fmt(left, .{})},
+    );
+    try client.call(50, "detach", left_arguments);
+    try expectText("detached\n", try client.text(50, false, 0));
+    try waitForBeat(io, left);
+    try expect((try Io.Dir.cwd().statFile(io, left, .{})).size < 500);
+
+    const tree = try std.fs.path.join(arena, &.{ dir, "tree" });
+    Io.Dir.cwd().deleteFile(io, tree) catch {};
+    try client.call(51, "detach", try std.fmt.allocPrint(
+        arena,
+        "{{\"file\":{f},\"wait\":true}}",
+        .{std.json.fmt(tree, .{})},
+    ));
+    try waitForBeat(io, tree);
+    try client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"," ++
+        "\"params\":{\"requestId\":51}}");
+    try waitForSilence(io, tree);
+
     // The end of standard input stops what still runs, and the server leaves.
     const last = try std.fs.path.join(arena, &.{ dir, "last" });
     Io.Dir.cwd().deleteFile(io, last) catch {};
@@ -258,6 +294,15 @@ pub fn main(init: std.process.Init) !void {
     try waitForBeat(io, last);
     try client.finish();
     try waitForSilence(io, last);
+
+    // Calls already sent when standard input ends are answered: `printf ... | mcp-app mcp`.
+    var piped: Client = .{ .arena = arena, .io = io, .child = undefined };
+    try piped.start(args[2], &environ);
+    try piped.call(1, "slow", "{}");
+    piped.child.stdin.?.close(io);
+    piped.child.stdin = null;
+    try expectText("slow\n", try piped.text(1, false, 0));
+    try piped.finish();
 
     // A client of an earlier revision.
     var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };
@@ -273,5 +318,10 @@ pub fn main(init: std.process.Init) !void {
         "{\"name\":\"mcp-app_echo\",\"arguments\":{\"count\":2}}}");
     const called = try earlier.result(2);
     try expect(called.get("structuredContent").?.object.get("count").?.integer == 2);
+    // There it had to be an object, so a list is text alone.
+    try earlier.send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":" ++
+        "{\"name\":\"mcp-app_list\"}}");
+    const listed = try earlier.result(3);
+    try expect(!listed.contains("structuredContent") and !listed.get("isError").?.bool);
     try earlier.finish();
 }
