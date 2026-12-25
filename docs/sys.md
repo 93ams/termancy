@@ -45,6 +45,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `crash` | panic banner, JSON report without argv or environment |
 | `profiler` | |
 | `trace` | W3C `traceparent` |
+| `otlp` | spans to an OpenTelemetry collector (OTLP/HTTP, JSON), from `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`; a bounded batch, sent only by `flush` ([cookbook](cookbook.md#traces-in-an-opentelemetry-collector)) |
 | `telemetry` | off unless the user consents; honors `DO_NOT_TRACK` and CI |
 
 ## SSH

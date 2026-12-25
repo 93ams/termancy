@@ -52,6 +52,7 @@ pub const RotatingFile = observability.RotatingFile;
 pub const crash = observability.crash;
 pub const profiler = observability.profiler;
 pub const trace = observability.trace;
+pub const otlp = observability.otlp;
 pub const telemetry = observability.telemetry;
 
 /// Semantic versions, self-update, package manifests.

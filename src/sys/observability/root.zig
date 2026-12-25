@@ -1,5 +1,5 @@
 //! `observability` - what a program says about itself: logs, crash reports, phase timings,
-//! trace context, and opt-in telemetry.
+//! trace context and its export, and opt-in telemetry.
 //!
 //! Nothing here starts a thread, opens a socket, or writes a file unless the caller calls a
 //! function that says it does.
@@ -12,6 +12,8 @@ pub const RotatingFile = @import("RotatingFile.zig");
 pub const crash = @import("crash.zig");
 pub const profiler = @import("profiler.zig");
 pub const trace = @import("trace.zig");
+/// Spans sent to an OpenTelemetry collector.
+pub const otlp = @import("otlp.zig");
 pub const telemetry = @import("telemetry.zig");
 
 test {
@@ -23,5 +25,6 @@ test {
     std.testing.refAllDecls(crash);
     std.testing.refAllDecls(profiler);
     std.testing.refAllDecls(trace);
+    std.testing.refAllDecls(otlp);
     std.testing.refAllDecls(telemetry);
 }

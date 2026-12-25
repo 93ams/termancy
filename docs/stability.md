@@ -41,8 +41,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   shape as the components and the operating-system support grow. Their breaking changes
   are listed in the CHANGELOG under **Breaking**. New there, and so the likeliest to
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
-  `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`, `sys.RotatingFile`, and a `sys.watch`
-  path that names a directory's contents (`"src/."`).
+  `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`, `sys.RotatingFile`, `sys.otlp`,
+  and a `sys.watch` path that names a directory's contents (`"src/."`).
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,

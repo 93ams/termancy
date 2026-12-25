@@ -155,6 +155,33 @@ A service set up with `sys.service` does the same with `sys.service.logPath`, an
 rotate it. What the program writes to its standard error, a panic say, then goes to the
 journal on Linux and nowhere on macOS and Windows.
 
+## Traces in an OpenTelemetry collector
+
+```zig
+const config = try sys.otlp.Config.fromEnviron(arena, environ, "my-app");
+var exporter: sys.otlp.Exporter = .init(gpa, config);
+defer exporter.deinit();
+
+// A part of the trace of whoever started the program (`TRACEPARENT`), if any.
+const span: sys.otlp.Span = .begin(io, "build", .fromEnviron(environ));
+for (files) |file| {
+    var part: sys.otlp.Span = .begin(io, "compile", span.context);
+    part.attributes = &.{.{ .key = "file", .value = .{ .string = file } }};
+    compile(file) catch |err| {
+        part.failure = @errorName(err);
+    };
+    exporter.end(io, part);
+}
+exporter.end(io, span);
+
+exporter.flush(&client, .fromSeconds(5)) catch {}; // a dead collector costs 5 seconds at most
+```
+
+Without `OTEL_EXPORTER_OTLP_ENDPOINT` (such as `http://localhost:4318`) `config` is null, and
+all of this does nothing. With it, spans are kept in memory (up to `max_bytes`) until `flush`,
+the only call that sends. A service calls it now and then; `exporter.dropped` counts what did
+not fit. A batch that could not be sent is lost, not tried again.
+
 ## A REPL with history and completion
 
 `cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line

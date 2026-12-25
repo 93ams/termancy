@@ -4,7 +4,7 @@
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
 //! certificates; update patches; `.gitignore` files; proxies' URLs,
-//! exceptions, and answers; and cache entries.
+//! exceptions, and answers; cache entries; and OTLP's headers variable.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -24,6 +24,7 @@ const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
 const Cache = @import("system/Cache.zig");
+const otlp = @import("observability/otlp.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -770,4 +771,27 @@ test "fuzz: cache entries" {
     const entry = Cache.encode(&whole, "key", "a value", written);
     try testing.expectEqualStrings("a value", Cache.decode(entry, "key").?.value);
     try fuzzWith(fuzzCache, &.{ entry, "trmcach1" });
+}
+
+// OTLP.
+
+/// `OTEL_EXPORTER_OTLP_HEADERS`: what is read can be written into a request as it is.
+fn fuzzOtlpHeaders(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const headers = otlp.parseHeaders(arena.allocator(), text) catch |err| switch (err) {
+        error.InvalidHeaders => return,
+        error.OutOfMemory => return err,
+    };
+    for (headers) |header| {
+        try testing.expect(header.name.len > 0);
+        try testing.expect(std.mem.indexOfAny(u8, header.name, ": \r\n") == null);
+        try testing.expect(std.mem.indexOfAny(u8, header.value, "\r\n") == null);
+    }
+}
+
+test "fuzz: OTLP headers" {
+    try fuzzWith(fuzzOtlpHeaders, &.{ "authorization=Basic%20YTpi, x-tenant = 7", "a=%0d%0ab" });
 }
