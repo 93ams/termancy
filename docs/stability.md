@@ -58,7 +58,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - The formats' helpers beside `parse` and `write`, which `edit`, `locate`, and the other
   formats use: `writeInline`, `writeValue`, `writeScalar`, `writeString`, `writeKey`,
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
-  `toml.inlineTables`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
+  `toml.inlineTables`, `json.rootString`, `http.fromMime`, and `path.isBare` and `path.writeSegment`.
 - `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
   `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
   been used for a release.
@@ -80,6 +80,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
 - `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until
   they have been used for a release. The protocol's own revisions may be added and dropped in any release.
+- `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
+  `StarterOptions`: new.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,

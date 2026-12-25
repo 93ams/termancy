@@ -45,6 +45,35 @@ pub fn parseWithComments(arena: Allocator, source: []const u8, diag: ?*Diagnosti
     return parse(arena, plain, diag);
 }
 
+/// The string at `key` of the document's root object, read as far as the text parses, so
+/// that a file being typed still has it. Comments count as space.
+pub fn rootString(arena: Allocator, source: []const u8, key: []const u8) Allocator.Error!?[]const u8 {
+    const plain = try arena.dupe(u8, source[bomLength(source)..]);
+    _ = blankComments(plain);
+    var scanner: std.json.Scanner = .initCompleteInput(arena, plain);
+    return findRootString(arena, &scanner, key) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
+}
+
+fn findRootString(arena: Allocator, scanner: *std.json.Scanner, key: []const u8) !?[]const u8 {
+    if (try scanner.next() != .object_begin) return null;
+    while (true) {
+        const name = switch (try scanner.nextAlloc(arena, .alloc_if_needed)) {
+            .string, .allocated_string => |s| s,
+            else => return null,
+        };
+        if (std.mem.eql(u8, name, key) and try scanner.peekNextTokenType() == .string) {
+            return switch (try scanner.nextAlloc(arena, .alloc_if_needed)) {
+                .string, .allocated_string => |s| s,
+                else => null,
+            };
+        }
+        try scanner.skipValue();
+    }
+}
+
 /// Replaces comments and trailing commas in `text` with spaces, leaving line breaks.
 /// Returns false for a `/*` without its `*/`.
 fn blankComments(text: []u8) bool {

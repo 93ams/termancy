@@ -35,6 +35,7 @@ const Diagnostic = @import("Diagnostic.zig");
 const path = @import("path.zig");
 const settings_ = @import("settings.zig");
 const toml = @import("toml.zig");
+const schema = @import("schema.zig");
 
 /// The message of a required key that nothing set; `Config.decode` adds how to set it.
 pub const missing_message = "required key is missing";
@@ -567,6 +568,8 @@ const Decoder = struct {
                     }
                 }
             }
+            // The schema a file names for editors.
+            if (key.len == 0 and schema.isReference(entry.key_ptr.*, entry.value_ptr.*)) continue;
             const unknown_key = try path.join(d.arena, key, entry.key_ptr.*);
             const message = if (path.suggest(entry.key_ptr.*, &keys)) |near|
                 try std.fmt.allocPrint(d.arena, "unknown key; did you mean '{s}'?", .{near})

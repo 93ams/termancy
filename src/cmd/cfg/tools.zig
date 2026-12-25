@@ -110,12 +110,16 @@ const Shown = struct {
 const InitFlags = struct {
     force: bool = false,
     schema: ?[]const u8 = null,
+    schema_ref: ?[]const u8 = null,
 };
 const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fields = .{
     .force = .{ .help = "Replace a file that exists" },
-    .schema = .{ .help = "Fill the file from this JSON Schema's defaults" },
+    .schema = .{ .help = "Fill the file from this JSON Schema's defaults, and name it there" },
+    .schema_ref = .{ .help = "Name the schema so instead: a URL, or a path from the file " ++
+        "(empty: do not name it)" },
 } }}), .{ .fields = .{
     .schema = .{ .value_name = "file", .complete = .from(load.completeConfigFiles) },
+    .schema_ref = .{ .value_name = "ref" },
 } });
 
 pub const init = cli.command(.{
@@ -125,6 +129,11 @@ pub const init = cli.command(.{
     \\Write [file] (default: termancy.toml), in the format its extension names: a short example,
     \\or with --schema, every property the schema declares, set to its default (or to an
     \\empty value of its type). Refuses to replace a file unless --force.
+    \\
+    \\A file from a schema names it, so that editors complete and check the file: in
+    \\TOML (#:schema) and YAML (# yaml-language-server:) as a comment, in JSON as the key
+    \\"$schema", which termancy and cfg do not read as a setting. The name is the path of
+    \\--schema from the file, or --schema-ref.
     ,
     .group = group,
     .flags = init_flags,
@@ -132,6 +141,7 @@ pub const init = cli.command(.{
     .examples =
     \\termancy cfg init
     \\termancy cfg init app.yaml --schema schema.json
+    \\termancy cfg init app.toml --schema s.json --schema-ref https://example.com/app.json
     ,
     .run = runInit,
 });
@@ -158,44 +168,32 @@ fn runInit(ctx: *cli.Context, flags: InitFlags) !void {
     }
     const text = if (flags.schema) |schema_file| blk: {
         const schema = try load.parseFile(ctx, schema_file, null);
-        break :blk try load.encode(ctx, try defaultsOf(ctx.arena, schema), format);
-    } else if (format == .toml)
+        const reference = flags.schema_ref orelse try pathFrom(ctx, file, schema_file);
+        var out: std.Io.Writer.Allocating = .init(ctx.arena);
+        cfg.schema.writeStarter(ctx.arena, &out.writer, format, schema, .{
+            .reference = if (reference.len > 0) reference else null,
+        }) catch |err| return switch (err) {
+            error.Unrepresentable => ctx.fail("{s}: the format cannot hold it", .{file}),
+            else => error.OutOfMemory,
+        };
+        break :blk out.written();
+    } else if (flags.schema_ref != null)
+        return ctx.usageError("--schema-ref needs --schema", .{})
+    else if (format == .toml)
         starter_toml
     else
         try load.encode(ctx, try cfg.toml.parse(ctx.arena, starter_toml, null), format);
     try load.writeFileAtomic(ctx, file, text);
 }
 
-/// A document holding every property `schema` declares: its `default`, or an empty value
-/// of its type.
-fn defaultsOf(arena: std.mem.Allocator, schema: cfg.Value) !cfg.Value {
-    if (schema != .table) return .null;
-    if (schema.table.get("default")) |default| return default.clone(arena);
-    const kind = if (schema.table.get("type")) |t| switch (t) {
-        .string => |s| s,
-        .array => |a| if (a.items.len > 0 and a.items[0] == .string) a.items[0].string else "",
-        else => "",
-    } else if (schema.table.get("properties") != null) "object" else "";
-    if (std.mem.eql(u8, kind, "object")) {
-        var out: cfg.Value = .empty_table;
-        const properties = schema.table.get("properties") orelse return out;
-        if (properties != .table) return out;
-        var it = properties.table.iterator();
-        while (it.next()) |entry| {
-            const value = try defaultsOf(arena, entry.value_ptr.*);
-            if (value != .null) try out.table.put(arena, entry.key_ptr.*, value);
-        }
-        return out;
-    }
-    if (schema.table.get("enum")) |choices| {
-        if (choices == .array and choices.array.items.len > 0) return choices.array.items[0];
-    }
-    if (std.mem.eql(u8, kind, "string")) return .{ .string = "" };
-    if (std.mem.eql(u8, kind, "integer")) return .{ .int = 0 };
-    if (std.mem.eql(u8, kind, "number")) return .{ .float = 0 };
-    if (std.mem.eql(u8, kind, "boolean")) return .{ .bool = false };
-    if (std.mem.eql(u8, kind, "array")) return .{ .array = .empty };
-    return .null;
+/// How a file at `from` names the file `to`: a relative path with `/`, on every system.
+fn pathFrom(ctx: *cli.Context, from: []const u8, to: []const u8) ![]const u8 {
+    const cwd = try std.process.currentPathAlloc(ctx.io, ctx.arena);
+    const dir = std.fs.path.dirname(from) orelse ".";
+    const relative = try std.fs.path.relativeAlloc(ctx.arena, cwd, ctx.environ, dir, to);
+    if (std.fs.path.sep != '/') std.mem.replaceScalar(u8, relative, std.fs.path.sep, '/');
+    if (std.fs.path.isAbsolute(relative) or std.mem.startsWith(u8, relative, "../")) return relative;
+    return std.mem.concat(ctx.arena, u8, &.{ "./", relative });
 }
 
 pub const schema_command = cli.command(.{
@@ -391,7 +389,46 @@ test "init writes a starter file, from a schema too, and will not replace one" {
     try from_schema.expect(0, "", "");
     const generated = try readTmp(tmp, "app.yaml");
     defer testing.allocator.free(generated);
-    try testing.expectEqualStrings("name: x\nport: 0\nmode: fast\ntls:\n  on: false\n", generated);
+    try testing.expectEqualStrings(
+        "# yaml-language-server: $schema=./schema.json\n" ++
+            "name: x\nport: 0\nmode: fast\ntls:\n  on: false\n",
+        generated,
+    );
+
+    // In a directory of its own, and by another name; the files check as if without it.
+    try tmp.dir.createDir(testing.io, "conf", .default_dir);
+    const url = "https://example.com/s.json";
+    const cases = [_]struct { []const u8, ?[]const u8, []const u8 }{
+        .{ "conf/a.toml", null, "#:schema ../schema.json\n\nname = \"x\"\n" },
+        .{ "conf/b.toml", url, "#:schema https://example.com/s.json\n\nname = \"x\"\n" },
+        .{ "conf/c.json", null, "{\n  \"$schema\": \"../schema.json\",\n  \"name\": \"x\"," },
+        .{ "conf/d.json", "", "{\n  \"name\": \"x\"," },
+        .{ "conf/e.ini", null, "name = " },
+    };
+    for (cases) |case| {
+        const path = try std.fs.path.join(testing.allocator, &.{ dir, case[0] });
+        defer testing.allocator.free(path);
+        const args = [_][]const u8{
+            "cfg", "init", path, "--schema", schema_path, "--schema-ref", case[1] orelse "",
+        };
+        const made = try termancy(if (case[1] == null) args[0..5] else &args);
+        defer made.deinit();
+        try made.expect(0, "", "");
+        const text = try readTmp(tmp, case[0]);
+        defer testing.allocator.free(text);
+        try testing.expectStringStartsWith(text, case[2]);
+        const checked = try termancy(&.{ "cfg", "validate", path, "--schema", schema_path });
+        defer checked.deinit();
+        try testing.expectEqual(0, checked.status);
+        try testing.expectEqualStrings("", checked.err);
+        const formatted = try termancy(&.{ "cfg", "fmt", "--sort", path });
+        defer formatted.deinit();
+        try testing.expectEqual(0, formatted.status);
+        const after = try readTmp(tmp, case[0]);
+        defer testing.allocator.free(after);
+        const values = std.mem.indexOf(u8, case[2], "name").?;
+        try testing.expectStringStartsWith(after, case[2][0..values -| 1]);
+    }
 }
 
 test "merge and schema infer" {

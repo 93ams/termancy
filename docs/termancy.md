@@ -60,7 +60,7 @@ termancy dirs                                  # where config, cache, and state 
 | `redact <file\|->` | secret-looking values replaced, layout kept, for bug reports |
 | `encrypt <file>`, `decrypt <file.enc>` | keep secrets in a repository; `-c x.enc` reads them with `$TERMANCY_PASSPHRASE` |
 | `secret set\|get\|delete <service> <account>` | the system keychain (macOS, Windows Credential Manager, Secret Service); `set` reads `$TERMANCY_SECRET` or asks |
-| `merge <file>...`, `init [file]` (`--schema`), `schema infer <file>`, `schema check <schema> <file>...` | combine, start, and describe files |
+| `merge <file>...`, `init [file]` (`--schema`, `--schema-ref`), `schema infer <file>`, `schema check <schema> <file>...` | combine, start, and describe files |
 | `schema env <schema>` (`--prefix`) | a `.env.example`: each setting's variable, help, and default; secrets blank. `validate --schema s.json --env-prefix APP` warns about `APP_*` variables that are no setting |
 | `merge --base <base> <ours> <theirs>` (`--write`) | merge three ways, as when new defaults ship: keeps your edits and comments, takes the new defaults, exit 1 listing conflicts |
 
@@ -80,6 +80,10 @@ Without `--config`, the first `termancy.*` in `.`, `$XDG_CONFIG_HOME/termancy`, 
 `set` and `unset` keep a file's comments and layout, changing only the edited lines, and `fmt`
 keeps the comments of TOML, ZON, dotenv, and YAML. What cannot be done in place (an array
 element in JSON, say) is rewritten whole, losing its comments, with a warning.
+
+`init --schema s.json` names the schema in the file it writes, so that editors complete and check
+it ([how](cfg.md#validation-and-errors)): by its path from the file, or as `--schema-ref` says (a
+URL to publish the schema at; empty for no reference).
 
 ## `cli` and `tui`: building apps
 

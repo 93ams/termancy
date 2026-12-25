@@ -35,6 +35,7 @@ const cfg_settings = settings_;
 const field = @import("field");
 const dotenv = @import("dotenv.zig");
 const path = @import("path.zig");
+const schema = @import("schema.zig");
 const scalar = @import("scalar.zig");
 const differ = @import("diff.zig");
 const encrypted = @import("encrypted.zig");
@@ -890,7 +891,7 @@ pub fn loadReader(
             Diagnostic.report(diag, "", 0, message);
             return error.SyntaxError;
         }
-        break :blk parsed;
+        break :blk withoutReference(parsed);
     } else blk: {
         const source = try reader.allocRemaining(a, .limited(max_file_size));
         break :blk try config.parseSource(a, source, format, diag);
@@ -939,7 +940,7 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
         };
         return error.SourceFailed;
     }
-    var tree = loaded;
+    var tree = withoutReference(loaded);
     try config.expandSecrets(io, a, &tree, diag);
     const name = try a.dupe(u8, source.name);
     return .{
@@ -1013,7 +1014,16 @@ fn parseSource(
         Diagnostic.report(diag, "", 0, "a configuration file must hold a table at the top level");
         return error.SyntaxError;
     }
-    return tree;
+    return withoutReference(tree);
+}
+
+/// `tree`, a table, without the schema it names for editors (`"$schema"`), which is no
+/// setting.
+fn withoutReference(tree: Value) Value {
+    var out = tree;
+    const name = tree.table.get(schema.reference_key) orelse return tree;
+    if (name == .string) _ = out.table.orderedRemove(schema.reference_key);
+    return out;
 }
 
 /// Rebuilds the `file` layer and its sources from `files`, in load order.

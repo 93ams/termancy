@@ -18,8 +18,14 @@ const decoding = @import("decode.zig");
 const json = @import("json.zig");
 const Diagnostic = @import("Diagnostic.zig");
 const path = @import("path.zig");
+const Format = @import("format.zig").Format;
 const field = @import("field");
 const settings_ = @import("settings.zig");
+
+/// The root key with which a JSON file names its schema, for editors: not a setting.
+/// `Config` drops it on loading, and decoding, `validate`, and `infer` pass over it, when
+/// it holds a string.
+pub const reference_key = "$schema";
 
 /// The JSON Schema draft the schemas follow.
 pub const draft = "http://json-schema.org/draft-07/schema#";
@@ -282,12 +288,159 @@ fn regexGlob(arena: Allocator, regex: []const u8) Allocator.Error!?[]const u8 {
     return out.items;
 }
 
+/// Whether an entry of a document's root is its schema reference.
+pub fn isReference(key: []const u8, value: Value) bool {
+    return value == .string and std.mem.eql(u8, key, reference_key);
+}
+
+/// The schema `source` names for editors, as written there: after `#:schema` in TOML and
+/// `# yaml-language-server: $schema=` in YAML, both among the comments the file starts
+/// with, or as its root key `$schema` (JSON's way, read in every format). Text that does
+/// not parse still names it, but for a key outside JSON. A path is relative to the file.
+pub fn reference(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+) Allocator.Error!?[]const u8 {
+    switch (format) {
+        .toml, .yaml => {
+            const start = @import("format.zig").bomLength(source);
+            var lines = std.mem.splitScalar(u8, source[start..], '\n');
+            while (lines.next()) |raw| {
+                const line = std.mem.trim(u8, raw, " \t\r");
+                if (line.len == 0 or std.mem.eql(u8, line, "---")) continue;
+                if (line[0] != '#') break;
+                if (commentReference(format, line)) |name| return name;
+            }
+        },
+        .json, .jsonc => return json.rootString(arena, source, reference_key),
+        else => {},
+    }
+    const tree = format.parse(arena, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return null,
+    };
+    if (tree != .table) return null;
+    const value = tree.table.get(reference_key) orelse return null;
+    return if (value == .string) value.string else null;
+}
+
+/// The schema a comment line names, as `reference` reads them.
+fn commentReference(format: Format, line: []const u8) ?[]const u8 {
+    if (format == .toml) {
+        const rest = std.mem.cutPrefix(u8, line, "#:schema") orelse return null;
+        if (rest.len == 0 or (rest[0] != ' ' and rest[0] != '\t')) return null;
+        const name = std.mem.trim(u8, rest, " \t");
+        return if (name.len > 0) name else null;
+    }
+    const comment = std.mem.trimStart(u8, line[1..], " \t");
+    const rest = std.mem.cutPrefix(u8, comment, "yaml-language-server") orelse return null;
+    const modeline = std.mem.trimStart(u8, rest, " \t");
+    if (!std.mem.startsWith(u8, modeline, ":")) return null;
+    var words = std.mem.tokenizeAny(u8, modeline[1..], " \t");
+    while (words.next()) |word| {
+        const name = std.mem.cutPrefix(u8, word, "$schema=") orelse continue;
+        if (name.len > 0) return name;
+    }
+    return null;
+}
+
+/// Writes the comment that names a file's schema for editors: the first line of a TOML or
+/// YAML file, and nothing in the other formats (in JSON the reference is a key). Spaces
+/// are written `%20`, as neither comment can hold them; a control character is
+/// `error.Unrepresentable`.
+pub fn writeReference(
+    writer: *std.Io.Writer,
+    format: Format,
+    name: []const u8,
+) json.WriteError!void {
+    for (name) |c| if (std.ascii.isControl(c)) return error.Unrepresentable;
+    switch (format) {
+        .toml => try writer.writeAll("#:schema "),
+        .yaml => try writer.writeAll("# yaml-language-server: $schema="),
+        else => return,
+    }
+    for (name) |c| {
+        if (c == ' ') try writer.writeAll("%20") else try writer.writeByte(c);
+    }
+    // Apart from the first key in TOML, whose own comments go with it when keys are sorted.
+    try writer.writeAll(if (format == .toml) "\n\n" else "\n");
+}
+
+/// What `writeStarter` adds to the values.
+pub const StarterOptions = struct {
+    /// Names the schema in the file, so that editors complete and check it: a path
+    /// relative to the file, or a URL. As a comment in TOML and YAML and as the key
+    /// `$schema` in JSON; the other formats have no place for it, and it is left out.
+    reference: ?[]const u8 = null,
+};
+
+/// Writes a starter file in `format` for the tree `schema` (from `build`, say): every
+/// property it declares, set to its default or to an empty value of its type.
+pub fn writeStarter(
+    arena: Allocator,
+    writer: *std.Io.Writer,
+    format: Format,
+    schema: Value,
+    options: StarterOptions,
+) (json.WriteError || Allocator.Error)!void {
+    var tree = try starter(arena, schema);
+    if (options.reference) |name| {
+        try writeReference(writer, format, name);
+        if ((format == .json or format == .jsonc) and tree == .table) {
+            var out: Table = .empty;
+            try out.put(arena, reference_key, .{ .string = name });
+            var it = tree.table.iterator();
+            while (it.next()) |entry| try out.put(arena, entry.key_ptr.*, entry.value_ptr.*);
+            tree = .{ .table = out };
+        }
+    }
+    try format.write(writer, tree);
+}
+
+/// A document holding every property `schema` declares: its `default`, or an empty value
+/// of its type.
+fn starter(arena: Allocator, schema: Value) Allocator.Error!Value {
+    if (schema != .table) return .null;
+    if (schema.table.get("default")) |default| return default.clone(arena);
+    const kind = if (schema.table.get("type")) |t| switch (t) {
+        .string => |s| s,
+        .array => |a| if (a.items.len > 0 and a.items[0] == .string) a.items[0].string else "",
+        else => "",
+    } else if (schema.table.get("properties") != null) "object" else "";
+    if (std.mem.eql(u8, kind, "object")) {
+        var out: Value = .empty_table;
+        const properties = schema.table.get("properties") orelse return out;
+        if (properties != .table) return out;
+        var it = properties.table.iterator();
+        while (it.next()) |entry| {
+            const value = try starter(arena, entry.value_ptr.*);
+            if (value != .null) try out.table.put(arena, entry.key_ptr.*, value);
+        }
+        return out;
+    }
+    if (schema.table.get("enum")) |choices| {
+        if (choices == .array and choices.array.items.len > 0) return choices.array.items[0];
+    }
+    if (std.mem.eql(u8, kind, "string")) return .{ .string = "" };
+    if (std.mem.eql(u8, kind, "integer")) return .{ .int = 0 };
+    if (std.mem.eql(u8, kind, "number")) return .{ .float = 0 };
+    if (std.mem.eql(u8, kind, "boolean")) return .{ .bool = false };
+    if (std.mem.eql(u8, kind, "array")) return .{ .array = .empty };
+    return .null;
+}
+
 /// A JSON Schema that `value` (and documents shaped like it) conforms to: each table's
 /// keys as `properties`, all `required`; each array's items as one `items` schema, the
 /// types of mixed items joined; integers that also appear as floats as `number`. A
 /// starting point for a schema to refine by hand.
 pub fn infer(arena: Allocator, value: Value) Allocator.Error!Value {
-    var root = try inferNode(arena, value);
+    var document = value;
+    if (value == .table) if (value.table.get(reference_key)) |name| if (name == .string) {
+        document = .{ .table = try value.table.clone(arena) };
+        _ = document.table.orderedRemove(reference_key);
+    };
+    var root = try inferNode(arena, document);
     var out: Table = .empty;
     try out.put(arena, "$schema", .{ .string = draft });
     var it = root.table.iterator();
@@ -592,6 +745,7 @@ const Validator = struct {
                 continue;
             };
             const extra = additional orelse continue;
+            if (key.len == 0 and isReference(entry.key_ptr.*, entry.value_ptr.*)) continue;
             if (extra == .bool and !extra.bool) {
                 const near = if (properties) |props|
                     path.suggest(entry.key_ptr.*, props.keys())
@@ -1182,4 +1336,96 @@ test envExample {
         \\APP_MOTTO="hello world"
         \\
     , out.written());
+}
+
+test "reference: as each format names its schema" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { Format, []const u8, ?[]const u8 }{
+        .{ .toml, "#:schema ./s.json\na = 1\n", "./s.json" },
+        .{ .toml, "\u{feff}# mine\n\n#:schema\thttps://x/s.json \r\na = = 1", "https://x/s.json" },
+        .{ .toml, "a = 1\n#:schema ./s.json\n", null },
+        .{ .toml, "#:schemas x\n#:schema\n# :schema x\n", null },
+        .{ .toml, "\"$schema\" = \"s.json\"\n", "s.json" },
+        .{ .yaml, "# yaml-language-server: $schema=s.json\na: 1\n", "s.json" },
+        .{ .yaml, "---\n#yaml-language-server : a=b $schema=s.json x\na: [", "s.json" },
+        .{ .yaml, "a: 1\n# yaml-language-server: $schema=s.json\n", null },
+        .{ .yaml, "# yaml-language-server: schema=s.json\n", null },
+        .{ .json, "{\"a\": {\"$schema\": \"no\"}, \"$schema\": \"s\\u002ejson\", \"b\": ", "s.json" },
+        .{ .json, "{\"$schema\": 1, \"a\": \"$schema\"}", null },
+        .{ .json, "[\"$schema\"]", null },
+        .{ .jsonc, "// c\n{ /* d */ \"$schema\": \"s.json\", // e\n /* open", "s.json" },
+        .{ .zon, ".{ .@\"$schema\" = \"s.json\" }", "s.json" },
+        .{ .ini, "a = 1\n", null },
+    };
+    for (cases) |case| {
+        const got = try reference(a, case[0], case[1]);
+        errdefer std.debug.print("{t}: {s}\n", .{ case[0], case[1] });
+        if (case[2]) |want| try testing.expectEqualStrings(want, got.?) else {
+            try testing.expectEqual(null, got);
+        }
+    }
+}
+
+test "a starter file names its schema, and loads as if it did not" {
+    const Settings = struct { b: u16 = 1, a: struct { x: []const u8 = "y" } = .{} };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const of = try build(Settings, a);
+    var closed = try of.clone(a);
+    try closed.table.put(a, "additionalProperties", .{ .bool = false });
+    const plain = try json.parse(a, "{\"b\": 1, \"a\": {\"x\": \"y\"}}", null);
+    for ([_]Format{ .toml, .yaml, .json, .jsonc }) |format| {
+        var out: std.Io.Writer.Allocating = .init(a);
+        try writeStarter(a, &out.writer, format, of, .{ .reference = "../my s.json" });
+        const text = out.written();
+        const spaced = format == .toml or format == .yaml;
+        const name: []const u8 = if (spaced) "../my%20s.json" else "../my s.json";
+        try testing.expectEqualStrings(name, (try reference(a, format, text)).?);
+
+        const tree = try format.parse(a, text, null);
+        _ = try decoding.decode(Settings, a, tree, .{ .unknown = .reject }, null);
+        var problems: std.ArrayList(Diagnostic) = .empty;
+        try testing.expect(try validate(a, closed, tree, .{}, &problems));
+        const inferred = try infer(a, tree);
+        try testing.expect((try infer(a, plain)).eql(inferred));
+
+        // Loaded: no setting, however it is read.
+        for ([_]bool{ false, true }) |stream| {
+            var config: @import("Config.zig") = .init(testing.allocator);
+            defer config.deinit();
+            var reader: std.Io.Reader = .fixed(text);
+            if (stream)
+                try config.loadReader("f", &reader, format, null)
+            else
+                try config.loadText("f", text, format, null);
+            try testing.expect(plain.eql(try config.resolve()));
+        }
+
+        // Edited in place, and formatted: still first, still the same.
+        const edit = @import("edit.zig");
+        const change: edit.Edit = .{ .set = .{ .key = "aa", .value = .{ .int = 2 } } };
+        const edited = (try edit.apply(a, format, text, change)).?;
+        try testing.expectEqualStrings(name, (try reference(a, format, edited)).?);
+        if (spaced) {
+            const formatted = (try edit.reformat(a, format, edited)).?;
+            const head = std.mem.indexOfScalar(u8, text, '\n').? + 1;
+            try testing.expectStringStartsWith(formatted, text[0..head]);
+        }
+    }
+    var out: std.Io.Writer.Allocating = .init(a);
+    const bad: StarterOptions = .{ .reference = "x\ny: 1" };
+    const failed = writeStarter(a, &out.writer, .yaml, of, bad);
+    try testing.expectError(error.Unrepresentable, failed);
+}
+
+test "sorting leaves the schema's name on top" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const sort = @import("edit.zig").sort;
+    const text = "#:schema s.json\n# b's\n[b]\n\n[a]\n";
+    const sorted = (try sort(arena.allocator(), .toml, text)).?;
+    try testing.expectEqualStrings("#:schema s.json\n\n[a]\n\n# b's\n[b]\n", sorted);
 }

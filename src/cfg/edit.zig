@@ -234,6 +234,8 @@ fn sortToml(arena: Allocator, source: []const u8, tree: Value) EditError![]const
         while (start > previous_end) {
             const before = lineStartBefore(text, start);
             if (before < previous_end or text[before] != '#') break;
+            // The schema's name stays on top of the file.
+            if (i == 0 and std.mem.startsWith(u8, text[before..], "#:schema")) break;
             start = before;
         }
         // Comments that open a run (after a blank line or a header) head the run rather

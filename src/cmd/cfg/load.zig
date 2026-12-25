@@ -336,15 +336,27 @@ pub fn encode(ctx: *cli.Context, value: cfg.Value, format: cfg.Format) ![]const 
 }
 
 /// `encode`, for a file being rewritten from `source`: keeps what the format can carry over,
-/// such as TOML's inline tables.
+/// such as TOML's inline tables, and the schema a comment names.
 pub fn rewrite(
     ctx: *cli.Context,
     value: cfg.Value,
     format: cfg.Format,
     source: []const u8,
 ) ![]const u8 {
-    if (format != .toml) return encode(ctx, value, format);
     var out: std.Io.Writer.Allocating = .init(ctx.arena);
+    // A JSON file's is one of its keys.
+    if (format == .toml or format == .yaml) {
+        if (try cfg.schema.reference(ctx.arena, format, source)) |name| {
+            if (value != .table or !value.table.contains(cfg.schema.reference_key)) {
+                cfg.schema.writeReference(&out.writer, format, name) catch
+                    return error.OutOfMemory;
+            }
+        }
+    }
+    if (format != .toml) {
+        try out.writer.writeAll(try encode(ctx, value, format));
+        return out.written();
+    }
     const inline_tables = try cfg.toml.inlineTables(ctx.arena, source);
     const options: cfg.toml.WriteOptions = .{ .inline_tables = inline_tables };
     cfg.toml.write(&out.writer, value, options) catch |err| switch (err) {

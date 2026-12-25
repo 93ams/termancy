@@ -283,7 +283,8 @@ fn lint(
         else
             try std.mem.concat(arena, u8, &.{ prefix, ".", name });
         const property: ?cfg.Value = if (properties) |p| p.get(name) else null;
-        if (property == null and open) {
+        const reference = prefix.len == 0 and cfg.schema.isReference(name, entry.value_ptr.*);
+        if (property == null and open and !reference) {
             if (cli.internal.text.suggest(name, properties.?.keys())) |near| {
                 try out.append(arena, .{ .key = key, .message = try std.fmt.allocPrint(
                     arena,

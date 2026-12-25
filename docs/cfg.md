@@ -299,6 +299,15 @@ are lists) is reported too
 `cfg.schema.write(settings, arena, writer)` emits JSON Schema (draft-07), and `cfg.schema.validate`
 checks an untyped tree against one.
 
+A file can name its schema, and editors then complete and check it: `#:schema <ref>` at the top
+of TOML (taplo, Even Better TOML), `# yaml-language-server: $schema=<ref>` at the top of YAML
+(yaml-language-server), and a root key `"$schema"` in JSON (VS Code and most others); a path is
+relative to the file. `cfg.schema.writeStarter(arena, writer, format, schema, .{ .reference =
+"./app.schema.json" })` writes a file of a schema's defaults that does, `cfg.schema.reference`
+reads what a file names, and `writeReference` writes the comment alone. The reference is not a
+setting: loading drops a root `$schema` that holds a string (in any format), and unknown-key
+checks pass over it, while in-place edits and `reformat` leave it where it is.
+
 ## Writing and editing
 
 - `write(writer, format, .{ .layer, .redact })` writes any layer, with secrets redacted by
