@@ -93,6 +93,50 @@ pub fn main(init: std.process.Init) u8 {
   `NO_UPDATE_NOTIFIER` set; give users a config setting too, as `termancy` does
   (`update.notice = false`).
 
+## Fast completion of slow values
+
+A `.complete` function runs at every Tab. When its values take a request or a slow command,
+keep them in a `sys.Cache`, and let the shell have the last ones while new ones are fetched:
+
+```zig
+/// Every formula's name, for `.complete = .from(completeFormula)`.
+fn completeFormula(ctx: *cli.Context, _: []const u8) ![]const cli.Candidate {
+    var cache = try openCache(ctx);
+    defer cache.close(ctx.io);
+    const found = try cache.get(ctx.io, ctx.arena, "formulae", .{
+        .fresh_for = .fromSeconds(60),
+        .stale_for = .fromSeconds(24 * 60 * 60),
+    });
+    if (found) |entry| if (entry.refresh) {
+        // Not waited for: this Tab offers the old names, a later one the new.
+        const self = try sys.exe.pathAlloc(ctx.io, ctx.arena);
+        _ = sys.daemon.detach(ctx.arena, ctx.io, &.{ self, "refresh-cache" }, .{}) catch {};
+    };
+    const names = if (found) |entry| entry.value else try refresh(ctx, cache);
+    var out: std.ArrayList(cli.Candidate) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, names, '\n');
+    while (lines.next()) |name| try out.append(ctx.arena, .{ .value = name });
+    return out.items;
+}
+
+/// What the hidden command `refresh-cache` runs, too.
+fn refresh(ctx: *cli.Context, cache: sys.Cache) ![]const u8 {
+    const names = try listFormulae(ctx); // slow
+    cache.put(ctx.io, ctx.gpa, "formulae", names) catch {}; // the next Tab asks again
+    return names;
+}
+
+fn openCache(ctx: *cli.Context) !sys.Cache {
+    const base = try sys.dirs.nativePath(ctx.arena, ctx.environ, .cache, "brew");
+    const path = try std.fs.path.join(ctx.arena, &.{ base, "values" });
+    return .open(ctx.io, .cwd(), path, .{});
+}
+```
+
+- `Entry.refresh` is true for one caller at a time, so ten Tabs start one refresh;
+- put what the values depend on into the key (`"branches " ++ repository`);
+- a completer that fails completes nothing, and shows nothing at the prompt.
+
 ## A REPL with history and completion
 
 `cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line

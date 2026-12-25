@@ -23,6 +23,9 @@ pub const env = @import("env.zig");
 pub const signal = @import("signal.zig");
 /// Atomic writes, PID lock files with stale-lock recovery, a private state store.
 pub const files = @import("files.zig");
+/// Values kept between runs under keys, with an age, a size limit, and one caller asked to
+/// refresh a stale one.
+pub const Cache = @import("Cache.zig");
 /// PID files, `daemonize` on POSIX, `detach` on every OS, systemd units.
 pub const daemon = @import("daemon.zig");
 /// Per-user background services: systemd user units, launchd agents, logon tasks.
@@ -51,6 +54,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(dirs);
     std.testing.refAllDecls(process);
+    std.testing.refAllDecls(Cache);
     std.testing.refAllDecls(event);
     std.testing.refAllDecls(retry);
     std.testing.refAllDecls(walk);

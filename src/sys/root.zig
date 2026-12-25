@@ -16,6 +16,7 @@ pub const env = system.env;
 pub const process = system.process;
 pub const signal = system.signal;
 pub const files = system.files;
+pub const Cache = system.Cache;
 pub const daemon = system.daemon;
 pub const service = system.service;
 pub const proctitle = system.proctitle;

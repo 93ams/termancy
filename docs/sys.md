@@ -15,6 +15,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `process` | capture, stream, `which`, `$EDITOR`, open a URL; a canceled or timed-out child gets `SIGTERM`, then `SIGKILL` after two seconds, and with `Options.reach = .tree`, or as a `Tree` of your own (`spawn`, `wait`, `stop`, `stopWithin` a time of your own, `endWithParent` for Windows, where a job outlives its maker unless asked), so does what it started: a process group on POSIX, a job object on Windows (ended at once). A group of its own cuts a child off from the terminal (Ctrl-C, password prompts at `/dev/tty`), so `.tree` is not the default |
 | `signal` | Ctrl-C as a flag, exit 130 |
 | `files` | atomic writes, lock files, a 0600 state store |
+| `Cache` | values kept between runs under keys, one file each in the directory given: `get` with how old they may be, `put`, `remove`, `clear`. Written atomically and shared by processes without locks; a damaged entry is not found; the oldest go once all are over `max_bytes`; a stale one can still be had while one caller, told by `Entry.refresh`, replaces it ([cookbook](cookbook.md#fast-completion-of-slow-values)) |
 | `daemon` | |
 | `service` | a per-user background service: systemd user unit, launchd agent, or Windows logon task (a `.cmd` script for its variables, log, and restarts); written, started, stopped, queried, removed without administrator rights |
 | `proctitle` | hide secret arguments from `ps`, Task Manager included |

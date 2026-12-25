@@ -3,7 +3,8 @@
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
-//! certificates; update patches; `.gitignore` files; and proxies' URLs, exceptions, and answers.
+//! certificates; update patches; `.gitignore` files; proxies' URLs,
+//! exceptions, and answers; and cache entries.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -22,6 +23,7 @@ const certificate = @import("ssh/certificate.zig");
 const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
+const Cache = @import("system/Cache.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -748,4 +750,24 @@ test "fuzz: proxies" {
         "socks5://x\nexample.com:443\nHTTP/1.1 100\r\n\r\n",
         "1.2.3.43.\n1.2.3.4\n", // a dot after an address
     });
+}
+
+// Cache entries.
+
+/// An entry's file, which another process may have damaged: any bytes read as nothing or as
+/// a value within them, and no other key reads it.
+fn fuzzCache(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    const found = Cache.decode(bytes, "key") orelse return;
+    try testing.expect(found.value.len < bytes.len);
+    try testing.expectEqual(null, Cache.decode(bytes, "yek"));
+}
+
+test "fuzz: cache entries" {
+    var whole: [64]u8 = undefined;
+    const written: std.Io.Timestamp = .fromNanoseconds(1_700_000_000_000_000_000);
+    const entry = Cache.encode(&whole, "key", "a value", written);
+    try testing.expectEqualStrings("a value", Cache.decode(entry, "key").?.value);
+    try fuzzWith(fuzzCache, &.{ entry, "trmcach1" });
 }
