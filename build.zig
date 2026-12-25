@@ -122,6 +122,12 @@ const examples = [_]Example{
             "value,key\r\nada,name\r\nhello,greeting\r\n",
     },
     .{
+        .name = "oauth",
+        .args = &.{"demo"},
+        .empty_dir_prefix = "--dir=",
+        .stdout = "logged in as ada\nstill ada\nlogout: done\nnobody is logged in\n",
+    },
+    .{
         .name = "buildlog",
         .args = &.{ "--demo", "--snapshot" },
         .stdout = "⠋ building  0.0s  0 lines\n",

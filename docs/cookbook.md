@@ -57,6 +57,72 @@ defer client.deinit();
 - `client.initDefaultProxies` is not a substitute: in Zig 0.17.0 it sends https requests to the
   proxy unencrypted ([issue 8](zig-issues.md)).
 
+## Logging users in
+
+`cli.auth` has the commands, `sys.login` does OAuth 2.0, and the keychain of `cfg` keeps the
+tokens. The app joins them:
+
+```zig
+const Session = struct {
+    client: std.http.Client,
+    login: sys.login.Login(cfg.keychain.Keychain),
+
+    /// `state` is the app's state directory, for the lock.
+    fn open(s: *Session, ctx: *cli.Context, state: std.Io.Dir) void {
+        s.client = .{ .allocator = ctx.gpa, .io = ctx.io }; // or a `sys.Proxy`'s io
+        s.login = .{
+            .io = ctx.io,
+            .client = &s.client,
+            .environ = ctx.environ,
+            .provider = .{
+                .client_id = "brew",
+                .authorize_url = "https://auth.example.com/authorize",
+                .token_url = "https://auth.example.com/token",
+                .device_url = "https://auth.example.com/device",
+                .revoke_url = "https://auth.example.com/revoke",
+                .scopes = &.{ "orders", "offline_access" },
+            },
+            .store = .{},
+            .service = "brew",
+            .dir = state,
+        };
+    }
+};
+
+const auth = cli.auth.commands(struct {
+    pub fn login(ctx: *cli.Context, device: bool) !?[]const u8 {
+        ... // open a Session `s`
+        try s.login.login(if (device) .device else .auto, cli.auth.Ui{ .ctx = ctx });
+        return null; // or who it is, asked of the service
+    }
+    pub fn logout(ctx: *cli.Context) !sys.login.Logout {
+        ...
+        return s.login.logout();
+    }
+    pub fn whoami(ctx: *cli.Context) ![]const u8 { ... }
+});
+// Mount auth.login, auth.logout, and auth.whoami.
+```
+
+Any other command starts its requests with the token, renewed when it is due:
+
+```zig
+const token = s.login.accessToken(ctx.arena) catch |err| return cli.auth.explain(ctx, err);
+```
+
+- register `http://127.0.0.1/callback` with the provider as the redirect URI, for any port, and
+  the app as a public client: there is no client secret, as an installed program cannot keep one;
+- over SSH, without a display, or with `--device`, the user gets a code to enter elsewhere, if
+  there is a `device_url`;
+- without a working keychain `login` refuses, before it opens the browser. `allow_file = true`
+  keeps the tokens in a file of `dir` only the user can read instead: say so in your docs;
+- processes that find the token expired at the same time renew it once: they take turns with a
+  lock in `dir`;
+- when the service answers 401 all the same, ask `accessTokenAfter(arena, token)` for another,
+  once.
+
+Example: [`oauth`](../examples/oauth/main.zig) (`zig-out/bin/oauth demo --dir <directory>`).
+
 ## Telling users a new version is out
 
 An app on `cli` and `sys` prints "brew 1.3.0 is available (this is 1.2.0); run `brew

@@ -302,6 +302,11 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
   files, takes the `PATH` line back out, and deletes the list (`--dry-run` says what it
   would). On Windows a running program cannot delete itself, so uninstall names the file
   left.
+- **Logging in:** `cli.auth.commands(Hooks)` makes `login` (with `--device`), `logout`, and
+  `whoami` out of the functions of `Hooks`; `cli.auth.Ui` shows where to go, and
+  `cli.auth.explain` tells what a login's errors mean, in the app's other commands too. The
+  login itself can be `sys.login`, OAuth 2.0 with the tokens in the keychain
+  ([cookbook](cookbook.md#logging-users-in)).
 - **Crash reports:** `pub const panic = cli.crash.handler(.{ .issues_url = "..." })` in the
   root source file puts the terminal back on a panic, saves a report (the version, the
   system, the command line with secret flags' values redacted, the message, and the stack

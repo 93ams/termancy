@@ -21,6 +21,7 @@ each `main.zig` lists what it shows and how to try it.
 | `trips` | several screens on `tui.Stack`: components pushed over a list, each answer read from the screen that ended; a `combobox` that searches in the background as you type (`Cmd.after`, `Cmd.workLatest`) |
 | `lobby` | a guestbook served over SSH: `sys.ssh.Server`, `Program.runSession`, state shared between sessions, border titles and gradients, golden-file and scripted-session tests |
 | `repos` | a real tool end to end: a config file under `REPOS_*` overrides, a first-run `cli.Flow` that keeps the file's comments, `list -o text\|json\|jsonl`, concurrent `git fetch` under `ctx.live`, a filterable TUI from components copied with `termancy tui add` (its `ui/` and `tui.zon`), served with `--web` |
+| `oauth` | `login`, `logout`, and `whoami` against an OAuth 2.0 provider: `cli.auth`, `sys.login`, and the keychain joined, a request that renews its token, and a provider on the loopback to try it all with (`oauth demo`) |
 | `doctor` | `sys`: per-OS directories, CI detection, versions, path sandboxing, redacted logs, trace context, phase profiling |
 
 The examples import the component registry as a module; a project copies the components in

@@ -164,6 +164,22 @@ pub const german: Messages = .{
     .uninstall_would_remove_line = "würde \"{0}\" aus {1} entfernen",
     .uninstall_running = "{0} läuft und kann sich nicht selbst löschen; löschen Sie es, sobald " ++
         "es beendet ist",
+    .auth_open_url = "Der Browser wird zum Anmelden geöffnet. Falls nicht, öffnen Sie:\n{0}",
+    .auth_enter_code = "Öffnen Sie zum Anmelden {0} und geben Sie den Code {1} ein",
+    .auth_logged_in = "Angemeldet.",
+    .auth_logged_in_as = "Angemeldet als {0}.",
+    .auth_logged_out = "Abgemeldet.",
+    .auth_not_revoked = "die Anmeldung ist hier vergessen, aber der Dienst hat ihr Ende nicht " ++
+        "bestätigt",
+    .auth_not_logged_in = "nicht angemeldet",
+    .auth_expired = "die Anmeldung ist abgelaufen; melden Sie sich neu an",
+    .auth_denied = "die Anmeldung wurde abgelehnt",
+    .auth_timed_out = "die Anmeldung wurde nicht rechtzeitig abgeschlossen",
+    .auth_failed = "der Dienst hat die Anmeldung nicht angenommen",
+    .auth_no_device = "der Dienst bietet keine Anmeldung per Code",
+    .auth_unreachable = "der Anmeldedienst ist nicht erreichbar",
+    .auth_no_keychain = "kein Schlüsselbund für die Anmeldung (unter Linux: secret-tool und ein " ++
+        "laufender Schlüsselbund)",
 };
 
 /// Spanish.
@@ -324,6 +340,22 @@ pub const spanish: Messages = .{
     .uninstall_would_remove_line = "eliminaría \"{0}\" de {1}",
     .uninstall_running = "{0} está en ejecución y no puede borrarse a sí mismo; bórrelo cuando " ++
         "termine",
+    .auth_open_url = "Abriendo el navegador para iniciar sesión. Si no se abre, visite:\n{0}",
+    .auth_enter_code = "Para iniciar sesión, visite {0} e introduzca el código {1}",
+    .auth_logged_in = "Sesión iniciada.",
+    .auth_logged_in_as = "Sesión iniciada como {0}.",
+    .auth_logged_out = "Sesión cerrada.",
+    .auth_not_revoked = "la sesión se ha olvidado aquí, pero el servicio no confirmó que " ++
+        "terminara",
+    .auth_not_logged_in = "no ha iniciado sesión",
+    .auth_expired = "la sesión ha caducado; vuelva a iniciarla",
+    .auth_denied = "se rechazó el inicio de sesión",
+    .auth_timed_out = "nadie completó el inicio de sesión a tiempo",
+    .auth_failed = "el servicio no aceptó el inicio de sesión",
+    .auth_no_device = "el servicio no permite iniciar sesión con un código",
+    .auth_unreachable = "no se puede contactar con el servicio de inicio de sesión",
+    .auth_no_keychain = "no hay un llavero donde guardar la sesión (en Linux: secret-tool y un " ++
+        "llavero en ejecución)",
 };
 
 /// French.
@@ -486,6 +518,22 @@ pub const french: Messages = .{
     .uninstall_would_remove_line = "retirerait « {0} » de {1}",
     .uninstall_running = "{0} est en cours d’exécution et ne peut pas se supprimer ; " ++
         "supprimez-le une fois terminé",
+    .auth_open_url = "Ouverture du navigateur pour se connecter. Sinon, visitez :\n{0}",
+    .auth_enter_code = "Pour vous connecter, visitez {0} et saisissez le code {1}",
+    .auth_logged_in = "Connecté.",
+    .auth_logged_in_as = "Connecté en tant que {0}.",
+    .auth_logged_out = "Déconnecté.",
+    .auth_not_revoked = "la connexion est oubliée ici, mais le service n’a pas confirmé " ++
+        "qu’elle a pris fin",
+    .auth_not_logged_in = "non connecté",
+    .auth_expired = "la connexion a expiré ; reconnectez-vous",
+    .auth_denied = "la connexion a été refusée",
+    .auth_timed_out = "personne n’a terminé la connexion à temps",
+    .auth_failed = "le service n’a pas accepté la connexion",
+    .auth_no_device = "le service ne propose pas de connexion par code",
+    .auth_unreachable = "impossible de joindre le service de connexion",
+    .auth_no_keychain = "pas de trousseau où garder la connexion (sous Linux : secret-tool et " ++
+        "un trousseau en cours d’exécution)",
 };
 
 /// Portuguese.
@@ -645,6 +693,22 @@ pub const portuguese: Messages = .{
     .uninstall_would_remove_line = "removeria \"{0}\" de {1}",
     .uninstall_running = "{0} está em execução e não pode apagar a si mesmo; apague-o quando " ++
         "terminar",
+    .auth_open_url = "Abrindo o navegador para entrar. Se não abrir, visite:\n{0}",
+    .auth_enter_code = "Para entrar, visite {0} e digite o código {1}",
+    .auth_logged_in = "Sessão iniciada.",
+    .auth_logged_in_as = "Sessão iniciada como {0}.",
+    .auth_logged_out = "Sessão encerrada.",
+    .auth_not_revoked = "a sessão foi esquecida aqui, mas o serviço não confirmou que ela " ++
+        "terminou",
+    .auth_not_logged_in = "sessão não iniciada",
+    .auth_expired = "a sessão expirou; entre de novo",
+    .auth_denied = "a entrada foi recusada",
+    .auth_timed_out = "ninguém concluiu a entrada a tempo",
+    .auth_failed = "o serviço não aceitou a entrada",
+    .auth_no_device = "o serviço não tem entrada por código",
+    .auth_unreachable = "não foi possível contatar o serviço de entrada",
+    .auth_no_keychain = "não há chaveiro para guardar a sessão (no Linux: secret-tool e um " ++
+        "chaveiro em execução)",
 };
 
 /// Every table here, by language, for `i18n.Translation.messages`.

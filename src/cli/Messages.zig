@@ -292,6 +292,28 @@ uninstall_would_remove_line: []const u8 = "would remove \"{0}\" from {1}",
 uninstall_running: []const u8 = "{0} is running and cannot delete itself; delete it once it " ++
     "has exited",
 
+// -- Logging in (`auth.commands`) ------------------------------------------------------
+
+/// {0} the address.
+auth_open_url: []const u8 = "Opening the browser to log in. If it does not open, visit:\n{0}",
+/// {0} the address, {1} the code.
+auth_enter_code: []const u8 = "To log in, visit {0} and enter the code {1}",
+auth_logged_in: []const u8 = "Logged in.",
+/// {0} who.
+auth_logged_in_as: []const u8 = "Logged in as {0}.",
+auth_logged_out: []const u8 = "Logged out.",
+auth_not_revoked: []const u8 = "the login is forgotten here, but the service did not confirm " ++
+    "that it ended",
+auth_not_logged_in: []const u8 = "not logged in",
+auth_expired: []const u8 = "the login has expired; log in again",
+auth_denied: []const u8 = "the login was refused",
+auth_timed_out: []const u8 = "nobody finished logging in in time",
+auth_failed: []const u8 = "the service did not accept the login",
+auth_no_device: []const u8 = "the service has no login by code",
+auth_unreachable: []const u8 = "cannot reach the login service",
+auth_no_keychain: []const u8 = "no keychain to keep the login in (on Linux: secret-tool, and a " ++
+    "running keyring)",
+
 // -- Exit statuses, in documentation (`docs.exitStatuses`) -----------------------------
 
 status_success: []const u8 = "Success",
