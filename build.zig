@@ -116,8 +116,10 @@ const examples = [_]Example{
         .name = "kv",
         .args = &.{"shell"},
         .empty_dir_prefix = "--store=",
-        .stdin = "set greeting hello\nset name ada\nget greeting\nlist\n",
-        .stdout = "hello\nKEY       VALUE\ngreeting  hello\nname      ada\n",
+        .stdin = "set greeting hello\nset name ada\nget greeting\nlist\n" ++
+            "list -o csv --sort -key --fields value,key\n",
+        .stdout = "hello\nKEY       VALUE\ngreeting  hello\nname      ada\n" ++
+            "value,key\r\nada,name\r\nhello,greeting\r\n",
     },
     .{
         .name = "buildlog",

@@ -67,6 +67,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `cli.problem`, `cli.Problem`, and `Context.report`; `field.When`, `field.parseDuration`,
   `cli.When`, and `cfg.When`: new, they stay outside
   until they have been used for a release.
+- `.columns` (`cli.Columns`, `Command.columns`, `Context.selection`): new, it stays outside until
+  it has been used for a release.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,

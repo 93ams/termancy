@@ -25,12 +25,17 @@
 //!     pub const text_columns = .{ .name = "REPOSITORY", .dirty = "CHANGES" };
 //! };
 //! ```
+//!
+//! A command that names its row type, `.columns = Repo`, also lets the user choose: see
+//! `Columns`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const display = @import("term").width;
 const isString = @import("field").isString;
+const Context = @import("Context.zig");
+const parse = @import("parse.zig");
 
 /// What `-o`/`--output` chooses.
 pub const Format = @import("spec.zig").Output;
@@ -274,15 +279,13 @@ fn text(arena: Allocator, w: *Writer, value: anytype) Error!void {
         .array => |a| return list(arena, w, a.child, &value),
         .@"struct" => {
             const columns = comptime columnsOf(T);
-            var width: usize = 0;
-            inline for (columns) |column| width = @max(width, display.of(column.title orelse
-                column.field));
-            inline for (columns) |column| {
-                const title = column.title orelse column.field;
-                try w.print("{s}:", .{title});
-                try w.splatByteAll(' ', width - display.of(title) + 1);
-                try w.print("{s}\n", .{try cell(arena, @field(value, column.field))});
+            var titles: [columns.len][]const u8 = undefined;
+            var cells: [columns.len][]const u8 = undefined;
+            inline for (columns, &titles, &cells) |column, *title, *shown| {
+                title.* = column.title orelse column.field;
+                shown.* = try cell(arena, @field(value, column.field));
             }
+            try lines(w, &titles, &cells);
         },
         else => try w.print("{s}\n", .{try cell(arena, value)}),
     }
@@ -295,32 +298,59 @@ fn list(arena: Allocator, w: *Writer, comptime Item: type, items: []const Item) 
     }
     const columns = comptime columnsOf(Item);
     var titles: [columns.len][]const u8 = undefined;
-    var widths: [columns.len]usize = undefined;
-    const cells = try arena.alloc([columns.len][]const u8, items.len);
-    inline for (columns, &titles, &widths) |column, *title, *width| {
-        title.* = column.title orelse comptime upper(column.field);
-        width.* = display.of(title.*);
-    }
-    for (items, cells) |item, *row| {
-        inline for (columns, 0..) |column, i| {
-            row[i] = try cell(arena, @field(item, column.field));
-            widths[i] = @max(widths[i], display.of(row[i]));
+    inline for (columns, &titles) |column, *title| title.* = headerOf(column);
+    const rows = try arena.alloc([columns.len][]const u8, items.len);
+    const cells = try arena.alloc([]const []const u8, items.len);
+    for (items, rows, cells) |item, *row, *out| {
+        inline for (columns, row) |column, *shown| {
+            shown.* = try cell(arena, @field(item, column.field));
         }
+        out.* = row;
     }
-    for (titles, 0..) |title, i| {
-        try w.writeAll(title);
-        try pad(w, display.of(title), widths[i], i + 1 == columns.len);
+    try table(arena, w, &titles, cells);
+}
+
+/// Rows of cells under `titles`, each column as wide as its widest cell.
+fn table(
+    arena: Allocator,
+    w: *Writer,
+    titles: []const []const u8,
+    rows: []const []const []const u8,
+) Error!void {
+    const widths = try arena.alloc(usize, titles.len);
+    for (titles, widths, 0..) |title, *width, i| {
+        width.* = display.of(title);
+        for (rows) |row| width.* = @max(width.*, display.of(row[i]));
     }
-    for (cells) |row| {
-        for (row, 0..) |value, i| {
-            try w.writeAll(value);
-            try pad(w, display.of(value), widths[i], i + 1 == columns.len);
-        }
+    try tableRow(w, titles, widths);
+    for (rows) |row| try tableRow(w, row, widths);
+}
+
+fn tableRow(w: *Writer, row: []const []const u8, widths: []const usize) Writer.Error!void {
+    for (row, widths, 0..) |value, width, i| {
+        try w.writeAll(value);
+        try pad(w, display.of(value), width, i + 1 == row.len);
+    }
+}
+
+/// `title: value` lines, the values lined up.
+fn lines(w: *Writer, titles: []const []const u8, row: []const []const u8) Writer.Error!void {
+    var width: usize = 0;
+    for (titles) |title| width = @max(width, display.of(title));
+    for (titles, row) |title, value| {
+        try w.print("{s}:", .{title});
+        try w.splatByteAll(' ', width - display.of(title) + 1);
+        try w.print("{s}\n", .{value});
     }
 }
 
 /// One text column: a field, and its header when `text_columns` names one.
 const Column = struct { field: []const u8, title: ?[]const u8 = null };
+
+/// A column's header over a table: its own title, else its field's name in capitals.
+fn headerOf(comptime column: Column) []const u8 {
+    return column.title orelse comptime upper(column.field);
+}
 
 /// The columns `T` shows as text: those of `T.text_columns`, in its order, else every
 /// field.
@@ -384,6 +414,373 @@ fn hasFormat(comptime T: type) bool {
         .@"struct", .@"enum", .@"union" => @hasDecl(T, "format"),
         else => false,
     };
+}
+
+// -- Choosing fields -------------------------------------------------------------------
+
+/// The formats of a command with `.columns`: `Format`'s, and `csv`, which stays out of
+/// `Format` so that switches over `ctx.output` keep covering it.
+pub const ColumnFormat = enum { text, json, yaml, jsonl, csv };
+
+/// What a command's `.columns = Row` adds (with `.output = true`), for a list of `Row` or
+/// one of them given to `ctx.render`:
+///
+/// - `--fields name,size`: only these fields, in this order (a repeated one once), in every
+///   format; a field `text_columns` leaves out can be named.
+/// - `--sort size`, `--sort -size` for descending: by value, so numbers as numbers, enums
+///   in the order they are declared, strings by their bytes, and a type with
+///   `order(a, b) std.math.Order` by that. Rows without a value (null, NaN) come last
+///   either way, and equal ones keep their order. Fields with no order (lists, structs)
+///   are not offered. One struct has nothing to sort.
+/// - `-o csv`: RFC 4180, a header of field names, then a record per row, lines ending in
+///   CRLF; every field unless `--fields` chose. A null is an empty cell and a nested value
+///   its JSON. A cell starting with `=`, `+`, `-`, or `@` is written as it is, though a
+///   spreadsheet may run it as a formula: the output is for programs, and the usual `'` in
+///   front would change the data (every negative number). Import untrusted text as text.
+///
+/// The names are known at compile time, so one that is not a field is a usage error before
+/// the command runs, and completion offers them. `ctx.render` with anything that is not a
+/// `Row` is a usage error when one of the three was given. `ctx.output` is `.text` for
+/// `csv`: a handler that writes its own text for people must do so only while
+/// `ctx.selection` is null.
+pub const Columns = struct {
+    /// The row type's `@typeName`.
+    row: []const u8,
+    fields: []const []const u8,
+    /// Internal: built by `cli.command`, so that only commands with `.columns` link them.
+    select: *const fn (
+        arena: Allocator,
+        columns: *const Columns,
+        occurrences: []const parse.Occurrence,
+    ) Allocator.Error!?Selection,
+    write: *const fn (ctx: *Context, chosen: *const Selection, value: Rows) RenderError!void,
+
+    fn indexOf(columns: *const Columns, name: []const u8) ?usize {
+        for (columns.fields, 0..) |field, i| if (std.mem.eql(u8, field, name)) return i;
+        return null;
+    }
+
+    pub fn of(comptime Row: type) *const Columns {
+        const info = @typeInfo(Row);
+        if (info != .@"struct" or info.@"struct".field_names.len == 0) {
+            @compileError("cli: .columns takes the struct type of a row, found " ++
+                @typeName(Row));
+        }
+        if (@hasDecl(Row, "jsonStringify")) {
+            // It may hide or rename fields, which choosing them would show as they are.
+            @compileError("cli: .columns: " ++ @typeName(Row) ++
+                " writes its own JSON (jsonStringify), so its fields cannot be chosen");
+        }
+        return &struct {
+            const columns: Columns = .{
+                .row = @typeName(Row),
+                .fields = info.@"struct".field_names,
+                .select = select,
+                .write = Chosen(Row).write,
+            };
+        }.columns;
+    }
+};
+
+/// What the user chose for a command with `.columns`; `Context.selection`.
+pub const Selection = struct {
+    columns: *const Columns,
+    /// Indexes into the row's fields; empty for each format's usual ones.
+    fields: []const usize = &.{},
+    sort: ?usize = null,
+    descending: bool = false,
+    csv: bool = false,
+};
+
+/// The value given to `ctx.render`, its type erased.
+pub const Rows = struct {
+    /// The `@typeName` of the struct it is, or is a list of; empty for anything else.
+    row: []const u8 = "",
+    items: *const anyopaque = undefined,
+    len: usize = 0,
+    list: bool = true,
+
+    /// `value` must outlive the result, which points at it.
+    pub fn from(value: anytype) Rows {
+        const V = @typeInfo(@TypeOf(value)).pointer.child;
+        return switch (@typeInfo(V)) {
+            .@"struct" => .{ .row = @typeName(V), .items = value, .len = 1, .list = false },
+            .array => |a| ofList(a.child, value),
+            .pointer => |p| switch (p.size) {
+                .slice => ofList(p.child, value.*),
+                .one => from(value.*),
+                else => .{},
+            },
+            else => .{},
+        };
+    }
+
+    fn ofList(comptime Item: type, items: []const Item) Rows {
+        if (@typeInfo(Item) != .@"struct") return .{};
+        return .{ .row = @typeName(Item), .items = items.ptr, .len = items.len };
+    }
+};
+
+/// What `Context.render` can fail with.
+pub const RenderError = Error || Context.UsageFailure;
+
+fn select(
+    arena: Allocator,
+    columns: *const Columns,
+    occurrences: []const parse.Occurrence,
+) Allocator.Error!?Selection {
+    var chosen: Selection = .{ .columns = columns };
+    var fields: std.ArrayList(usize) = .empty;
+    var given = false;
+    for (occurrences) |occurrence| {
+        const flag = occurrence.flag;
+        if (!std.mem.eql(u8, flag.owner, @typeName(ColumnFlags))) continue;
+        if (std.mem.eql(u8, flag.field, "fields")) {
+            var names = std.mem.splitScalar(u8, occurrence.value, flag.split.?);
+            while (names.next()) |name| {
+                const index = columns.indexOf(name) orelse continue;
+                if (std.mem.indexOfScalar(usize, fields.items, index) == null) {
+                    try fields.append(arena, index);
+                }
+            }
+            given = true;
+        } else if (std.mem.eql(u8, flag.field, "sort")) {
+            chosen.descending = occurrence.value[0] == '-';
+            chosen.sort = columns.indexOf(occurrence.value[@intFromBool(chosen.descending)..]);
+            given = true;
+        } else {
+            chosen.csv = std.mem.eql(u8, occurrence.value, "csv");
+        }
+    }
+    chosen.fields = fields.items;
+    return if (given or chosen.csv) chosen else null;
+}
+
+/// The flags `.columns` adds; `spec.zig` gives them the row's names.
+pub const ColumnFlags = struct {
+    output: ColumnFormat = .text,
+    fields: []const []const u8 = &.{},
+    sort: ?[]const u8 = null,
+};
+
+/// The names `--sort` takes for `Row`: each field that has an order, then each with a `-`.
+pub fn sortNames(comptime Row: type) []const []const u8 {
+    var up: []const []const u8 = &.{};
+    var down: []const []const u8 = &.{};
+    const info = @typeInfo(Row).@"struct";
+    for (info.field_names, info.field_types) |name, F| if (isOrdered(F)) {
+        up = up ++ .{name};
+        down = down ++ .{"-" ++ name};
+    };
+    return up ++ down;
+}
+
+fn isOrdered(comptime T: type) bool {
+    if (isString(T)) return true;
+    return switch (@typeInfo(T)) {
+        .bool, .int, .float => true,
+        .optional => |o| isOrdered(o.child),
+        .@"enum", .@"struct", .@"union" => @hasDecl(T, "order") or @typeInfo(T) == .@"enum",
+        else => false,
+    };
+}
+
+/// Whether `value` says nothing to sort by.
+fn isMissing(value: anytype) bool {
+    return switch (@typeInfo(@TypeOf(value))) {
+        .optional => if (value) |inner| isMissing(inner) else true,
+        .float => std.math.isNan(value),
+        else => false,
+    };
+}
+
+fn orderOf(comptime T: type, a: T, b: T) std.math.Order {
+    if (comptime isString(T)) return std.mem.order(u8, a, b);
+    return switch (@typeInfo(T)) {
+        .bool => std.math.order(@intFromBool(a), @intFromBool(b)),
+        .optional => |o| orderOf(o.child, a.?, b.?),
+        .int, .float => std.math.order(a, b),
+        else => if (@hasDecl(T, "order"))
+            T.order(a, b)
+        else
+            std.math.order(@backingInt(a), @backingInt(b)),
+    };
+}
+
+/// Writing rows with their fields chosen at run time.
+fn Chosen(comptime Row: type) type {
+    const names = @typeInfo(Row).@"struct".field_names;
+    const text_columns = columnsOf(Row);
+    return struct {
+        fn write(ctx: *Context, chosen: *const Selection, value: Rows) RenderError!void {
+            if (!std.mem.eql(u8, value.row, @typeName(Row))) {
+                return ctx.usageError("{s}", .{ctx.messages.columns_no_rows});
+            }
+            const arena = ctx.arena;
+            // An empty slice's pointer may be to nothing.
+            const items: []const Row = if (value.len == 0)
+                &.{}
+            else
+                @as([*]const Row, @ptrCast(@alignCast(value.items)))[0..value.len];
+            const rows = try arena.alloc(*const Row, items.len);
+            for (rows, items) |*row, *item| row.* = item;
+            if (chosen.sort != null) std.mem.sort(*const Row, rows, chosen, before);
+
+            const people = !chosen.csv and ctx.output == .text;
+            const fields = if (chosen.fields.len > 0)
+                chosen.fields
+            else if (people)
+                &textFields()
+            else
+                &allFields();
+            const w = ctx.out;
+            if (chosen.csv) return csv(arena, w, rows, fields);
+            switch (ctx.output) {
+                .text => try writeText(arena, w, rows, fields, value.list),
+                .json => {
+                    try json(w, rows, fields, value.list, .{ .whitespace = .indent_2 });
+                    try w.writeByte('\n');
+                },
+                .jsonl => for (rows) |row| {
+                    try json(w, &.{row}, fields, false, .{});
+                    try w.writeByte('\n');
+                },
+                .yaml => {
+                    if (value.list and rows.len == 0) return w.writeAll("[]\n");
+                    const indent: usize = if (value.list) 2 else 0;
+                    for (rows) |row| for (fields, 0..) |index, i| {
+                        if (value.list) try w.writeAll(if (i == 0) "- " else "  ");
+                        try yamlKey(w, names[index]);
+                        try yamlField(w, row, index, indent + 2);
+                    };
+                },
+            }
+        }
+
+        fn textFields() [text_columns.len]usize {
+            comptime var out: [text_columns.len]usize = undefined;
+            inline for (&out, text_columns) |*index, column| {
+                index.* = comptime std.meta.fieldIndex(Row, column.field).?;
+            }
+            return out;
+        }
+
+        fn allFields() [names.len]usize {
+            return std.simd.iota(usize, names.len);
+        }
+
+        fn before(chosen: *const Selection, a: *const Row, b: *const Row) bool {
+            inline for (names, 0..) |name, i| if (chosen.sort.? == i) {
+                const T = @FieldType(Row, name);
+                if (comptime !isOrdered(T)) unreachable; // The parser refused it.
+                const x = @field(a, name);
+                const y = @field(b, name);
+                if (isMissing(x) or isMissing(y)) return !isMissing(x);
+                const wanted: std.math.Order = if (chosen.descending) .gt else .lt;
+                return orderOf(T, x, y) == wanted;
+            };
+            unreachable;
+        }
+
+        fn writeText(
+            arena: Allocator,
+            w: *Writer,
+            rows: []const *const Row,
+            fields: []const usize,
+            is_list: bool,
+        ) Error!void {
+            const titles = try arena.alloc([]const u8, fields.len);
+            for (titles, fields) |*title, index| title.* = titleOf(index, is_list);
+            const cells = try arena.alloc([]const []const u8, rows.len);
+            for (cells, rows) |*row_cells, row| {
+                const out = try arena.alloc([]const u8, fields.len);
+                for (out, fields) |*shown, index| inline for (names, 0..) |name, i| {
+                    if (index == i) shown.* = try cell(arena, @field(row, name));
+                };
+                row_cells.* = out;
+            }
+            if (is_list) return table(arena, w, titles, cells);
+            try lines(w, titles, cells[0]);
+        }
+
+        /// A field's title in `text_columns`, else its name: in capitals over a table.
+        fn titleOf(index: usize, header: bool) []const u8 {
+            inline for (names, 0..) |name, i| if (index == i) {
+                const own: Column = comptime for (text_columns) |c| {
+                    if (std.mem.eql(u8, c.field, name)) break c;
+                } else .{ .field = name };
+                return if (header) headerOf(own) else own.title orelse name;
+            };
+            unreachable;
+        }
+
+        fn json(
+            w: *Writer,
+            rows: []const *const Row,
+            fields: []const usize,
+            is_list: bool,
+            options: std.json.Stringify.Options,
+        ) Writer.Error!void {
+            var out: std.json.Stringify = .{ .writer = w, .options = options };
+            if (is_list) try out.beginArray();
+            for (rows) |row| {
+                try out.beginObject();
+                for (fields) |index| inline for (names, 0..) |name, i| if (index == i) {
+                    try out.objectField(name);
+                    try out.write(@field(row, name));
+                };
+                try out.endObject();
+            }
+            if (is_list) try out.endArray();
+        }
+
+        fn yamlField(w: *Writer, row: *const Row, index: usize, indent: usize) Writer.Error!void {
+            inline for (names, 0..) |name, i| {
+                if (index == i) return yaml(w, @field(row, name), indent, .key);
+            }
+        }
+
+        fn csv(
+            arena: Allocator,
+            w: *Writer,
+            rows: []const *const Row,
+            fields: []const usize,
+        ) Error!void {
+            for (fields, 0..) |index, i| try csvCell(w, names[index], i + 1 == fields.len);
+            for (rows) |row| for (fields, 0..) |index, i| inline for (names, 0..) |name, n| if (index == n) {
+                const shown = try csvText(arena, @field(row, name));
+                try csvCell(w, shown, i + 1 == fields.len);
+            };
+        }
+    };
+}
+
+/// `value` as one CSV cell, before quoting.
+fn csvText(arena: Allocator, value: anytype) Allocator.Error![]const u8 {
+    const T = @TypeOf(value);
+    if (comptime hasFormat(T) or isString(T)) return cell(arena, value);
+    return switch (@typeInfo(T)) {
+        .optional => if (value) |inner| csvText(arena, inner) else "",
+        .@"enum" => @tagName(value),
+        // JSON has no NaN or infinity.
+        .float => std.fmt.allocPrint(arena, "{d}", .{value}),
+        else => std.json.Stringify.valueAlloc(arena, value, .{}),
+    };
+}
+
+/// One cell, quoted when RFC 4180 needs it, and the comma or line end after it.
+fn csvCell(w: *Writer, value: []const u8, last: bool) Writer.Error!void {
+    if (std.mem.indexOfAny(u8, value, ",\"\r\n") == null) {
+        try w.writeAll(value);
+    } else {
+        try w.writeByte('"');
+        for (value) |c| {
+            if (c == '"') try w.writeByte('"');
+            try w.writeByte(c);
+        }
+        try w.writeByte('"');
+    }
+    try w.writeAll(if (last) "\r\n" else ",");
 }
 
 const testing = std.testing;
@@ -599,4 +996,171 @@ test "table columns line up by display width" {
     const Row = struct { name: []const u8, n: u8 };
     const rows = [_]Row{ .{ .name = "日本語", .n = 1 }, .{ .name = "e\u{301}", .n = 2 } };
     try expectOutput("NAME    N\n日本語  1\ne\u{301}       2\n", .text, @as([]const Row, &rows));
+}
+
+const cli_testing = @import("testing.zig");
+const Command = @import("Command.zig");
+const spec = @import("spec.zig");
+
+const Disk = struct {
+    name: []const u8,
+    size: ?i64 = null,
+    kind: enum { ssd, hdd } = .ssd,
+    load: f32 = 0,
+    tags: []const []const u8 = &.{},
+
+    pub const text_columns = .{ .name = "DISK", .size = "BYTES" };
+};
+
+const disks = [_]Disk{
+    .{ .name = "b", .size = 9, .kind = .hdd, .load = 0.5, .tags = &.{ "x", "z" } },
+    .{ .name = "a", .size = null, .load = std.math.nan(f32) },
+    .{ .name = "c,\"q\"", .size = 100, .load = 0.25 },
+    .{ .name = "=1+1", .size = -20, .kind = .hdd },
+};
+
+fn showDisks(ctx: *Context) !void {
+    if (ctx.args.len == 0) return ctx.render(@as([]const Disk, &disks));
+    if (std.mem.eql(u8, ctx.args[0], "one")) return ctx.render(disks[0]);
+    if (std.mem.eql(u8, ctx.args[0], "none")) return ctx.render(@as([]const Disk, &.{}));
+    return ctx.render("done");
+}
+
+fn disksCommand(comptime name: []const u8, comptime chosen: bool) Command {
+    const base = .{ .name = name, .output = true, .run = showDisks, .args = .{ .max = 1 } };
+    return if (chosen) spec.command(.{
+        .name = base.name,
+        .output = base.output,
+        .run = base.run,
+        .args = base.args,
+        .columns = Disk,
+    }) else spec.command(base);
+}
+
+const disk_app: @import("App.zig") = .{ .root = &spec.command(.{
+    .name = "app",
+    .subcommands = .{ disksCommand("disks", true), disksCommand("plain", false) },
+}) };
+
+fn expectDisks(args: []const []const u8, expected: []const u8) !void {
+    const words = try std.mem.concat(testing.allocator, []const u8, &.{ &.{"disks"}, args });
+    defer testing.allocator.free(words);
+    var run = try cli_testing.run(disk_app, words, .{});
+    defer run.deinit();
+    try run.expect(0, expected, "");
+}
+
+test "--fields selects and orders, in every format" {
+    try expectDisks(&.{ "--fields", "kind,name,kind" },
+        \\KIND  DISK
+        \\hdd   b
+        \\ssd   a
+        \\ssd   c,"q"
+        \\hdd   =1+1
+        \\
+    );
+    try expectDisks(&.{ "one", "--fields=tags,name" }, "tags: x, z\nDISK: b\n");
+    try expectDisks(&.{ "one", "-ojson", "--fields=tags", "--fields=name" },
+        \\{
+        \\  "tags": [
+        \\    "x",
+        \\    "z"
+        \\  ],
+        \\  "name": "b"
+        \\}
+        \\
+    );
+    try expectDisks(&.{ "one", "-oyaml", "--fields=tags,name" }, "tags:\n  - x\n  - z\nname: b\n");
+    try expectDisks(&.{ "-ojsonl", "--fields=size", "--sort=name" },
+        \\{"size":-20}
+        \\{"size":null}
+        \\{"size":9}
+        \\{"size":100}
+        \\
+    );
+    try expectDisks(&.{ "none", "-ojson", "--fields=size" }, "[]\n");
+    try expectDisks(&.{ "none", "-oyaml", "--fields=size" }, "[]\n");
+}
+
+test "--sort compares by type; rows without a value come last" {
+    try expectDisks(&.{ "--sort", "size" }, "DISK   BYTES\n=1+1   -20\nb      9\n" ++
+        "c,\"q\"  100\na      \n");
+    try expectDisks(&.{ "--sort", "-size" }, "DISK   BYTES\nc,\"q\"  100\nb      9\n" ++
+        "=1+1   -20\na      \n");
+    try expectDisks(&.{ "--sort=-kind", "--fields=name" }, "DISK\nb\n=1+1\na\nc,\"q\"\n");
+    try expectDisks(&.{ "--sort=load", "--fields=name" }, "DISK\n=1+1\nc,\"q\"\nb\na\n");
+}
+
+test "-o csv: RFC 4180, every field unless --fields chose" {
+    try expectDisks(&.{ "-o", "csv" }, "name,size,kind,load,tags\r\n" ++
+        "b,9,hdd,0.5,\"[\"\"x\"\",\"\"z\"\"]\"\r\n" ++
+        "a,,ssd,nan,[]\r\n" ++
+        "\"c,\"\"q\"\"\",100,ssd,0.25,[]\r\n" ++
+        "=1+1,-20,hdd,0,[]\r\n");
+    try expectDisks(&.{ "one", "-ocsv", "--fields=size,name" }, "size,name\r\n9,b\r\n");
+    try expectDisks(&.{ "none", "-ocsv" }, "name,size,kind,load,tags\r\n");
+}
+
+test "a name that is not a field is a usage error; so is a value that is not the row" {
+    const cases = [_]struct { []const []const u8, []const u8 }{
+        .{
+            &.{ "disks", "--fields", "name,sizes" },
+            "app: invalid value \"sizes\" for flag --fields: expected one of name, size, " ++
+                "kind, load, tags\nDid you mean \"size\"?\nRun 'app disks --help' for usage.\n",
+        },
+        .{
+            &.{ "disks", "--sort", "tags" },
+            "app: invalid value \"tags\" for flag --sort: expected one of name, size, kind, " ++
+                "load, -name, -size, -kind, -load\nRun 'app disks --help' for usage.\n",
+        },
+        .{
+            &.{ "disks", "other", "-ocsv" },
+            "app: --fields, --sort, and -o csv do not apply to this output\n" ++
+                "Run 'app disks --help' for usage.\n",
+        },
+    };
+    for (cases) |case| {
+        var run = try cli_testing.run(disk_app, case[0], .{});
+        defer run.deinit();
+        try run.expect(2, "", case[1]);
+    }
+    try expectDisks(&.{"other"}, "done\n");
+}
+
+test "without its flags, .columns changes no output" {
+    for ([_][]const u8{ "text", "json", "yaml", "jsonl" }) |format| {
+        for ([_][]const u8{ "", "one", "none", "other" }) |what| {
+            const args = [_][]const u8{ "plain", "-o", format, what };
+            const given = args[0 .. args.len - @intFromBool(what.len == 0)];
+            var plain = try cli_testing.run(disk_app, given, .{});
+            defer plain.deinit();
+            try testing.expectEqual(0, plain.status);
+            try expectDisks(given[1..], plain.out);
+            if (what.len == 0 or std.mem.eql(u8, what, "none")) {
+                // Choosing every field writes what choosing none does.
+                if (!std.mem.eql(u8, format, "text")) {
+                    var all: std.ArrayList([]const u8) = .empty;
+                    defer all.deinit(testing.allocator);
+                    try all.appendSlice(testing.allocator, given[1..]);
+                    try all.append(testing.allocator, "--fields=name,size,kind,load,tags");
+                    try expectDisks(all.items, plain.out);
+                }
+            }
+        }
+    }
+}
+
+test "completion offers the fields, after a comma too" {
+    const cases = [_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "__complete2", "disks", "--fields", "" }, "name\nsize\nkind\nload\ntags\n" },
+        .{ &.{ "__complete2", "disks", "--fields=name,s" }, "--fields=name,size\n" },
+        .{ &.{ "__complete2", "disks", "--sort", "-n" }, "-name\n" },
+        .{ &.{ "__complete2", "disks", "-o", "c" }, "csv\n" },
+        .{ &.{ "__complete2", "plain", "-o", "c" }, "" },
+    };
+    for (cases) |case| {
+        var run = try cli_testing.run(disk_app, case[0], .{});
+        defer run.deinit();
+        try run.expect(0, case[1], "");
+    }
 }

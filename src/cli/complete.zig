@@ -290,9 +290,14 @@ fn writeChoices(
     prefix: []const u8,
     current: []const u8,
 ) Writer.Error!void {
+    // `--tag a,b<Tab>`: the element after the last separator, behind the ones before it.
+    const start = if (flag.split) |separator|
+        if (std.mem.lastIndexOfScalar(u8, current, separator)) |i| i + 1 else 0
+    else
+        0;
     for (flag.choices) |choice| {
-        if (std.mem.startsWith(u8, choice, current)) {
-            try writer.print("{s}{s}\n", .{ prefix, choice });
+        if (std.mem.startsWith(u8, choice, current[start..])) {
+            try writer.print("{s}{s}{s}\n", .{ prefix, current[0..start], choice });
         }
     }
 }

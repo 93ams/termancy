@@ -244,6 +244,7 @@ pub const root = cli.command(.{
             .aliases = &.{"ls"},
             .summary = "List the keys and values",
             .output = true,
+            .columns = Entry,
             .run = list,
         }),
         cli.command(.{

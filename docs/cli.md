@@ -289,10 +289,51 @@ Spec fields, each adding only what it names:
 | `.confirm = "Delete it?"` | asks first, and `-y`/`--yes`; without a terminal it refuses rather than hangs. `.confirm = true` adds only `-y`/`--yes`, and the handler asks with `ctx.confirm(fmt, args)` |
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
 | `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
+| `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.logging = true` | `-v` (more each time) and `--log-level`, on the command and every one under it, for `ctx.log(.debug, ...)` |
 | `.feature = "APP_BETA"` | hides the command until the feature is on |
 
 Under `App.run` each line a handler writes to `ctx.err` shows at once, without a flush.
+
+### Choosing columns
+
+```zig
+const Entry = struct { name: []const u8, size: u64, modified: ?i64 = null };
+
+const list = cli.command(.{
+    .name = "list",
+    .output = true,
+    .columns = Entry,
+    .run = runList, // ends in ctx.render(entries), for every format
+});
+```
+
+- `--fields name,size` keeps only these fields, in this order (a name given twice counts
+  once), in every format. Without it each format writes what it did before: text the
+  `text_columns`, the others every field.
+- `--sort size` orders the rows by value: numbers as numbers, strings by their bytes, enums
+  as declared, and a type with `order(a, b) std.math.Order` by that. `--sort -size` is
+  descending. Rows with no value (null, NaN) come last both ways, and equal rows stay in the
+  order the command gave. Lists and nested structs have no order and are not accepted.
+- `-o csv` is RFC 4180: a header of field names, one record per row, CRLF line ends, quotes
+  where needed. A null is an empty cell, and a list or a nested struct is its JSON.
+
+Names are known at compile time, so a wrong one exits 2 with "Did you mean" before the command
+does any work, and completion offers them, after a comma too. Only top-level fields can be
+named.
+
+One struct (`ctx.render(entry)`) takes `--fields` and `-o csv` (a header and one record);
+`--sort` has nothing to order. Anything else given to `ctx.render` is written as before when
+none of the three was given, and is a usage error (exit 2) when one was. A row type with its own
+`jsonStringify` does not compile here: it may hide fields that choosing them would show.
+
+`ctx.output` stays `.text` for `-o csv`, so existing switches over it keep compiling. A handler
+that writes its own text for people must first check that `ctx.selection` is null.
+
+**CSV and spreadsheets:** a cell starting with `=`, `+`, `-`, or `@` is written unchanged, and a
+spreadsheet that opens the file may run it as a formula. The usual fix, a `'` in front, would
+corrupt the data for every other reader (each negative number among them). Import output that
+holds untrusted text as text columns.
 
 ## `App` options
 

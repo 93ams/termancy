@@ -85,6 +85,14 @@ const cases = [_]Case{
         .name = "completer_signature",
         .message = ".complete must be fn (*cli.Context, []const u8) ![]const cli.Candidate",
     },
+    .{
+        .name = "columns_without_output",
+        .message = "cli.command(\"app\"): .columns needs .output = true",
+    },
+    .{
+        .name = "columns_own_json",
+        .message = "cli: .columns: columns_own_json.Row writes its own JSON (jsonStringify)",
+    },
     // `cfg`: `.zon` defaults are checked against the settings struct when imported.
     .{ .name = "zon_defaults_unknown_field", .message = "unexpected field 'prot'" },
     .{ .name = "zon_defaults_wrong_type", .message = "expected type 'u16'" },

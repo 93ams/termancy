@@ -145,6 +145,9 @@ exit_statuses: []const ExitStatus = &.{},
 dry_run: bool = false,
 /// The command has `-o`/`--output text|json|yaml`; `ctx.render` writes a value in it.
 output: bool = false,
+/// The rows the command hands to `ctx.render` can be chosen from: `--fields`, `--sort`, and
+/// `-o csv`. `cli.command` builds it from `.columns = Row`, the rows' struct type.
+columns: ?*const @import("output.zig").Columns = null,
 /// Run without arguments at an interactive terminal, a command without a handler starts a
 /// shell (`repl.run`) on its subcommands instead of printing its help: `app` alone, or
 /// `app db`, then lines such as `migrate --dry-run`. Anywhere else, the help as before.

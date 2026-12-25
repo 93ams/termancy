@@ -51,6 +51,7 @@ const text = @import("text.zig");
 const Messages = @import("Messages.zig");
 const i18n = @import("i18n.zig");
 const sets = @import("sets.zig");
+const output = @import("output.zig");
 const field_ = @import("field");
 
 const spec_fields = [_][]const u8{
@@ -60,7 +61,7 @@ const spec_fields = [_][]const u8{
     "subcommands",        "run",                 "pre_run",       "post_run",
     "persistent_pre_run", "persistent_post_run", "topic",         "cleanup",
     "confirm",            "dry_run",             "output",        "feature",
-    "logging",            "repl",                "exit_statuses",
+    "logging",            "repl",                "exit_statuses", "columns",
 };
 
 /// The flags `.confirm`, `.dry_run`, `.output`, and `.logging` add, and `App.color_flag`.
@@ -99,6 +100,30 @@ pub const Output = enum { text, json, yaml, jsonl };
 pub const ColorChoice = enum { auto, always, never };
 
 const builtin_flags = builtin_set.list;
+
+const column_flags = sets.flags(output.ColumnFlags, field_.Set(.{
+    field_.Spec(output.ColumnFlags){ .fields = .{
+        .output = .{ .help = Messages.english.output_flag },
+        .fields = .{ .help = Messages.english.fields_flag },
+        .sort = .{ .help = Messages.english.sort_flag },
+    } },
+}), .{ .fields = .{
+    .output = .{ .short = 'o' },
+    .fields = .{ .split = ',' },
+    .sort = .{ .value_name = "field" },
+} }).list;
+
+/// The flags of a command with `.columns = Row`: `-o` with `csv`, `--fields`, and `--sort`
+/// (when some field has an order).
+fn columnFlags(comptime Row: type) []const Flag {
+    const columns = output.Columns.of(Row);
+    var out: [3]Flag = column_flags[0..3].*;
+    out[1].choices = columns.fields;
+    out[1].value_name = field_.join(columns.fields, "|");
+    out[2].choices = output.sortNames(Row);
+    const final = out;
+    return final[0..if (final[2].choices.len > 0) 3 else 2];
+}
 
 /// `--color`, which `App.color_flag` adds to the root.
 pub const color_flag = builtin_flags[5];
@@ -172,7 +197,14 @@ pub fn command(comptime spec: anytype) Command {
                 bool => @field(spec, pair[0]),
                 else => true,
             };
-            if (wanted) result.flags = result.flags ++ .{builtin_flags[pair[1]]};
+            if (!wanted) continue;
+            if (pair[1] == 2 and @hasField(S, "columns")) {
+                result.columns = output.Columns.of(spec.columns);
+                result.flags = result.flags ++ columnFlags(spec.columns);
+            } else result.flags = result.flags ++ .{builtin_flags[pair[1]]};
+        }
+        if (@hasField(S, "columns") and result.columns == null) {
+            @compileError(where ++ ".columns needs .output = true");
         }
         if (Persistent) |P| {
             result.persistent_flags = P.list;

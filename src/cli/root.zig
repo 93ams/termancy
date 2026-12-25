@@ -56,6 +56,9 @@ pub const Messages = @import("Messages.zig");
 pub const Theme = @import("Theme.zig");
 /// What a completer (`.complete` of a flag or positional, or of `.args`) returns.
 pub const Candidate = Command.Candidate;
+/// Choosing fields, their order, and CSV for what `Context.render` writes: a command's
+/// `.columns = Row`.
+pub const Columns = @import("output.zig").Columns;
 
 /// Builds a `Command` from a declarative spec at compile time. See `spec.zig`.
 pub const command = spec.command;

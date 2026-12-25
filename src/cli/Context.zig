@@ -65,6 +65,9 @@ dry_run: bool = false,
 yes: bool = false,
 /// What `-o`/`--output` chose (a command with `.output = true`); see `render`.
 output: OutputFormat = .text,
+/// What `--fields`, `--sort`, or `-o csv` chose, for `render` to follow (a command with
+/// `.columns`); null when none was given.
+selection: ?output_zig.Selection = null,
 /// The least severe messages `log` writes: `--log-level`, else one step down from `warn`
 /// per `-v` (a command under one with `.logging = true`), else `error` with `-q`.
 log_level: LogLevel = .warn,
@@ -121,8 +124,13 @@ pub const Next = struct {
 
 /// Writes `value` to standard output in the format `-o`/`--output` chose: text for people,
 /// JSON for programs (see `output.zig`). A struct's `pub const text_columns` picks, orders,
-/// and names the columns of the text form; JSON and YAML keep every field.
-pub fn render(ctx: *Context, value: anytype) output_zig.Error!void {
+/// and names the columns of the text form; JSON and YAML keep every field. Under a command
+/// with `.columns`, the user can choose fields and their order (`cli.Columns`); then a value
+/// that is not such a row, or a list of them, is a usage error.
+pub fn render(ctx: *Context, value: anytype) output_zig.RenderError!void {
+    if (ctx.selection) |*chosen| {
+        return chosen.columns.write(ctx, chosen, .from(&value));
+    }
     try output_zig.write(ctx.arena, ctx.out, ctx.output, value);
 }
 

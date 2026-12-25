@@ -154,6 +154,8 @@ flow_undone: []const u8 = "↩ {0}: undone",
 flow_undo_failed: []const u8 = "✗ {0}: undo failed: {1}",
 /// {0} the question, {1} the flag that answers it.
 flow_unanswered: []const u8 = "{0}: no answer; pass --{1}",
+/// `--fields`, `--sort`, or `-o csv` with a value that is not the command's rows.
+columns_no_rows: []const u8 = "--fields, --sort, and -o csv do not apply to this output",
 flow_canceled: []const u8 = "canceled; nothing more was done",
 /// {0} the app, {1} the panic message (`crash.handler`).
 crashed: []const u8 = "{0} crashed: {1}",
@@ -192,6 +194,8 @@ quiet_flag: []const u8 = "Suppress warnings",
 yes_flag: []const u8 = "Answer yes to the confirmation",
 dry_run_flag: []const u8 = "Show what would change, without changing anything",
 output_flag: []const u8 = "Output format",
+fields_flag: []const u8 = "Only these fields, in this order",
+sort_flag: []const u8 = "Order by this field; -<field> for descending",
 verbose_flag: []const u8 = "Log more: -v info, -vv debug, -vvv trace",
 log_level_flag: []const u8 = "The least severe log messages to show",
 color_flag: []const u8 = "When to use color",

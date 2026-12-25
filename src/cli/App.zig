@@ -644,6 +644,7 @@ fn executeIn(
             std.meta.stringToEnum(Context.OutputFormat, name) orelse .text
         else
             .text,
+        .selection = if (leaf.columns) |c| try c.select(arena, c, occurrences) else null,
         .log_level = logLevel(occurrences, result.quiet),
         .middleware = app.middleware,
         .in = env.in,

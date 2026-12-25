@@ -707,6 +707,8 @@ fn builtinHelp(m: *const Messages, flag: *const Flag) ?[]const u8 {
     if (flag.help.ptr == english.yes_flag.ptr) return m.yes_flag;
     if (flag.help.ptr == english.dry_run_flag.ptr) return m.dry_run_flag;
     if (flag.help.ptr == english.output_flag.ptr) return m.output_flag;
+    if (flag.help.ptr == english.fields_flag.ptr) return m.fields_flag;
+    if (flag.help.ptr == english.sort_flag.ptr) return m.sort_flag;
     if (flag.help.ptr == english.verbose_flag.ptr) return m.verbose_flag;
     if (flag.help.ptr == english.log_level_flag.ptr) return m.log_level_flag;
     if (flag.help.ptr == english.color_flag.ptr) return m.color_flag;
