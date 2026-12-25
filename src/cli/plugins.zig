@@ -93,7 +93,13 @@ pub fn run(
     @memcpy(argv[1..], args);
     var child = try std.process.spawn(io, .{ .argv = argv, .environ_map = environ });
     errdefer child.kill(io);
-    return switch (try child.wait(io)) {
+    const id = child.id;
+    const term = child.wait(io) catch |err| {
+        // std forgets the child when the wait is canceled (Zig 0.17.0): `kill` needs it.
+        if (err == error.Canceled) child.id = id;
+        return err;
+    };
+    return switch (term) {
         .exited => |code| code,
         .signal, .stopped => |sig| if (@TypeOf(sig) == void)
             1
@@ -151,4 +157,32 @@ test isName {
     try testing.expect(!isName(".."));
     try testing.expect(!isName("a/b"));
     try testing.expect(!isName("a\\b"));
+}
+
+test "canceling a plugin stops it" {
+    if (native_os == .windows or !std.process.can_spawn) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pid_path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const script = "echo $$ > \"$1/part\"; mv \"$1/part\" \"$1/pid\"; exec sleep 60";
+    const args = [_][]const u8{ "-c", script, "sh", pid_path };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    var running = try io.concurrent(run, .{ io, "/bin/sh", &args, &environ, a });
+    defer _ = running.cancel(io) catch {};
+    var buffer: [32]u8 = undefined;
+    const text = for (0..1000) |_| {
+        break tmp.dir.readFile(io, "pid", &buffer) catch {
+            try io.sleep(.fromMilliseconds(5), .awake);
+            continue;
+        };
+    } else return error.Timeout;
+    const pid = try std.fmt.parseInt(std.posix.pid_t, std.mem.trimEnd(u8, text, "\n"), 10);
+    try std.testing.expectError(error.Canceled, running.cancel(io));
+    const probe: std.posix.SIG = @fromBackingInt(@intCast(0));
+    try std.testing.expectError(error.ProcessNotFound, std.posix.kill(pid, probe));
 }
