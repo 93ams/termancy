@@ -746,10 +746,10 @@ fn Chosen(comptime Row: type) type {
             rows: []const *const Row,
             fields: []const usize,
         ) Error!void {
-            for (fields, 0..) |index, i| try csvCell(w, names[index], i + 1 == fields.len);
+            for (fields, 0..) |index, i| try csvCell(w, names[index], i, fields.len);
             for (rows) |row| for (fields, 0..) |index, i| inline for (names, 0..) |name, n| if (index == n) {
                 const shown = try csvText(arena, @field(row, name));
-                try csvCell(w, shown, i + 1 == fields.len);
+                try csvCell(w, shown, i, fields.len);
             };
         }
     };
@@ -768,9 +768,11 @@ fn csvText(arena: Allocator, value: anytype) Allocator.Error![]const u8 {
     };
 }
 
-/// One cell, quoted when RFC 4180 needs it, and the comma or line end after it.
-fn csvCell(w: *Writer, value: []const u8, last: bool) Writer.Error!void {
-    if (std.mem.indexOfAny(u8, value, ",\"\r\n") == null) {
+/// Cell `i` of a record of `count`, quoted when RFC 4180 needs it, and the comma or line end
+/// after it. A lone empty one is quoted too: a blank line is a record that readers skip.
+fn csvCell(w: *Writer, value: []const u8, i: usize, count: usize) Writer.Error!void {
+    const blank = count == 1 and value.len == 0;
+    if (!blank and std.mem.indexOfAny(u8, value, ",\"\r\n") == null) {
         try w.writeAll(value);
     } else {
         try w.writeByte('"');
@@ -780,7 +782,7 @@ fn csvCell(w: *Writer, value: []const u8, last: bool) Writer.Error!void {
         }
         try w.writeByte('"');
     }
-    try w.writeAll(if (last) "\r\n" else ",");
+    try w.writeAll(if (i + 1 == count) "\r\n" else ",");
 }
 
 const testing = std.testing;
@@ -1023,6 +1025,9 @@ fn showDisks(ctx: *Context) !void {
     if (ctx.args.len == 0) return ctx.render(@as([]const Disk, &disks));
     if (std.mem.eql(u8, ctx.args[0], "one")) return ctx.render(disks[0]);
     if (std.mem.eql(u8, ctx.args[0], "none")) return ctx.render(@as([]const Disk, &.{}));
+    if (std.mem.eql(u8, ctx.args[0], "unnamed")) {
+        return ctx.render(@as([]const Disk, &.{ .{ .name = "" }, disks[0] }));
+    }
     return ctx.render("done");
 }
 
@@ -1099,6 +1104,10 @@ test "-o csv: RFC 4180, every field unless --fields chose" {
         "=1+1,-20,hdd,0,[]\r\n");
     try expectDisks(&.{ "one", "-ocsv", "--fields=size,name" }, "size,name\r\n9,b\r\n");
     try expectDisks(&.{ "none", "-ocsv" }, "name,size,kind,load,tags\r\n");
+    // A lone empty field is no blank line, which would lose the row.
+    try expectDisks(&.{ "unnamed", "-ocsv", "--fields=name" }, "name\r\n\"\"\r\nb\r\n");
+    try expectDisks(&.{ "unnamed", "-ocsv", "--fields=size" }, "size\r\n\"\"\r\n9\r\n");
+    try expectDisks(&.{ "unnamed", "-ocsv", "--fields=name,size" }, "name,size\r\n,\r\nb,9\r\n");
 }
 
 test "a name that is not a field is a usage error; so is a value that is not the row" {
