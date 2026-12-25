@@ -211,6 +211,8 @@ const sftp_case = setupServingAfter(
 ++ " " ++ ssh_options ++ " " ++
     \\big alice@127.0.0.1:/copied && cmp -s big root/copied && echo "scp same"
     \\kill "$pid"
+    \\# Else the wait below can find the first server's line, before the second truncates it.
+    \\rm serve.log
     \\"$termancy" serve -l 127.0.0.1:$((port + 1)) --host-key host -k client.pub \
     \\    --sftp root --sftp-read-only 2>serve.log &
     \\pid=$!
