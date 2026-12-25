@@ -180,7 +180,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             error.UnsupportedOutlines => {
                 try display.clear();
                 return ctx.fail(
-                    "{s}: CFF (OpenType) fonts are not supported; use a TrueType one",
+                    "{s}: a font of outlines this cannot draw (CFF2, or bitmaps); use another",
                     .{flags.font_family},
                 );
             },

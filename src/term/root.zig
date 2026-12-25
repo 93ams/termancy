@@ -112,6 +112,7 @@ test {
     std.testing.refAllDecls(highlight);
     std.testing.refAllDecls(markdown);
     std.testing.refAllDecls(TrueType);
+    std.testing.refAllDecls(@import("cff.zig"));
     std.testing.refAllDecls(image);
     std.testing.refAllDecls(raster);
     std.testing.refAllDecls(fonts);

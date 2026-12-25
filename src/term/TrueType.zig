@@ -1,10 +1,10 @@
-//! TrueType fonts: read a `.ttf` (or a face of a `.ttc` collection), find glyphs by
-//! codepoint, and rasterize them into anti-aliased coverage masks. Enough to draw a
+//! TrueType and OpenType fonts: read a `.ttf` or `.otf` (or a face of a `.ttc` collection),
+//! find glyphs by codepoint, and rasterize them into anti-aliased coverage masks. Enough to draw a
 //! terminal screen as an image (`raster`), with no dependency: the outlines of the `glyf`
-//! table (simple and composite glyphs), the `cmap` formats 4 and 12, horizontal metrics,
+//! table (simple and composite glyphs) or of the `CFF ` table (`cff.zig`), the `cmap` formats 4 and 12, horizontal metrics,
 //! and a scanline rasterizer that accumulates signed area (as font-rs does), exact for
-//! straight edges and with quadratic curves flattened finely. CFF outlines (`OTTO` fonts)
-//! are not read; such a font reports `error.UnsupportedOutlines`.
+//! straight edges and with curves flattened finely. Not read, and reported as
+//! `error.UnsupportedOutlines`: CFF2 outlines (variable `.otf` fonts) and bitmap fonts.
 //!
 //! ```zig
 //! var font: term.TrueType = try .init(bytes, 0);
@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Cff = @import("cff.zig");
 
 const TrueType = @This();
 
@@ -25,6 +26,8 @@ ascent: i16,
 descent: i16,
 line_gap: i16,
 glyph_count: u16,
+/// The outlines, when they are not in `glyf` and `loca`.
+cff: ?Cff,
 long_loca: bool,
 glyf: []const u8,
 loca: []const u8,
@@ -46,14 +49,16 @@ pub fn init(data: []const u8, face: u32) Error!TrueType {
         offset = read32(data, 12 + 4 * face) catch return error.InvalidFont;
     }
     if (data.len < offset + 12) return error.InvalidFont;
-    const tag = data[offset..][0..4];
-    if (std.mem.eql(u8, tag, "OTTO")) return error.UnsupportedOutlines;
     const tables = read16(data, offset + 4) catch return error.InvalidFont;
     var head: ?[]const u8 = null;
     var hhea: ?[]const u8 = null;
     var maxp: ?[]const u8 = null;
     var font: TrueType = undefined;
     font.data = data;
+    font.cff = null;
+    font.glyf = &.{};
+    font.loca = &.{};
+    var cff_table: ?[]const u8 = null;
     var have = struct {
         glyf: bool = false,
         loca: bool = false,
@@ -72,6 +77,7 @@ pub fn init(data: []const u8, face: u32) Error!TrueType {
         if (std.mem.eql(u8, name, "head")) head = table;
         if (std.mem.eql(u8, name, "hhea")) hhea = table;
         if (std.mem.eql(u8, name, "maxp")) maxp = table;
+        if (std.mem.eql(u8, name, "CFF ")) cff_table = table;
         if (std.mem.eql(u8, name, "glyf")) {
             font.glyf = table;
             have.glyf = true;
@@ -93,7 +99,9 @@ pub fn init(data: []const u8, face: u32) Error!TrueType {
     const hh = hhea orelse return error.InvalidFont;
     const mp = maxp orelse return error.InvalidFont;
     if (!have.cmap or !have.hmtx) return error.InvalidFont;
-    if (!have.glyf or !have.loca) return error.UnsupportedOutlines;
+    if (!have.glyf or !have.loca) {
+        font.cff = try .init(cff_table orelse return error.UnsupportedOutlines);
+    }
     font.units_per_em = read16(h, 18) catch return error.InvalidFont;
     font.long_loca = (read16(h, 50) catch return error.InvalidFont) != 0;
     font.ascent = @bitCast(read16(hh, 4) catch return error.InvalidFont);
@@ -283,14 +291,15 @@ pub fn scale(font: *const TrueType, pixels: f32) f32 {
 /// A point of an outline, in font units, y up.
 pub const Point = struct { x: f32, y: f32 };
 
-/// An outline as line segments and quadratic curves, in font units.
+/// An outline as line segments and curves, in font units.
 pub const Outline = struct {
     segments: std.ArrayList(Segment) = .empty,
 
-    /// A move, a line, or a quadratic curve.
+    /// A line, or a quadratic (TrueType's) or cubic (CFF's) curve.
     pub const Segment = union(enum) {
         line: [2]Point,
         quad: [3]Point,
+        cubic: [4]Point,
     };
 
     /// Frees the segments.
@@ -307,6 +316,10 @@ pub fn outline(
 ) (Error || Allocator.Error)!Outline {
     var o: Outline = .{};
     errdefer o.deinit(gpa);
+    if (font.cff) |*cff| {
+        try cff.appendGlyph(gpa, &o, glyph);
+        return o;
+    }
     try font.appendGlyph(gpa, &o, glyph, .{ 1, 0, 0, 1, 0, 0 }, 0);
     return o;
 }
@@ -571,6 +584,9 @@ pub const RasterOptions = struct {
     embolden: f32 = 0,
 };
 
+/// The furthest a rendered glyph may go from its origin, in pixels.
+const max_side = 1 << 12;
+
 /// Renders `glyph` at `pixels` per em.
 pub fn rasterize(
     font: *const TrueType,
@@ -582,6 +598,13 @@ pub fn rasterize(
     var o = try font.outline(gpa, glyph);
     defer o.deinit(gpa);
     const s = font.scale(pixels);
+    // A font may claim an em of a few units, and so a glyph of any number of pixels.
+    for (o.segments.items) |segment| switch (segment) {
+        inline else => |points| for (points) |p| {
+            const furthest = @max(@abs(p.x), @abs(p.y)) * s;
+            if (!(furthest <= max_side)) return error.InvalidFont;
+        },
+    };
     var lines: std.ArrayList([2]Point) = .empty;
     defer lines.deinit(gpa);
     // Pixels, y down, slanted; curves flattened.
@@ -606,6 +629,28 @@ pub fn rasterize(
                 };
                 try lines.append(gpa, .{ previous, p });
                 previous = p;
+            }
+        },
+        .cubic => |c| {
+            var p: [4]Point = undefined;
+            for (c, &p) |from, *to| to.* = toPixels(from, s, options.skew);
+            const bend = @max(
+                @abs(p[0].x - 2 * p[1].x + p[2].x) + @abs(p[0].y - 2 * p[1].y + p[2].y),
+                @abs(p[1].x - 2 * p[2].x + p[3].x) + @abs(p[1].y - 2 * p[2].y + p[3].y),
+            );
+            // As close to the curve as the quadratic's: a sixteenth of a pixel.
+            const steps: usize = @max(1, @as(usize, @intFromFloat(@ceil(@sqrt(bend * 12)))));
+            var previous = p[0];
+            for (1..steps + 1) |k| {
+                const t = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
+                const u = 1 - t;
+                const w = [4]f32{ u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t };
+                const next: Point = if (k == steps) p[3] else .{
+                    .x = w[0] * p[0].x + w[1] * p[1].x + w[2] * p[2].x + w[3] * p[3].x,
+                    .y = w[0] * p[0].y + w[1] * p[1].y + w[2] * p[2].y + w[3] * p[3].y,
+                };
+                try lines.append(gpa, .{ previous, next });
+                previous = next;
             }
         },
     };
@@ -856,7 +901,7 @@ test "bad data is an error, not a crash" {
     try testing.expectError(error.InvalidFont, TrueType.init("", 0));
     try testing.expectError(error.InvalidFont, TrueType.init("\x00\x01\x00\x00\x00\x09", 0));
     try testing.expectError(
-        error.UnsupportedOutlines,
+        error.InvalidFont,
         TrueType.init("OTTO\x00\x00\x00\x00\x00\x00\x00\x00", 0),
     );
     var prng: std.Random.DefaultPrng = .init(1);

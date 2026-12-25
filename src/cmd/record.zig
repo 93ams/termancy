@@ -188,7 +188,7 @@ fn record(ctx: *cli.Context, flags: RunFlags) !void {
             .{ config.font_family, if (config.font_family.len > 0) " " else "" },
         ),
         error.UnsupportedOutlines => return ctx.fail(
-            "{s}: CFF (OpenType) fonts are not supported; use a TrueType one",
+            "{s}: a font of outlines this cannot draw (CFF2, or bitmaps); use another",
             .{config.font_family},
         ),
         else => |e| return e,

@@ -1,6 +1,6 @@
 //! Finding fonts on this machine by family name, as a terminal does when told to use
 //! "JetBrains Mono": the system's and the user's font directories (and, under WSL,
-//! Windows'), their TrueType files read only as far as their names. For `raster`, so
+//! Windows'), their font files read only as far as their names. For `raster`, so
 //! `termancy record` and `freeze` draw in a font the user has, with fallbacks for what it
 //! lacks (CJK, symbols).
 //!
@@ -89,7 +89,7 @@ pub fn directories(
     return dirs.items;
 }
 
-/// Every TrueType face under `dirs` (recursively), by its names. Fonts that cannot be read
+/// Every TrueType and OpenType face under `dirs` (recursively), by its names. Fonts that cannot be read
 /// are skipped.
 pub fn scan(arena: Allocator, io: Io, dirs: []const []const u8) Allocator.Error![]const Face {
     var faces: std.ArrayList(Face) = .empty;
@@ -102,7 +102,8 @@ pub fn scan(arena: Allocator, io: Io, dirs: []const []const u8) Allocator.Error!
             if (entry.kind != .file and entry.kind != .sym_link) continue;
             const ext = std.fs.path.extension(entry.basename);
             const font_file = std.ascii.eqlIgnoreCase(ext, ".ttf") or
-                std.ascii.eqlIgnoreCase(ext, ".ttc");
+                std.ascii.eqlIgnoreCase(ext, ".ttc") or std.ascii.eqlIgnoreCase(ext, ".otf") or
+                std.ascii.eqlIgnoreCase(ext, ".otc");
             if (!font_file) continue;
             const path = try std.fs.path.join(arena, &.{ root, entry.path });
             try readFaces(arena, io, path, &faces);
@@ -230,7 +231,7 @@ pub const LoadError = error{ FontNotFound, UnsupportedOutlines } ||
     Allocator.Error || Io.Cancelable;
 
 /// Loads `family` (or, when empty, the first of `default_families` found) in its four
-/// styles, with fallbacks. `family` may also be a path to a `.ttf` or `.ttc` file.
+/// styles, with fallbacks. `family` may also be a path to a `.ttf`, `.otf`, or `.ttc` file.
 pub fn load(
     gpa: Allocator,
     io: Io,
@@ -240,7 +241,10 @@ pub fn load(
     var set: Set = .{ .arena = .init(gpa), .regular = undefined };
     errdefer set.arena.deinit();
     const arena = set.arena.allocator();
-    if (std.mem.endsWith(u8, family, ".ttf") or std.mem.endsWith(u8, family, ".ttc")) {
+    const is_path = for ([_][]const u8{ ".ttf", ".otf", ".ttc" }) |ext| {
+        if (std.mem.endsWith(u8, family, ext)) break true;
+    } else false;
+    if (is_path) {
         set.regular = try loadFile(arena, io, family, 0) orelse return error.FontNotFound;
         set.family = family;
     } else {

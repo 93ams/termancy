@@ -1,6 +1,6 @@
 //! Coverage-guided fuzz tests of `term`'s parsers of untrusted input: terminal output (the
 //! escape-sequence `Parser` and the `vt` screen it drives), terminal input (`input.Decoder`),
-//! Markdown, PNG and GIF, TrueType fonts, syntax highlighting, regular expressions (a
+//! Markdown, images, TrueType and OpenType fonts, syntax highlighting, regular expressions (a
 //! tape's `Wait /pattern/`), TextMate grammars, and bidirectional text.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
@@ -361,7 +361,7 @@ const image_regressions = [_][]const u8{
         repeat("\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x00", 800) ++ "\xff\xd9",
 };
 
-// TrueType.
+// TrueType and OpenType.
 
 /// A font is read lazily: every glyph lookup, outline, and raster of a font that loads is
 /// an error at worst.
@@ -379,14 +379,19 @@ fn fuzzFont(_: void, smith: *testing.Smith) anyerror!void {
         defer mask.deinit(testing.allocator);
         try testing.expectEqual(mask.width * mask.height, mask.pixels.len);
     }
-    for (0..4) |glyph| {
+    for (0..14) |glyph| {
         var mask = font.rasterize(testing.allocator, @intCast(glyph), 9, .{}) catch continue;
         mask.deinit(testing.allocator);
     }
 }
 
 test "fuzz: truetype" {
-    try fuzzWith(fuzzFont, &[_][]const u8{&tiny_font} ++ font_regressions);
+    const cff_fonts = [_][]const u8{
+        @embedFile("testdata/cff/name.otf"),
+        @embedFile("testdata/cff/cid.otf"),
+        @embedFile("testdata/cff/cid0.otf"),
+    };
+    try fuzzWith(fuzzFont, &([_][]const u8{&tiny_font} ++ cff_fonts ++ font_regressions));
 }
 
 /// Inputs that once broke the font reader.
