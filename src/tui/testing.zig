@@ -689,6 +689,58 @@ fn expectScreenText(screen: *Screen, expected: []const u8) !void {
     try testing.expectEqualStrings(expected, text.written());
 }
 
+/// Starts a debounced timer on `a`, a plain one with the same id on `t`, and forgets them on
+/// `x`; counts the ticks.
+const Debounced = struct {
+    ticks: u32 = 0,
+
+    pub fn update(m: *Debounced, msg: Msg) Cmd {
+        switch (msg) {
+            .key => |key| {
+                if (key.matches("a")) return .after(4, .fromMilliseconds(100));
+                if (key.matches("t")) return .tick(.fromMilliseconds(100), 4);
+                if (key.matches("x")) return .cancelTimer(4);
+                if (key.matches("j")) return .cancel(4); // jobs have ids of their own
+            },
+            .tick => |id| if (id == 4) {
+                m.ticks += 1;
+            },
+            else => {},
+        }
+        return .none;
+    }
+
+    pub fn view(m: *const Debounced, w: *Io.Writer) Io.Writer.Error!void {
+        try w.print("{d}", .{m.ticks});
+    }
+};
+
+test "Cmd.after: each call starts the wait over, and it fires once" {
+    var d: Driver(Debounced) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    for (0..5) |_| {
+        try d.press("a");
+        try d.advance(.fromMilliseconds(99));
+    }
+    try testing.expectEqual(0, d.model().ticks);
+    try d.press("j");
+    try d.advance(.fromMilliseconds(1));
+    try testing.expectEqual(1, d.model().ticks);
+    try d.advance(.fromSeconds(1));
+    try testing.expectEqual(1, d.model().ticks);
+    // Plain timers add up; `after` replaces them, and `cancelTimer` forgets them all.
+    try d.typeText("tt");
+    try d.advance(.fromSeconds(1));
+    try testing.expectEqual(3, d.model().ticks);
+    try d.typeText("tta");
+    try d.advance(.fromSeconds(1));
+    try testing.expectEqual(4, d.model().ticks);
+    try d.typeText("ttax");
+    try d.advance(.fromSeconds(1));
+    try testing.expectEqual(4, d.model().ticks);
+    try testing.expectEqual(null, d.program.nextDeadline());
+}
+
 test "Screen: printing, wrapping, and the pending-wrap column" {
     var screen: Screen = try .init(testing.allocator, .{ .width = 4, .height = 3 });
     defer screen.deinit();

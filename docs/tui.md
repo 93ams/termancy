@@ -84,10 +84,20 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 | `Cmd.cancel(id)` | stops the `work` and `stream` jobs with that id: nothing they made arrives any more, and the program does not wait for them |
 | `Cmd.workLatest(id, arg)`, `Cmd.streamLatest(id, arg)` | the same as `work` and `stream`, canceling the jobs with that id first |
 | `Cmd.tick(delay, id)`, `Cmd.every(period, id)` | a timer, which arrives once as `.tick = id`; `every` keeps in step with the clock |
+| `Cmd.after(id, delay)` | a timer that starts over each time it is asked for, to act once the user pauses |
+| `Cmd.cancelTimer(id)` | forgets the pending timers with that id; timers and jobs have separate ids |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
 | `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v in `input`, `textarea`, and `form` |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
+
+A search as the user types waits for a pause, then replaces the search under way:
+
+```zig
+.key => { ...; return .after(search, .fromMilliseconds(150)); }, // each key starts the wait over
+.tick => |id| if (id == search) return .workLatest(search, m.query_id),
+.app => |found| m.show(found), // only ever the last search's
+```
 
 A message or a result the model never receives goes to its `dropped(gpa, message)`, to be
 freed. A job whose `arg` points at memory it owns frees that itself; if it is canceled, or the

@@ -187,9 +187,12 @@ pub const Cmd = struct {
         paste,
         /// Stop the background jobs with these ids (see `cancel`).
         cancel: Ids,
+        /// Forget the pending timers with these ids (see `cancelTimer`).
+        cancel_timer: Ids,
     };
 
-    /// A range of job ids, both ends included; `cancel` names one.
+    /// A range of job or timer ids, both ends included. `cancel` and `cancelTimer` name one;
+    /// `tui.Stack` cancels a screen's jobs by the range its ids are in.
     pub const Ids = struct {
         first: u32,
         last: u32,
@@ -228,6 +231,8 @@ pub const Cmd = struct {
     pub const Tick = struct {
         after: Io.Duration,
         id: u32,
+        /// Forget the pending timers with this id first (`Cmd.after`).
+        latest: bool = false,
     };
 
     /// Nothing to do.
@@ -294,7 +299,7 @@ pub const Cmd = struct {
     }
 
     /// Stops every `work` and `stream` job with this id, queued or running; the two share
-    /// their ids, which are not those of timers. From here on nothing such a
+    /// their ids, which are not those of timers (`cancelTimer`). From here on nothing such a
     /// job made reaches the model, not even what it had already sent: that goes to
     /// `Model.dropped`. The program does not wait for the job, whose next blocking `Io` call
     /// fails with `error.Canceled`; one that makes none runs to its end unheard, and a quit
@@ -320,6 +325,19 @@ pub const Cmd = struct {
     /// whole seconds changes on the second).
     pub fn every(period: Io.Duration, id: u32) Cmd {
         return one(.{ .every = .{ .after = period, .id = id } });
+    }
+
+    /// A timer `id` firing once, `delay` from now, that starts over each time: a pending timer
+    /// with this id is forgotten first. For what should wait until the user pauses, such as a
+    /// search or a save while typing. Arrives as `.tick = id`.
+    pub fn after(id: u32, delay: Io.Duration) Cmd {
+        return one(.{ .tick = .{ .after = delay, .id = id, .latest = true } });
+    }
+
+    /// Forgets the pending timers with this id, however they were set (`tick`, `every`,
+    /// `after`). Timers have ids of their own: a job with the same id goes on (`cancel`).
+    pub fn cancelTimer(id: u32) Cmd {
+        return one(.{ .cancel_timer = .one(id) });
     }
 
     /// Copies the text `Model.clipboard(model, writer)` writes to the system clipboard,
@@ -1205,6 +1223,7 @@ pub fn Program(comptime Model: type) type {
                     } else p.paste_system = true;
                 },
                 .cancel => |ids| if (App != void) p.cancelJobs(ids),
+                .cancel_timer => |ids| p.cancelTimers(ids),
             };
         }
 
@@ -1235,9 +1254,18 @@ pub fn Program(comptime Model: type) type {
         }
 
         fn addTimer(p: *Self, deadline: Io.Timestamp, tick: Cmd.Tick) Allocator.Error!void {
+            if (tick.latest) p.cancelTimers(.one(tick.id));
             const timer: Timer = .{ .deadline = deadline, .id = tick.id, .seq = p.timer_seq };
             try p.timers.append(p.gpa, timer);
             p.timer_seq += 1;
+        }
+
+        fn cancelTimers(p: *Self, ids: Cmd.Ids) void {
+            var i = p.timers.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (ids.has(p.timers.items[i].id)) _ = p.timers.orderedRemove(i);
+            }
         }
 
         /// Output a command asks for, written with the next frame.
@@ -2632,6 +2660,7 @@ test "Cmd.cancel: a job that will not stop holds nothing up, and nothing of it a
     try p.start();
     var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
     defer jobs.cancelAll(&p);
+    defer Stubborn.gate.store(true, .release); // so a failure does not hang
     try p.feed("1");
     try pump(&p, &jobs, StubbornTest.begun);
     try p.feed("c");
@@ -2662,6 +2691,7 @@ test "Cmd.cancel: a stream's messages, those in the inbox too, are dropped" {
     try p.start();
     var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
     defer jobs.cancelAll(&p);
+    defer Stubborn.gate.store(true, .release); // so a failure does not hang
     try p.feed("s");
     try jobs.start(&p);
     while (Stubborn.began.load(.acquire) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
@@ -2684,6 +2714,8 @@ test "Cmd.cancel: quitting waits for a canceled job, and drops what it made" {
     defer p.deinit();
     try p.start();
     var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
+    errdefer jobs.cancelAll(&p);
+    errdefer Stubborn.gate.store(true, .release); // so a failure does not hang
     try p.feed("1");
     try pump(&p, &jobs, StubbornTest.begun);
     try p.feed("s"); // another with its id, to cancel at the quit
