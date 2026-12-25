@@ -176,8 +176,9 @@ fn handle(picker: *FilePicker, msg: tui.Msg) !tui.Cmd {
             } else _ = picker.list.handleKey(key);
         },
         .resize => |size| {
-            // The header, the directory, and a message take a row each.
-            const header = if (picker.header.len > 0) std.mem.count(u8, picker.header, "\n") + 1 else 0;
+            // Beside the header, the directory and a message take a row each.
+            const wrapped: tui.Style = .{ .width = size.width };
+            const header = if (picker.header.len > 0) wrapped.size(picker.header).height else 0;
             const room = @as(usize, size.height) -| (header + 2);
             picker.list.height = @max(1, @min(picker.height, room));
             picker.list.moveTo(picker.list.cursor);
@@ -408,14 +409,14 @@ fn before(_: void, a: Entry, b: Entry) bool {
 /// failed.
 pub fn view(picker: *const FilePicker, w: *Writer) Writer.Error!void {
     if (picker.header.len > 0) {
-        try w.writeAll(picker.header);
+        try (tui.Style{}).paintWrapped(w, picker.header, picker.list.width);
         try w.writeByte('\n');
     }
     try picker.writeDirectory(w);
     try w.writeByte('\n');
     if (picker.entries.items.len == 0) {
         try w.writeAll("  ");
-        try picker.styles.path.paint(w, picker.messages.empty_directory);
+        try picker.styles.path.paintCut(w, picker.messages.empty_directory, picker.list.width);
     } else {
         const shown = picker.list.window();
         for (shown.start..shown.end) |i| {
@@ -425,7 +426,7 @@ pub fn view(picker: *const FilePicker, w: *Writer) Writer.Error!void {
     }
     if (picker.message.len > 0) {
         try w.writeByte('\n');
-        try picker.styles.message.paint(w, picker.message);
+        try picker.styles.message.paintCut(w, picker.message, picker.list.width);
     }
 }
 

@@ -12,7 +12,8 @@
 //! Keys: right, l, or tab activates the next tab and left, h, or shift+tab the previous
 //! one, wrapping around; 1-9 activate a tab by position. Tabs never quit: embed them in a
 //! model that decides when it is done. Without `contents`, only the row of titles is drawn,
-//! so a model can draw the content itself.
+//! so a model can draw the content itself. Where the titles do not all fit the terminal,
+//! the active one shows with as many beside it as do, and `…` for the rest.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -29,6 +30,8 @@ active: usize = 0,
 separator: []const u8 = " │ ",
 /// The zone the titles are marked in, for mouse clicks (`tui.zone`).
 zone: u32 = tui.zone.id("tabs"),
+/// The terminal's width, from the last resize.
+terminal_width: ?usize = null,
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -80,6 +83,10 @@ pub fn update(tabs: *Tabs, msg: tui.Msg) tui.Cmd {
             tabs.click(mouse);
             return .none;
         },
+        .resize => |size| {
+            tabs.terminal_width = size.width;
+            return .none;
+        },
         else => return .none,
     };
     const count = tabs.titles.len;
@@ -101,17 +108,51 @@ fn click(tabs: *Tabs, mouse: tui.input.Mouse) void {
     if (hit.index < tabs.titles.len) tabs.active = hit.index;
 }
 
+/// What stands for the titles left out before and after those shown.
+const more = "…";
+
+/// The columns the titles from `start` to `end` take, with the marks for the rest.
+fn rowWidth(tabs: *const Tabs, start: usize, end: usize) usize {
+    var total = tui.width.of(tabs.separator) * (end - start - 1);
+    for (tabs.titles[start..end]) |title| total += tui.width.of(title);
+    if (start > 0) total += 2;
+    if (end < tabs.titles.len) total += 2;
+    return total;
+}
+
+/// The titles shown: all of them, or as many around the active one as fit.
+fn window(tabs: *const Tabs) struct { usize, usize } {
+    const n = tabs.titles.len;
+    const columns = tabs.terminal_width orelse return .{ 0, n };
+    if (n == 0 or tabs.rowWidth(0, n) <= columns) return .{ 0, n };
+    var start = @min(tabs.active, n - 1);
+    var end = start + 1;
+    while (true) {
+        if (end < n and tabs.rowWidth(start, end + 1) <= columns) {
+            end += 1;
+        } else if (start > 0 and tabs.rowWidth(start - 1, end) <= columns) {
+            start -= 1;
+        } else return .{ start, end };
+    }
+}
+
 pub fn view(tabs: *const Tabs, w: *Writer) Writer.Error!void {
-    for (tabs.titles, 0..) |title, i| {
-        if (i > 0) try tabs.styles.separator.paint(w, tabs.separator);
+    const start, const end = tabs.window();
+    if (start > 0) try tabs.styles.separator.paint(w, more ++ " ");
+    // Only a title alone in the row can be too wide, beside the marks.
+    const room: ?usize = if (tabs.terminal_width) |columns| columns -| 4 else null;
+    for (tabs.titles[start..end], start..) |title, i| {
+        if (i > start) try tabs.styles.separator.paint(w, tabs.separator);
         const style = if (i == tabs.active) tabs.styles.active else tabs.styles.inactive;
         try tui.zone.begin(w, tabs.zone, @intCast(i));
-        try style.paint(w, title);
+        try style.paintCut(w, title, if (end - start == 1) room else null);
         try tui.zone.end(w);
     }
+    if (end < tabs.titles.len) try tabs.styles.separator.paint(w, " " ++ more);
     if (tabs.active < tabs.contents.len) {
         try w.writeByte('\n');
-        try tabs.styles.content.render(w, tabs.contents[tabs.active]);
+        const content = tabs.contents[tabs.active];
+        try tabs.styles.content.within(tabs.terminal_width, content).render(w, content);
     }
 }
 
@@ -191,4 +232,22 @@ test "the tab shown is kept between runs, while it is there" {
     var fewer: Tabs = .{ .titles = &.{"a"} };
     fewer.restoreState(state);
     try std.testing.expectEqual(0, fewer.active);
+}
+
+test "titles that do not all fit: the active one, what fits beside it, and marks" {
+    var d: tui.testing.Driver(Tabs) = try .init(testing.allocator, .{
+        .titles = &.{ "Overview", "Details", "History", "Settings of everything" },
+        .contents = &.{ "a", "b", "some more text here", "d" },
+        .styles = .{ .active = .{}, .inactive = .{}, .separator = .{} },
+    }, .{ .program = .{ .size = .{ .width = 21, .height = 8 } } });
+    defer d.deinit();
+    try d.expectFrameContains("Overview │ Details …\n");
+    try d.press("right");
+    try d.press("right");
+    try d.expectFrameContains("… Details │ History …\n");
+    // A click goes to the title drawn there.
+    try d.click(d.model().zone, 1);
+    try testing.expectEqual(1, d.model().active);
+    try d.press("4");
+    try d.expectFrameContains("… Settings of ever…\n");
 }

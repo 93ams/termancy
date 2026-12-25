@@ -433,6 +433,10 @@ pub fn MonkeyOptions(comptime Model: type) type {
         /// Fail when a line of the frame is wider than the terminal, or, full screen, the
         /// frame taller.
         fit: bool = false,
+        /// The smallest terminal `fit` asks a frame to fit, for a model that needs some
+        /// room: lines are not measured on narrower ones, nor rows counted on narrower or
+        /// lower ones. Everything else is still checked there.
+        fit_size: Size = .{ .width = 1, .height = 1 },
         /// Fails with a reason when the model is in a state it must never be in.
         invariant: ?*const fn (model: *const Model) ?[]const u8 = null,
         /// Print each event before it happens, to find the one that panics (a panic cannot
@@ -639,7 +643,7 @@ fn playEvent(comptime Model: type, d: *Driver(Model), event: MonkeyEvent) !void 
 /// Why the state after an event is wrong, if it is.
 fn monkeyCheck(comptime Model: type, d: *Driver(Model), size: Size, options: anytype) !?[]const u8 {
     if (options.invariant) |invariant| if (invariant(d.model())) |reason| return reason;
-    if (!options.fit or d.done()) return null;
+    if (!options.fit or d.done() or size.width < options.fit_size.width) return null;
     // Not redrawn yet (`max_fps`, or a resize waiting to hear where the cursor is): the frame
     // may be for another size.
     if (d.program.dirty) return null;
@@ -650,7 +654,8 @@ fn monkeyCheck(comptime Model: type, d: *Driver(Model), size: Size, options: any
     while (lines.next()) |line| : (count += 1) {
         if (width.of(line) > size.width) return "a line of the frame is wider than the terminal";
     }
-    if (d.program.alt_screen and count > size.height) {
+    const high = size.height >= options.fit_size.height;
+    if (high and d.program.alt_screen and count > size.height) {
         return "the frame is taller than the full screen";
     }
     return null;

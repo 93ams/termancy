@@ -112,6 +112,7 @@ pub fn update(shell: *Shell, msg: tui.Msg) tui.Cmd {
             shell.input.insert(text) catch {};
             shell.choices = &.{};
         },
+        .resize => |size| shell.input.resize(size.width),
         else => {},
     }
     return .none;
@@ -178,9 +179,12 @@ pub fn view(shell: *const Shell, w: *Writer) Writer.Error!void {
     try shell.input.view(w);
     if (shell.choices.len == 0) return;
     try w.writeByte('\n');
-    for (shell.choices, 0..) |choice, i| {
-        if (i > 0) try w.writeAll("  ");
-        try shell.styles.choices.paint(w, choice);
+    // On as many rows as they need, a choice wider than one cut.
+    const columns = shell.input.terminal_width;
+    var flow: tui.layout.Flow = .{ .columns = columns };
+    for (shell.choices) |choice| {
+        try flow.next(w, tui.width.of(choice), "  ");
+        try shell.styles.choices.paintCut(w, choice, columns);
     }
 }
 
@@ -281,4 +285,14 @@ test "ctrl+d on an empty line ends the input; esc cancels" {
 test commonPrefix {
     try testing.expectEqualStrings("s", commonPrefix(&.{ "set", "show" }));
     try testing.expectEqualStrings("sho", commonPrefix(&.{ "show", "shown", "sho" }));
+}
+
+test "the choices take as many rows as they need" {
+    var d: Driver = try .init(testing.allocator, .{
+        .input = .{ .gpa = testing.allocator, .prompt = "$ " },
+        .completer = .{ .context = &unused, .function = completeCommand },
+    }, .{ .program = .{ .size = .{ .width = 10, .height = 8 } } });
+    defer d.deinit();
+    try d.press("tab");
+    try d.expectFrame("$  \nget  keys\nset  show");
 }

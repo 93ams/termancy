@@ -91,7 +91,7 @@ pub fn askPlainly(model: *Select, lines: *tui.plain.Lines) !bool {
 
 pub fn view(model: *const Select, w: *std.Io.Writer) std.Io.Writer.Error!void {
     if (model.header.len > 0) {
-        try model.styles.header.paint(w, model.header);
+        try model.styles.header.paintWrapped(w, model.header, model.list.width);
         try w.writeByte('\n');
     }
     try model.list.view(w);

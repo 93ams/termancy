@@ -280,7 +280,8 @@ pub fn writeRow(
     const prefix = if (is_drop)
         list.drop_prefix
     else if (is_cursor) list.cursor_prefix else list.item_prefix;
-    try (if (is_cursor or is_drop) list.styles.cursor else list.styles.item).paint(w, prefix);
+    const before = if (is_cursor or is_drop) list.styles.cursor else list.styles.item;
+    try before.paintCut(w, prefix, list.width);
     const style = list.textStyle(index);
     try style.writeSgr(w);
     const room = if (list.width) |width| width -| tui.width.of(prefix) else null;

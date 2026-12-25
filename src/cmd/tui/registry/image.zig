@@ -28,9 +28,10 @@ const Image = @This();
 gpa: Allocator,
 /// Words for the picture, shown in its place where it cannot be drawn.
 alt: []const u8 = "",
-/// The box, in cells.
+/// The box, in cells; no wider than the terminal once a resize told its width.
 columns: usize = 20,
 rows: usize = 8,
+terminal_width: ?usize = null,
 fit: Fit = .contain,
 /// How the terminal draws pictures (`graphics.detect`); null draws the alt text only.
 protocol: ?graphics.Protocol = null,
@@ -97,6 +98,11 @@ pub fn set(img: *Image, picture: ?*const Picture) Allocator.Error!void {
     img.layout();
 }
 
+/// The box's columns, within the terminal's.
+fn across(img: *const Image) usize {
+    return tui.layout.narrower(img.columns, img.terminal_width).?;
+}
+
 /// Draws the box again, after a change to its fields.
 pub fn layout(img: *Image) void {
     img.drawn.clearRetainingCapacity();
@@ -110,17 +116,20 @@ pub fn layout(img: *Image) void {
 
 /// The picture's size in cells, in a box `columns` by `rows`, by `fit`.
 pub fn fitted(img: *const Image, source: *const Picture) [2]usize {
-    if (img.fit != .contain) return .{ img.columns, img.rows };
+    if (img.fit != .contain) return .{ img.across(), img.rows };
     const cw: f64 = @floatFromInt(img.cell_pixels[0]);
     const ch: f64 = @floatFromInt(img.cell_pixels[1]);
-    const box_w = @as(f64, @floatFromInt(img.columns)) * cw;
+    const box_w = @as(f64, @floatFromInt(img.across())) * cw;
     const box_h = @as(f64, @floatFromInt(img.rows)) * ch;
     const pw: f64 = @floatFromInt(@max(1, source.width));
     const ph: f64 = @floatFromInt(@max(1, source.height));
     const scale = @min(box_w / pw, box_h / ph);
     const columns: usize = @intFromFloat(@round(pw * scale / cw));
     const rows: usize = @intFromFloat(@round(ph * scale / ch));
-    return .{ std.math.clamp(columns, 1, img.columns), std.math.clamp(rows, 1, img.rows) };
+    return .{
+        std.math.clamp(columns, 1, @max(img.across(), 1)),
+        std.math.clamp(rows, 1, img.rows),
+    };
 }
 
 fn writePicture(img: *const Image, w: *Writer) (Writer.Error || Allocator.Error)!void {
@@ -140,25 +149,25 @@ fn writePicture(img: *const Image, w: *Writer) (Writer.Error || Allocator.Error)
     });
     // Centered in the box: blank rows and columns around the block's rows.
     const top = (img.rows - rows) / 2;
-    const left = (img.columns - columns) / 2;
+    const left = (img.across() - columns) / 2;
     var lines = std.mem.splitScalar(u8, block.written(), '\n');
     for (0..img.rows) |r| {
         if (r > 0) try w.writeByte('\n');
         if (r < top or r >= top + rows) {
-            try w.splatByteAll(' ', img.columns);
+            try w.splatByteAll(' ', img.across());
             continue;
         }
         try w.splatByteAll(' ', left);
         if (r == top) try tui.zone.begin(w, zone_id, 0);
         try w.writeAll(lines.next() orelse "");
         if (r == top) try tui.zone.end(w);
-        try w.splatByteAll(' ', img.columns - columns - left);
+        try w.splatByteAll(' ', img.across() - columns - left);
     }
 }
 
 /// The middle of `source` with the box's shape, which then covers it.
 fn covering(img: *const Image, source: *const Picture) Allocator.Error!Picture {
-    const box_w = img.columns * img.cell_pixels[0];
+    const box_w = img.across() * img.cell_pixels[0];
     const box_h = img.rows * img.cell_pixels[1];
     // Of the picture's width and height, the one that stays whole.
     var width = source.width;
@@ -184,16 +193,16 @@ fn writeAlt(img: *const Image, w: *Writer) Writer.Error!void {
     for (0..img.rows) |r| {
         if (r > 0) try w.writeByte('\n');
         if (r != 0) {
-            try w.splatByteAll(' ', img.columns);
+            try w.splatByteAll(' ', img.across());
             continue;
         }
         var cut: [256]u8 = undefined;
         var text: Writer = .fixed(&cut);
-        tui.width.truncate(&text, label.buffered(), img.columns, "…") catch {};
+        tui.width.truncate(&text, label.buffered(), img.across(), "…") catch {};
         try tui.zone.begin(w, zone_id, 0);
         try img.styles.alt.paint(w, text.buffered());
         try tui.zone.end(w);
-        try w.splatByteAll(' ', img.columns -| tui.width.of(text.buffered()));
+        try w.splatByteAll(' ', img.across() -| tui.width.of(text.buffered()));
     }
 }
 
@@ -211,6 +220,11 @@ pub fn update(img: *Image, msg: tui.Msg) tui.Cmd {
         },
         .mouse => |mouse| if (mouse.button == .left and mouse.action == .press and
             mouse.inZone(zone_id) != null) img.nextFit(),
+        .resize => |size| {
+            const before = img.across();
+            img.terminal_width = size.width;
+            if (img.across() != before) img.layout();
+        },
         else => {},
     }
     return .none;
@@ -359,4 +373,15 @@ test "asked plainly: the alt text" {
     img.useMessages(&tui.messages.german);
     try testing.expect(try img.askPlainly(&lines));
     try testing.expectEqualStrings("Bild: flag\n", out.written());
+}
+
+test "the box is no wider than the terminal" {
+    var d: tui.testing.Driver(Image) = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .alt = "A cat",
+        .rows = 1,
+        .styles = .{ .alt = .{} },
+    }, .{ .program = .{ .size = .{ .width = 8, .height = 4 } } });
+    defer d.deinit();
+    try d.expectFrame("Image: …");
 }

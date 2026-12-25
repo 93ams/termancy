@@ -442,6 +442,23 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                 .steps = s,
                 .seed = n,
                 .size = .{ .width = 60, .height = 16 },
+                .fit = true,
+                .fit_size = switch (M) {
+                    // Seven two-digit days in a row, which do not shrink.
+                    Calendar, DatePicker => .{ .width = Calendar.width, .height = 8 },
+                    // `# ` and six digits; the names of its views take rows of their own.
+                    ColorPicker => .{ .width = 8, .height = 16 },
+                    // A form does not scroll: one whose fields need more rows than the
+                    // terminal has is taller. Its lines still fit.
+                    Form => .{ .width = floor.width, .height = std.math.maxInt(u16) },
+                    else => floor,
+                },
+                .invariant = switch (M) {
+                    Input => &inputCursor,
+                    Textarea => &textareaCursor,
+                    Editor => &editorCursor,
+                    else => null,
+                },
                 // Odd seeds full screen, selecting text with the mouse.
                 .program = .{
                     .mouse = true,
@@ -449,6 +466,28 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                     .selection = if (n % 2 == 1) .{} else null,
                 },
             };
+        }
+        /// The smallest terminal the components draw whole on, and keep the cursor in view.
+        const floor: tui.Size = .{ .width = 6, .height = 8 };
+
+        fn inputCursor(input: *const Input) ?[]const u8 {
+            const across = input.terminal_width orelse return null;
+            const off = across >= floor.width and input.cursorColumn() >= across;
+            return if (off) "the cursor is off the row" else null;
+        }
+        fn textareaCursor(area: *const Textarea) ?[]const u8 {
+            const at = area.cursorPosition();
+            const across = area.terminal_width orelse return null;
+            if (across >= floor.width and at.column >= across) return "the cursor is off the row";
+            if (at.row >= area.terminal_height.?) return "the cursor is below the terminal";
+            return null;
+        }
+        fn editorCursor(ed: *const Editor) ?[]const u8 {
+            const at = ed.cursorPosition();
+            const screen = ed.screen orelse return null;
+            const off = screen.width >= floor.width and at.column >= screen.width;
+            if (off) return "the cursor is off the row";
+            return if (at.row < screen.height) null else "the cursor is below the terminal";
         }
         fn filter(a: std.mem.Allocator) !Filter {
             return .init(a, &fruits);
@@ -475,6 +514,10 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             .{ .title = "Name", .editable = .{} },
             .{ .title = "Age", .width = 5, .editable = .{ .kind = .number } },
         };
+        /// Refuses some edits, saying why, and accepts the others without making them.
+        fn edit(_: ?*anyopaque, change: Table.Edit) ?[]const u8 {
+            return if (change.text.len % 2 == 1) "an even number of bytes, please" else null;
+        }
         fn treetable(a: std.mem.Allocator) !TreeTable {
             var tt: TreeTable = try .init(a, .{ .columns = &columns, .sortable = true });
             errdefer tt.deinit();
@@ -526,7 +569,12 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         .contents = &.{ "first", "second", "third" },
     }, S.options(Tabs, steps, seed));
     try m(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table, steps, seed));
-    const editing: Table = .{ .columns = &S.editable, .rows = &S.rows, .gpa = gpa };
+    const editing: Table = .{
+        .columns = &S.editable,
+        .rows = &S.rows,
+        .gpa = gpa,
+        .apply = .{ .apply = S.edit },
+    };
     try m(Table, editing, S.options(Table, steps, seed));
     try m(TreeTable, S.treetable, S.options(TreeTable, steps, seed));
     try m(Tree, Tree{ .roots = &roots }, S.options(Tree, steps, seed));

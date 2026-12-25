@@ -9,7 +9,8 @@
 //! Keys: left/right, h/l, tab, and ctrl+n/ctrl+p move between the buttons; enter answers
 //! with the one highlighted; y answers yes and n (or q) no directly; esc cancels. The
 //! answer is `value` once `status` is `.submitted`. An empty `negative` hides its button:
-//! the question then has one answer, or none but esc.
+//! the question then has one answer, or none but esc. On a terminal too narrow for both,
+//! the buttons stand one above the other, and a long question wraps.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -29,6 +30,8 @@ value: bool = true,
 gap: []const u8 = "  ",
 /// The screen row this is drawn from, for mouse clicks.
 top: usize = 0,
+/// The terminal's width, from the last resize.
+terminal_width: ?usize = null,
 status: Status = .active,
 styles: Styles = .{},
 messages: *const tui.Messages = &.english,
@@ -74,6 +77,10 @@ pub fn update(model: *Confirm, msg: tui.Msg) tui.Cmd {
     const key = switch (msg) {
         .key => |key| key,
         .mouse => |mouse| return model.click(mouse),
+        .resize => |size| {
+            model.terminal_width = size.width;
+            return .none;
+        },
         else => return .none,
     };
     if (key.matches("left") or key.matches("right") or key.matches("tab") or
@@ -94,28 +101,44 @@ pub fn update(model: *Confirm, msg: tui.Msg) tui.Cmd {
     return .none;
 }
 
-/// A left click on a button answers with it. The buttons are two rows below the prompt,
-/// which starts on screen row `top`.
+/// A left click on a button answers with it. The buttons are below the prompt, which starts
+/// on screen row `top`, and an empty row.
 fn click(model: *Confirm, mouse: tui.input.Mouse) tui.Cmd {
     if (mouse.button != .left or mouse.action != .press) return .none;
-    if (mouse.y != model.top + 2) return .none;
-    const first = buttonWidth(model, model.yes(), model.value);
-    if (mouse.x < first) return model.answer(true);
+    const prompt = model.promptStyle().size(model.question()).height;
+    const first = model.buttonSize(model.yes(), model.value);
+    const row = std.math.sub(usize, mouse.y, model.top + prompt + 1) catch return .none;
+    if (row < first.height and mouse.x < first.width) return model.answer(true);
     if (model.no().len == 0) return .none;
-    const second = buttonWidth(model, model.no(), !model.value);
-    const gap = tui.width.of(model.gap);
-    if (mouse.x >= first + gap and mouse.x < first + gap + second) return model.answer(false);
-    return .none;
+    const second = model.buttonSize(model.no(), !model.value);
+    const x, const y = if (model.stacked())
+        .{ 0, first.height }
+    else
+        .{ first.width + tui.width.of(model.gap), 0 };
+    const over = mouse.x >= x and mouse.x < x + second.width and
+        row >= y and row < y + second.height;
+    return if (over) model.answer(false) else .none;
 }
 
-fn buttonWidth(model: *const Confirm, label: []const u8, selected: bool) usize {
-    var buffer: [256]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
-    model.button(&w, label, selected) catch return label.len;
-    var plain: [256]u8 = undefined;
-    var stripped: std.Io.Writer = .fixed(&plain);
-    tui.ansi.strip(&stripped, w.buffered()) catch return label.len;
-    return tui.width.of(stripped.buffered());
+fn promptStyle(model: *const Confirm) tui.Style {
+    return model.styles.prompt.within(model.terminal_width, model.question());
+}
+
+/// Whether the terminal is too narrow for the buttons side by side.
+fn stacked(model: *const Confirm) bool {
+    const columns = model.terminal_width orelse return false;
+    const first = model.buttonSize(model.yes(), model.value).width;
+    const second = model.buttonSize(model.no(), !model.value).width;
+    return first + tui.width.of(model.gap) + second > columns;
+}
+
+fn buttonStyle(model: *const Confirm, label: []const u8, selected: bool) tui.Style {
+    const style = if (selected) model.styles.selected else model.styles.unselected;
+    return style.within(model.terminal_width, label);
+}
+
+fn buttonSize(model: *const Confirm, label: []const u8, selected: bool) tui.layout.Size {
+    return model.buttonStyle(label, selected).size(label);
 }
 
 /// Takes the question and the buttons not given from `messages`.
@@ -155,11 +178,11 @@ pub fn askPlainly(model: *Confirm, lines: *tui.plain.Lines) !bool {
 }
 
 pub fn view(model: *const Confirm, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    try model.styles.prompt.render(w, model.question());
+    try model.promptStyle().render(w, model.question());
     try w.writeAll("\n\n");
     try model.button(w, model.yes(), model.value);
     if (model.no().len == 0) return;
-    try w.writeAll(model.gap);
+    try w.writeAll(if (model.stacked()) "\n" else model.gap);
     try model.button(w, model.no(), !model.value);
 }
 
@@ -169,8 +192,7 @@ fn button(
     label: []const u8,
     selected: bool,
 ) std.Io.Writer.Error!void {
-    const style = if (selected) model.styles.selected else model.styles.unselected;
-    try style.render(w, label);
+    try model.buttonStyle(label, selected).render(w, label);
 }
 
 const testing = std.testing;
@@ -282,7 +304,7 @@ test "the mouse: a click on a button answers" {
 
     var e: Driver = try .init(testing.allocator, .{ .prompt = "Sure?", .value = true }, .{});
     defer e.deinit();
-    const first = e.model().buttonWidth(e.model().yes(), true);
+    const first = e.model().buttonSize(e.model().yes(), true).width;
     try e.send(.{ .mouse = .{
         .x = @intCast(first + 2),
         .y = 2,
@@ -291,4 +313,15 @@ test "the mouse: a click on a button answers" {
     } });
     try testing.expect(e.done());
     try testing.expect(!e.model().value);
+}
+
+test "a narrow terminal: the question wraps and the buttons stack, still clickable" {
+    var d: Driver = try .init(testing.allocator, .{
+        .prompt = "Delete every file?",
+    }, .{ .program = .{ .size = .{ .width = 12, .height = 8 } } });
+    defer d.deinit();
+    try d.expectFrame("Delete every\nfile?       \n\n   Yes   \n   No   ");
+    try d.mouse(4, 4, .left, .press);
+    try testing.expect(d.done());
+    try testing.expect(!d.model().value);
 }

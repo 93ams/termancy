@@ -249,7 +249,9 @@ fn move(filter: *Filter, rows: isize) void {
 
 fn headerRows(filter: *const Filter) usize {
     if (filter.header.len == 0) return 0;
-    return std.mem.count(u8, filter.header, "\n") + 1;
+    const columns = filter.list.width orelse tui.width.of(filter.header);
+    const wrapped: tui.Style = .{ .width = @max(columns, 1) };
+    return wrapped.size(filter.header).height;
 }
 
 pub fn update(filter: *Filter, msg: tui.Msg) tui.Cmd {
@@ -261,6 +263,7 @@ pub fn update(filter: *Filter, msg: tui.Msg) tui.Cmd {
         },
         .resize => |size| {
             _ = filter.list.update(msg);
+            filter.query.resize(size.width);
             if (filter.fill) {
                 filter.list.height = @max(size.height -| (filter.headerRows() + 2), 1);
                 filter.list.moveTo(filter.list.cursor);
@@ -391,18 +394,19 @@ pub fn view(filter: *const Filter, w: *Writer) Writer.Error!void {
 
 fn writeHeader(filter: *const Filter, w: *Writer) Writer.Error!void {
     if (filter.header.len == 0) return;
-    try filter.styles.header.paint(w, filter.header);
+    try filter.styles.header.paintWrapped(w, filter.header, filter.list.width);
     try w.writeByte('\n');
 }
 
 fn writeCount(filter: *const Filter, w: *Writer) Writer.Error!void {
-    try filter.styles.count.writeSgr(w);
-    try w.print("{d}/{d}", .{ filter.matches.items.len, filter.items.len });
+    var buffer: [256]u8 = undefined;
+    var text: Writer = .fixed(&buffer);
+    text.print("{d}/{d}", .{ filter.matches.items.len, filter.items.len }) catch {};
     if (filter.limit != 1) {
-        try w.writeAll(", ");
-        try tui.Messages.print(w, filter.messages.chosen_count, .{filter.count()});
+        text.writeAll(", ") catch {};
+        tui.Messages.print(&text, filter.messages.chosen_count, .{filter.count()}) catch {};
     }
-    if (filter.styles.count.hasSgr()) try w.writeAll(tui.ansi.reset);
+    try filter.styles.count.paintCut(w, text.buffered(), filter.list.width);
 }
 
 /// Writes list row `row` as the list lays it out, `buffer` holding its text meanwhile.
@@ -878,4 +882,19 @@ test "the unchosen mark has a style of its own" {
         std.debug.print("frame: {f}\n", .{std.ascii.hexEscape(d.frameBytes(), .lower)});
         return error.TestUnexpectedResult;
     }
+}
+
+test "a narrow terminal: the header wraps, and the list keeps to the rows left" {
+    var model: Filter = try .init(testing.allocator, &.{ "one", "two", "three", "four" });
+    model.header = "Pick any number";
+    model.fill = true;
+    model.styles = .{ .header = .{}, .match = .{}, .chosen = .{}, .count = .{} };
+    var d: tui.testing.Driver(Filter) = try .init(testing.allocator, model, .{
+        .program = .{ .size = .{ .width = 10, .height = 6 } },
+    });
+    defer d.deinit();
+    const text = try d.frameText(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expectEqual(tui.layout.Size{ .width = 10, .height = 6 }, tui.layout.size(text));
+    try d.expectFrameContains("Pick any\nnumber\n");
 }

@@ -244,17 +244,13 @@ pub fn view(tree: *const Tree, w: *Writer) Writer.Error!void {
         const is_cursor = i == tree.cursor;
         const style = if (is_cursor) tree.styles.cursor else tree.styles.node;
         try style.paint(w, if (is_cursor) "> " else "  ");
-        for (0..row.depth) |_| try w.writeAll("  ");
+        // On a narrow terminal the deepest levels share one indentation, for the labels.
+        const indent = @min(2 * row.depth, (tree.width orelse 2 * max_depth + 8) -| 8);
+        try w.splatByteAll(' ', indent);
         const marker = if (row.node.isLeaf()) "  " else if (row.node.expanded) "▾ " else "▸ ";
         try tree.styles.marker.paint(w, marker);
-        const used = 4 + 2 * row.depth;
-        try style.writeSgr(w);
-        if (tree.width) |width| {
-            try tui.width.truncate(w, row.node.label, width -| used, "…");
-        } else {
-            try w.writeAll(row.node.label);
-        }
-        if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
+        const room: ?usize = if (tree.width) |width| width -| (4 + indent) else null;
+        try style.paintCut(w, row.node.label, room);
     }
 }
 
@@ -370,4 +366,22 @@ test "changing the query re-marks the tree: another, back, and none" {
     nodes[2].children = &added;
     tree.query = "found";
     try testing.expectEqual(2, tree.visibleCount());
+}
+
+test "deep nodes on a narrow terminal share an indentation, leaving room for labels" {
+    var deep: [8]Tree.Node = undefined;
+    for (&deep, 0..) |*node, i| node.* = .{
+        .label = "folder",
+        .children = if (i + 1 < deep.len) deep[i + 1 ..][0..1] else &.{},
+        .expanded = true,
+    };
+    var d: tui.testing.Driver(Tree) = try .init(testing.allocator, .{
+        .roots = deep[0..1],
+        .styles = plain,
+        .height = 5,
+    }, .{ .program = .{ .size = .{ .width = 12, .height = 8 } } });
+    defer d.deinit();
+    try d.press("end");
+    try d.expectFrame("      ▾ fol…\n      ▾ fol…\n      ▾ fol…\n      ▾ fol…\n" ++
+        ">       fol…");
 }

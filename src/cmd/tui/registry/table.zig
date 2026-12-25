@@ -18,7 +18,9 @@
 //!
 //! Column widths are display widths (`tui.width`): a column is as wide as its widest cell
 //! or title, or exactly `Column.width`, cutting longer cells with "…". After a resize, the
-//! widest columns narrow until the table fits the terminal's width. Rows with fewer
+//! widest columns narrow until the table fits the terminal's width; where it would leave
+//! them under `least_width`, only the columns around the focused one (`column`) show, and
+//! left/right (h/l) move to the others. Rows with fewer
 //! cells than columns are padded with empty cells; extra cells are not shown, nor are
 //! columns past `max_columns`.
 //!
@@ -84,6 +86,10 @@ pub const Status = enum { active, submitted, canceled };
 
 /// The most columns a table lays out.
 pub const max_columns = 64;
+
+/// The columns of text a column needing as much keeps on a narrow terminal, before others
+/// are left out.
+pub const least_width = 3;
 
 const Table = @This();
 
@@ -372,6 +378,7 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
             table.screen_height = size.height;
             table.screen_width = size.width;
             table.moveTo(table.cursor);
+            table.fitEditor();
             return .none;
         },
         else => return .none,
@@ -490,8 +497,10 @@ pub fn openEditor(table: *Table) bool {
 fn fitEditor(table: *Table) void {
     const editor = &(table.editor orelse return);
     var buffer: [max_columns]usize = undefined;
+    const width = table.widths(&buffer)[table.column];
     const before = if (table.column == 0) table.prefixOf(table.rowIndex(table.cursor)) else "";
-    editor.width = @max(table.widths(&buffer)[table.column] -| tui.width.of(before), 1);
+    const text = tui.width.of(editor.value()) + 1;
+    editor.width = @max(width -| prefixWidth(before, text, width), 1);
     editor.scroll();
 }
 
@@ -623,12 +632,16 @@ fn sortAgain(table: *Table, row: usize) void {
 /// Left/right (h/l) focus a column, s sorts by it, < and > resize it, when the table
 /// sorts or resizes; whether `key` was one of them.
 fn handleColumnKey(table: *Table, key: tui.input.Key) bool {
-    if (!table.sortable and !table.resizable and !table.canEdit()) return false;
     const n = @min(table.columns.len, max_columns);
-    if (key.matches("left") or key.matches("h")) {
-        table.column -|= 1;
-    } else if (key.matches("right") or key.matches("l")) {
-        table.column = @min(table.column + 1, n -| 1);
+    const left = key.matches("left") or key.matches("h");
+    if (left or key.matches("right") or key.matches("l")) {
+        if (!table.sortable and !table.resizable and !table.canEdit()) {
+            // The keys are for the columns left out, if any.
+            var buffer: [max_columns]usize = undefined;
+            const laid = table.layout(&buffer);
+            if (laid.last - laid.first == n) return false;
+        }
+        table.column = if (left) table.column -| 1 else @min(table.column + 1, n -| 1);
     } else if (table.sortable and key.matches("s")) {
         table.cycleSort(table.column);
     } else if (table.resizable and (key.matches("<") or key.matches(">"))) {
@@ -754,7 +767,9 @@ pub fn shown(table: *const Table) ?usize {
     const screen = table.screen_height orelse return null;
     // The header, and with a border, the rules above, under, and below.
     const chrome: usize = if (table.border != null) 4 else 1;
-    return @max(screen -| table.reserved -| chrome, 1);
+    const refused: tui.Style = .{ .width = table.screen_width };
+    const said = if (table.refusal) |why| refused.size(why).height else 0;
+    return @max(screen -| table.reserved -| chrome -| said, 1);
 }
 
 /// The highlighted (or chosen) row; null when there are none.
@@ -909,8 +924,15 @@ fn rowIndex(table: *const Table, i: usize) usize {
 }
 
 /// The width of each column, at most `max_columns` of them, narrowed to fit
-/// `screen_width`.
+/// `screen_width`; 0 for those there is no room for.
 pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
+    return table.layout(buffer).widths;
+}
+
+/// The columns' widths, and which of them show: from `first` up to `last`.
+const Layout = struct { widths: []usize, first: usize, last: usize };
+
+fn layout(table: *const Table, buffer: *[max_columns]usize) Layout {
     const n = @min(table.columns.len, max_columns);
     var sized = false;
     for (table.columns[0..n], buffer[0..n], 0..) |column, *width, i| {
@@ -941,18 +963,46 @@ pub fn widths(table: *const Table, buffer: *[max_columns]usize) []usize {
         // Room for the text and the cursor after it.
         columns[table.column] = @max(columns[table.column], tui.width.of(editor.value()) + 1);
     };
-    const limit = table.screen_width orelse return columns;
-    // Beside the cells: with a border, a space each side and a line between and around
-    // them all; without, two spaces between.
-    const around = if (table.border != null) 3 * n + 1 else 2 * (n -| 1);
-    var total: usize = around;
+    const limit = table.screen_width orelse return .{ .widths = columns, .first = 0, .last = n };
+    // Leaves out the columns farthest from the focused one while the rest, as narrow as
+    // they may get, do not fit.
+    var first: usize = 0;
+    var last = n;
+    while (last - first > 1) {
+        var least = table.around(last - first);
+        for (columns[first..last]) |width| least += @min(width, least_width);
+        if (least <= limit) break;
+        const focused = @min(table.column, n - 1);
+        if (focused - first >= last - focused) {
+            columns[first] = 0;
+            first += 1;
+        } else {
+            last -= 1;
+            columns[last] = 0;
+        }
+    }
+    var total = table.around(last - first);
     for (columns) |width| total += width;
     while (total > limit) : (total -= 1) {
         const widest = std.mem.indexOfMax(usize, columns);
         if (columns[widest] <= 1) break;
         columns[widest] -= 1;
     }
-    return columns;
+    return .{ .widths = columns, .first = first, .last = last };
+}
+
+/// The columns of the terminal `n` columns take beside their text.
+fn around(table: *const Table, n: usize) usize {
+    // Beside the cells: with a border, a space each side and a line between and around
+    // them all; without, two spaces between.
+    return if (table.border != null) 3 * n + 1 else 2 * (n -| 1);
+}
+
+/// The columns `before` (`Source.prefix`) takes beside a cell of `text` columns in a column
+/// of `width`: all it has, or where the text would have fewer than 8 left, only its end.
+pub fn prefixWidth(before: []const u8, text: usize, width: usize) usize {
+    const room = @max(width -| @min(text, 8), @min(width, 2));
+    return @min(tui.width.of(before), room);
 }
 
 /// The wheel moves the cursor; a left click on a row chooses it.
@@ -1001,12 +1051,12 @@ fn clickCell(table: *Table, row: usize, x: usize) void {
 /// The column at `x` columns into a row.
 fn columnAt(table: *const Table, x: usize) ?usize {
     var buffer: [max_columns]usize = undefined;
-    const columns = table.widths(&buffer);
+    const laid = table.layout(&buffer);
     // As `writeRow` lays them out: a line (or two spaces) before each, and a border's
     // padding around them.
     var end: usize = 0;
-    for (columns, 0..) |width, i| {
-        end += if (table.border != null) width + 3 else width + @as(usize, if (i > 0) 2 else 0);
+    for (laid.widths[laid.first..laid.last], laid.first..) |width, i| {
+        end += width + @as(usize, if (table.border != null) 3 else if (i > laid.first) 2 else 0);
         if (x < end) return i;
     }
     return null;
@@ -1047,17 +1097,18 @@ fn handleHeaderMouse(table: *Table, mouse: tui.input.Mouse) bool {
 
 pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
     var buffer: [max_columns]usize = undefined;
-    const columns = table.widths(&buffer);
+    const laid = table.layout(&buffer);
+    const columns = laid.widths;
     if (columns.len == 0) return;
     const start, const end = table.window();
     if (table.border != null) {
-        try table.rule(w, columns, .top);
+        try table.rule(w, laid, .top);
         try w.writeByte('\n');
     }
-    try table.writeHeader(w, columns);
+    try table.writeHeader(w, laid);
     if (table.border != null) {
         try w.writeByte('\n');
-        try table.rule(w, columns, .middle);
+        try table.rule(w, laid, .middle);
     }
     const editing = table.canEdit();
     for (start..end) |i| {
@@ -1079,31 +1130,36 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         }
         const focus: ?usize = if (highlighted and editing) table.column else null;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
-        try table.writeRow(w, columns, row, style, focus, table.prefixOf(table.rowIndex(i)));
+        try table.writeRow(w, laid, row, style, focus, table.prefixOf(table.rowIndex(i)));
         if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
         try w.writeByte('\n');
-        try table.rule(w, columns, .bottom);
+        try table.rule(w, laid, .bottom);
     }
     if (table.refusal) |why| {
         try w.writeByte('\n');
-        try table.styles.refusal.paint(w, why);
+        try table.styles.refusal.paintWrapped(w, why, table.screen_width);
     }
 }
 
 /// The rows on screen: from `offset`, at most `shown()` of them.
 fn window(table: *const Table) struct { usize, usize } {
-    const end = if (table.shown()) |height|
-        @min(table.offset + height, table.count())
+    const total = table.count();
+    const height = table.shown() orelse return .{ @min(table.offset, total), total };
+    // A refusal under the table takes rows from it: the highlight stays in view.
+    const offset = if (table.refusal != null)
+        @max(table.offset, (table.cursor + 1) -| height)
     else
-        table.count();
-    return .{ @min(table.offset, end), end };
+        table.offset;
+    const end = @min(offset + height, total);
+    return .{ @min(offset, end), end };
 }
 
-fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.Error!void {
+fn writeHeader(table: *const Table, w: *Writer, laid: Layout) Writer.Error!void {
     var titles: [max_columns][]const u8 = undefined;
     var marked: [max_columns][256]u8 = undefined;
+    const columns = laid.widths;
     for (titles[0..columns.len], table.columns[0..columns.len], 0..) |*title, column, i| {
         title.* = column.title;
         const sort = table.sort orelse continue;
@@ -1112,13 +1168,13 @@ fn writeHeader(table: *const Table, w: *Writer, columns: []const usize) Writer.E
         title.* = std.fmt.bufPrint(&marked[i], "{s} {s}", .{ column.title, arrow }) catch
             column.title;
     }
-    try table.writeRow(w, columns, titles[0..columns.len], table.styles.header, null, null);
+    try table.writeRow(w, laid, titles[0..columns.len], table.styles.header, null, null);
 }
 
 fn writeRow(
     table: *const Table,
     w: *Writer,
-    columns: []const usize,
+    laid: Layout,
     cells: []const []const u8,
     row_style: tui.Style,
     /// The focused cell, drawn in `styles.focused_cell`.
@@ -1131,14 +1187,15 @@ fn writeRow(
     // separate them.
     const pad: []const u8 = if (table.border != null) " " else "";
     const marked = header and (table.sortable or table.resizable or table.canEdit());
-    for (columns, 0..) |width, i| {
-        if (marked and i > 0) try tui.zone.begin(w, table.edge_zone, @intCast(i - 1));
+    const first = laid.first;
+    for (laid.widths[first..laid.last], first..) |width, i| {
+        if (marked and i > first) try tui.zone.begin(w, table.edge_zone, @intCast(i - 1));
         if (table.border) |border| {
             try table.styles.border.paint(w, border.vertical);
-        } else if (i > 0) {
+        } else if (i > first) {
             try w.writeAll("  ");
         }
-        if (marked and i > 0) try tui.zone.end(w);
+        if (marked and i > first) try tui.zone.end(w);
         const cell = if (i < cells.len) cells[i] else "";
         const style = if (marked and i == table.column)
             table.styles.focused_header
@@ -1147,14 +1204,15 @@ fn writeRow(
         try style.writeSgr(w);
         try w.writeAll(pad);
         const before = if (i == 0) prefix orelse "" else "";
-        try w.writeAll(before);
-        try writeCell(w, cell, width -| tui.width.of(before), table.columns[i].@"align");
+        const indent = prefixWidth(before, tui.width.of(cell), width);
+        try tui.width.truncateLeft(w, before, indent, "");
+        try writeCell(w, cell, width - indent, table.columns[i].@"align");
         try w.writeAll(pad);
         if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
         if (marked) try tui.zone.end(w);
     }
     if (marked and table.border != null) {
-        try tui.zone.begin(w, table.edge_zone, @intCast(columns.len - 1));
+        try tui.zone.begin(w, table.edge_zone, @intCast(laid.last - 1));
     }
     if (table.border) |border| try table.styles.border.paint(w, border.vertical);
     if (marked and table.border != null) try tui.zone.end(w);
@@ -1162,7 +1220,7 @@ fn writeRow(
 
 const Edge = enum { top, middle, bottom };
 
-fn rule(table: *const Table, w: *Writer, columns: []const usize, edge: Edge) Writer.Error!void {
+fn rule(table: *const Table, w: *Writer, laid: Layout, edge: Edge) Writer.Error!void {
     const b = table.border.?;
     const glyphs: [3][]const u8 = switch (edge) {
         .top => .{ b.top_left, b.top, b.top_right },
@@ -1171,7 +1229,7 @@ fn rule(table: *const Table, w: *Writer, columns: []const usize, edge: Edge) Wri
     };
     try table.styles.border.writeSgr(w);
     try w.writeAll(glyphs[0]);
-    for (columns, 0..) |width, i| {
+    for (laid.widths[laid.first..laid.last], 0..) |width, i| {
         if (i > 0) try w.writeAll(glyphs[1]);
         try w.splatBytesAll(b.horizontal, width + 2);
     }
@@ -1942,4 +2000,25 @@ test "asked plainly: a row, then a column to change and its new text" {
     try testing.expect(std.mem.endsWith(u8, out.written(), "Change a column:\n1) Name\n2) Age\n" ++
         "3) Here\nNumber (1-3, enter for none): Age (enter for 85): Not a number\n" ++
         "Age (enter for 85): "));
+}
+
+test "a terminal too narrow for the columns shows those around the focused one" {
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, .{
+        .columns = &.{ .{ .title = "Name" }, .{ .title = "Age" }, .{ .title = "City" } },
+        .rows = &.{ &.{ "Ada", "36", "London" }, &.{ "Grace", "85", "New York" } },
+    }, .{ .program = .{ .size = .{ .width = 14, .height = 10 } } });
+    defer d.deinit();
+    try d.expectFrame("╭──────┬─────╮\n│ Name │ Age │\n├──────┼─────┤\n" ++
+        "│ Ada  │ 36  │\n│ Gra… │ 85  │\n╰──────┴─────╯");
+    try d.press("right");
+    try d.press("right");
+    try d.expectFrame("╭─────┬──────╮\n│ Age │ City │\n├─────┼──────┤\n" ++
+        "│ 36  │ Lon… │\n│ 85  │ New… │\n╰─────┴──────╯");
+    // One column, down to five columns of terminal.
+    try d.resize(.{ .width = 5, .height = 10 });
+    try d.expectFrame("╭───╮\n│ … │\n├───┤\n│ … │\n│ … │\n╰───╯");
+    // With room for all, the keys that move between columns do nothing.
+    try d.resize(.{ .width = 40, .height = 10 });
+    try d.press("left");
+    try testing.expectEqual(2, d.model().column);
 }

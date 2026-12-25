@@ -822,7 +822,8 @@ test "paintWrapped, paintCut, and within keep to the columns" {
     try testing.expectEqualStrings("\x1b[1mone\x1b[0m\x1b[1mone…\x1b[0m", w.buffered());
     const box: Style = .{ .border = .rounded, .padding = .symmetric(0, 1) };
     try testing.expectEqual(box, box.within(20, "one two"));
-    try testing.expectEqual(layout.Size{ .width = 8, .height = 4 }, box.within(8, "one two").size("one two"));
+    const narrow = box.within(8, "one two").size("one two");
+    try testing.expectEqual(layout.Size{ .width = 8, .height = 4 }, narrow);
 }
 
 test "render: width wraps and aligns" {

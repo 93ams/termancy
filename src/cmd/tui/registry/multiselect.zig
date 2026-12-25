@@ -184,7 +184,7 @@ pub fn askPlainly(model: *MultiSelect, lines: *tui.plain.Lines) !bool {
 
 pub fn view(model: *const MultiSelect, w: *std.Io.Writer) std.Io.Writer.Error!void {
     if (model.header.len > 0) {
-        try model.styles.header.paint(w, model.header);
+        try model.styles.header.paintWrapped(w, model.header, model.list.width);
         try w.writeByte('\n');
     }
     const shown = model.list.window();
@@ -198,9 +198,10 @@ pub fn view(model: *const MultiSelect, w: *std.Io.Writer) std.Io.Writer.Error!vo
     }
     if (model.limit) |limit| {
         try w.writeByte('\n');
-        try model.styles.count.writeSgr(w);
-        try tui.Messages.print(w, model.messages.chosen_of, .{ model.count(), limit });
-        if (model.styles.count.hasSgr()) try w.writeAll(tui.ansi.reset);
+        row.clearRetainingCapacity();
+        const counts = .{ model.count(), limit };
+        try tui.Messages.print(&row.writer, model.messages.chosen_of, counts);
+        try model.styles.count.paintCut(w, row.written(), model.list.width);
     }
 }
 

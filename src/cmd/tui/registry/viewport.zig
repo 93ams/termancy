@@ -28,10 +28,10 @@ const Viewport = @This();
 content: []const u8 = "",
 /// Rows shown; `view` always writes this many.
 height: usize = 10,
-/// Columns rows are wrapped to; null takes the terminal width.
+/// Columns rows are wrapped to, the terminal's at most; null takes the terminal width.
 width: ?usize = null,
-/// The terminal width from the last resize.
-terminal_width: usize = 80,
+/// The terminal width from the last resize; 80 until it is known.
+terminal_width: ?usize = null,
 /// The first row shown.
 offset: usize = 0,
 /// Whether the keys scroll; turn off when the keys belong to something else.
@@ -155,7 +155,7 @@ fn maxOffset(viewport: *const Viewport) usize {
 }
 
 fn columns(viewport: *const Viewport) usize {
-    return @max(1, viewport.width orelse viewport.terminal_width);
+    return @max(1, tui.layout.narrower(viewport.width, viewport.terminal_width) orelse 80);
 }
 
 /// Exactly `height` rows: the content from `offset`, then blank rows.
@@ -338,4 +338,14 @@ test "smooth scrolling glides over frames; reduced motion jumps" {
     d.model().scroll.reduce_motion = true;
     try d.press("g");
     try d.expectFrame("1\n2\n3");
+}
+
+test "a width wider than the terminal is the terminal's" {
+    var d: tui.testing.Driver(Viewport) = try .init(testing.allocator, .{
+        .content = "one two",
+        .width = 40,
+        .height = 2,
+    }, .{ .program = .{ .size = .{ .width = 4, .height = 4 } } });
+    defer d.deinit();
+    try d.expectFrame("one\ntwo");
 }

@@ -25,6 +25,8 @@ const DatePicker = @This();
 calendar: Calendar,
 /// A line above the calendar; none when empty.
 header: []const u8 = "",
+/// The terminal's width, from the last resize: a longer header wraps.
+terminal_width: ?usize = null,
 status: Status = .active,
 styles: Styles = .{},
 
@@ -58,6 +60,7 @@ pub fn value(picker: *const DatePicker) Date {
 }
 
 pub fn update(picker: *DatePicker, msg: tui.Msg) tui.Cmd {
+    if (msg == .resize) picker.terminal_width = msg.resize.width;
     switch (picker.calendar.handle(msg)) {
         .picked => {
             picker.status = .submitted;
@@ -107,7 +110,7 @@ pub fn askPlainly(picker: *DatePicker, lines: *tui.plain.Lines) !bool {
 
 pub fn view(picker: *const DatePicker, w: *Writer) Writer.Error!void {
     if (picker.header.len > 0) {
-        try picker.styles.header.paint(w, picker.header);
+        try picker.styles.header.paintWrapped(w, picker.header, picker.terminal_width);
         try w.writeByte('\n');
     }
     try picker.calendar.view(w);

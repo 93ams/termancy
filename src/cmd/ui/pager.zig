@@ -374,5 +374,6 @@ test "--width and --height size the box, at most the terminal; its colors surviv
         "│ 100%       │\n" ++
         "╰────────────╯");
     // The status line blue and dim, then blue again.
-    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "\x1b[34m \x1b[2m100%\x1b[0;34m") != null);
+    const status = "\x1b[34m \x1b[2m100%\x1b[0;34m";
+    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), status) != null);
 }

@@ -22,6 +22,9 @@ const MultiProgress = @This();
 /// The caller's; the bars are updated in place.
 tasks: []Task,
 quit_when_done: bool = false,
+/// The columns there are, from the last resize: the labels are cut to half of them and the
+/// bars take the rest.
+terminal_width: ?usize = null,
 styles: Styles = .{},
 messages: *const tui.Messages = &.english,
 
@@ -62,6 +65,7 @@ pub fn update(multi: *MultiProgress, msg: tui.Message(Message)) tui.Cmd {
             }
             if (multi.quit_when_done and multi.done()) return .quit;
         },
+        .resize => |size| multi.terminal_width = size.width,
         else => {},
     }
     return .none;
@@ -89,15 +93,28 @@ pub fn progress(multi: *const MultiProgress) tui.term.ansi.Progress {
 pub fn view(multi: *const MultiProgress, w: *Writer) Writer.Error!void {
     var label_width: usize = 0;
     for (multi.tasks) |task| label_width = @max(label_width, tui.width.of(task.label));
+    if (multi.terminal_width) |columns| label_width = @min(label_width, (columns / 2) -| 1);
+    const rest = if (multi.terminal_width) |columns| columns -| (label_width + 1) else null;
     for (multi.tasks, 0..) |task, i| {
         if (i > 0) try w.writeByte('\n');
-        try multi.styles.label.paint(w, task.label);
-        try w.splatByteAll(' ', label_width - tui.width.of(task.label) + 1);
+        var buffer: [512]u8 = undefined;
+        var label: Writer = .fixed(&buffer);
+        const cut = tui.width.of(task.label) > label_width;
+        if (cut) tui.width.truncate(&label, task.label, label_width, "…") catch {};
+        const text = if (cut) label.buffered() else task.label;
+        try multi.styles.label.paint(w, text);
+        try w.splatByteAll(' ', label_width - tui.width.of(text) + 1);
         var bar = task.bar;
         const finished = bar.current >= bar.total;
+        if (rest) |columns| {
+            // As wide as while it estimated, so the bars stay aligned.
+            bar.width = bar.barWidth(columns);
+            bar.terminal_width = columns;
+        }
         if (finished) bar.show_eta = false;
         try bar.view(w);
-        if (finished) {
+        const said = bar.width + 6 + tui.width.of(multi.messages.done);
+        if (finished and said <= rest orelse said) {
             try w.writeByte(' ');
             try multi.styles.done.paint(w, multi.messages.done);
         }
@@ -136,4 +153,29 @@ test "each task fills on its own, and the program quits when all are done" {
     try d.send(.{ .app = .{ .task = 0, .sample = .{ .current = 2, .at = at(2) } } });
     try testing.expect(d.done());
     try d.expectFrame("get    #### 100% done\nunpack #### 100% done");
+}
+
+test "a narrow terminal: labels are cut, the bars share what is left" {
+    const bar: Progress = .{
+        .total = 2,
+        .full = "#",
+        .empty = ".",
+        .styles = .{ .full = .{}, .empty = .{} },
+    };
+    var tasks = [_]Task{
+        .{ .label = "get", .bar = bar },
+        .{ .label = "unpack everything", .bar = bar },
+    };
+    tasks[1].bar.current = 2;
+    var d: tui.testing.Driver(MultiProgress) = try .init(testing.allocator, .{
+        .tasks = &tasks,
+        .styles = .{ .label = .{}, .done = .{} },
+    }, .{ .program = .{ .size = .{ .width = 24, .height = 4 } } });
+    defer d.deinit();
+    try d.expectFrame("get         ......   0%\nunpack eve… ###### 100%");
+    try d.resize(.{ .width = 40, .height = 4 });
+    try d.expectFrame("get               ...........   0%\n" ++
+        "unpack everything ########### 100% done");
+    try d.resize(.{ .width = 10, .height = 4 });
+    try d.expectFrame("get  .....\nunp… #####");
 }

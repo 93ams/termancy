@@ -275,9 +275,16 @@ fn markerAt(tt: *TreeTable, mouse: tui.input.Mouse) ?usize {
     if (hit.index >= shown.len) return null;
     const id = shown[hit.index];
     const n = tt.node(id);
-    // After the border's line and padding, and the indentation.
-    const start = @as(usize, if (tt.table.border != null) 2 else 0) + 2 * @min(n.depth, max_depth);
-    if (!n.hasChildren() or hit.x < start or hit.x >= start + 2) return null;
+    // The end of the indentation, which the table may have cut (or scrolled out).
+    var buffer: [Table.max_columns]usize = undefined;
+    const width = tt.table.widths(&buffer)[0];
+    const before = tt.table.source.?.prefix.?(tt.table.source.?.context, id);
+    const text = if (n.cells.len > 0) tui.width.of(n.cells[0]) else 0;
+    const end = Table.prefixWidth(before, text, width) +
+        @as(usize, if (tt.table.border != null) 2 else 0);
+    if (width == 0) return null;
+    const start = end -| 2;
+    if (!n.hasChildren() or hit.x < start or hit.x >= end) return null;
     tt.table.moveTo(hit.index);
     return id;
 }
@@ -555,4 +562,20 @@ test "a large tree draws only the rows on screen" {
     defer plain.deinit();
     try tui.ansi.strip(&plain.writer, out.written());
     try testing.expectEqualStrings("Line    \n    line\n    last", plain.written());
+}
+
+test "deep rows on a narrow terminal keep room for the text, and their markers work" {
+    var tt: TreeTable = try .init(testing.allocator, .{ .columns = &.{.{ .title = "Name" }} });
+    var parent: ?usize = null;
+    for (0..8) |_| parent = try tt.add(parent, &.{"directory"}, .{ .expanded = true });
+    _ = try tt.add(parent, &.{"leaf"}, .{});
+    tt.sync();
+    var d: tui.testing.Driver(TreeTable) = try .init(testing.allocator, tt, .{
+        .program = .{ .size = .{ .width = 20, .height = 16 } },
+    });
+    defer d.deinit();
+    try d.expectFrameContains("│       ▾ directo… │\n│             leaf │");
+    const row = try d.zoneAt(d.model().table.zone, 7);
+    try d.mouse(row.x + 8, row.y, .left, .press);
+    try testing.expectEqual(8, d.model().table.count());
 }

@@ -175,7 +175,10 @@ pub fn update(ed: *Editor, msg: tui.Msg) tui.Cmd {
         else => {},
     }
     var passed = msg;
-    if (msg == .resize) passed.resize.width -|= sign_width * @as(u16, @intFromBool(ed.signs));
+    if (msg == .resize) {
+        passed.resize.width -|= sign_width * @as(u16, @intFromBool(ed.signs));
+        passed.resize.height -|= 1; // the line for messages
+    }
     const cmd = ed.area.update(passed);
     ed.refresh();
     return cmd;

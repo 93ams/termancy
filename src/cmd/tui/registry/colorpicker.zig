@@ -12,7 +12,8 @@
 //! left/right change the one chosen (pgup/pgdown ten times as much), and on the hex row
 //! hex digits are typed and backspace erases one; enter chooses; esc cancels. With the
 //! mouse, a click on a tab switches to it, on a swatch takes its color, on a bar sets it
-//! there.
+//! there. On a narrow terminal the palettes' rows break into shorter ones and the bars
+//! shrink; on a low one, the rows around the highlighted color show.
 //!
 //! The terminal's colors (`level`, from `tui.capability`) decide which views there are:
 //! RGB only with truecolor, the 256 with at least that many, and without colors the 16 are
@@ -42,8 +43,10 @@ row: u2 = 0,
 /// The hex digits typed so far.
 hex: [6]u8 = undefined,
 hex_len: u3 = 0,
-/// Cells of each RGB bar.
+/// Cells of each RGB bar; fewer where the terminal has no room for them.
 bar_width: usize = 36,
+/// The terminal's size, from the last resize.
+screen: ?tui.layout.Size = null,
 status: Status = .active,
 keys: tui.Keymap(Action) = default_keys,
 /// The zones of the tabs (index the `Mode`), the swatches (the palette number), and the
@@ -159,6 +162,7 @@ pub fn update(picker: *ColorPicker, msg: tui.Msg) tui.Cmd {
         // `#ff8800` and the like, on the hex row; anything else in it is skipped.
         .paste => |text| if (picker.typing()) for (text) |c| picker.typeDigit(c),
         .mouse => |mouse| picker.click(mouse),
+        .resize => |size| picker.screen = .{ .width = size.width, .height = size.height },
         else => {},
     }
     return .none;
@@ -197,6 +201,42 @@ fn switched(picker: *ColorPicker, mode: Mode) tui.Cmd {
     return .none;
 }
 
+fn columns(picker: *const ColorPicker) ?usize {
+    return if (picker.screen) |screen| screen.width else null;
+}
+
+/// The cells of the RGB bars, beside their label and value.
+fn barCells(picker: *const ColorPicker) usize {
+    const room = if (picker.columns()) |total| total -| 6 else picker.bar_width;
+    return @max(2, @min(picker.bar_width, room));
+}
+
+/// Row `n` of the palette as drawn: its runs, broken into equal parts that fit the
+/// terminal. The first palette number and how many.
+fn paletteRow(picker: *const ColorPicker, n: usize) ?[2]usize {
+    const cell: usize = if (picker.view_mode == .basic) 4 else 2;
+    const room = @max((picker.columns() orelse std.math.maxInt(usize)) / cell, 1);
+    var left = n;
+    for (paletteRows(picker.view_mode)) |run| {
+        var part: usize = run[1];
+        while (part > room or run[1] % part != 0) part -= 1;
+        const parts = run[1] / part;
+        if (left < parts) return .{ run[0] + left * part, part };
+        left -= parts;
+    }
+    return null;
+}
+
+/// The row of the palette, as drawn, with the current color.
+fn currentRow(picker: *const ColorPicker) usize {
+    const index = picker.paletteIndex();
+    var r: usize = 0;
+    while (picker.paletteRow(r)) |row| : (r += 1) {
+        if (index >= row[0] and index - row[0] < row[1]) return r;
+    }
+    return 0;
+}
+
 /// The palette's rows, as runs of palette numbers.
 fn paletteRows(mode: Mode) []const [2]u8 {
     return switch (mode) {
@@ -226,23 +266,19 @@ fn paletteColor(basic: bool, index: u8) tui.Color {
 }
 
 fn movePalette(picker: *ColorPicker, action: Action) void {
-    const rows = paletteRows(picker.view_mode);
     const index = picker.paletteIndex();
-    const r = for (rows, 0..) |run, i| {
-        if (index >= run[0] and index - run[0] < run[1]) break i;
-    } else 0;
-    const start = rows[r][0];
-    const len = rows[r][1];
+    const r = picker.currentRow();
+    const start, const len = picker.paletteRow(r).?;
     const column = index - start;
     switch (action) {
         .left => if (column > 0) picker.setIndex(index - 1),
         .right => if (column + 1 < len) picker.setIndex(index + 1),
         .up, .down, .more, .less => {
             const up = action == .up or action == .more;
-            if ((up and r == 0) or (!up and r + 1 == rows.len)) return;
-            const to = rows[if (up) r - 1 else r + 1];
+            if (up and r == 0) return;
+            const to = picker.paletteRow(if (up) r - 1 else r + 1) orelse return;
             // The same place along the row, rows being of different lengths.
-            const at = @as(usize, column) * to[1] / len;
+            const at = column * to[1] / len;
             picker.setIndex(@intCast(to[0] + at));
         },
         else => {},
@@ -321,7 +357,7 @@ fn click(picker: *ColorPicker, mouse: tui.input.Mouse) void {
         const row: u2 = @intCast(hit.index);
         const top: f32 = if (row == 0) 360 else 100;
         const at: f32 = @floatFromInt(hit.x);
-        const cells: f32 = @floatFromInt(@max(picker.bar_width, 2) - 1);
+        const cells: f32 = @floatFromInt(picker.barCells() - 1);
         picker.row = row;
         picker.setChannel(row, at / cells * top);
     }
@@ -360,7 +396,7 @@ pub fn askPlainly(picker: *ColorPicker, lines: *tui.plain.Lines) !bool {
 
 pub fn view(picker: *const ColorPicker, w: *Writer) Writer.Error!void {
     if (picker.header.len > 0) {
-        try picker.styles.header.paint(w, picker.header);
+        try picker.styles.header.paintWrapped(w, picker.header, picker.columns());
         try w.writeByte('\n');
     }
     try picker.writeTabs(w);
@@ -372,32 +408,34 @@ pub fn view(picker: *const ColorPicker, w: *Writer) Writer.Error!void {
     try w.writeByte('\n');
     const now = picker.rgb();
     try w.writeByte('\n');
-    if (picker.level != .none) {
-        try swatch(w, picker.color, "      ");
-        try w.writeByte(' ');
-    }
     var text: [32]u8 = undefined;
-    const value = switch (picker.color) {
+    const whole = switch (picker.color) {
         .basic, .indexed => std.fmt.bufPrint(&text, "{d} #{x:0>2}{x:0>2}{x:0>2}", .{
             picker.paletteIndex(), now.r, now.g, now.b,
         }),
         else => std.fmt.bufPrint(&text, "#{x:0>2}{x:0>2}{x:0>2}", .{ now.r, now.g, now.b }),
     } catch "";
-    try picker.styles.value.paint(w, value);
+    const total = picker.columns() orelse std.math.maxInt(usize);
+    // Without room for the number and the digits, the digits; the sample takes what is left.
+    const value = if (whole.len <= total) whole else whole[whole.len - 7 ..];
+    if (picker.level != .none and value.len + 1 < total) {
+        try swatch(w, picker.color, "      "[0..@min(6, total - value.len - 1)]);
+        try w.writeByte(' ');
+    }
+    try picker.styles.value.paintCut(w, value, picker.columns());
 }
 
 fn writeTabs(picker: *const ColorPicker, w: *Writer) Writer.Error!void {
     var names = std.mem.splitScalar(u8, picker.messages.color_modes, '|');
-    var first = true;
+    var flow: tui.layout.Flow = .{ .columns = picker.columns() };
     for (0..3) |i| {
         const name = names.next() orelse "?";
         const mode: Mode = @fromBackingInt(@intCast(i));
         if (!picker.shows(mode)) continue;
-        if (!first) try w.writeAll("  ");
-        first = false;
+        try flow.next(w, tui.width.of(name), "  ");
         const style = if (mode == picker.view_mode) picker.styles.active_tab else picker.styles.tab;
         try tui.zone.begin(w, picker.tab_zone, @intCast(i));
-        try style.paint(w, name);
+        try style.paintCut(w, name, picker.columns());
         try tui.zone.end(w);
     }
 }
@@ -413,9 +451,18 @@ fn swatch(w: *Writer, color: tui.Color, text: []const u8) Writer.Error!void {
 fn writePalette(picker: *const ColorPicker, w: *Writer) Writer.Error!void {
     const basic = picker.view_mode == .basic;
     const current = picker.paletteIndex();
-    for (paletteRows(picker.view_mode), 0..) |run, r| {
-        if (r > 0) try w.writeByte('\n');
-        for (run[0]..@as(usize, run[0]) + run[1]) |i| {
+    var count: usize = 0;
+    while (picker.paletteRow(count) != null) count += 1;
+    // At least two rows, and what the header (as if on one row), the tabs, and the value
+    // leave of the terminal.
+    // shortcut: a header or tabs on several rows can still make the view too tall for a
+    // terminal lower than 16 rows; measure them when that matters.
+    const room = if (picker.screen) |screen| @max(screen.height -| 7, 2) else count;
+    const first = @min(picker.currentRow() -| room / 2, count -| room);
+    for (first..@min(first + room, count)) |r| {
+        const run = picker.paletteRow(r).?;
+        if (r > first) try w.writeByte('\n');
+        for (run[0]..run[0] + run[1]) |i| {
             const index: u8 = @intCast(i);
             const chosen = index == current;
             try tui.zone.begin(w, picker.swatch_zone, index);
@@ -444,7 +491,7 @@ fn writeRgb(picker: *const ColorPicker, w: *Writer) Writer.Error!void {
         try w.writeByte(' ');
         try tui.zone.begin(w, picker.bar_zone, @intCast(r));
         const top: f32 = if (r == 0) 360 else 100;
-        const cells = @max(picker.bar_width, 2);
+        const cells = picker.barCells();
         const value = picker.channel(row);
         const last: f32 = @floatFromInt(cells - 1);
         const marker: usize = @intFromFloat(@round(value / top * last));
@@ -652,4 +699,34 @@ test "down past the last row of the color's channels stays there" {
     var picker: ColorPicker = .{};
     for (0..5) |_| picker.moveRgb(.down);
     try testing.expectEqual(3, picker.row);
+}
+
+test "a narrow terminal: the palettes break into shorter rows, the bars shrink" {
+    var d: tui.testing.Driver(ColorPicker) = try .init(testing.allocator, .{}, .{
+        .program = .{ .size = .{ .width = 20, .height = 16 } },
+    });
+    defer d.deinit();
+    const size = struct {
+        fn of(driver: *tui.testing.Driver(ColorPicker)) !tui.layout.Size {
+            const text = try driver.frameText(testing.allocator);
+            defer testing.allocator.free(text);
+            return tui.layout.size(text);
+        }
+    }.of;
+    // Four to a row, so down is the fifth.
+    try testing.expectEqual(tui.layout.Size{ .width = 16, .height = 8 }, try size(&d));
+    try d.press("down");
+    try testing.expectEqual(tui.Color{ .basic = 5 }, d.model().color);
+    // The 256 have more rows than the terminal: those around the color show.
+    try d.press("tab");
+    for (0..40) |_| try d.press("down");
+    try testing.expect((try size(&d)).height <= 16);
+    try testing.expectEqual(252, d.model().color.indexed);
+    try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "[]") != null);
+    try d.press("tab");
+    try testing.expectEqual(20, (try size(&d)).width);
+    // The far end of the shorter bar is the end of the channel.
+    const bar = try d.zoneAt(d.model().bar_zone, 1);
+    try d.mouse(bar.x + 13, bar.y, .left, .press);
+    try testing.expectEqual(100, d.model().hsv.s);
 }

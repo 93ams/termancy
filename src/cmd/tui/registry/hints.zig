@@ -234,7 +234,9 @@ pub fn over(h: *const Hints, w: *Writer, screen: []const u8) Writer.Error!void {
         try h.styles.typed.paint(&b, typed);
         try h.styles.label.paint(&b, text[typed.len..]);
         next.clearRetainingCapacity();
-        try tui.layout.overlay(&next.writer, current.written(), b.buffered(), target.x, target.y);
+        // Moved left where the terminal ends.
+        const x = @min(target.x, h.size.width -| text.len);
+        try tui.layout.overlay(&next.writer, current.written(), b.buffered(), x, target.y);
         std.mem.swap(Writer.Allocating, &current, &next);
     }
     try w.writeAll(current.written());
@@ -422,4 +424,17 @@ test "inline, a frame taller than the terminal labels the rows on screen" {
     try hints.show(screen.written());
     try testing.expectEqual(2, hints.targets.items.len);
     try testing.expectEqual(2, hints.targets.items[0].index);
+}
+
+test "a label at the right edge keeps within the terminal" {
+    var hints: Hints = plainHints(testing.allocator);
+    hints.alphabet = "ab";
+    hints.size = .{ .width = 5, .height = 1 };
+    defer hints.deinit();
+    try hints.show("\x1b]7700;1;0\x1b\\x\x1b]7700\x1b\\ \x1b]7700;1;1\x1b\\y\x1b]7700\x1b\\ " ++
+        "\x1b]7700;1;2\x1b\\z\x1b]7700\x1b\\");
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try hints.over(&out.writer, "x y z");
+    try testing.expectEqual(5, tui.width.of(out.written()));
 }

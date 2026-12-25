@@ -49,6 +49,49 @@ pub fn beside(want: usize, total: usize) usize {
     return @min(want, @max(total -| 4, total / 2));
 }
 
+/// Lays items out in rows like words: beside one another while they fit in `columns`.
+///
+/// ```zig
+/// var flow: tui.layout.Flow = .{ .columns = terminal_width };
+/// for (items) |item| {
+///     try flow.next(w, tui.width.of(item), "  ");
+///     try style.paintCut(w, item, terminal_width);
+/// }
+/// ```
+pub const Flow = struct {
+    /// Null: all on one row.
+    columns: ?usize,
+    /// Columns used of the current row; null before the first item.
+    used: ?usize = null,
+
+    /// Call before writing an item `item` columns wide: writes `separator`, or a newline
+    /// where the item does not fit after it.
+    pub fn next(flow: *Flow, w: *Writer, item: usize, separator: []const u8) Writer.Error!void {
+        const used = flow.used orelse {
+            flow.used = item;
+            return;
+        };
+        const end = used + width.of(separator) + item;
+        if (flow.columns != null and end > flow.columns.?) {
+            flow.used = item;
+            return w.writeByte('\n');
+        }
+        flow.used = end;
+        try w.writeAll(separator);
+    }
+};
+
+test Flow {
+    var buffer: [64]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    var flow: Flow = .{ .columns = 7 };
+    for ([_][]const u8{ "one", "two", "three", "four" }) |word| {
+        try flow.next(&w, word.len, " ");
+        try w.writeAll(word);
+    }
+    try testing.expectEqualStrings("one two\nthree\nfour", w.buffered());
+}
+
 test "narrower and beside" {
     try testing.expectEqual(null, narrower(null, null));
     try testing.expectEqual(3, narrower(null, 3));

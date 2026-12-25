@@ -35,8 +35,12 @@ const Progress = @This();
 total: u64,
 /// The amount done.
 current: u64 = 0,
-/// Columns of the bar itself.
+/// Columns of the bar itself; fewer where the terminal has no room for them beside the
+/// text (`barWidth`).
 width: usize = 40,
+/// The columns there are, from the last resize; the estimate, then the percentage, are
+/// left out where they do not fit.
+terminal_width: ?usize = null,
 full: []const u8 = "█",
 empty: []const u8 = "░",
 show_percent: bool = true,
@@ -141,6 +145,7 @@ pub fn update(bar: *Progress, msg: tui.Message(Sample)) tui.Cmd {
             return frame;
         },
         .tick => |id| if (id == bar.motion.id) return bar.step(),
+        .resize => |size| bar.terminal_width = size.width,
         else => {},
     }
     return .none;
@@ -153,26 +158,46 @@ pub fn step(bar: *Progress) tui.Cmd {
     return frame;
 }
 
+/// The columns of ` 100%`.
+const percent_width = 5;
+
+/// The columns the bar takes of `columns`: `width`, less what the text beside it needs, by
+/// at most half of them; all of them where even the percentage does not fit.
+pub fn barWidth(bar: *const Progress, columns: usize) usize {
+    var beside: usize = 0;
+    if (bar.show_percent) beside += percent_width;
+    // The estimate as `59m59s`, so the bar does not change width with it.
+    if (bar.show_eta) beside += 8 + tui.width.of(bar.messages.eta);
+    const width = @min(bar.width, @max(columns -| beside, columns / 2));
+    return if (width + percent_width > columns) @min(bar.width, columns) else width;
+}
+
 pub fn view(bar: *const Progress, w: *Writer) Writer.Error!void {
+    const width = if (bar.terminal_width) |columns| bar.barWidth(columns) else bar.width;
+    var left_over = if (bar.terminal_width) |columns| columns -| width else std.math.maxInt(usize);
     const cells: tui.term.live.Cells = .{
         .full = bar.full,
         .empty = bar.empty,
         .partial = if (bar.smooth) tui.term.live.Cells.blocks.partial else &.{},
     };
-    try tui.term.live.writeCells(w, bar.drawn(), bar.width, cells, .{
+    try tui.term.live.writeCells(w, bar.drawn(), width, cells, .{
         .full = bar.styles.full,
         .empty = bar.styles.empty,
         .gradient = bar.gradient,
         .scale_gradient = bar.scale_gradient,
     });
     try bar.styles.text.writeSgr(w);
-    if (bar.show_percent) {
+    if (bar.show_percent and left_over >= percent_width) {
+        left_over -= percent_width;
         try w.print(" {d:>3}%", .{@as(u8, @intFromFloat(@floor(bar.fraction() * 100)))});
     }
     if (bar.show_eta) {
         if (bar.eta()) |left| {
-            try w.print(" {s} ", .{bar.messages.eta});
-            try writeDuration(w, left);
+            var buffer: [128]u8 = undefined;
+            var text: Writer = .fixed(&buffer);
+            text.print(" {s} ", .{bar.messages.eta}) catch {};
+            writeDuration(&text, left) catch {};
+            if (tui.width.of(text.buffered()) <= left_over) try w.writeAll(text.buffered());
         }
     }
     if (bar.styles.text.hasSgr()) try w.writeAll(tui.ansi.reset);
@@ -288,4 +313,30 @@ test "a total of zero is complete" {
     const bar: Progress = .{ .total = 0, .width = 2, .styles = .{ .full = .{}, .empty = .{} } };
     try bar.view(&w);
     try testing.expectEqualStrings("██ 100%", w.buffered());
+}
+
+test "a narrow terminal: the bar shrinks, then the estimate and the percentage go" {
+    var bar: Progress = .{
+        .total = 4,
+        .full = "#",
+        .empty = ".",
+        .styles = .{ .full = .{}, .empty = .{} },
+    };
+    bar.set(0, .fromNanoseconds(0));
+    bar.set(1, .fromNanoseconds(std.time.ns_per_s));
+    var d: tui.testing.Driver(Progress) = try .init(testing.allocator, bar, .{
+        .program = .{ .size = .{ .width = 32, .height = 2 } },
+    });
+    defer d.deinit();
+    try d.expectFrame("####............  25% ETA 3s");
+    try d.resize(.{ .width = 12, .height = 2 });
+    try d.advance(.fromSeconds(1)); // the frame waits to hear how the terminal rewrapped
+    try d.expectFrame("#.....  25%");
+    try d.resize(.{ .width = 8, .height = 2 });
+    try d.advance(.fromSeconds(1)); // the frame waits to hear how the terminal rewrapped
+    try d.expectFrame("##......");
+    // Room for it all: as wide as asked.
+    try d.resize(.{ .width = 80, .height = 2 });
+    try d.advance(.fromSeconds(1)); // the frame waits to hear how the terminal rewrapped
+    try d.expectFrame("##########..............................  25% ETA 3s");
 }

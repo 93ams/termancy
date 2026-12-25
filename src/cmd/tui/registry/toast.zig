@@ -36,6 +36,8 @@ tick_id: u32 = 0x544f_0000, // "TO"
 notes: std.ArrayList(Note) = .empty,
 /// Pushed so far, to number the ticks.
 pushed: u32 = 0,
+/// The terminal's width, from the last resize: longer text wraps.
+terminal_width: ?usize = null,
 styles: Styles = .{},
 
 pub const Level = enum { info, success, warning, @"error" };
@@ -106,6 +108,7 @@ pub fn useTheme(t: *Toast, theme: tui.Theme) void {
 }
 
 pub fn update(t: *Toast, msg: tui.Msg) tui.Cmd {
+    if (msg == .resize) t.terminal_width = msg.resize.width;
     if (msg != .tick) return .none;
     for (t.notes.items, 0..) |note, i| {
         if (note.id != msg.tick) continue;
@@ -115,22 +118,55 @@ pub fn update(t: *Toast, msg: tui.Msg) tui.Cmd {
     return .none;
 }
 
-/// Writes the stack: a line per toast, oldest first; nothing when there are none.
+/// Writes the stack: a line per toast (more where one wraps), oldest first; nothing when
+/// there are none.
 pub fn view(t: *const Toast, w: *Writer) Writer.Error!void {
-    if (t.notes.items.len == 0) return;
-    if (std.meta.eql(t.styles.box, .{})) return t.writeLines(w);
+    return t.writeStack(w, t.notes.items, t.terminal_width);
+}
+
+/// Writes `notes` in the box, within `columns`.
+fn writeStack(
+    t: *const Toast,
+    w: *Writer,
+    notes: []const Note,
+    columns: ?usize,
+) Writer.Error!void {
+    if (notes.len == 0) return;
+    if (std.meta.eql(t.styles.box, .{})) return t.writeLines(w, notes, columns);
     var lines: Writer.Allocating = .init(t.gpa);
     defer lines.deinit();
-    try t.writeLines(&lines.writer);
+    const around = t.styles.box.size("").width;
+    try t.writeLines(&lines.writer, notes, if (columns) |c| c -| around else null);
     try t.styles.box.render(w, lines.written());
 }
 
-fn writeLines(t: *const Toast, w: *Writer) Writer.Error!void {
-    for (t.notes.items, 0..) |note, i| {
+fn writeLines(
+    t: *const Toast,
+    w: *Writer,
+    notes: []const Note,
+    columns: ?usize,
+) Writer.Error!void {
+    for (notes, 0..) |note, i| {
         if (i > 0) try w.writeByte('\n');
         const look = t.styles.of(note.level);
         try look.style.paint(w, look.mark);
-        try w.writeAll(note.text);
+        const indent = tui.width.of(look.mark);
+        const limit = @max((columns orelse {
+            try w.writeAll(note.text);
+            continue;
+        }) -| indent, 1);
+        var lines = std.mem.splitScalar(u8, note.text, '\n');
+        var first = true;
+        while (lines.next()) |line| {
+            var rows: tui.width.Wrapper = .init(line, limit);
+            while (rows.next()) |row| : (first = false) {
+                if (!first) {
+                    try w.writeByte('\n');
+                    try w.splatByteAll(' ', indent);
+                }
+                try w.writeAll(row.bytes);
+            }
+        }
     }
 }
 
@@ -146,7 +182,12 @@ pub fn over(
     if (t.notes.items.len == 0) return w.writeAll(screen);
     var stack: Writer.Allocating = .init(t.gpa);
     defer stack.deinit();
-    try t.view(&stack.writer);
+    // The oldest are left out where the screen has no rows for all.
+    for (0..t.notes.items.len) |first| {
+        stack.clearRetainingCapacity();
+        try t.writeStack(&stack.writer, t.notes.items[first..], size.width);
+        if (tui.layout.size(stack.written()).height <= size.height) break;
+    }
     const block = tui.layout.size(stack.written());
     const right = t.corner == .top_right or t.corner == .bottom_right;
     const bottom = t.corner == .bottom_left or t.corner == .bottom_right;
@@ -280,4 +321,14 @@ test "over: the screen beside the stack keeps its zones" {
     try testing.expectEqual(1, d.model().clicked.?);
     // The marks are laid out, never written to the terminal.
     try testing.expect(std.mem.indexOf(u8, d.output.written(), "\x1b]7700") == null);
+}
+
+test "a long toast wraps to the terminal" {
+    var toasts: Toast = .{ .gpa = testing.allocator, .styles = plain(), .terminal_width = 10 };
+    defer toasts.deinit();
+    _ = try toasts.push(.info, "saved the file");
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try toasts.view(&out.writer);
+    try testing.expectEqualStrings("• saved\n  the file", out.written());
 }

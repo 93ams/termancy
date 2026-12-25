@@ -278,8 +278,11 @@ too_few_message: ?[]const u8 = null,
 messages: *const tui.Messages = &.english,
 /// A line of key hints below the fields.
 show_help: bool = true,
-/// Columns a page takes in the `columns` layout.
+/// Columns a page takes in the `columns` layout; the terminal's at most, which also has
+/// fewer pages side by side where they do not fit.
 column_width: usize = 30,
+/// The terminal's width, from the last resize.
+terminal_width: ?usize = null,
 status: Status = .active,
 /// Why the focused field is not valid, for the kinds without a message of their own.
 problem: ?[]const u8 = null,
@@ -421,6 +424,7 @@ pub fn update(form: *Form, msg: tui.Msg) tui.Cmd {
             .select => |*s| if (s.filtering) s.typeFilter(text),
             else => {},
         },
+        .resize => |size| form.resize(size),
         else => switch (form.fields[form.focus].kind) {
             .file => |picker| return form.filePicked(picker.update(msg)),
             else => {},
@@ -428,6 +432,28 @@ pub fn update(form: *Form, msg: tui.Msg) tui.Cmd {
     }
     return .none;
 }
+
+/// Gives every field the columns there are for it.
+fn resize(form: *Form, size: tui.Size) void {
+    form.terminal_width = size.width;
+    var within = size;
+    within.width = @intCast(form.columns().?);
+    for (form.fields) |*field| switch (field.kind) {
+        .input => |*input| input.resize(within.width),
+        .text => |*area| _ = area.update(.{ .resize = within }),
+        .file => |picker| _ = picker.update(.{ .resize = within }),
+        else => {},
+    };
+}
+
+/// The columns there are for a field: the terminal's, or a page's in the `columns` layout.
+fn columns(form: *const Form) ?usize {
+    if (form.pages.len == 0 or form.layout != .columns) return form.terminal_width;
+    return tui.layout.narrower(form.column_width, form.terminal_width).? -| column_gap;
+}
+
+/// After each page of the `columns` layout.
+const column_gap = 2;
 
 fn handleKey(form: *Form, key: tui.input.Key) tui.Cmd {
     const field = &form.fields[form.focus];
@@ -707,7 +733,7 @@ fn problemOf(form: *const Form, i: usize) []const u8 {
 
 pub fn view(form: *const Form, w: *Writer) Writer.Error!void {
     if (form.title.len > 0) {
-        try form.styles.title.paint(w, form.title);
+        try form.styles.title.paintWrapped(w, form.title, form.terminal_width);
         try w.writeAll("\n\n");
     }
     if (form.pages.len == 0) {
@@ -725,7 +751,7 @@ pub fn view(form: *const Form, w: *Writer) Writer.Error!void {
     }
     if (form.show_help) {
         try w.writeAll("\n\n");
-        try form.styles.help.paint(w, form.helpLine());
+        try form.styles.help.paintWrapped(w, form.helpLine(), form.terminal_width);
     }
 }
 
@@ -752,10 +778,10 @@ fn tooFew(form: *const Form) []const u8 {
 fn viewPage(form: *const Form, w: *Writer, page: usize) Writer.Error!void {
     const p = form.pages[page];
     if (p.title.len > 0) {
-        try form.styles.title.paint(w, p.title);
+        try form.styles.title.paintWrapped(w, p.title, form.columns());
         try w.writeByte('\n');
         if (p.description.len > 0) {
-            try form.styles.description.paint(w, p.description);
+            try form.styles.description.paintWrapped(w, p.description, form.columns());
             try w.writeByte('\n');
         }
         try w.writeByte('\n');
@@ -764,10 +790,12 @@ fn viewPage(form: *const Form, w: *Writer, page: usize) Writer.Error!void {
     try form.viewRange(w, range.start, range.end);
 }
 
-fn viewColumns(form: *const Form, w: *Writer, columns: usize) Writer.Error!void {
+fn viewColumns(form: *const Form, w: *Writer, wanted: usize) Writer.Error!void {
     // Each page drawn as a block `column_width` wide, the blocks of a row joined side by
-    // side, `columns` pages a row (four at most).
-    const per_row = @min(columns, 4);
+    // side, `wanted` pages a row (four at most, and as many as fit).
+    const page_width = tui.layout.narrower(form.column_width, form.terminal_width).?;
+    const fitting = (form.terminal_width orelse std.math.maxInt(usize)) / @max(page_width, 1);
+    const per_row = @min(wanted, 4, @max(fitting, 1));
     var page: usize = 0;
     while (page < form.pages.len) {
         if (page > 0) try w.writeAll("\n\n");
@@ -780,8 +808,8 @@ fn viewColumns(form: *const Form, w: *Writer, columns: usize) Writer.Error!void 
             form.viewPage(&block, page + i) catch {};
             var out: Writer = .fixed(&storage[i]);
             const style: tui.Style = .{
-                .width = form.column_width,
-                .padding = .{ .right = 2 },
+                .width = page_width,
+                .padding = .{ .right = column_gap },
             };
             style.render(&out, block.buffered()) catch {};
             blocks[i] = out.buffered();
@@ -803,12 +831,16 @@ fn viewRange(form: *const Form, w: *Writer, from: usize, to: usize) Writer.Error
             form.styles.focused_label
         else
             form.styles.label;
-        try label.paint(w, field.label);
         const typed = field.kind == .input or field.kind == .text;
-        if (field.required and typed) try label.paint(w, " *");
+        var starred: [512]u8 = undefined;
+        const name = if (field.required and typed)
+            std.fmt.bufPrint(&starred, "{s} *", .{field.label}) catch field.label
+        else
+            field.label;
+        try label.paintWrapped(w, name, form.columns());
         if (field.description.len > 0) {
             try w.writeByte('\n');
-            try form.styles.description.paint(w, field.description);
+            try form.styles.description.paintWrapped(w, field.description, form.columns());
         }
         if (field.kind == .note) continue;
         try w.writeByte('\n');
@@ -822,27 +854,34 @@ fn viewRange(form: *const Form, w: *Writer, from: usize, to: usize) Writer.Error
             .file => |picker| if (focused) {
                 try picker.view(w);
             } else if (picker.chosen) |path| {
-                try form.styles.option.paint(w, path);
+                try form.styles.option.paintCut(w, path, form.columns());
             },
             .note => unreachable,
         }
         if (focused) if (form.problem) |problem| {
             try w.writeByte('\n');
-            try form.styles.@"error".paint(w, problem);
+            try form.styles.@"error".paintWrapped(w, problem, form.columns());
         };
     }
 }
 
+/// The columns there are for text after `used` columns.
+fn roomAfter(form: *const Form, used: usize) ?usize {
+    return if (form.columns()) |total| total -| used else null;
+}
+
 fn viewChoice(form: *const Form, w: *Writer, choice: Choice) Writer.Error!void {
+    var flow: tui.layout.Flow = .{ .columns = form.columns() };
+    const room = form.roomAfter(2);
     for (choice.options, 0..) |option, i| {
-        if (i > 0) try w.writeByte(' ');
+        try flow.next(w, tui.width.of(option) + 2, " ");
         if (i == choice.index) {
             try form.styles.chosen.paint(w, "[");
-            try form.styles.chosen.paint(w, option);
+            try form.styles.chosen.paintCut(w, option, room);
             try form.styles.chosen.paint(w, "]");
         } else {
             try w.writeByte(' ');
-            try form.styles.option.paint(w, option);
+            try form.styles.option.paintCut(w, option, room);
             try w.writeByte(' ');
         }
     }
@@ -854,10 +893,11 @@ fn viewSelect(
     s: *const Select,
     focused: bool,
 ) Writer.Error!void {
-    if (!focused) return form.styles.chosen.paint(w, s.selected());
+    if (!focused) return form.styles.chosen.paintCut(w, s.selected(), form.columns());
+    const room = form.roomAfter(2);
     if (s.filtering or s.filter_len > 0) {
         try form.styles.description.paint(w, "/");
-        try w.writeAll(s.query());
+        try tui.width.truncateLeft(w, s.query(), room orelse s.query().len, "…");
         if (s.filtering) try (tui.Style{ .reverse = true }).paint(w, " ");
         try w.writeByte('\n');
     }
@@ -869,10 +909,10 @@ fn viewSelect(
         shown += 1;
         if (i == s.index) {
             try form.styles.cursor.paint(w, "> ");
-            try form.styles.chosen.paint(w, s.options[i]);
+            try form.styles.chosen.paintCut(w, s.options[i], room);
         } else {
             try w.writeAll("  ");
-            try form.styles.option.paint(w, s.options[i]);
+            try form.styles.option.paintCut(w, s.options[i], room);
         }
     }
 }
@@ -884,24 +924,24 @@ fn viewMultiSelect(
     focused: bool,
 ) Writer.Error!void {
     if (!focused) {
-        var any = false;
+        var flow: tui.layout.Flow = .{ .columns = form.columns() };
         for (m.options, 0..) |option, i| if (m.isChosen(i)) {
-            if (any) try w.writeAll(", ");
-            any = true;
-            try form.styles.chosen.paint(w, option);
+            try flow.next(w, tui.width.of(option), ", ");
+            try form.styles.chosen.paintCut(w, option, form.columns());
         };
-        if (!any) try form.styles.description.paint(w, form.messages.none);
+        if (flow.used == null) try form.styles.description.paint(w, form.messages.none);
         return;
     }
+    const room = form.roomAfter(6);
     for (m.options[0..@min(m.options.len, 64)], 0..) |option, i| {
         if (i > 0) try w.writeByte('\n');
         if (i == m.cursor) try form.styles.cursor.paint(w, "> ") else try w.writeAll("  ");
         if (m.isChosen(i)) {
             try form.styles.chosen.paint(w, "[•] ");
-            try form.styles.chosen.paint(w, option);
+            try form.styles.chosen.paintCut(w, option, room);
         } else {
             try form.styles.option.paint(w, "[ ] ");
-            try form.styles.option.paint(w, option);
+            try form.styles.option.paintCut(w, option, room);
         }
     }
 }
@@ -909,13 +949,18 @@ fn viewMultiSelect(
 fn viewConfirm(form: *const Form, w: *Writer, c: Confirm, focused: bool) Writer.Error!void {
     const on = if (focused) form.styles.button else form.styles.chosen;
     const off = form.styles.blurred_button;
-    try (if (c.value) on else off).paint(w, " ");
-    try (if (c.value) on else off).paint(w, c.affirmative orelse form.messages.yes);
-    try (if (c.value) on else off).paint(w, " ");
-    try w.writeByte(' ');
-    try (if (!c.value) on else off).paint(w, " ");
-    try (if (!c.value) on else off).paint(w, c.negative orelse form.messages.no);
-    try (if (!c.value) on else off).paint(w, " ");
+    const labels = [2][]const u8{
+        c.affirmative orelse form.messages.yes,
+        c.negative orelse form.messages.no,
+    };
+    var flow: tui.layout.Flow = .{ .columns = form.columns() };
+    for (labels, [2]bool{ c.value, !c.value }) |label, chosen| {
+        const style = if (chosen) on else off;
+        try flow.next(w, tui.width.of(label) + 2, " ");
+        try style.paint(w, " ");
+        try style.paintCut(w, label, form.roomAfter(2));
+        try style.paint(w, " ");
+    }
 }
 
 const testing = std.testing;
@@ -1207,4 +1252,45 @@ test "asked plainly: a follow-up shows for its answer; the end of input cancels"
     try fields[2].kind.text.setValue("");
     _ = try askTyped(&arena, &last, "");
     try testing.expectEqual(Status.canceled, last.status);
+}
+
+test "a narrow terminal: labels wrap, options and buttons break into rows, columns stack" {
+    var fields = [_]Field{
+        .{ .label = "Your full name", .required = true, .kind = .{ .input = .{
+            .gpa = testing.allocator,
+        } } },
+        .{ .label = "Size", .kind = .{ .choice = .{
+            .options = &.{ "small", "medium", "large" },
+        } } },
+        .{ .label = "Sure", .kind = .{ .confirm = .{
+            .affirmative = "Certainly",
+            .negative = "Never",
+        } } },
+    };
+    defer for (&fields) |*field| field.deinit();
+    var d: tui.testing.Driver(Form) = try .init(testing.allocator, .{
+        .fields = &fields,
+        .pages = &.{ .{ .count = 2 }, .{ .count = 1 } },
+        .layout = .{ .columns = 2 },
+        .column_width = 18,
+        .show_help = false,
+    }, .{ .program = .{ .size = .{ .width = 14, .height = 30 } } });
+    defer d.deinit();
+    try d.typeText("Ada Lovelace");
+    const narrow = "Your full\nname *\n>  Lovelace\n\nSize\n[small]\n medium\n" ++
+        " large\n\nSure\n Certainly\n Never\n";
+    try expectTrimmed(&d, narrow);
+    try d.resize(.{ .width = 40, .height = 30 });
+    try expectTrimmed(&d, "Your full name *  Sure\n> Ada Lovelace     Certainly\n" ++
+        "                   Never\nSize\n[small]  medium\n large\n");
+}
+
+/// The frame without its rows' trailing spaces.
+fn expectTrimmed(d: *tui.testing.Driver(Form), expected: []const u8) !void {
+    const text = try d.frameText(testing.allocator);
+    defer testing.allocator.free(text);
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try tui.testing.writeTrimmed(&out.writer, text);
+    try testing.expectEqualStrings(expected, out.written());
 }

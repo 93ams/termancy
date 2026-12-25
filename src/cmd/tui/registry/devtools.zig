@@ -170,19 +170,34 @@ pub fn over(
 
     var lines: Writer.Allocating = .init(d.gpa);
     defer lines.deinit();
-    try d.writePanel(&lines.writer, frame.zones.spans.items.len, focus);
     var panel: Writer.Allocating = .init(d.gpa);
     defer panel.deinit();
     var style = d.styles.panel;
     // `width` leaves out the border, `max_width` does not.
     style.width = @min(panel_width, d.size.width) -| 2;
     style.max_width = d.size.width;
+    style.max_height = d.size.height;
+    // The oldest messages go first where the panel is taller than the screen.
+    for (0..d.log_count + 1) |skipped| {
+        lines.clearRetainingCapacity();
+        try d.writePanel(&lines.writer, frame.zones.spans.items.len, focus, skipped);
+        var whole = style;
+        whole.max_height = null;
+        if (whole.size(lines.written()).height <= d.size.height) break;
+    }
     try style.render(&panel.writer, lines.written());
     const x = d.size.width -| tui.layout.size(panel.written()).width;
     try tui.layout.overlay(w, marked.written(), panel.written(), x, 0);
 }
 
-fn writePanel(d: *const DevTools, w: *Writer, spans: usize, focus: ?tui.focus.Ring) !void {
+/// The panel's text, without the `skipped` oldest messages.
+fn writePanel(
+    d: *const DevTools,
+    w: *Writer,
+    spans: usize,
+    focus: ?tui.focus.Ring,
+    skipped: usize,
+) !void {
     try d.styles.title.paint(w, "devtools");
     if (d.stats) |stats| {
         const us: u64 = @intCast(@max(@divTrunc(stats.duration.nanoseconds, 1000), 0));
@@ -209,7 +224,7 @@ fn writePanel(d: *const DevTools, w: *Writer, spans: usize, focus: ?tui.focus.Ri
         try w.print("part {d} of {d}", .{ ring.index + 1, ring.count });
     }
     try d.styles.label.paint(w, "\nmessages");
-    for (0..d.log_count) |i| {
+    for (skipped..d.log_count) |i| {
         const at = (d.log_next + log_len - d.log_count + i) % log_len;
         try w.print("\n{s}", .{d.log[at].text[0..d.log[at].len]});
     }
@@ -441,4 +456,20 @@ test "a wrapped model keeps its background work and its filter" {
     defer d.deinit();
     try d.typeText("129");
     try d.expectFrame("30");
+}
+
+test "messages that wrap on a narrow terminal leave room by dropping the oldest" {
+    var d: tui.testing.Driver(Wrap(Demo)) = try .init(testing.allocator, .{
+        .model = .{},
+        .tools = plainTools(),
+    }, .{ .program = .{ .size = .{ .width = 24, .height = 12 } } });
+    defer d.deinit();
+    try d.press("f12");
+    for (0..8) |_| try d.press("ctrl+shift+alt+f11");
+    try d.press("f10");
+    const text = try d.frameText(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expect(tui.layout.size(text).height <= 12);
+    try testing.expect(tui.layout.size(text).width <= 24);
+    try d.expectFrameContains("key f10");
 }

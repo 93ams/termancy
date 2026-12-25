@@ -60,7 +60,7 @@ prompt: []const u8 = "┃ ",
 placeholder: []const u8 = "",
 /// The most characters (grapheme clusters, line breaks included) the text may hold.
 char_limit: ?usize = null,
-/// The most lines (rows, with `width`) shown; null shows them all.
+/// The most lines (rows, when they wrap) shown; null shows as many as the terminal does.
 height: ?usize = null,
 /// The most columns a row takes, prompt and line number included: longer lines wrap.
 /// Null: up to the terminal's. Call `scroll` after changing it.
@@ -68,6 +68,8 @@ width: ?usize = null,
 /// The columns there are, which bound `width`: the terminal's, from the last resize, or
 /// what a parent gives the textarea in a `.resize`.
 terminal_width: ?usize = null,
+/// The rows there are, the same way, the search bar's included.
+terminal_height: ?usize = null,
 /// The most lines the text may have: what is typed or pasted stops at a line break past
 /// them.
 max_lines: ?usize = null,
@@ -301,6 +303,7 @@ pub fn update(area: *Textarea, msg: tui.Msg) tui.Cmd {
         } else area.insert(text) catch {},
         .resize => |size| {
             area.terminal_width = size.width;
+            area.terminal_height = size.height;
             area.scroll();
         },
         else => {},
@@ -411,10 +414,17 @@ fn moveLine(area: *Textarea, direction: Direction) void {
 /// Scrolls so the cursor's row is shown.
 pub fn scroll(area: *Textarea) void {
     area.fitSearch();
-    const height = area.height orelse return;
+    const height = area.rowLimit() orelse return;
     const row = area.cursorRow();
     if (row < area.offset) area.offset = row;
     if (row >= area.offset + height) area.offset = row + 1 - @max(height, 1);
+}
+
+/// The most rows shown; null before a resize, without a `height`.
+fn rowLimit(area: *const Textarea) ?usize {
+    const rows = area.terminal_height orelse return area.height;
+    const bar: usize = if (!area.searching()) 0 else if (area.search.?.replacing) 2 else 1;
+    return tui.layout.narrower(area.height, @max(rows -| bar, 1));
 }
 
 /// Gives the search bar the textarea's columns.
@@ -578,7 +588,7 @@ pub fn viewWith(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error
 
 fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!void {
     const text = area.value();
-    const last = if (area.height) |height| area.offset + height else std.math.maxInt(usize);
+    const last = if (area.rowLimit()) |height| area.offset + height else std.math.maxInt(usize);
     const line = lineOf(text, area.cursor);
     var it = area.viewRows();
     var index: usize = 0;
@@ -601,7 +611,8 @@ fn writeText(area: *const Textarea, w: *Writer, styler: ?Styler) Writer.Error!vo
         }
     }
     const filler = area.end_of_buffer orelse return;
-    const height = area.height orelse return;
+    if (area.height == null) return;
+    const height = area.rowLimit().?;
     while (shown < height) : (shown += 1) {
         try w.writeByte('\n');
         try writeGutter(w, styler, null);
@@ -716,8 +727,8 @@ fn searchKey(area: *Textarea, key: tui.input.Key) bool {
         search.useMessages(area.messages);
         area.search = search;
     }
-    area.fitSearch();
     if (replace) area.search.?.openReplace() else area.search.?.openFind();
+    area.scroll();
     return true;
 }
 
@@ -1210,4 +1221,18 @@ test "a space at the edge that ends the line goes to the next row, with the curs
     try testing.expectEqual(Position{ .row = 1, .column = 1 }, d.model().cursorPosition());
     try d.typeText("e");
     try d.expectFrame("abcd \ne ");
+}
+
+test "a text taller than the terminal scrolls to the cursor" {
+    var d: Driver = try .init(testing.allocator, .{
+        .gpa = testing.allocator,
+        .prompt = "",
+    }, .{ .program = .{ .size = .{ .width = 10, .height = 3 } } });
+    defer d.deinit();
+    for (0..5) |i| {
+        if (i > 0) try d.press("enter");
+        try d.typeText(&.{'a' + @as(u8, @intCast(i))});
+    }
+    try d.expectFrame("c\nd\ne ");
+    try testing.expectEqual(2, d.model().cursorPosition().row);
 }

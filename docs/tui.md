@@ -261,7 +261,8 @@ it owns its model.
   events: keys from its keymap and the usual ones, clicks, drags, and the wheel anywhere and
   on its zones' parts, resizes, pastes, focus, and time passing, restarting it when it
   quits. After each event it checks that nothing failed, the `invariant` if given, and with
-  `fit` that the frame fits the terminal; the testing allocator finds leaks. A failure
+  `fit` that the frame fits the terminal (from `fit_size` up, for a model that needs some
+  room); the testing allocator finds leaks. A failure
   prints the seed, the step, and the events to replay; `trace` prints them as they happen,
   for a panic. `zig build test` runs every component that runs on its own a little;
   `zig build monkey` runs them at length, seed after seed.
@@ -273,6 +274,17 @@ Components are not part of the module. `termancy tui add select` copies `select.
 `termancy tui diff` and `termancy tui add` (which refuses to overwrite your edits) keep you in
 touch with upstream. `termancy ui demo <component>` runs one on sample data, and `--svg` draws
 it.
+
+Components keep to the terminal, whose size they take from `.resize`: forward it to the ones
+in a model, less what the rest of the view takes of it. A `width` you set is bounded by it.
+Text wraps or is cut with `…`, text inputs scroll sideways to the cursor, bars shrink, and a
+table leaves out the columns farthest from the focused one (left and right reach them; h and
+l in a `treetable`). `zig build monkey` checks this down to 6 columns by 8 rows, but for
+`calendar` and `datepicker` (20 columns), `colorpicker` (8 columns by 16 rows), and the
+height of a `form`, which does not scroll: give it `pages` where its fields need more rows
+than there are. `term.layout` has the parts to do the same: `narrower`, `beside` (a label
+next to something that needs room), and `Flow` (items in rows, like words), with
+`Style.paintWrapped`, `Style.paintCut`, and `Style.within`.
 
 | component | |
 |---|---|
