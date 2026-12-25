@@ -319,6 +319,7 @@ Spec fields, each adding only what it names:
 |---|---|
 | `.confirm = "Delete it?"` | asks first, and `-y`/`--yes`; without a terminal it refuses rather than hangs. `.confirm = true` adds only `-y`/`--yes`, and the handler asks with `ctx.confirm(fmt, args)` |
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
+| `.resumable = true` | `--resume`, for a flow run with `runResumable`. See [Resuming a flow](#resuming-a-flow) |
 | `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. `ctx.rows(Row)` does it [for rows as they come](#rows-as-they-come). Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
@@ -553,9 +554,48 @@ const deploy: cli.Flow(Deploy, Step) = .{ .start = .where, .steps = .{
 - The graph is checked when compiled, and `cli.flow.writeMermaid` draws it.
 - Questions are asked in plain lines, or with the `prompts` component (`App.asker`) for menus,
   inputs, and forms. `cli.flow.Script` answers them in tests.
-- `runFrom` starts at a given step, to resume a flow whose state was saved.
+- `runFrom` starts at a given step, for a program that keeps the state itself.
 
 `termancy cli add <name> --flow` writes one.
+
+### Resuming a flow
+
+With `.resumable = true` in the command and `flow.runResumable(ctx, &state, .{})` in place of
+`flow.run(ctx, &state)`, a flow that failed, was interrupted, or was killed goes on where it
+stopped:
+
+```text
+$ app deploy --env production
+✓ Build (41s)
+✗ Release: connection refused
+--resume goes on from "Release"
+$ app deploy --resume
+✓ Release (2s)
+```
+
+- **What is saved:** the step and the state, before each step, in `flow-<command path>.json` in
+  the app's state directory (`cli.dirs`), replaced atomically and readable by its owner only.
+  Success deletes it. When it cannot be written, a warning says so and the flow goes on.
+- **The step that was running runs again** from its start. An action that may be cut short must
+  bear being repeated.
+- **Undo:** a failed action still undoes the ones before it, and the flow then resumes at the
+  first of those, to do them again. An action without `.undo` stays done, and runs again only when
+  it comes after that one. An `.undo` should take back what its action wrote into the state, too.
+  A flow that was killed, or stopped by Ctrl-C without `cancel_on_interrupt`, undid nothing: it
+  resumes where it was, and still undoes the earlier actions should a later one fail.
+- **Secrets are never written:** the fields the specs of the command's flags mark `.secret`
+  (`.internal` ones too) and those of questions with `.secret = true`. A resumed flow asks for them again, or takes the flag. When it can do
+  neither, it exits 2 and names the flag. Name in `.unsaved` (`.{ .unsaved = &.{"server.key"} }`)
+  the secrets nothing marks as such and the fields JSON cannot hold, such as a client. What was
+  not asked for is, on resuming, as the handler set it.
+- **Flags on the command line** win over what was saved, to put a wrong answer right. Required
+  flags and arguments have to be given again.
+- **Another version** of the graph (steps, their order, questions, undos) or of the state's type
+  refuses the file: run without `--resume`, which starts over. A change inside an action is not
+  noticed.
+- **`--dry-run`** writes and deletes nothing. With `--resume` it reports what is left to do.
+- A command has one saved state, so a second run replaces the first's. `ctx.lock` keeps two from
+  running at once.
 
 ## Translation
 

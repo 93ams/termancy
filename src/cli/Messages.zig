@@ -167,6 +167,19 @@ flow_unanswered: []const u8 = "{0}: no answer; pass --{1}",
 /// `--fields`, `--sort`, or `-o csv` with a value that is not the command's rows.
 columns_no_rows: []const u8 = "--fields, --sort, and -o csv do not apply to this output",
 flow_canceled: []const u8 = "canceled; nothing more was done",
+/// After a resumable flow stopped. {0} a step's title.
+flow_saved: []const u8 = "--resume goes on from \"{0}\"",
+/// {0} the command path.
+flow_nothing_saved: []const u8 = "\"{0}\" has nothing to resume",
+/// {0} the command path.
+flow_saved_differs: []const u8 = "what \"{0}\" saved is damaged or from another version; run it " ++
+    "without --resume",
+/// {0} an error.
+flow_unsaved: []const u8 = "cannot save how far this gets, so --resume will not work: {0}",
+/// Between two runs under `--watch`.
+watch_waiting: []const u8 = "waiting for changes",
+/// {0} the exit status of the run, not 0.
+watch_failed: []const u8 = "exit status {0}; waiting for changes",
 /// {0} the app, {1} the panic message (`crash.handler`).
 crashed: []const u8 = "{0} crashed: {1}",
 /// {0} the crash report's path.
@@ -203,6 +216,8 @@ search_none: []const u8 = "no command mentions \"{0}\"",
 quiet_flag: []const u8 = "Suppress warnings",
 yes_flag: []const u8 = "Answer yes to the confirmation",
 dry_run_flag: []const u8 = "Show what would change, without changing anything",
+resume_flag: []const u8 = "Go on where the last run stopped",
+watch_flag: []const u8 = "Run again when a file it uses changes",
 output_flag: []const u8 = "Output format",
 fields_flag: []const u8 = "Only these fields, in this order",
 sort_flag: []const u8 = "Order by this field; -<field> for descending",

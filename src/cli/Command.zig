@@ -162,6 +162,11 @@ confirm: ?[]const u8 = null,
 exit_statuses: []const ExitStatus = &.{},
 /// The command has a `--dry-run` flag; `ctx.dry_run` says whether it was given.
 dry_run: bool = false,
+/// The command has a `--resume` flag, for a flow it runs with `Flow.runResumable`.
+resumable: bool = false,
+/// The fields of the flags struct marked `.secret`, `.internal` ones too, with `.resumable`.
+/// Internal.
+secret_state: []const []const u8 = &.{},
 /// The command has `-o`/`--output text|json|yaml`; `ctx.render` writes a value in it.
 output: bool = false,
 /// The rows the command hands to `ctx.render` can be chosen from: `--fields`, `--sort`, and

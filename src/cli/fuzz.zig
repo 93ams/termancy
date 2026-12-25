@@ -1,6 +1,7 @@
 //! Coverage-guided fuzz tests of `cli`'s parsers of untrusted input: the messages an MCP
-//! client sends (`mcp.zig`), and the reports of progress in what a command writes
-//! (`progress.zig`). See `sys/fuzz.zig` for how to run them and add regressions.
+//! client sends (`mcp.zig`), the reports of progress in what a command writes
+//! (`progress.zig`), and the saved state of a flow (`flow_state.zig`). See
+//! `sys/fuzz.zig` for how to run them and add regressions.
 //! A test root of its own, which `zig build unit` runs too: the fuzzer needs LLVM, which
 //! takes minutes over the library's other tests.
 
@@ -8,6 +9,7 @@ const std = @import("std");
 const testing = std.testing;
 const mcp = @import("cli").mcp;
 const progress = @import("cli").internal.progress;
+const flow_state = @import("cli").internal.flow_state;
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -58,4 +60,18 @@ test "fuzz: reports of progress" {
         input("K18446744073709551615 18446744073709551616 x\nKK3 4\n\n"),
     };
     try testing.fuzz({}, fuzzProgress, .{ .corpus = &seeds });
+}
+
+fn fuzzFlowState(_: void, smith: *testing.Smith) anyerror!void {
+    var buffer: [2048]u8 = undefined;
+    try flow_state.fuzzParse(buffer[0..smith.slice(&buffer)]);
+}
+
+test "fuzz: the saved state of a flow" {
+    const seeds = comptime [_][]const u8{
+        input("{\"version\":\"x\",\"step\":\"a\",\"done\":[\"b\"],\"withheld\":[]," ++
+            "\"state\":{\"env\":\"production\",\"server.host\":[104,255]," ++
+            "\"server.port\":\"65535\",\"tags\":[\"a\",\"\"],\"ratio\":1e-5}}"),
+    };
+    try testing.fuzz({}, fuzzFlowState, .{ .corpus = &seeds });
 }

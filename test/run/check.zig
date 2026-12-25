@@ -5,6 +5,8 @@
 const std = @import("std");
 const Io = std.Io;
 
+const native_os = @import("builtin").os.tag;
+
 const Check = struct {
     arena: std.mem.Allocator,
     io: Io,
@@ -42,14 +44,60 @@ const Check = struct {
             var run = try check.start(&.{ "stream", "-o", case[0] });
             const begun: Io.Timestamp = .now(check.io, .awake);
             try run.expectStart(case[1]);
-            run.reader.deinit();
-            run.child.stdout.?.close(check.io);
-            run.child.stdout = null;
-            const term = try run.child.wait(check.io);
-            try expect(term == .exited and term.exited == 141);
+            try expect(try run.end() == 141);
             // Long before the command's own end.
             try expect(begun.untilNow(check.io, .awake).toMilliseconds() < 15_000);
         }
+    }
+
+    /// A flow goes on after the process that ran it was killed, and after Ctrl-C.
+    fn resumes(check: *const Check) !void {
+        var killed = try check.start(&.{"install"});
+        try killed.expectStart("copied 1\nregistered\nstarting wait\n");
+        killed.reader.deinit();
+        killed.child.kill(check.io);
+        // What the killed run did is undone when the resumed one fails, and done again then.
+        try check.expectOutput(
+            &.{ "install", "--resume", "--how", "fail" },
+            1,
+            "starting fail\nremoved 1\n",
+        );
+        try check.expectOutput(
+            &.{ "install", "--resume", "--how", "work" },
+            0,
+            "copied 2\nregistered\nstarting work\n",
+        );
+        try check.expectOutput(&.{ "install", "--resume" }, 1, "");
+        if (native_os == .windows) return;
+
+        var stopped = try check.start(&.{"install"});
+        try stopped.expectStart("copied 1\nregistered\nstarting wait\n");
+        try std.posix.kill(stopped.child.id.?, .INT);
+        try stopped.expectStart("copied 1\nregistered\nstarting wait\nremoved 1\n");
+        try expect(try stopped.end() == 130);
+        try check.expectOutput(
+            &.{ "install", "--resume", "--how", "work" },
+            0,
+            "copied 2\nregistered\nstarting work\n",
+        );
+    }
+
+    fn expectOutput(
+        check: *const Check,
+        args: []const []const u8,
+        status: u8,
+        out: []const u8,
+    ) !void {
+        const ended = try std.process.run(check.arena, check.io, .{
+            .argv = try std.mem.concat(check.arena, []const u8, &.{ &.{check.exe}, args }),
+            .environ_map = &check.environ,
+        });
+        if (ended.term == .exited and ended.term.exited == status and
+            std.mem.eql(u8, ended.stdout, out)) return;
+        std.debug.print("{any}\nexpected {d}:\n{s}\ngot:\n{s}\n{s}\n", .{
+            ended.term, status, out, ended.stdout, ended.stderr,
+        });
+        return error.Unexpected;
     }
 };
 
@@ -58,6 +106,15 @@ const Run = struct {
     child: std.process.Child,
     buffer: *Io.File.MultiReader.Buffer(1),
     reader: *Io.File.MultiReader,
+
+    /// Stops reading, and waits for the exit status.
+    fn end(run: *Run) !u8 {
+        run.reader.deinit();
+        run.child.stdout.?.close(run.check.io);
+        run.child.stdout = null;
+        const term = try run.child.wait(run.check.io);
+        return if (term == .exited) term.exited else error.Unexpected;
+    }
 
     /// Waits for standard output to begin with `text`.
     fn expectStart(run: *Run, text: []const u8) !void {
@@ -86,8 +143,9 @@ pub fn main(init: std.process.Init) !void {
         .exe = args[2],
         .environ = .init(arena),
     };
-    for ([_][]const u8{ "HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "LOCALAPPDATA", "TEMP" }) |name| {
+    for ([_][]const u8{ "HOME", "XDG_STATE_HOME", "LOCALAPPDATA", "TEMP" }) |name| {
         try check.environ.put(name, check.dir);
     }
     try check.streams();
+    try check.resumes();
 }

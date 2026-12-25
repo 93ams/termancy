@@ -56,6 +56,34 @@
 //! and a question names a field the state has, of a type that can be asked. A loop is
 //! allowed (retry, ask again) and bounded by `max_steps`.
 //!
+//! ## Resuming
+//!
+//! `runResumable` in place of `run`, in a command with `.resumable = true`, keeps what it
+//! needs to go on in the app's state directory: the step it is at and the state, written
+//! before each step and deleted when the flow ends. After a failure, Ctrl-C, or a kill,
+//! `--resume` runs the rest:
+//!
+//! - The step that was running runs again from its start, so an action that may be cut short
+//!   must bear being repeated. `--resume` with nothing saved fails; a run without it starts
+//!   over and replaces what was saved.
+//! - **Undo** works as ever: when an action fails, those done before it are undone, and the
+//!   flow resumes at the first of those undone, so that they are done again. What has no
+//!   `undo` stays done and is not repeated unless it comes after. An `undo` should take back
+//!   what its action changed in the state too. A flow that was killed (or stopped by
+//!   Ctrl-C without `App.cancel_on_interrupt`) undid nothing, resumes where it was, and
+//!   remembers what to undo should it fail after all.
+//! - **Secrets** are never written: the fields marked `.secret` in the specs of the command's
+//!   flags, `.internal` ones too, and those of `.secret` questions. A
+//!   resumed flow asks for them again, or takes the flag; without either it fails, naming it.
+//!   What else must not be written, or cannot be, the caller names in `.unsaved`; those
+//!   fields hold what the caller put there.
+//! - **Flags** given with `--resume` replace what was saved, to put a wrong answer right.
+//! - A state saved when the graph or the state's type was another is refused. What the
+//!   actions do is not compared: they are the program's to keep compatible.
+//! - **`--dry-run`** writes and deletes nothing; with `--resume` it says what is left to do.
+//! - A command has one saved state. Two runs at once overwrite each other's: `ctx.lock`
+//!   keeps them apart.
+//!
 //! Each action reports one line on standard error when it ends (`✓ Build (1.2s)`; with
 //! `-q`, only failures and undos), or, with `-o json`, one JSON object on standard
 //! output. Questions are asked by `Context.asker`: plain lines by default (`App.asker`
@@ -75,6 +103,7 @@ const prompt = @import("prompt.zig");
 const text = @import("text.zig");
 const parse = @import("parse.zig");
 const values = @import("values.zig");
+const flow_state = @import("flow_state.zig");
 
 /// How a flow asks its questions. Each function returns null when the user gave no answer
 /// (the input ended, or they canceled), which ends the flow.
@@ -203,7 +232,7 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
             return flow.runFrom(ctx, state, flow.start);
         }
 
-        /// Runs the flow from `step` instead of `start`: to resume one whose state was
+        /// Runs the flow from `step` instead of `start`: to resume one whose state the caller
         /// saved, or to let a flag skip ahead.
         pub fn runFrom(
             comptime flow: Self,
@@ -211,13 +240,309 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
             state: *State,
             step: Step,
         ) anyerror!Result {
-            comptime flow.check();
-            var path: std.ArrayList(Step) = .empty;
+            return flow.walk(ctx, state, step, .empty, {});
+        }
+
+        /// What `runResumable` does not save.
+        pub const ResumeOptions = struct {
+            /// Fields of the state, by name (`"client"`, `"server.key"`): those JSON cannot
+            /// hold, and secrets that steps found, which nothing else marks as such.
+            unsaved: []const []const u8 = &.{},
+        };
+
+        /// `run` for a command with `.resumable = true`: saves how far it got, and with
+        /// `--resume` goes on from there. See "Resuming" in `flow.zig`.
+        pub fn runResumable(
+            comptime flow: Self,
+            ctx: *Context,
+            state: *State,
+            comptime options: ResumeOptions,
+        ) anyerror!Result {
+            if (!ctx.command().resumable) {
+                @panic("cli.Flow.runResumable: the command needs .resumable = true");
+            }
+            comptime for (options.unsaved) |name| {
+                _ = field_.PathType(State, name); // A compile error for one it has not.
+            };
+            const Saver = flow.SaverOf(options);
+            var saver: Saver = .{ .ctx = ctx, .path = null };
+            if (flow_state.pathOf(ctx)) |file| {
+                saver.path = file;
+            } else |err| if (err == error.OutOfMemory) return err else try saver.cannot(err);
+            var step = flow.start;
             var done: std.ArrayList(Step) = .empty;
+            if (ctx.resuming) step = try saver.load(state, &done);
+            for (ctx.occurrences) |occurrence| try saver.withhold(occurrence.flag.field);
+            const result = flow.walk(ctx, state, step, done, &saver) catch |err| {
+                try saver.say();
+                return err;
+            };
+            saver.delete();
+            return result;
+        }
+
+        /// Keeps the file of a resumable flow.
+        fn SaverOf(comptime flow: Self, comptime options: ResumeOptions) type {
+            return struct {
+                ctx: *Context,
+                /// Null when there is nowhere to save, once that was said.
+                path: ?[]const u8,
+                /// The secrets the run was given.
+                withheld: std.ArrayList([]const u8) = .empty,
+                /// The secrets asked for on resuming: the steps that ask for them need not.
+                answered: std.ArrayList([]const u8) = .empty,
+                /// The step the file names.
+                at: ?Step = null,
+
+                const Saver = @This();
+                const leaves = flow_state.leaves(State, options.unsaved);
+                const version = flow_state.hash(flow.describe(leaves));
+
+                fn save(saver: *Saver, state: *const State, step: Step, done: []const Step) !void {
+                    const ctx = saver.ctx;
+                    if (ctx.dry_run) return;
+                    var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
+                    defer arena.deinit();
+                    var out: Io.Writer.Allocating = .init(arena.allocator());
+                    saver.write(&out.writer, state, step, done) catch return error.OutOfMemory;
+                    const path = saver.path orelse return;
+                    // Ctrl-C here waits for the next step: the file must not name one that
+                    // is over.
+                    const protection = ctx.io.swapCancelProtection(.blocked);
+                    defer _ = ctx.io.swapCancelProtection(protection);
+                    flow_state.write(ctx.io, path, out.written()) catch |err|
+                        return saver.cannot(err);
+                    saver.at = step;
+                }
+
+                /// Says once that nothing can be saved; the flow goes on, as it may well not
+                /// fail. What an earlier save left would be wrong by now.
+                fn cannot(saver: *Saver, err: anyerror) !void {
+                    const ctx = saver.ctx;
+                    saver.delete();
+                    saver.path = null;
+                    saver.at = null;
+                    ctx.warn("{s}", .{try Messages.text(
+                        ctx.arena,
+                        ctx.messages.flow_unsaved,
+                        &.{@errorName(err)},
+                    )});
+                }
+
+                fn write(
+                    saver: *Saver,
+                    w: *Io.Writer,
+                    state: *const State,
+                    step: Step,
+                    done: []const Step,
+                ) !void {
+                    var json: std.json.Stringify = .{ .writer = w };
+                    try json.beginObject();
+                    try json.objectField("version");
+                    try json.write(version);
+                    try json.objectField("step");
+                    try json.write(step);
+                    try json.objectField("done");
+                    try json.write(done);
+                    try json.objectField("withheld");
+                    try json.write(saver.withheld.items);
+                    try json.objectField("state");
+                    try json.beginObject();
+                    inline for (leaves) |leaf| if (!saver.isSecret(leaf)) {
+                        try flow_state.writeField(State, leaf, &json, state);
+                    };
+                    try json.endObject();
+                    try json.endObject();
+                    try w.writeByte('\n');
+                }
+
+                /// Whether the field at `leaf` is, or holds, a secret.
+                fn isSecret(saver: *const Saver, comptime leaf: []const u8) bool {
+                    if (comptime flow.secretAsk(leaf)) return true;
+                    for (saver.ctx.command().secret_state) |path| {
+                        if (flow_state.covers(leaf, path)) return true;
+                    }
+                    var it = parse.visible(saver.ctx.path);
+                    while (it.next()) |flag| {
+                        if (flag.secret and flow_state.covers(leaf, flag.field)) return true;
+                    }
+                    return false;
+                }
+
+                /// Remembers that the run got the field at `path`, when it is not saved.
+                fn withhold(saver: *Saver, path: []const u8) !void {
+                    inline for (leaves) |leaf| if (flow_state.covers(leaf, path)) {
+                        if (!saver.isSecret(leaf)) return;
+                        for (saver.withheld.items) |known| if (std.mem.eql(u8, known, path)) return;
+                        return saver.withheld.append(saver.ctx.arena, path);
+                    };
+                }
+
+                /// Reads the file into `state`, but for what this command line gives, and asks
+                /// for the secrets. Returns the step to go on at.
+                fn load(saver: *Saver, state: *State, done: *std.ArrayList(Step)) !Step {
+                    const ctx = saver.ctx;
+                    const path = saver.path orelse
+                        return saver.refuse(ctx.messages.flow_nothing_saved);
+                    const file = flow_state.read(ctx.io, ctx.arena, path);
+                    const saved = file catch |err| switch (err) {
+                        error.OutOfMemory, error.Canceled => |e| return e,
+                        error.FileNotFound => return saver.refuse(ctx.messages.flow_nothing_saved),
+                        else => return saver.refuse(ctx.messages.flow_saved_differs),
+                    };
+                    const step = saver.take(state, done, saved) catch |err| switch (err) {
+                        error.OutOfMemory => |e| return e,
+                        else => return saver.refuse(ctx.messages.flow_saved_differs),
+                    };
+                    for (saved.header.withheld) |name| {
+                        if (givenAsFlag(ctx, name)) continue;
+                        if (!try saver.askAgain(state, name)) {
+                            return unanswered(ctx, name, flagName(ctx, name) orelse name);
+                        }
+                    }
+                    return step;
+                }
+
+                /// Puts the flow's question for the secret `name`; false when it has none.
+                fn askAgain(saver: *Saver, state: *State, name: []const u8) !bool {
+                    inline for (leaves) |leaf| if (comptime flow.askOf(leaf)) |ask| {
+                        if (std.mem.eql(u8, leaf, name)) {
+                            // It was answered, so it must be: there is nothing to keep.
+                            const now = comptime now: {
+                                var now = ask;
+                                now.required = true;
+                                now.secret = true;
+                                break :now now;
+                            };
+                            try askFields(saver.ctx, state, "", &.{now}, null);
+                            try saver.answered.append(saver.ctx.arena, leaf);
+                            try saver.withhold(leaf);
+                            return true;
+                        }
+                    };
+                    return false;
+                }
+
+                fn take(
+                    saver: *Saver,
+                    state: *State,
+                    done: *std.ArrayList(Step),
+                    saved: flow_state.Saved,
+                ) !Step {
+                    const ctx = saver.ctx;
+                    if (!std.mem.eql(u8, saved.header.version, version)) return error.Damaged;
+                    // Nothing is undone in a dry run.
+                    if (!ctx.dry_run) for (saved.header.done) |name| try done.append(
+                        ctx.arena,
+                        std.meta.stringToEnum(Step, name) orelse return error.Damaged,
+                    );
+                    inline for (leaves) |leaf| {
+                        if (saver.isSecret(leaf)) {
+                            // From a version that did not know it as one.
+                            if (saved.state.contains(leaf)) return error.Damaged;
+                        } else if (!typedIn(ctx, leaf)) {
+                            try flow_state.readField(State, leaf, ctx.arena, saved.state, state);
+                        }
+                    }
+                    return std.meta.stringToEnum(Step, saved.header.step) orelse error.Damaged;
+                }
+
+                fn refuse(saver: *const Saver, template: []const u8) anyerror {
+                    const ctx = saver.ctx;
+                    return ctx.fail("{s}", .{try Messages.text(ctx.arena, template, &.{
+                        try parse.pathString(ctx.arena, ctx.path),
+                    })});
+                }
+
+                /// After a failure: that there is something to resume.
+                fn say(saver: *const Saver) !void {
+                    const ctx = saver.ctx;
+                    const at = saver.at orelse return;
+                    // Stopped at the first step, it is as well run again.
+                    if (at == flow.start) return;
+                    if (ctx.quiet or ctx.output == .json or ctx.output == .jsonl) return;
+                    const title = switch (at) {
+                        inline else => |s| comptime titleOf(s, @field(flow.steps, @tagName(s))),
+                    };
+                    try Messages.render(ctx.err, ctx.messages.flow_saved, &.{ctx.translate(title)});
+                    try ctx.err.writeByte('\n');
+                }
+
+                fn delete(saver: *const Saver) void {
+                    if (saver.ctx.dry_run) return;
+                    const path = saver.path orelse return;
+                    Io.Dir.cwd().deleteFile(saver.ctx.io, path) catch {};
+                }
+            };
+        }
+
+        fn asksOf(comptime spec: Spec) []const Ask {
+            return if (spec.ask) |ask| &.{ask} else spec.form;
+        }
+
+        /// Whether a question marks the field `name` as secret.
+        fn secretAsk(comptime flow: Self, comptime name: []const u8) bool {
+            for (@typeInfo(Step).@"enum".field_names) |step| {
+                for (asksOf(@field(flow.steps, step))) |ask| {
+                    if (ask.secret and std.mem.eql(u8, ask.field, name)) return true;
+                }
+            }
+            return false;
+        }
+
+        /// The first question for the field `name`.
+        fn askOf(comptime flow: Self, comptime name: []const u8) ?Ask {
+            for (@typeInfo(Step).@"enum".field_names) |step| {
+                for (asksOf(@field(flow.steps, step))) |ask| {
+                    if (std.mem.eql(u8, ask.field, name)) return ask;
+                }
+            }
+            return null;
+        }
+
+        /// The graph and the state's type, for telling versions apart.
+        fn describe(comptime flow: Self, comptime leaves: []const []const u8) []const u8 {
+            comptime {
+                @setEvalBranchQuota(100_000);
+                var out: []const u8 = "";
+                for (leaves) |leaf| {
+                    out = out ++ leaf ++ " " ++
+                        flow_state.describe(field_.PathType(State, leaf)) ++ "\n";
+                }
+                for (@typeInfo(Step).@"enum".field_names) |name| {
+                    const spec = @field(flow.steps, name);
+                    out = out ++ "\n" ++ name;
+                    for (asksOf(spec)) |ask| out = out ++ " ask " ++ ask.field;
+                    if (spec.run != null) out = out ++ " run";
+                    if (spec.undo != null) out = out ++ " undo";
+                    if (spec.next) |next| out = out ++ " next " ++ @tagName(next);
+                    if (spec.decide) |d| for (d.to) |to| {
+                        out = out ++ " to " ++ @tagName(to);
+                    };
+                }
+                return out;
+            }
+        }
+
+        /// Runs from `step`, with the actions in `before` already done. `saver` is a
+        /// `*SaverOf(...)`, or void.
+        fn walk(
+            comptime flow: Self,
+            ctx: *Context,
+            state: *State,
+            step: Step,
+            before: std.ArrayList(Step),
+            saver: anytype,
+        ) anyerror!Result {
+            comptime flow.check();
+            const saves = @TypeOf(saver) != void;
+            var path: std.ArrayList(Step) = .empty;
+            var done = before;
             var current: ?Step = step;
             while (current) |at| {
                 if (path.items.len == max_steps) return error.FlowLoop;
                 try path.append(ctx.arena, at);
+                if (saves) try saver.save(state, at, done.items);
                 current = switch (at) {
                     inline else => |s| next: {
                         const spec = comptime @field(flow.steps, @tagName(s));
@@ -227,10 +552,17 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                             break :next spec.next orelse
                                 if (spec.decide) |d| decided(d, state) else null;
                         };
-                        if (spec.ask) |ask| try askFields(ctx, state, "", &.{ask});
+                        const answered = if (saves) &saver.answered else null;
+                        if (spec.ask) |ask| try askFields(ctx, state, "", &.{ask}, answered);
                         if (spec.form.len > 0) {
                             const heading = if (spec.title.len > 0) title else "";
-                            try askFields(ctx, state, heading, spec.form);
+                            try askFields(ctx, state, heading, spec.form, answered);
+                        }
+                        const asks = comptime asksOf(spec);
+                        if (saves and asks.len > 0 and ctx.interactive) {
+                            inline for (asks) |ask| try saver.withhold(ask.field);
+                            // A kill during the action must not lose the answers.
+                            if (spec.run != null) try saver.save(state, at, done.items);
                         }
                         if (spec.run) |action| {
                             if (ctx.dry_run and !spec.probe) {
@@ -239,7 +571,13 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                                 const started = Io.Timestamp.now(ctx.io, .awake);
                                 action(ctx, state) catch |err| {
                                     try report(ctx, s, .failed, title, .{ .err = err });
+                                    // Again from the first that is no longer done. Saved
+                                    // before too: killed in between, better done twice than
+                                    // taken for done.
+                                    const again = if (done.items.len > 0) done.items[0] else at;
+                                    if (saves) try saver.save(state, again, &.{});
                                     try flow.undoAll(ctx, state, done.items);
+                                    if (saves) try saver.save(state, again, &.{});
                                     return err;
                                 };
                                 const finished = Io.Timestamp.now(ctx.io, .awake);
@@ -301,8 +639,7 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                 if (spec.ask != null and spec.form.len > 0) {
                     @compileError("cli.Flow step ." ++ name ++ ": give .ask or .form, not both");
                 }
-                const asks: []const Ask = if (spec.ask) |ask| &.{ask} else spec.form;
-                for (asks) |ask| {
+                for (asksOf(spec)) |ask| {
                     if (!@hasField(State, ask.field)) {
                         @compileError("cli.Flow step ." ++ name ++ ": " ++ @typeName(State) ++
                             " has no field " ++ ask.field);
@@ -319,9 +656,19 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
             state: *State,
             title: []const u8,
             comptime asks: []const Ask,
+            /// Fields that were asked for already, each to be left alone once.
+            answered: ?*std.ArrayList([]const u8),
         ) anyerror!void {
             var open: [asks.len]bool = undefined;
-            inline for (asks, &open) |ask, *o| o.* = !givenAsFlag(ctx, ask.field);
+            inline for (asks, &open) |ask, *o| {
+                o.* = !givenAsFlag(ctx, ask.field);
+                if (answered) |list| for (list.items, 0..) |name, i| {
+                    if (!std.mem.eql(u8, name, ask.field)) continue;
+                    _ = list.swapRemove(i);
+                    o.* = false;
+                    break;
+                };
+            }
             if (std.mem.indexOfScalar(bool, &open, true) == null) return;
             // Only a run at a terminal is asked, whoever asks.
             const custom = if (ctx.interactive) ctx.asker else null;
@@ -329,15 +676,11 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                 lineAsker(ctx)
             else {
                 // Nobody to ask: keep the values, unless a question must be answered.
-                inline for (asks, open) |ask, o| if (o and ask.required) {
-                    try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
-                    try Messages.render(ctx.err, ctx.messages.flow_unanswered, &.{
-                        ctx.translate(ask.label),
-                        flagName(ctx, ask.field) orelse comptime text.kebab(ask.field),
-                    });
-                    try ctx.err.writeByte('\n');
-                    return ctx.exit(2);
-                };
+                inline for (asks, open) |ask, o| if (o and ask.required) return unanswered(
+                    ctx,
+                    ctx.translate(ask.label),
+                    flagName(ctx, ask.field) orelse comptime text.kebab(ask.field),
+                );
                 return;
             };
             var asked: [asks.len]Question = undefined;
@@ -371,6 +714,13 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
             };
         }
 
+        fn unanswered(ctx: *Context, label: []const u8, flag: []const u8) anyerror {
+            try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
+            try Messages.render(ctx.err, ctx.messages.flow_unanswered, &.{ label, flag });
+            try ctx.err.writeByte('\n');
+            return ctx.exit(2);
+        }
+
         fn canceled(ctx: *Context) anyerror!void {
             try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
             try ctx.err.print("{s}\n", .{ctx.messages.flow_canceled});
@@ -389,6 +739,16 @@ fn flagName(ctx: *const Context, field: []const u8) ?[]const u8 {
 fn givenAsFlag(ctx: *const Context, field: []const u8) bool {
     for (ctx.occurrences) |occurrence| {
         if (std.mem.eql(u8, occurrence.flag.field, field)) return true;
+    }
+    return false;
+}
+
+/// Whether this command line itself sets the field at `leaf`, or one in it.
+fn typedIn(ctx: *const Context, leaf: []const u8) bool {
+    for (ctx.occurrences) |occurrence| {
+        if (occurrence.source == .argv and flow_state.covers(leaf, occurrence.flag.field)) {
+            return true;
+        }
     }
     return false;
 }
@@ -1368,4 +1728,274 @@ test "a list question, a label worked out when asked, and a refused answer said 
     // As flags, the list splits on commas and nothing is asked.
     const given: []const []const u8 = &.{ "--hosts", "p,q", "--retries", "2" };
     try expectRun(app, given, at_terminal, 0, "p|q 2\n", "✓ Show\n");
+}
+
+const Ship = struct {
+    env: enum { staging, production } = .staging,
+    token: []const u8 = "",
+    pin: []const u8 = "",
+    /// The step that fails.
+    fail: []const u8 = "",
+    built: []const u8 = "",
+    server: struct { host: []const u8 = "", key: []const u8 = "" } = .{},
+};
+
+const ShipStep = enum { env, login, build, migrate, release };
+
+fn shipAction(comptime name: []const u8) *const fn (*Context, *Ship) anyerror!void {
+    return struct {
+        fn run(ctx: *Context, state: *Ship) !void {
+            if (std.mem.eql(u8, state.fail, name)) return error.Broken;
+            try ctx.out.print(name ++ " {t} [{s}] {s}/{s} {s}\n", .{
+                state.env, state.built, state.token, state.pin, state.server.key,
+            });
+            if (comptime std.mem.eql(u8, name, "build")) state.built = "out.tar";
+            state.server.host = "h" ++ name;
+        }
+    }.run;
+}
+
+fn unmigrate(ctx: *Context, state: *Ship) !void {
+    try ctx.out.print("unmigrate {s}\n", .{state.built});
+}
+
+const ship_flow: Flow(Ship, ShipStep) = .{ .start = .env, .steps = .{
+    .env = .{ .ask = .{ .field = "env", .label = "Where?" }, .next = .login },
+    .login = .{ .ask = .{ .field = "pin", .label = "PIN", .secret = true }, .next = .build },
+    .build = .{ .title = "Build", .run = shipAction("build"), .next = .migrate },
+    .migrate = .{
+        .title = "Migrate",
+        .run = shipAction("migrate"),
+        .undo = unmigrate,
+        .next = .release,
+    },
+    .release = .{ .title = "Release", .run = shipAction("release") },
+} };
+
+fn runShip(ctx: *Context, flags: Ship) !void {
+    var state = flags;
+    state.server.key = "found";
+    _ = try ship_flow.runResumable(ctx, &state, .{ .unsaved = &.{"fail"} });
+}
+
+fn shipCommand(comptime name: []const u8, comptime run: anytype) @import("Command.zig") {
+    return spec_zig.command(.{
+        .name = name,
+        .flags = sets.flags(Ship, field_.Set(.{
+            field_.Spec(Ship){ .fields = .{ .token = .{ .secret = true } } },
+            field_.Spec(@FieldType(Ship, "server")){ .fields = .{ .key = .{ .secret = true } } },
+        }), .{ .fields = .{
+            .pin = .{ .internal = true },
+            .server = .{ .internal = true },
+            .built = .{ .internal = true },
+        } }),
+        .dry_run = true,
+        .resumable = true,
+        .run = run,
+    });
+}
+
+const ship_root = spec_zig.command(.{
+    .name = "app",
+    .subcommands = .{shipCommand("ship", runShip)},
+});
+
+/// Runs of `ship` with a state directory of their own.
+const Ships = struct {
+    tmp: testing.TmpDir,
+    dir: [:0]const u8,
+
+    fn init() !Ships {
+        const tmp = testing.tmpDir(.{ .iterate = true });
+        const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        return .{ .tmp = tmp, .dir = dir };
+    }
+
+    fn deinit(ships: *Ships) void {
+        testing.allocator.free(ships.dir);
+        ships.tmp.cleanup();
+    }
+
+    fn expect(
+        ships: *const Ships,
+        root: *const @import("Command.zig"),
+        answers: ?[]const []const u8,
+        args: []const []const u8,
+        status: u8,
+        out: []const u8,
+        err: []const u8,
+    ) !void {
+        var script: Script = .{ .answers = answers orelse &.{} };
+        try expectRun(.{ .root = root, .asker = script.asker() }, args, .{
+            .stdin = if (answers != null) "" else null,
+            .env = &.{
+                .{ "XDG_STATE_HOME", ships.dir }, .{ "HOME", ships.dir },
+                .{ "LOCALAPPDATA", ships.dir },
+            },
+        }, status, out, err);
+        try testing.expectEqual(script.answers.len, script.next);
+    }
+
+    /// The saved state, to be freed; null without one.
+    fn saved(ships: *const Ships) !?[]u8 {
+        var walker = try ships.tmp.dir.walk(testing.allocator);
+        defer walker.deinit();
+        while (try walker.next(testing.io)) |entry| if (entry.kind == .file) {
+            try testing.expectEqualStrings("flow-app-ship.json", entry.basename);
+            const Permissions = Io.File.Permissions;
+            if (@hasDecl(Permissions, "toMode")) {
+                const stat = try entry.dir.statFile(testing.io, entry.basename, .{});
+                try testing.expectEqual(0o600, stat.permissions.toMode() & 0o777);
+            }
+            return try entry.dir.readFileAlloc(
+                testing.io,
+                entry.basename,
+                testing.allocator,
+                .unlimited,
+            );
+        };
+        return null;
+    }
+
+    fn expectNone(ships: *const Ships) !void {
+        const text_saved = try ships.saved() orelse return;
+        defer testing.allocator.free(text_saved);
+        std.debug.print("saved: {s}\n", .{text_saved});
+        return error.TestUnexpectedResult;
+    }
+};
+
+test "a resumable flow goes on after a failure, with secrets asked for again" {
+    var ships: Ships = try .init();
+    defer ships.deinit();
+    const root = &ship_root;
+    try ships.expect(root, &.{ "production", "77" }, &.{
+        "ship", "--token", "hush", "--fail", "release",
+    }, 1, "build production [] hush/77 found\nmigrate production [out.tar] hush/77 found\n" ++
+        "unmigrate out.tar\n", "✓ Build\n✓ Migrate\n✗ Release: Broken\n↩ Migrate: undone\n" ++
+        "--resume goes on from \"Migrate\"\napp: Broken\n");
+    {
+        const text_saved = (try ships.saved()).?;
+        defer testing.allocator.free(text_saved);
+        for ([_][]const u8{ "hush", "77", "found", "\"fail\"" }) |never| {
+            try testing.expect(std.mem.indexOf(u8, text_saved, never) == null);
+        }
+        try testing.expect(std.mem.indexOf(u8, text_saved, "\"step\":\"migrate\"") != null);
+    }
+    // Neither a dry run nor a refusal changes what is saved. Without a terminal the missing
+    // secret is named.
+    try ships.expect(root, null, &.{ "ship", "--resume", "--token", "t" }, 2, "", "app: " ++
+        "PIN: no answer; pass --pin\n");
+    const look = [_][]const u8{ "ship", "--resume", "--token", "t", "--dry-run" };
+    try ships.expect(root, &.{"1"}, &look, 0, "", "" ++
+        "~ Migrate: not run (dry run)\n~ Release: not run (dry run)\n");
+    try ships.expect(root, &.{}, &.{ "ship", "--resume" }, 2, "", "app: " ++
+        "token: no answer; pass --token\n");
+    // What is given now wins over what was saved; the rest is as it was.
+    try ships.expect(
+        root,
+        &.{"88"},
+        &.{ "ship", "--resume", "--token", "new", "--env", "staging" },
+        0,
+        "migrate staging [out.tar] new/88 found\nrelease staging [out.tar] new/88 found\n",
+        "✓ Migrate\n✓ Release\n",
+    );
+    try ships.expectNone();
+    try ships.expect(root, &.{}, &.{ "ship", "--resume" }, 1, "", "app: " ++
+        "\"app ship\" has nothing to resume\n");
+}
+
+test "a dry run saves nothing" {
+    var ships: Ships = try .init();
+    defer ships.deinit();
+    try ships.expect(&ship_root, &.{ "", "" }, &.{ "ship", "--dry-run" }, 0, "", "" ++
+        "~ Build: not run (dry run)\n~ Migrate: not run (dry run)\n" ++
+        "~ Release: not run (dry run)\n");
+    try ships.expectNone();
+}
+
+test "a secret asked for on resuming is not asked for again by its own step" {
+    var ships: Ships = try .init();
+    defer ships.deinit();
+    const Pin = struct { pin: []const u8 = "", good: bool = false };
+    const flow: Flow(Pin, enum { login }) = .{ .start = .login, .steps = .{ .login = .{
+        .ask = .{ .field = "pin", .label = "PIN", .secret = true },
+        .run = struct {
+            fn run(ctx: *Context, state: *Pin) !void {
+                if (!state.good) return error.Broken;
+                try ctx.out.print("in with {s}\n", .{state.pin});
+            }
+        }.run,
+    } } };
+    const root = comptime &spec_zig.command(.{
+        .name = "app",
+        .subcommands = .{spec_zig.command(.{
+            .name = "ship",
+            .flags = sets.flags(
+                Pin,
+                field_.none,
+                .{ .fields = .{ .pin = .{ .internal = true } } },
+            ),
+            .resumable = true,
+            .run = struct {
+                fn run(ctx: *Context, flags: Pin) !void {
+                    var state = flags;
+                    _ = try flow.runResumable(ctx, &state, .{});
+                }
+            }.run,
+        })},
+    });
+    try ships.expect(root, &.{"1"}, &.{"ship"}, 1, "", "" ++
+        "✗ PIN: Broken\napp: Broken\n");
+    try ships.expect(root, &.{"2"}, &.{ "ship", "--resume", "--good" }, 0, "in with 2\n", "" ++
+        "✓ PIN\n");
+}
+
+test "a state from another graph or state type, or damaged, is refused" {
+    var ships: Ships = try .init();
+    defer ships.deinit();
+    const failing: []const []const u8 = &.{ "ship", "--fail", "build" };
+    const err = "✗ Build: Broken\n--resume goes on from \"Build\"\napp: Broken\n";
+    try ships.expect(&ship_root, &.{ "", "" }, failing, 1, "", err);
+
+    // The same steps, one of them with an undo.
+    const other_flow = comptime other: {
+        var other = ship_flow;
+        other.steps.build.undo = unmigrate;
+        break :other other;
+    };
+    const other_root = comptime &spec_zig.command(.{
+        .name = "app",
+        .subcommands = .{shipCommand("ship", struct {
+            fn run(ctx: *Context, flags: Ship) !void {
+                var state = flags;
+                _ = try other_flow.runResumable(ctx, &state, .{ .unsaved = &.{"fail"} });
+            }
+        }.run)},
+    });
+    const refused = "app: what \"app ship\" saved is damaged or from another version; run it " ++
+        "without --resume\n";
+    try ships.expect(other_root, &.{}, &.{ "ship", "--resume" }, 1, "", refused);
+
+    var walker = try ships.tmp.dir.walk(testing.allocator);
+    defer walker.deinit();
+    while (try walker.next(testing.io)) |entry| if (entry.kind == .file) {
+        try entry.dir.writeFile(testing.io, .{ .sub_path = entry.basename, .data = "{\"step\":" });
+    };
+    try ships.expect(&ship_root, &.{}, &.{ "ship", "--resume" }, 1, "", refused);
+    // A run from the start replaces it.
+    try ships.expect(&ship_root, &.{ "", "" }, failing, 1, "", err);
+    const text_saved = (try ships.saved()).?;
+    defer testing.allocator.free(text_saved);
+    try testing.expect(std.mem.endsWith(u8, text_saved, "}\n"));
+}
+
+test "a flow that cannot be saved says so once and runs" {
+    try expectRun(.{ .root = &ship_root }, &.{"ship"}, .{}, 0,
+        \\build staging [] / found
+        \\migrate staging [out.tar] / found
+        \\release staging [out.tar] / found
+        \\
+    , "app: warning: cannot save how far this gets, so --resume will not work: HomeNotFound\n" ++
+        "✓ Build\n✓ Migrate\n✓ Release\n");
 }

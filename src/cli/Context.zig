@@ -62,6 +62,8 @@ translation: ?*const i18n.Translation = null,
 /// `--dry-run` was given (a command with `.dry_run = true`): change nothing, say what
 /// would change.
 dry_run: bool = false,
+/// `--resume` was given (a command with `.resumable = true`); `Flow.runResumable` obeys it.
+resuming: bool = false,
 /// `-y`/`--yes` was given (a command with `.confirm`): `confirm` asks nothing.
 yes: bool = false,
 /// What `-o`/`--output` chose (a command with `.output = true`); see `render`.

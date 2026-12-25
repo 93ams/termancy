@@ -52,6 +52,7 @@ const Messages = @import("Messages.zig");
 const i18n = @import("i18n.zig");
 const sets = @import("sets.zig");
 const output = @import("output.zig");
+const flow_state = @import("flow_state.zig");
 const field_ = @import("field");
 
 const spec_fields = [_][]const u8{
@@ -62,10 +63,11 @@ const spec_fields = [_][]const u8{
     "persistent_pre_run", "persistent_post_run", "topic",         "cleanup",
     "confirm",            "dry_run",             "output",        "feature",
     "logging",            "repl",                "exit_statuses", "columns",
-    "reads_stdin",        "mcp",
+    "reads_stdin",        "mcp",                 "resumable",
 };
 
-/// The flags `.confirm`, `.dry_run`, `.output`, and `.logging` add, and `App.color_flag`.
+/// The flags `.confirm`, `.dry_run`, `.output`, `.logging`, and `.resumable` add, and
+/// `App.color_flag`.
 const Builtins = struct {
     yes: bool = false,
     dry_run: bool = false,
@@ -73,6 +75,7 @@ const Builtins = struct {
     verbose: u8 = 0,
     log_level: ?LogLevel = null,
     color: ColorChoice = .auto,
+    @"resume": bool = false,
 };
 
 const builtin_set = sets.flags(Builtins, field_.Set(.{field_.Spec(Builtins){ .fields = .{
@@ -82,6 +85,7 @@ const builtin_set = sets.flags(Builtins, field_.Set(.{field_.Spec(Builtins){ .fi
     .verbose = .{ .help = Messages.english.verbose_flag },
     .log_level = .{ .help = Messages.english.log_level_flag },
     .color = .{ .help = Messages.english.color_flag },
+    .@"resume" = .{ .help = Messages.english.resume_flag },
 } }}), .{ .fields = .{
     .yes = .{ .short = 'y' },
     .output = .{ .short = 'o' },
@@ -153,7 +157,7 @@ pub fn command(comptime spec: anytype) Command {
             "summary",     "description", "aliases",    "examples",
             "group",       "hidden",      "deprecated", "topic",
             "dry_run",     "output",      "feature",    "repl",
-            "reads_stdin",
+            "reads_stdin", "resumable",
         };
         for (plain) |field| {
             if (@hasField(S, field)) @field(result, field) = @field(spec, field);
@@ -201,11 +205,15 @@ pub fn command(comptime spec: anytype) Command {
         if (Flags) |F| {
             result.flags = if (settings) |name| settled(F.list, name, sourcesOf(spec)) else F.list;
             result.constraints = F.constraints;
+            if (@hasField(S, "resumable") and spec.resumable) {
+                result.secret_state = flow_state.secretsOf(F.Type, F.Specs);
+            }
         }
         for ([_]struct { []const u8, usize }{
             .{ "confirm", 0 },
             .{ "dry_run", 1 },
             .{ "output", 2 },
+            .{ "resumable", 6 },
         }) |pair| {
             const wanted = @hasField(S, pair[0]) and switch (@TypeOf(@field(spec, pair[0]))) {
                 bool => @field(spec, pair[0]),

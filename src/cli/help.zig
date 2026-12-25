@@ -708,6 +708,8 @@ fn builtinHelp(m: *const Messages, flag: *const Flag) ?[]const u8 {
     const english = &Messages.english;
     if (flag.help.ptr == english.yes_flag.ptr) return m.yes_flag;
     if (flag.help.ptr == english.dry_run_flag.ptr) return m.dry_run_flag;
+    if (flag.help.ptr == english.resume_flag.ptr) return m.resume_flag;
+    if (flag.help.ptr == english.watch_flag.ptr) return m.watch_flag;
     if (flag.help.ptr == english.output_flag.ptr) return m.output_flag;
     if (flag.help.ptr == english.fields_flag.ptr) return m.fields_flag;
     if (flag.help.ptr == english.sort_flag.ptr) return m.sort_flag;

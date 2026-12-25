@@ -651,6 +651,8 @@ fn executeIn(
         .messages = app.messages,
         .translation = translation,
         .dry_run = std.mem.eql(u8, builtinValue(occurrences, "dry_run") orelse "", "true"),
+        .resuming = leaf.resumable and
+            std.mem.eql(u8, builtinValue(occurrences, "resume") orelse "", "true"),
         .yes = std.mem.eql(u8, builtinValue(occurrences, "yes") orelse "", "true"),
         .output = if (builtinValue(occurrences, "output")) |name|
             std.meta.stringToEnum(Context.OutputFormat, name) orelse .text
