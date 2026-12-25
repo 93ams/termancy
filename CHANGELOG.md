@@ -9,6 +9,14 @@ git history.
 
 ### Breaking
 
+- **`cfg.schema.writeStarter` takes options,** and `termancy cfg init --schema` writes a
+  reference to the schema first; `--schema-ref ""` leaves it out.
+- **A root `$schema` that holds a string is not a setting:** `Config` drops it, so a settings
+  type with such a field no longer receives it.
+- **`cfg.schema.validate` follows `$ref` within the schema,** so files that passed may fail, and
+  reports no unknown keys where the schema has `patternProperties`. `cfg validate` warns in
+  tables inside lists and behind `$ref` too.
+- **`TrueType`'s `Outline.Segment` has a `cubic` variant:** exhaustive switches need a branch.
 - **`sys.ssh`:** `Client`'s `stream`, `reader`, and `writer` fields are one `link`,
   `Server.SessionWriter.session` is `channel`, and `sftp.Status` is non-exhaustive, so a switch
   over it needs an `else` or `_` prong.
@@ -260,6 +268,17 @@ git history.
 
 ### Added
 
+- **`termancy cfg lsp` and `cfg.lsp`:** a language server for configuration files: problems,
+  completion, and hover from a JSON Schema on this machine; values are never shown.
+- **Starter files name their schema,** so that editors check them: `cfg init --schema` and
+  `--schema-ref`, `cfg.schema.reference`, `writeReference`.
+- **`cfg.schema.lint`, `cfg.schema.Rules`, and `Diagnostic.about`;** `cfg.schema.build` writes a
+  setting's own variable as `x-env`, which `.env.example` files use.
+- **`termancy record` writes asciinema `.cast` recordings,** and converts them to what it
+  writes.
+- **OpenType fonts with CFF outlines (`.otf`)** in `term.TrueType`, for `record` and `freeze`.
+- **WebP** in `term.image.readWebp`, `image.decode`, and `termancy image`: lossy, lossless, with
+  alpha, and an animation's first frame.
 - **`sys.ssh.SftpClient` and `Client.sftp`:** files and directories over SFTP, whole files with
   progress. The server offers `posix-rename@openssh.com`.
 - **`sys.ssh.config`:** what a `~/.ssh/config` says of a host, never running anything it names;
