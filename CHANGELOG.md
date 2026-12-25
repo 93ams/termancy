@@ -9,6 +9,9 @@ git history.
 
 ### Breaking
 
+- **`sys.ssh`:** `Client`'s `stream`, `reader`, and `writer` fields are one `link`,
+  `Server.SessionWriter.session` is `channel`, and `sftp.Status` is non-exhaustive, so a switch
+  over it needs an `else` or `_` prong.
 - **`cli.Context.render` can fail with `error.UsageFailed`,** for a value the user's
   `--fields`, `--sort`, or `-o csv` cannot apply to.
 - **Components on narrow terminals:** an explicit `width` is bounded by the terminal's;
@@ -257,6 +260,15 @@ git history.
 
 ### Added
 
+- **`sys.ssh.SftpClient` and `Client.sftp`:** files and directories over SFTP, whole files with
+  progress. The server offers `posix-rename@openssh.com`.
+- **`sys.ssh.config`:** what a `~/.ssh/config` says of a host, never running anything it names;
+  `Client.connectThrough` goes through jump hosts, and `Client.Config.identities` takes several
+  keys.
+- **`termancy ssh get` and `ssh put`,** and `-F` on them and `ssh run` for an OpenSSH
+  configuration.
+- **`sys.login`:** OAuth logins by browser or device code, kept in the keychain and renewed;
+  `cli.auth` mounts `login`, `logout`, and `whoami` over it. `examples/oauth` joins them.
 - **`sys.Proxy`:** HTTP requests go through `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and
   `NO_PROXY`, for any `std.http.Client`; `termancy update`, `md`, and `cfg -c URL` honor them. A
   proxy that refuses is an error: nothing is sent around it or in clear text. Only `http://`
@@ -1065,6 +1077,7 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **SSH: nothing is sent on a channel after its close,** which could end or hang the next one.
 - **`cfg.http.Remote` sends its `headers`,** `Authorization` included, which it never did, and
   drops them when a redirect leaves the server.
 - **A redirect from http to https** no longer panics in `sys.download` and `cfg.http`.
