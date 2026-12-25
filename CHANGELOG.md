@@ -9,6 +9,10 @@ git history.
 
 ### Breaking
 
+- **Components on narrow terminals:** an explicit `width` is bounded by the terminal's;
+  `Viewport.terminal_width` is optional, null until a resize; `Table.widths` gives 0 for a
+  column there is no room for, and left and right move between columns while some are left
+  out; `textarea` needs `input` and `search`.
 - **`tui.Cmd.Item` has `cancel` and `cancel_timer` variants,** so exhaustive switches need
   branches; `Program.takeWork` returns a `Program.Job`, finished with `Job.end`, and the
   `queued_work` field is gone.
@@ -251,6 +255,10 @@ git history.
 
 ### Added
 
+- **Fitting text to the columns there are:** `term.layout.narrower`, `beside`, and `Flow`;
+  `Style.paintWrapped`, `paintCut`, and `within`; `FullHelpOptions.width` stacks the full
+  help's columns. `tui.testing.MonkeyOptions.fit_size` is the smallest terminal `fit` is
+  checked on.
 - **Canceling background work:** `tui.Cmd.cancel(id)` stops the `work` and `stream` jobs
   with that id, and `workLatest` and `streamLatest` make the newest job replace older ones;
   nothing of a canceled job reaches the model, and the program never waits for it.
@@ -1016,6 +1024,12 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **Components no longer draw lines wider than the terminal,** and text inputs keep the
+  cursor in view on narrow and low ones; `zig build monkey` checks this from 6 columns up.
+  A form passes the terminal's size to its fields.
+- **Ctrl+v pastes in every text field:** `filter`, `shell`, `palette`, `pager`, `logview`,
+  `diffview`, a `textarea`'s search, `table` cells, a `form` select's filter, and the
+  `colorpicker`'s hex digits.
 - **`tui.testing.monkey`'s `fit` check** no longer measures a frame the program has yet to
   redraw.
 - **`cfg.csv` no longer loses a row** whose only field is empty: it is written `""`, not a
