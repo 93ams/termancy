@@ -137,6 +137,24 @@ fn openCache(ctx: *cli.Context) !sys.Cache {
 - put what the values depend on into the key (`"branches " ++ repository`);
 - a completer that fails completes nothing, and shows nothing at the prompt.
 
+## A log that does not grow forever
+
+```zig
+var buffer: [4096]u8 = undefined; // longer than the longest line
+var file = try sys.RotatingFile.open(io, state_dir, "app.log", &buffer, .{
+    .max_bytes = 10 << 20,
+    .every = .fromSeconds(24 * 60 * 60), // and at the first record of each day (UTC)
+    .keep = 7,
+});
+defer file.close();
+const logger: sys.log.Logger = .{ .writer = &file.interface, .clock = .{ .io = io } };
+```
+
+A service set up with `sys.service` does the same with `sys.service.logPath`, and leaves
+`Service.log_path` null: the service manager would hold that file open, and nothing could
+rotate it. What the program writes to its standard error, a panic say, then goes to the
+journal on Linux and nowhere on macOS and Windows.
+
 ## A REPL with history and completion
 
 `cli.repl.run(app, env, options)` runs a command tree as a shell: at a terminal, a line

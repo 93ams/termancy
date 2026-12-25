@@ -7,6 +7,8 @@
 const std = @import("std");
 
 pub const log = @import("log.zig");
+/// A log file that starts anew by size or by time, keeping the last few.
+pub const RotatingFile = @import("RotatingFile.zig");
 pub const crash = @import("crash.zig");
 pub const profiler = @import("profiler.zig");
 pub const trace = @import("trace.zig");
@@ -17,6 +19,7 @@ test {
     // would have its tests silently skipped.
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(log);
+    std.testing.refAllDecls(RotatingFile);
     std.testing.refAllDecls(crash);
     std.testing.refAllDecls(profiler);
     std.testing.refAllDecls(trace);

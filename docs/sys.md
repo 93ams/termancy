@@ -41,6 +41,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | | |
 |---|---|
 | `log` | text, logfmt, or JSON lines; styled levels, fields, prefixes, callers; redaction by key and of known secret values; a `std.log` adapter |
+| `RotatingFile` | an `Io.Writer` for a log file that starts anew by size (`max_bytes`) or by time (`every`), keeping `keep` old ones as `app.log.1` and so on ([cookbook](cookbook.md#a-log-that-does-not-grow-forever)); whole lines, shared by processes, and never open while renamed, as Windows wants |
 | `crash` | panic banner, JSON report without argv or environment |
 | `profiler` | |
 | `trace` | W3C `traceparent` |

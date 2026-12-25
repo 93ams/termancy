@@ -48,6 +48,7 @@ pub const web = @import("web/root.zig");
 /// Logging, crash reports, phase timing, trace context, opt-in telemetry.
 pub const observability = @import("observability/root.zig");
 pub const log = observability.log;
+pub const RotatingFile = observability.RotatingFile;
 pub const crash = observability.crash;
 pub const profiler = observability.profiler;
 pub const trace = observability.trace;
