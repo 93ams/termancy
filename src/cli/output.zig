@@ -26,6 +26,9 @@
 //! };
 //! ```
 //!
+//! Rows that come one after another, as from a paged API, need not be collected first: see
+//! `RowWriter`.
+//!
 //! A command that names its row type, `.columns = Repo`, also lets the user choose: see
 //! `Columns`.
 
@@ -317,13 +320,22 @@ fn table(
     titles: []const []const u8,
     rows: []const []const []const u8,
 ) Error!void {
+    const widths = try widthsOf(arena, titles, rows);
+    try tableRow(w, titles, widths);
+    for (rows) |row| try tableRow(w, row, widths);
+}
+
+fn widthsOf(
+    arena: Allocator,
+    titles: []const []const u8,
+    rows: []const []const []const u8,
+) Allocator.Error![]usize {
     const widths = try arena.alloc(usize, titles.len);
     for (titles, widths, 0..) |title, *width, i| {
         width.* = display.of(title);
         for (rows) |row| width.* = @max(width.*, display.of(row[i]));
     }
-    try tableRow(w, titles, widths);
-    for (rows) |row| try tableRow(w, row, widths);
+    return widths;
 }
 
 fn tableRow(w: *Writer, row: []const []const u8, widths: []const usize) Writer.Error!void {
@@ -372,7 +384,7 @@ fn columnsOf(comptime T: type) []const Column {
 
 fn pad(w: *Writer, used: usize, width: usize, last: bool) Writer.Error!void {
     if (last) return w.writeByte('\n');
-    try w.splatByteAll(' ', width - used + 2);
+    try w.splatByteAll(' ', (width -| used) + 2);
 }
 
 /// A field's default header: `last_commit` is `LAST COMMIT`.
@@ -626,13 +638,7 @@ fn Chosen(comptime Row: type) type {
             for (rows, items) |*row, *item| row.* = item;
             if (chosen.sort != null) std.mem.sort(*const Row, rows, chosen, before);
 
-            const people = !chosen.csv and ctx.output == .text;
-            const fields = if (chosen.fields.len > 0)
-                chosen.fields
-            else if (people)
-                &textFields()
-            else
-                &allFields();
+            const fields = fieldsFor(ctx, chosen);
             const w = ctx.out;
             if (chosen.csv) return csv(arena, w, rows, fields);
             switch (ctx.output) {
@@ -641,19 +647,40 @@ fn Chosen(comptime Row: type) type {
                     try json(w, rows, fields, value.list, .{ .whitespace = .indent_2 });
                     try w.writeByte('\n');
                 },
-                .jsonl => for (rows) |row| {
-                    try json(w, &.{row}, fields, false, .{});
-                    try w.writeByte('\n');
-                },
+                .jsonl => for (rows) |row| try jsonlRow(w, row, fields),
                 .yaml => {
                     if (value.list and rows.len == 0) return w.writeAll("[]\n");
-                    const indent: usize = if (value.list) 2 else 0;
-                    for (rows) |row| for (fields, 0..) |index, i| {
-                        if (value.list) try w.writeAll(if (i == 0) "- " else "  ");
-                        try yamlKey(w, names[index]);
-                        try yamlField(w, row, index, indent + 2);
-                    };
+                    for (rows) |row| try yamlRow(w, row, fields, value.list);
                 },
+            }
+        }
+
+        /// The fields the user chose, else the usual ones of the format.
+        fn fieldsFor(ctx: *const Context, chosen: ?*const Selection) []const usize {
+            const all = comptime allFields();
+            const shown = comptime textFields();
+            if (chosen) |c| {
+                if (c.fields.len > 0) return c.fields;
+                if (c.csv) return &all;
+            }
+            return if (ctx.output == .text) &shown else &all;
+        }
+
+        fn jsonlRow(w: *Writer, row: *const Row, fields: []const usize) Writer.Error!void {
+            try json(w, &.{row}, fields, false, .{});
+            try w.writeByte('\n');
+        }
+
+        fn yamlRow(
+            w: *Writer,
+            row: *const Row,
+            fields: []const usize,
+            is_list: bool,
+        ) Writer.Error!void {
+            for (fields, 0..) |index, i| {
+                if (is_list) try w.writeAll(if (i == 0) "- " else "  ");
+                try yamlKey(w, names[index]);
+                try yamlField(w, row, index, if (is_list) 4 else 2);
             }
         }
 
@@ -689,18 +716,33 @@ fn Chosen(comptime Row: type) type {
             fields: []const usize,
             is_list: bool,
         ) Error!void {
-            const titles = try arena.alloc([]const u8, fields.len);
-            for (titles, fields) |*title, index| title.* = titleOf(index, is_list);
+            const titles = try titlesOf(arena, fields, is_list);
             const cells = try arena.alloc([]const []const u8, rows.len);
-            for (cells, rows) |*row_cells, row| {
-                const out = try arena.alloc([]const u8, fields.len);
-                for (out, fields) |*shown, index| inline for (names, 0..) |name, i| {
-                    if (index == i) shown.* = try cell(arena, @field(row, name));
-                };
-                row_cells.* = out;
-            }
+            for (cells, rows) |*row_cells, row| row_cells.* = try cellsOf(arena, row, fields);
             if (is_list) return table(arena, w, titles, cells);
             try lines(w, titles, cells[0]);
+        }
+
+        fn titlesOf(
+            arena: Allocator,
+            fields: []const usize,
+            is_list: bool,
+        ) Allocator.Error![]const []const u8 {
+            const titles = try arena.alloc([]const u8, fields.len);
+            for (titles, fields) |*title, index| title.* = titleOf(index, is_list);
+            return titles;
+        }
+
+        fn cellsOf(
+            arena: Allocator,
+            row: *const Row,
+            fields: []const usize,
+        ) Allocator.Error![]const []const u8 {
+            const cells = try arena.alloc([]const u8, fields.len);
+            for (cells, fields) |*shown, index| inline for (names, 0..) |name, i| {
+                if (index == i) shown.* = try cell(arena, @field(row, name));
+            };
+            return cells;
         }
 
         /// A field's title in `text_columns`, else its name: in capitals over a table.
@@ -723,15 +765,21 @@ fn Chosen(comptime Row: type) type {
         ) Writer.Error!void {
             var out: std.json.Stringify = .{ .writer = w, .options = options };
             if (is_list) try out.beginArray();
-            for (rows) |row| {
-                try out.beginObject();
-                for (fields) |index| inline for (names, 0..) |name, i| if (index == i) {
-                    try out.objectField(name);
-                    try out.write(@field(row, name));
-                };
-                try out.endObject();
-            }
+            for (rows) |row| try jsonRow(&out, row, fields);
             if (is_list) try out.endArray();
+        }
+
+        fn jsonRow(
+            out: *std.json.Stringify,
+            row: *const Row,
+            fields: []const usize,
+        ) Writer.Error!void {
+            try out.beginObject();
+            for (fields) |index| inline for (names, 0..) |name, i| if (index == i) {
+                try out.objectField(name);
+                try out.write(@field(row, name));
+            };
+            try out.endObject();
         }
 
         fn yamlField(w: *Writer, row: *const Row, index: usize, indent: usize) Writer.Error!void {
@@ -746,13 +794,253 @@ fn Chosen(comptime Row: type) type {
             rows: []const *const Row,
             fields: []const usize,
         ) Error!void {
+            try csvHeader(w, fields);
+            for (rows) |row| try csvRow(arena, w, row, fields);
+        }
+
+        fn csvHeader(w: *Writer, fields: []const usize) Writer.Error!void {
             for (fields, 0..) |index, i| try csvCell(w, names[index], i, fields.len);
-            for (rows) |row| for (fields, 0..) |index, i| inline for (names, 0..) |name, n| if (index == n) {
+        }
+
+        fn csvRow(
+            arena: Allocator,
+            w: *Writer,
+            row: *const Row,
+            fields: []const usize,
+        ) Error!void {
+            for (fields, 0..) |index, i| inline for (names, 0..) |name, n| if (index == n) {
                 const shown = try csvText(arena, @field(row, name));
                 try csvCell(w, shown, i, fields.len);
             };
         }
     };
+}
+
+// -- Rows as they come ---------------------------------------------------------------------
+
+/// How many rows of text are held back to work out the columns' widths.
+pub const text_sample = 100;
+
+/// Rows written as they come, what `Context.rows` returns: the bytes `Context.render` writes
+/// for the whole list, without holding it.
+///
+/// - `jsonl`, `csv`, `yaml`, and `json` (whose array is closed by `end`) write the rows of
+///   each `write` at once.
+/// - `text` holds back the first `text_sample` rows, copied, to work out the widths of the
+///   columns. A cell after them that is wider than its column moves the rest of its line.
+///   Rows that are no table (strings, numbers, a type with `format`) are not held back.
+/// - `--sort` holds back every row, copied, since the last may come first.
+pub fn RowWriter(comptime Row: type) type {
+    const is_struct = @typeInfo(Row) == .@"struct" and
+        @typeInfo(Row).@"struct".field_names.len > 0;
+    // As `Columns.of`: such a type may hide fields.
+    const choosable = is_struct and !@hasDecl(Row, "jsonStringify");
+    const own_text = hasFormat(Row);
+    return struct {
+        ctx: *Context,
+        json: std.json.Stringify,
+        /// What one `write` needs until it returns.
+        scratch: std.heap.ArenaAllocator,
+        count: usize = 0,
+        ended: bool = false,
+        /// The rows until `end`, with `--sort`.
+        unsorted: std.ArrayList(Row) = .empty,
+        /// The cells of the first rows, as text, until `widths` is known.
+        sample: std.ArrayList([]const []const u8) = .empty,
+        widths: ?[]const usize = null,
+
+        const Self = @This();
+        const by_field = Chosen(Row);
+
+        /// Internal: `Context.rows` calls it.
+        pub fn open(ctx: *Context) RenderError!*Self {
+            if (ctx.selection) |chosen| {
+                if (!std.mem.eql(u8, chosen.columns.row, @typeName(Row))) {
+                    return ctx.usageError("{s}", .{ctx.messages.columns_no_rows});
+                }
+            }
+            if (ctx.open_rows) |before| try before.finish(before.writer, false);
+            const w = try ctx.arena.create(Self);
+            w.* = .{
+                .ctx = ctx,
+                .json = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } },
+                .scratch = .init(ctx.gpa),
+            };
+            ctx.open_rows = .{ .writer = w, .finish = finish };
+            return w;
+        }
+
+        /// Writes `rows`, which may be reused after. Give a page of an API's answer at once:
+        /// each call flushes. Not after `end`.
+        pub fn write(w: *Self, rows: []const Row) RenderError!void {
+            std.debug.assert(!w.ended); // By `end`, or by a later `ctx.rows`.
+            if (w.sorts()) {
+                for (rows) |row| try w.unsorted.append(w.ctx.arena, try copy(w.ctx.arena, row));
+                w.count += rows.len;
+                return;
+            }
+            _ = w.scratch.reset(.retain_capacity);
+            for (rows) |*row| {
+                try w.put(row);
+                w.count += 1;
+            }
+            try w.ctx.out.flush();
+        }
+
+        /// Ends the list. The runner does so for a handler that returns without it, on an
+        /// error too: what is written is then a whole document of the rows that came, and
+        /// the exit status says that there should have been more. When none came, nothing is
+        /// written.
+        pub fn end(w: *Self) RenderError!void {
+            if (w.ended) return;
+            w.ended = true;
+            w.ctx.open_rows = null;
+            defer w.scratch.deinit();
+            try w.close();
+            try w.ctx.out.flush();
+        }
+
+        fn finish(writer: *anyopaque, failed: bool) RenderError!void {
+            const w: *Self = @ptrCast(@alignCast(writer));
+            if (!failed or w.count > 0) return w.end();
+            w.ended = true;
+            w.scratch.deinit();
+        }
+
+        fn sorts(w: *const Self) bool {
+            const chosen = w.ctx.selection orelse return false;
+            return chosen.sort != null;
+        }
+
+        fn close(w: *Self) RenderError!void {
+            const ctx = w.ctx;
+            if (w.sorts()) {
+                const chosen = &ctx.selection.?;
+                return chosen.columns.write(ctx, chosen, .from(&w.unsorted.items));
+            }
+            if (choosable) if (ctx.selection) |*chosen| if (chosen.csv) {
+                if (w.count == 0) try by_field.csvHeader(ctx.out, by_field.fieldsFor(ctx, chosen));
+                return;
+            };
+            switch (ctx.output) {
+                .json => {
+                    if (w.count == 0) try w.json.beginArray();
+                    try w.json.endArray();
+                    try ctx.out.writeByte('\n');
+                },
+                .jsonl => {},
+                .yaml => if (w.count == 0) try ctx.out.writeAll("[]\n"),
+                .text => if (is_struct and w.widths == null) {
+                    if (!own_text or ctx.selection != null) try w.releaseSample();
+                },
+            }
+        }
+
+        fn put(w: *Self, row: *const Row) Error!void {
+            const ctx = w.ctx;
+            const out = ctx.out;
+            const arena = w.scratch.allocator();
+            if (w.count == 0 and ctx.output == .json) try w.json.beginArray();
+            if (choosable) if (!own_text or ctx.selection != null) {
+                const chosen = if (ctx.selection) |*c| c else null;
+                const fields = by_field.fieldsFor(ctx, chosen);
+                if (chosen != null and chosen.?.csv) {
+                    if (w.count == 0) try by_field.csvHeader(out, fields);
+                    return by_field.csvRow(arena, out, row, fields);
+                }
+                return switch (ctx.output) {
+                    .json => by_field.jsonRow(&w.json, row, fields),
+                    .jsonl => by_field.jsonlRow(out, row, fields),
+                    .yaml => by_field.yamlRow(out, row, fields, true),
+                    .text => w.putCells(try by_field.cellsOf(arena, row, fields)),
+                };
+            };
+            if (choosable and !own_text) unreachable;
+            switch (ctx.output) {
+                .json => try w.json.write(row.*),
+                .jsonl => try jsonLine(out, row.*),
+                .yaml => {
+                    try out.writeByte('-');
+                    try yaml(out, row.*, 2, .item);
+                },
+                .text => if (is_struct and !own_text) {
+                    try w.putCells(try by_field.cellsOf(arena, row, by_field.fieldsFor(ctx, null)));
+                } else try out.print("{s}\n", .{try cell(arena, row.*)}),
+            }
+        }
+
+        /// Writes a row of a table, or holds it back while there are too few to line up.
+        fn putCells(w: *Self, cells: []const []const u8) Error!void {
+            if (w.widths) |widths| return tableRow(w.ctx.out, cells, widths);
+            try w.sample.append(w.ctx.arena, try copy(w.ctx.arena, cells));
+            if (w.sample.items.len == text_sample) try w.releaseSample();
+        }
+
+        fn releaseSample(w: *Self) Error!void {
+            const ctx = w.ctx;
+            const chosen = if (ctx.selection) |*c| c else null;
+            const titles = try by_field.titlesOf(ctx.arena, by_field.fieldsFor(ctx, chosen), true);
+            const widths = try widthsOf(ctx.arena, titles, w.sample.items);
+            w.widths = widths;
+            try tableRow(ctx.out, titles, widths);
+            for (w.sample.items) |cells| try tableRow(ctx.out, cells, widths);
+        }
+    };
+}
+
+/// A `RowWriter` that was not ended; `Context.open_rows`.
+pub const OpenRows = struct {
+    writer: *anyopaque,
+    /// Ends it. One without rows is left without output when the command `failed`.
+    finish: *const fn (writer: *anyopaque, failed: bool) RenderError!void,
+};
+
+/// `value` with everything it points to, in `arena`.
+fn copy(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .pointer => |p| switch (p.size) {
+            .slice => {
+                const out = if (comptime p.sentinel()) |end|
+                    try arena.allocSentinel(p.child, value.len, end)
+                else
+                    try arena.alloc(p.child, value.len);
+                for (out, value) |*to, from| to.* = try copy(arena, from);
+                return out;
+            },
+            .one => switch (@typeInfo(p.child)) {
+                .@"opaque", .@"fn" => return value,
+                else => {
+                    const out = try arena.create(p.child);
+                    out.* = try copy(arena, value.*);
+                    return out;
+                },
+            },
+            else => return value,
+        },
+        .optional => return if (value) |inner| try copy(arena, inner) else null,
+        .array => {
+            var out = value;
+            for (&out) |*item| item.* = try copy(arena, item.*);
+            return out;
+        },
+        .@"struct" => |s| {
+            var out = value;
+            inline for (s.field_names, s.field_attrs) |name, attributes| {
+                if (attributes.@"comptime") continue;
+                @field(out, name) = try copy(arena, @field(value, name));
+            }
+            return out;
+        },
+        .@"union" => |u| if (u.tag_type == null) return value else switch (value) {
+            inline else => |payload, tag| return @unionInit(
+                T,
+                @tagName(tag),
+                try copy(arena, payload),
+            ),
+        },
+        else => return value,
+    }
 }
 
 /// `value` as one CSV cell, before quoting.
@@ -1172,4 +1460,137 @@ test "completion offers the fields, after a comma too" {
         defer run.deinit();
         try run.expect(0, case[1], "");
     }
+}
+
+/// `disks` a row at a time from memory that is used again, as `ctx.rows` allows.
+fn streamDisks(ctx: *Context) !void {
+    const what = if (ctx.args.len > 0) ctx.args[0] else "";
+    if (std.mem.eql(u8, what, "other")) {
+        const words = try ctx.rows([]const u8);
+        try words.write(&.{ "a: b", "c" });
+        return;
+    }
+    const rows = try ctx.rows(Disk);
+    if (std.mem.eql(u8, what, "early")) return ctx.fail("no answer", .{});
+    if (std.mem.eql(u8, what, "none")) return rows.end();
+    for (disks, 0..) |disk, i| {
+        if (i == 2 and std.mem.eql(u8, what, "broken")) return ctx.fail("page 3 is missing", .{});
+        var name: [16]u8 = undefined;
+        @memcpy(name[0..disk.name.len], disk.name);
+        var page = [_]Disk{disk};
+        page[0].name = name[0..disk.name.len];
+        try rows.write(&page);
+        page[0] = undefined;
+        name = undefined;
+    }
+    try rows.write(&.{});
+    try rows.end();
+}
+
+const stream_app: @import("App.zig") = .{ .root = &spec.command(.{
+    .name = "app",
+    .subcommands = .{
+        spec.command(.{
+            .name = "disks",
+            .output = true,
+            .columns = Disk,
+            .args = .{ .max = 1 },
+            .run = streamDisks,
+        }),
+        spec.command(.{
+            .name = "plain",
+            .output = true,
+            .args = .{ .max = 1 },
+            .run = streamDisks,
+        }),
+    },
+}) };
+
+test "rows written one by one are what render writes of the list" {
+    const flags = [_][]const []const u8{
+        &.{},                                       &.{"--fields=size,name"},
+        &.{ "--sort=-size", "--fields=name,load" }, &.{"--sort=name"},
+    };
+    for ([_][]const u8{ "text", "json", "yaml", "jsonl", "csv" }) |format| {
+        for ([_][]const u8{ "disks", "none" }) |what| for (flags) |extra| {
+            var args: std.ArrayList([]const u8) = .empty;
+            defer args.deinit(testing.allocator);
+            try args.appendSlice(testing.allocator, &.{ "disks", "-o", format });
+            if (what[0] == 'n') try args.append(testing.allocator, what);
+            try args.appendSlice(testing.allocator, extra);
+            var whole = try cli_testing.run(disk_app, args.items, .{});
+            defer whole.deinit();
+            var streamed = try cli_testing.run(stream_app, args.items, .{});
+            defer streamed.deinit();
+            try streamed.expect(0, whole.out, "");
+            if (extra.len > 0 or std.mem.eql(u8, format, "csv")) continue;
+            args.items[0] = "plain";
+            var plain = try cli_testing.run(stream_app, args.items, .{});
+            defer plain.deinit();
+            try plain.expect(0, whole.out, "");
+        };
+    }
+}
+
+test "a list that ends early is a whole document of what came; one never begun is nothing" {
+    const cases = [_][3][]const u8{
+        .{ "json", "[\n  {\n    \"name\": \"b\"\n  },\n  {\n    \"name\": \"a\"\n  }\n]\n", "" },
+        .{ "yaml", "- name: b\n- name: a\n", "" },
+        .{ "jsonl", "{\"name\":\"b\"}\n{\"name\":\"a\"}\n", "" },
+        .{ "csv", "name\r\nb\r\na\r\n", "" },
+        .{ "text", "DISK\nb\na\n", "" },
+    };
+    for (cases) |case| {
+        const json = std.mem.startsWith(u8, case[0], "json");
+        var broken = try cli_testing.run(
+            stream_app,
+            &.{ "disks", "broken", "--fields=name", "-o", case[0] },
+            .{},
+        );
+        defer broken.deinit();
+        try broken.expect(1, case[1], if (json)
+            "{\"error\":\"page 3 is missing\"}\n"
+        else
+            "app: page 3 is missing\n");
+        var early = try cli_testing.run(stream_app, &.{ "disks", "early", "-o", case[0] }, .{});
+        defer early.deinit();
+        try early.expect(1, "", if (json)
+            "{\"error\":\"no answer\"}\n"
+        else
+            "app: no answer\n");
+    }
+    // Rows of another type are nothing to choose fields of.
+    var other = try cli_testing.run(stream_app, &.{ "disks", "other", "-o", "csv" }, .{});
+    defer other.deinit();
+    try testing.expectEqual(2, other.status);
+    // Never ended by the handler, which did not fail.
+    var words = try cli_testing.run(stream_app, &.{ "plain", "other", "-o", "yaml" }, .{});
+    defer words.deinit();
+    try words.expect(0, "- \"a: b\"\n- c\n", "");
+}
+
+test "text: columns line up by the first rows, and a wider cell later moves its own line only" {
+    const Row = struct { id: []const u8, n: u32 };
+    const app: @import("App.zig") = .{
+        .root = comptime &spec.command(.{
+            .name = "app",
+            .run = struct {
+                fn run(ctx: *Context) !void {
+                    const rows = try ctx.rows(Row);
+                    for (0..text_sample + 2) |i| {
+                        // Held back until the widths are known.
+                        try testing.expectEqual(i >= text_sample, ctx.out.end > 0);
+                        const id = if (i == text_sample) "wide" else "a";
+                        try rows.write(&.{.{ .id = id, .n = 7 }});
+                    }
+                    try rows.end();
+                }
+            }.run,
+        }),
+    };
+    var run = try cli_testing.run(app, &.{}, .{});
+    defer run.deinit();
+    try testing.expectEqual(0, run.status);
+    try testing.expect(std.mem.startsWith(u8, run.out, "ID  N\na   7\n"));
+    try testing.expect(std.mem.endsWith(u8, run.out, "a   7\nwide  7\na   7\n"));
 }

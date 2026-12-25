@@ -741,6 +741,27 @@ pub fn build(b: *std.Build) void {
     mcp_check.addArtifactArg(mcp_app);
     mcp_check.expectExitCode(0);
     end_to_end.dependOn(&mcp_check.step);
+    // What `cli` does only as a process of its own: streams closed early, signals, reruns.
+    const run_app = b.addExecutable(.{ .name = "run-app", .root_module = b.createModule(.{
+        .root_source_file = b.path("test/run/app.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "cli", .module = host.libs[library("cli")] },
+            .{ .name = "field", .module = host.libs[library("field")] },
+        },
+    }) });
+    const run_check = b.addRunArtifact(b.addExecutable(.{
+        .name = "run-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/run/check.zig"),
+            .target = b.graph.host,
+        }),
+    }));
+    _ = run_check.addOutputDirectoryArg("state");
+    run_check.addArtifactArg(run_app);
+    run_check.expectExitCode(0);
+    end_to_end.dependOn(&run_check.step);
 
     const rejected = b.step("compile-errors", "Check that cli rejects bad commands when compiling");
     compile_errors.addCases(b, rejected);

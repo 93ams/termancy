@@ -69,6 +69,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   until they have been used for a release.
 - `.columns` (`cli.Columns`, `Command.columns`, `Context.selection`): new, it stays outside until
   it has been used for a release.
+- `Context.rows` (`cli.internal.output.RowWriter`): new, it stays outside until it has been used
+  for a release.
 - `.from_file` and `.reads_stdin` (`Flag.from_file`, `Flag.file_of`, `Command.reads_stdin`,
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
 - `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until

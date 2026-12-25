@@ -95,6 +95,8 @@ exit_statuses: []const @import("docs.zig").ExitStatus = &.{},
 plugins: bool = false,
 /// The locks `lock` took, released when the command ends. Internal.
 locks: std.ArrayList(Io.File) = .empty,
+/// What `rows` returned last, until it is ended. Internal.
+open_rows: ?output_zig.OpenRows = null,
 /// When `progress` last wrote. Internal.
 progress_at: ?Io.Timestamp = null,
 
@@ -135,6 +137,26 @@ pub fn render(ctx: *Context, value: anytype) output_zig.RenderError!void {
         return chosen.columns.write(ctx, chosen, .from(&value));
     }
     try output_zig.write(ctx.arena, ctx.out, ctx.output, value);
+}
+
+/// `render` for rows that come one after another, such as an API's pages: what is written is
+/// the same, but each `write` shows at once in every format but text, which waits for enough
+/// rows to line up the columns, and with `--sort`, which waits for all.
+///
+/// ```zig
+/// const rows = try ctx.rows(Repo);
+/// while (try api.nextPage()) |page| try rows.write(page.repos);
+/// try rows.end();
+/// ```
+///
+/// When the handler fails in between, the list is ended after the rows that came, so JSON
+/// stays JSON, and the exit status and the error say that it is not the whole one. A second
+/// `rows` ends the first. See `RowWriter` in `output.zig`.
+pub fn rows(
+    ctx: *Context,
+    comptime Row: type,
+) output_zig.RenderError!*output_zig.RowWriter(Row) {
+    return .open(ctx);
 }
 
 /// Writes `text` to standard output in `style`, lowered to `ctx.color`; plain without

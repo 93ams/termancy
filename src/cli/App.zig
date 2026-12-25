@@ -771,7 +771,14 @@ fn runCommand(app: App, ctx: *Context) anyerror!void {
 /// The handlers, then every `cleanup` hook on the path, leaf first, whatever happened.
 fn runWithCleanup(ctx: *Context) anyerror!void {
     const chain: Context.Next = .{ .ctx = ctx, .rest = ctx.middleware, .handlers = runHandlers };
-    const result = chain.run();
+    var result = chain.run();
+    // A list left open, by a failure or by forgetting to, is still a whole document.
+    if (ctx.open_rows) |open| {
+        const failed = if (result) |_| false else |_| true;
+        open.finish(open.writer, failed) catch |err| if (!failed) {
+            result = err;
+        };
+    }
     var failure: ?anyerror = null;
     var i = ctx.path.len;
     while (i > 0) {

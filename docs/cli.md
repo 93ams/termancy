@@ -319,7 +319,7 @@ Spec fields, each adding only what it names:
 |---|---|
 | `.confirm = "Delete it?"` | asks first, and `-y`/`--yes`; without a terminal it refuses rather than hangs. `.confirm = true` adds only `-y`/`--yes`, and the handler asks with `ctx.confirm(fmt, args)` |
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
-| `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
+| `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. `ctx.rows(Row)` does it [for rows as they come](#rows-as-they-come). Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
 | `.mcp = .{}` | the command is a tool of `cli.mcp.command`, with hints such as `.read_only = true`. See [MCP](#mcp) |
@@ -446,6 +446,33 @@ that writes its own text for people must first check that `ctx.selection` is nul
 spreadsheet that opens the file may run it as a formula. The usual fix, a `'` in front, would
 corrupt the data for every other reader (each negative number among them). Import output that
 holds untrusted text as text columns.
+
+### Rows as they come
+
+`ctx.render` needs the whole list. For rows that come one after another, a paged API's say,
+`ctx.rows` writes the same bytes as they come:
+
+```zig
+fn runList(ctx: *cli.Context) !void {
+    const rows = try ctx.rows(Repo);
+    while (try api.nextPage()) |page| try rows.write(page.repos); // page may be reused after
+    try rows.end();
+}
+```
+
+- `jsonl`, `csv`, `yaml`, and `json` show each `write` at once; the JSON array is closed at the
+  end. `--fields` holds as for `ctx.render`, with `.columns` or without.
+- `text` lines its columns up by the first 100 rows, which are held back until there are as many
+  or the list ends. A later cell that is wider moves the rest of its own line. Rows that are not
+  structs are written at once.
+- `--sort` needs every row, so nothing shows before the end, and the rows are kept in memory
+  (copied: the handler may still reuse its page).
+- **An error in between** ends the list after the rows that came, in every format, so JSON and
+  YAML are still whole documents. That there should be more, the exit status (1, or what the
+  error maps to) and the message on standard error say, JSON under `-o json` as always: a
+  script must look at the status (`set -o pipefail`) before trusting the list. When no row had
+  come, nothing is written.
+- `app list | head` ends with status 141 at the next `write`, so no more pages are fetched.
 
 ## `App` options
 

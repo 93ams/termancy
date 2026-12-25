@@ -53,6 +53,9 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
   parsing too, before `-o` is reached (`dirs --bogus -o json`): any `-o json`,
   `-o jsonl`, or `--output=json` among the arguments (the last wins, none after `--`)
   makes them JSON, still with exit status 2.
+- A list written as it comes (`ctx.rows` in an app built on `cli`; no `termancy` command does so
+  yet) is a whole document in every format even when the command fails partway: the exit status
+  alone says whether it is the whole list.
 - `NO_COLOR` (any value) disables color everywhere. Color is also off when the output is
   not a terminal.
 
