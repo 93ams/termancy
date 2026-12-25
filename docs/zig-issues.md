@@ -1,10 +1,12 @@
-# Zig issues found while porting termancy to Windows
+# Zig issues found while building termancy
 
-Six problems in Zig 0.17.0's standard library, met while making termancy run on Windows. Each
-is written up as an issue for [Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready
-to file. None is filed yet.
+Seven problems in Zig 0.17.0's standard library: six met while making termancy run on
+Windows, and one (issue 7) found by fuzzing, on every platform. Each is written up as an
+issue for [Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. None is
+filed yet.
 
-All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18) with:
+All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issue 7 on
+2026-12-25 on Linux) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -21,6 +23,7 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 4 | `Stream.shutdown` does not wake a read blocked on the same socket on Windows | new issue | hang |
 | 5 | `Dir.setTimestamps` panics on Windows | new issue | panic |
 | 6 | `Dir.rename` cannot move a running executable on Windows | new issue | wrong error, after 5 s of retries |
+| 7 | `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence | search for duplicates first | panic in safe modes; out-of-bounds read in `ReleaseFast` |
 
 Searched for duplicates on 2026-10-17. Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -486,3 +489,46 @@ the first step. termancy's `update` works around it by calling `MoveFileExW`.
 
 Open the source with `DELETE | SYNCHRONIZE` only, as `MoveFileExW` does. If something else
 needs `GENERIC_WRITE`, ask for it only when that operation does.
+
+---
+
+## 7. `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence
+
+**Labels:** bug, lib/std, zon
+
+### Description
+
+`std.zig.string_literal.parseCharLiteral` takes the length of a character from its first
+byte and slices that many bytes without checking that the literal has them. `ZonGen` calls it
+for ZON read at run time, so a damaged or hostile file stops the program.
+
+### Steps to reproduce
+
+```zig
+const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const tree = try std.zig.Ast.parse(arena, "'\xdf'", .{ .mode = .zon });
+    _ = try std.zig.ZonGen.generate(arena, tree, .{});
+}
+```
+
+### Expected behaviour
+
+A compile error in the `Zoir`: an invalid Unicode codepoint.
+
+### Actual behaviour
+
+```
+panic: index out of bounds: index 2, len 1
+lib/std/zig/string_literal.zig:139:51: in parseCharLiteral
+lib/std/zig/ZonGen.zig:729:37: in charLiteral
+```
+
+### Suggested fix
+
+After computing `n`, fail with `.invalid_unicode_codepoint` when `inner.len < n`.
+
+termancy refuses such a literal before the parser sees it (`src/cfg/zon.zig`,
+`src/tui/state.zig`).

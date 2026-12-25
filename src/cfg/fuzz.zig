@@ -1127,6 +1127,8 @@ fn regressions(format: Format) []const []const u8 {
         },
         // A comment that never ended inside text looped forever.
         .plist => &.{"<string><!--"},
+        // Zig's parser read past a character literal cut inside a UTF-8 sequence.
+        .zon => &.{"'\xdf'"},
         else => &.{},
     };
 }

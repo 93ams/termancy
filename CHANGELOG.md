@@ -1036,6 +1036,9 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **A damaged ZON file no longer crashes the program:** a character literal cut inside a
+  UTF-8 sequence is a syntax error in `cfg`, and gives the defaults in `tui.state`; Zig's
+  parser read past its end (docs/zig-issues.md, issue 7).
 - **Components no longer draw lines wider than the terminal,** and text inputs keep the
   cursor in view on narrow and low ones; `zig build monkey` checks this from 6 columns up.
   A form passes the terminal's size to its fields.

@@ -44,8 +44,8 @@ pub const max_depth = 256;
 /// `source`.
 pub fn parse(arena: Allocator, source: []const u8, diag: ?*Diagnostic) Error!Value {
     const text = try arena.dupeSentinel(u8, source, 0);
-    if (tooDeep(text)) |offset| {
-        Diagnostic.report(diag, source, offset, "nesting is too deep");
+    if (refused(text)) |problem| {
+        Diagnostic.report(diag, source, problem.offset, problem.message);
         return error.SyntaxError;
     }
     const tree = try Ast.parse(arena, text, .{ .mode = .zon });
@@ -90,7 +90,7 @@ pub const Span = struct {
 /// does.
 pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
     const text = try arena.dupeSentinel(u8, source, 0);
-    if (tooDeep(text) != null) return error.SyntaxError;
+    if (refused(text) != null) return error.SyntaxError;
     const tree = try Ast.parse(arena, text, .{ .mode = .zon });
     const zoir = try std.zig.ZonGen.generate(arena, tree, .{});
     if (zoir.hasCompileErrors()) return error.SyntaxError;
@@ -178,12 +178,14 @@ pub fn writeFieldName(writer: *std.Io.Writer, key: []const u8) WriteError!void {
     return writeKey(writer, key);
 }
 
-/// The offset of the token at which the source nests deeper than `max_depth`, or null.
+/// Where and why the source must not reach the compiler's parser, or null.
 ///
-/// The compiler's parser is recursive and has no depth limit of its own, so this bounds
-/// what reaches it: brackets, runs of prefix tokens (`- - -x`, `.`), and keywords (none of
+/// That parser is recursive and has no depth limit of its own, so this bounds what
+/// reaches it to `max_depth`: brackets, runs of prefix tokens (`- - -x`, `.`), and keywords (none of
 /// which ZON allows, but each can open a nested expression) are each limited.
-fn tooDeep(source: [:0]const u8) ?usize {
+///
+/// It also reads past the end of a character literal cut inside a UTF-8 sequence (Zig 0.17).
+fn refused(source: [:0]const u8) ?struct { offset: usize, message: []const u8 } {
     var tokenizer: std.zig.Tokenizer = .init(source);
     var depth: usize = 0;
     var run: usize = 0;
@@ -200,9 +202,14 @@ fn tooDeep(source: [:0]const u8) ?usize {
                 depth -|= 1;
                 run = 0;
             },
+            .char_literal => {
+                const start = token.loc.start;
+                if (!std.unicode.utf8ValidateSlice(source[start..token.loc.end]))
+                    return .{ .offset = start, .message = "a character is not valid UTF-8" };
+                run = 0;
+            },
             .identifier,
             .number_literal,
-            .char_literal,
             .string_literal,
             .multiline_string_literal_line,
             .comma,
@@ -214,12 +221,12 @@ fn tooDeep(source: [:0]const u8) ?usize {
             },
         }
         if (depth > max_depth or run > max_depth or keywords > max_depth) {
-            return token.loc.start;
+            return .{ .offset = token.loc.start, .message = "nesting is too deep" };
         }
     }
 }
 
-/// Converts a `Zoir` without errors to a `Value`. Recursion is bounded by `tooDeep`.
+/// Converts a `Zoir` without errors to a `Value`. Recursion is bounded by `refused`.
 const Reader = struct {
     arena: Allocator,
     tree: *const Ast,
@@ -550,6 +557,19 @@ test "syntax errors" {
     try expectParseError("1 2", "expected 'EOF', found 'a number literal'", 1, 3);
     try expectParseError("\"abc\n\"", "expected expression, found 'invalid token'", 1, 1);
     try expectParseError("\"\x01\"", "expected expression, found 'invalid token'", 1, 1);
+}
+
+test "a character literal cut inside a UTF-8 sequence is a syntax error" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "'\xdf'", "'\xe2\x82'", "'\xf0'" }) |source| {
+        var diag: Diagnostic = .{};
+        try testing.expectError(error.SyntaxError, parse(arena.allocator(), source, &diag));
+        try testing.expectEqualStrings("a character is not valid UTF-8", diag.message);
+        try testing.expectError(error.SyntaxError, spans(arena.allocator(), source));
+    }
+    const euro = try parse(arena.allocator(), "'\u{20ac}'", null);
+    try testing.expectEqual(0x20ac, euro.int);
 }
 
 test "what ZON does not allow" {

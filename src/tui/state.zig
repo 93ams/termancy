@@ -36,6 +36,8 @@ pub fn write(value: anytype, w: *Writer) Writer.Error!void {
 /// `T` read from `bytes`, its strings and slices in `arena`; fields the bytes lack keep
 /// their defaults, fields `T` lacks are ignored. Null when the bytes are not a `T`.
 pub fn read(comptime T: type, arena: Allocator, bytes: []const u8) ?T {
+    // Zig 0.17's parser reads past the end of a character literal cut inside a UTF-8 sequence.
+    if (!std.unicode.utf8ValidateSlice(bytes)) return null;
     const source = arena.dupeSentinel(u8, bytes, 0) catch return null;
     var diagnostics: std.zon.parse.Diagnostics = undefined;
     return std.zon.parse.fromSlice(T, .{
@@ -93,6 +95,7 @@ test "written and read back; damage and missing fields give defaults" {
     try testing.expectEqualDeep(saved, read(Saved, arena.allocator(), out.written()).?);
     try testing.expectEqual(null, read(Saved, arena.allocator(), ".{ .tab = \"x\" }"));
     try testing.expectEqual(null, read(Saved, arena.allocator(), "garbage"));
+    try testing.expectEqual(null, read(Saved, arena.allocator(), ".{ .tab = '\xdf' }"));
     const partial = read(Saved, arena.allocator(), ".{ .tab = 1, .gone = 3 }").?;
     try testing.expectEqual(1, partial.tab);
     try testing.expectEqualStrings("", partial.query);
