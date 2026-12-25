@@ -208,7 +208,8 @@ pub fn main(init: std.process.Init) u8 {
 const testing = std.testing;
 
 test "a screen's answer reaches the list below it" {
-    var d: tui.testing.Driver(App) = try .init(testing.allocator, try start(testing.allocator), .{});
+    const gpa = testing.allocator;
+    var d: tui.testing.Driver(App) = try .init(gpa, try start(gpa), .{});
     defer d.deinit();
     const trips = &d.model().bottom().trips;
     try d.press("a");

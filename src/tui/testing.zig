@@ -640,6 +640,9 @@ fn playEvent(comptime Model: type, d: *Driver(Model), event: MonkeyEvent) !void 
 fn monkeyCheck(comptime Model: type, d: *Driver(Model), size: Size, options: anytype) !?[]const u8 {
     if (options.invariant) |invariant| if (invariant(d.model())) |reason| return reason;
     if (!options.fit or d.done()) return null;
+    // Not redrawn yet (`max_fps`, or a resize waiting to hear where the cursor is): the frame
+    // may be for another size.
+    if (d.program.dirty) return null;
     const text = try d.frameText(d.gpa);
     defer d.gpa.free(text);
     var lines = std.mem.splitScalar(u8, text, '\n');

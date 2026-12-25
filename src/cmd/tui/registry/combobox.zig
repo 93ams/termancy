@@ -212,7 +212,8 @@ pub fn update(box: *Combobox, msg: tui.Msg) tui.Cmd {
             return box.edited(before);
         },
         .mouse => |mouse| {
-            if (mouse.button == .left and mouse.action == .press and mouse.inZone(box.zone) != null) {
+            const pressed = mouse.button == .left and mouse.action == .press;
+            if (pressed and mouse.inZone(box.zone) != null) {
                 return if (box.open) box.close() else box.show();
             }
             if (!box.listed()) return .none;

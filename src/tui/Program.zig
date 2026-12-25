@@ -277,9 +277,9 @@ pub const Cmd = struct {
     /// delivery (the model frees them). The stream ends when the function returns, and is
     /// canceled when the program quits, or by `cancel`: a blocking `Io` call in it then fails
     /// with `error.Canceled`, once, and it should return. `sink` is good until it does.
-    /// Messages it sent that were not delivered go to `Model.dropped`. Like `work`, it cannot see the model, and allocates with the
-    /// program's allocator. `tui.sources` has streams for a child process, a followed file,
-    /// and a socket. Streams need concurrency: without it (a single-threaded `Io`), `run`
+    /// Messages it sent that were not delivered go to `Model.dropped`. Like `work`, it cannot
+    /// see the model, and allocates with the program's allocator. `tui.sources` has streams
+    /// for a child process, a followed file, and a socket. Streams need concurrency: without it (a single-threaded `Io`), `run`
     /// fails with `error.ConcurrencyUnavailable` rather than hang on a source that never
     /// ends; `testing.Driver` runs one at once, to its end. A model that returns this must
     /// declare `stream` and `Message`.
@@ -1964,7 +1964,10 @@ pub fn Program(comptime Model: type) type {
                         break :r try jobs.gpa.create(Running);
                     };
                     r.* = .{ .job = job };
-                    r.future = jobs.io.concurrent(Running.run, .{ r, jobs.io, jobs.gpa }) catch |err| {
+                    r.future = jobs.io.concurrent(
+                        Running.run,
+                        .{ r, jobs.io, jobs.gpa },
+                    ) catch |err| {
                         defer jobs.gpa.destroy(r);
                         if (job.work.stream) {
                             unstarted(p.gpa, job.work);
