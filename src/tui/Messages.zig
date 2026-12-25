@@ -119,6 +119,10 @@ image_label: []const u8 = "Image: {0}",
 lines_of: []const u8 = "{0} of {1} lines",
 /// A log view that follows its newest line (`logview`).
 following: []const u8 = "following",
+/// The names over a message of the user, the assistant, and the system, separated by `|`,
+/// and what the empty box shows (`chat`).
+chat_roles: []const u8 = "You|Assistant|System",
+chat_placeholder: []const u8 = "Write a message...",
 /// {0} the exit status of the program a `terminal` ran.
 terminal_exited: []const u8 = "[exited with status {0}]",
 /// `form`'s key hints, by the kind of the focused field.

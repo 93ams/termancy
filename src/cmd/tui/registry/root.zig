@@ -25,6 +25,7 @@ pub const Split = @import("split.zig");
 pub const Table = @import("table.zig");
 pub const TreeTable = @import("treetable.zig");
 pub const Spinner = @import("spinner.zig");
+pub const Chat = @import("chat.zig");
 pub const Confirm = @import("confirm.zig");
 pub const Progress = @import("progress.zig");
 pub const List = @import("list.zig");
@@ -69,6 +70,7 @@ pub const File = struct {
 pub const files = [_]File{
     .{ .name = "calendar.zig", .source = @embedFile("calendar.zig") },
     .{ .name = "chart.zig", .source = @embedFile("chart.zig") },
+    .{ .name = "chat.zig", .source = @embedFile("chat.zig") },
     .{ .name = "colorpicker.zig", .source = @embedFile("colorpicker.zig") },
     .{ .name = "confirm.zig", .source = @embedFile("confirm.zig") },
     .{ .name = "datepicker.zig", .source = @embedFile("datepicker.zig") },
@@ -117,6 +119,7 @@ test {
     // `refAllDecls` is shallow, so every component is named here.
     std.testing.refAllDecls(@import("calendar.zig"));
     std.testing.refAllDecls(@import("chart.zig"));
+    std.testing.refAllDecls(@import("chat.zig"));
     std.testing.refAllDecls(@import("colorpicker.zig"));
     std.testing.refAllDecls(@import("confirm.zig"));
     std.testing.refAllDecls(@import("datepicker.zig"));
@@ -194,6 +197,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
         @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
         @import("hints.zig"),         @import("devtools.zig"),          @import("combobox.zig"),
+        @import("chat.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -455,6 +459,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                     Combobox => &comboboxCursor,
                     Textarea => &textareaCursor,
                     Editor => &editorCursor,
+                    Chat => &chatCursor,
                     else => null,
                 },
                 // Odd seeds full screen, selecting text with the mouse.
@@ -489,6 +494,22 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             const off = screen.width >= floor.width and at.column >= screen.width;
             if (off) return "the cursor is off the row";
             return if (at.row < screen.height) null else "the cursor is below the terminal";
+        }
+        fn chatCursor(c: *const Chat) ?[]const u8 {
+            // Under the messages and the line.
+            const row = c.height() + @intFromBool(c.screen.height > 2) +
+                c.input.cursorPosition().row;
+            if (row >= @max(c.screen.height, 2)) return "the cursor is below the terminal";
+            return textareaCursor(&c.input);
+        }
+        fn chat(a: std.mem.Allocator) !Chat {
+            var c: Chat = .init(a);
+            errdefer c.deinit();
+            try c.add(.user, .plain, "a question\tthat\nis longer than the terminal is wide");
+            try c.add(.assistant, .markdown, text ++ text);
+            const open = try c.begin(.assistant, .markdown);
+            try c.append(open, text[0 .. text.len - 20]);
+            return c;
         }
         fn filter(a: std.mem.Allocator) !Filter {
             return .init(a, &fruits);
@@ -579,6 +600,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Viewport, viewport, S.options(Viewport, steps, seed));
     try m(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown, steps, seed));
     try m(Pager, S.pager, S.options(Pager, steps, seed));
+    try m(Chat, S.chat, S.options(Chat, steps, seed));
     try m(LogView, S.logview, S.options(LogView, steps, seed));
     try m(DiffView, S.diffview, S.options(DiffView, steps, seed));
     try m(Calendar, Calendar.init(date), S.options(Calendar, steps, seed));
@@ -676,6 +698,14 @@ test "ctrl+v pastes where a text field is active, line breaks as spaces in one-l
         try d.press("/");
         try pasteKey(&d);
         try testing.expectEqualStrings("a b", d.model().search.query.value());
+    }
+    {
+        var d: Driver(Chat) = try .init(gpa, .init(gpa), .{});
+        defer d.deinit();
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a\nb", d.model().input.value());
+        try d.press("esc");
+        try testing.expect(!try wantsPaste(d.model()));
     }
     {
         var d: Driver(LogView) = try .init(gpa, .init(gpa), .{});

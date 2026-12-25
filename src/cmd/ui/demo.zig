@@ -10,6 +10,7 @@ const term = @import("term.zig");
 const group = @import("../tui/init.zig").group;
 
 const registry = struct {
+    const Chat = @import("../tui/registry/chat.zig");
     const Confirm = @import("../tui/registry/confirm.zig");
     const Input = @import("../tui/registry/input.zig");
     const Textarea = @import("../tui/registry/textarea.zig");
@@ -73,6 +74,7 @@ const Demo = struct {
 
 const demos = [_]Demo{
     .{ .name = "chart", .run = chart },
+    .{ .name = "chat", .run = chatDemo },
     .{ .name = "combobox", .run = combobox },
     .{ .name = "confirm", .run = confirm },
     .{ .name = "editor", .run = editor },
@@ -341,6 +343,63 @@ fn formDemo(r: *Runner) !void {
     try r.show(registry.Form, &model, term.inline_options);
 }
 
+/// A chat with an answer that arrives a few characters at a time, to whatever is asked.
+const ChatDemo = struct {
+    chat: registry.Chat,
+    /// The message being written, and how much of `answer` it has.
+    open: ?usize = null,
+    written: usize = 0,
+
+    const answer =
+        \\Here is **what I know**:
+        \\
+        \\1. text arrives in *pieces*, split anywhere
+        \\2. what is finished is not drawn again
+        \\
+        \\```zig
+        \\const answer = 42; // highlighted as it comes
+        \\```
+        \\
+        \\Scroll up while I write: the view stays where you are, until its end.
+    ;
+    const tick: tui.Cmd = .tick(.fromMilliseconds(30), 1);
+
+    pub fn update(d: *ChatDemo, msg: tui.Msg) tui.Cmd {
+        if (msg == .tick) {
+            const i = d.open orelse return .none;
+            const to = @min(answer.len, d.written + 5);
+            d.chat.append(i, answer[d.written..to]) catch return .quit;
+            d.written = to;
+            if (to < answer.len) return tick;
+            d.chat.finish(i);
+            d.open = null;
+            return .none;
+        }
+        const cmd = d.chat.update(msg);
+        if (d.chat.takeSent() == null or d.open != null) return cmd;
+        d.open = d.chat.begin(.assistant, .markdown) catch return .quit;
+        d.written = 0;
+        return tick;
+    }
+
+    pub fn clipboard(d: *const ChatDemo, w: *std.Io.Writer) !void {
+        try d.chat.clipboard(w);
+    }
+
+    pub fn view(d: *const ChatDemo, w: *std.Io.Writer) !void {
+        try d.chat.view(w);
+    }
+};
+
+fn chatDemo(r: *Runner) !void {
+    var model: ChatDemo = .{ .chat = .init(r.ctx.gpa) };
+    defer model.chat.deinit();
+    try model.chat.add(.system, .plain, "Enter sends, tab goes to the messages, ctrl+d quits.");
+    try model.chat.add(.user, .plain, "What can you do?");
+    try model.chat.add(.assistant, .markdown, "Ask me **anything**; the answer never changes.");
+    try r.show(ChatDemo, &model, .{ .alt_screen = true, .mouse = true, .selection = .{} });
+}
+
 fn input(r: *Runner) !void {
     var model: registry.Input = .{
         .gpa = r.ctx.gpa,
@@ -595,7 +654,7 @@ test "every demo draws a first frame" {
     }
     const listed = try cli.testing.run(app, &.{"demo"}, .{});
     defer listed.deinit();
-    try testing.expect(std.mem.startsWith(u8, listed.out, "chart\ncombobox\nconfirm\n"));
+    try testing.expect(std.mem.startsWith(u8, listed.out, "chart\nchat\ncombobox\n"));
     const unknown = try cli.testing.run(app, &.{ "demo", "nope" }, .{});
     defer unknown.deinit();
     try testing.expectEqual(2, unknown.status);

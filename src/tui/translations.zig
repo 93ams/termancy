@@ -62,6 +62,8 @@ pub const german: Messages = .{
     .edit_column = "Eine Spalte ändern:",
     .lines_of = "{0} von {1} Zeilen",
     .following = "folgt",
+    .chat_roles = "Sie|Assistent|System",
+    .chat_placeholder = "Nachricht schreiben...",
     .terminal_exited = "[beendet mit Status {0}]",
     .form_keys = "Tab weiter • Umschalt+Tab zurück • ←/→ wählen • Eingabe absenden • " ++
         "Esc abbrechen",

@@ -406,6 +406,28 @@ pub fn truncateLeft(
     if (!wrote_head and fits_head) try w.writeAll(head);
 }
 
+/// How many bytes at the end of `text` start a UTF-8 sequence and do not finish it: what to
+/// hold back of text that comes in pieces.
+pub fn partialEnd(text: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(text.len, 3)) : (back += 1) {
+        const c = text[text.len - back];
+        if (c & 0xc0 == 0x80) continue;
+        const len = std.unicode.utf8ByteSequenceLength(c) catch return 0;
+        return if (len > back) back else 0;
+    }
+    return 0;
+}
+
+test partialEnd {
+    try testing.expectEqual(0, partialEnd(""));
+    try testing.expectEqual(0, partialEnd("aé"));
+    try testing.expectEqual(1, partialEnd("a\xc3"));
+    try testing.expectEqual(3, partialEnd("a\xf0\x9f\x98"));
+    try testing.expectEqual(0, partialEnd("a\xff"));
+    try testing.expectEqual(0, partialEnd("\x80\x80\x80\x80"));
+}
+
 /// Writes columns `start` up to `end` of the single line `text`, as x/ansi's `Cut`: the
 /// part of a wide character the cut splits becomes a space. Every escape sequence is
 /// written where it was, so the colors in effect at `start` still apply and a closing reset

@@ -499,7 +499,7 @@ pub const Stream = struct {
 
         var shown = text;
         if (!s.finished) {
-            shown = text[0 .. text.len - partialUtf8(text)];
+            shown = text[0 .. text.len - display.partialEnd(text)];
             if (shown.len < lines or isMarkupOnly(shown[lines..])) shown = text[0..lines];
         }
         const rest = shown[s.done..];
@@ -620,18 +620,6 @@ pub const Stream = struct {
         }
     }
 };
-
-/// The bytes at the end of `text` that start a UTF-8 sequence and do not finish it.
-fn partialUtf8(text: []const u8) usize {
-    var back: usize = 1;
-    while (back <= @min(text.len, 3)) : (back += 1) {
-        const c = text[text.len - back];
-        if (c & 0xc0 == 0x80) continue;
-        const len = std.unicode.utf8ByteSequenceLength(c) catch return 0;
-        return if (len > back) back else 0;
-    }
-    return 0;
-}
 
 /// Whether the line being written is so far only what may start a block, or underline one:
 /// what it will be is not known yet.

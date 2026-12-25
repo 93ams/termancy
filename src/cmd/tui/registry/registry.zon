@@ -180,6 +180,11 @@
             .files = .{"diffview.zig"},
             .requires = .{"search"},
         },
+        .chat = .{
+            .summary = "A conversation: Markdown messages drawn as they arrive, over a box to write in",
+            .files = .{"chat.zig"},
+            .requires = .{"textarea"},
+        },
         .logview = .{
             .summary = "A log viewport: levels colored, a filter, following the tail, a cap on lines",
             .files = .{"logview.zig"},
