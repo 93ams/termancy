@@ -15,8 +15,8 @@
 //! mouse, a click on the input opens and closes the drop-down, a click on a choice takes it,
 //! and the wheel moves. With `free_text`, the first row is the text as typed.
 //!
-//! In a larger model, forward every message (`.resize` with the room there is) and return its
-//! command; it ends as a `select` does, with `status` set and a `Cmd.quit` for the model to
+//! In a larger model, forward every message (`.resize` with the room there is), `useTheme`, and
+//! `useMessages`, and return its command; it ends as a `select` does, with `status` set and a `Cmd.quit` for the model to
 //! act on or leave out. `viewInput` and `viewDrop` draw the two parts apart, to lay the
 //! drop-down over what is below (`tui.layout.overlay`).
 //!
@@ -346,6 +346,7 @@ fn finish(box: *Combobox, index: ?usize) tui.Cmd {
 /// `free_text`. Sets the text and `status`; false (canceled) at the end of input or with
 /// nothing to choose. It cannot load: a model with `load` gives it choices first.
 pub fn askPlainly(box: *Combobox, lines: *tui.plain.Lines) !bool {
+    // shortcut: no loading here, plain mode runs no jobs; ask the text, load, then `select`.
     box.status = .canceled;
     box.filter.strict = !box.free_text;
     if (!try box.filter.askPlainly(lines)) return false;
@@ -496,6 +497,13 @@ test "German, and a typed text asked plainly" {
     try testing.expectEqual(Status.submitted, box.status);
     try testing.expect(!try box.askPlainly(&lines));
     try testing.expectEqual(Status.canceled, box.status);
+
+    var free = try testBox(true);
+    defer free.deinit();
+    in = .fixed("ap\n1\n");
+    try testing.expect(try free.askPlainly(&lines));
+    try testing.expectEqualStrings("ap", free.value());
+    try testing.expectEqual(null, free.chosen);
 
     var d: Driver = try .init(testing.allocator, try testBox(false), .{
         .program = .{ .messages = &tui.messages.german },

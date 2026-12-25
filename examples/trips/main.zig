@@ -55,6 +55,14 @@ const Search = struct {
         s.box.deinit();
     }
 
+    pub fn useTheme(s: *Search, theme: tui.Theme) void {
+        s.box.useTheme(theme);
+    }
+
+    pub fn useMessages(s: *Search, messages: *const tui.Messages) void {
+        s.box.useMessages(messages);
+    }
+
     pub fn update(s: *Search, msg: tui.Message(Message)) tui.Cmd {
         const base = msg.base() orelse {
             s.box.setChoices(msg.app);
@@ -123,6 +131,10 @@ const Trips = struct {
         t.names.appendAssumeCapacity(try t.gpa.dupe(u8, name));
         t.list.setItems(t.names.items);
         t.list.moveTo(t.names.items.len - 1);
+    }
+
+    pub fn useTheme(t: *Trips, theme: tui.Theme) void {
+        t.list.useTheme(theme);
     }
 
     pub fn update(t: *Trips, msg: tui.Msg, app: *App) tui.Cmd {
@@ -232,4 +244,16 @@ test "a screen's answer reaches the list below it" {
     try d.expectFrameContains("Oslo");
     try d.press("q");
     try testing.expect(d.done());
+}
+
+test "a search opened later knows the terminal's width, and its language" {
+    const gpa = testing.allocator;
+    var d: tui.testing.Driver(App) = try .init(gpa, try start(gpa), .{ .program = .{
+        .size = .{ .width = 18, .height = 6 },
+        .messages = &tui.messages.german,
+    } });
+    defer d.deinit();
+    try d.press("a");
+    try d.typeText("a long way from here");
+    try d.expectFrame("Where to? om here \nLädt...");
 }
