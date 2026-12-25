@@ -191,7 +191,7 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   (with the closest one), keys that are not keys, and entries without keys, across every
   keymap the program has, and `keymap.useKeys` (`Keymap.rebind`) gives a component its
   new keys, which its help line then shows; a key an override takes leaves the other
-  actions. The components with a `keys` keymap: `calendar`, `colorpicker`, `diffview`,
+  actions. The components with a `keys` keymap: `calendar`, `colorpicker`, `combobox`, `diffview`,
   `editor`, `image`, `logview`, `menu`, `search`, `table` (its editing keys),
   `treetable`, and `terminal`.
 - `tui.focus` keeps tab order (`Ring`) or moves in two dimensions (`Grid`).
@@ -231,7 +231,7 @@ n, typed answers, nothing redrawn or colored. `tui.plain.wanted` reads `ACCESSIB
 variable `termancy ui` and the `prompts` component follow. `tui.run` follows it too
 (`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
 *tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
-`filter`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number, then a
+`filter`, `combobox`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number, then a
 cell of it to change),
 `filepicker` (a typed path), `datepicker` (a typed `YYYY-MM-DD`), `colorpicker` (a typed color), `diffview` (the diff in the unified format), `logview` (the lines shown), `image` (its alt text), `calendar` (its marked dates read out), and
 `form` have it; a model of your own can forward it to the component it wraps.
@@ -280,6 +280,7 @@ it.
 | `input` | a line of text, with suggestions |
 | `textarea` | several lines, with line numbers; with `searchable`, find (ctrl+f) and replace (ctrl+r), each replacing one undo step |
 | `list`, `select`, `multiselect`, `filter` | choosing from items; mouse clicks and the wheel |
+| `combobox` | a line of text with a drop-down of the choices that match it, taken by keys or a click: one of them, or any text (`free_text`). Given, or loaded as you type by the model's `work`, once the typing pauses, only the last search's showing |
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
 | `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |

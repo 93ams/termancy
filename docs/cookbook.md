@@ -212,6 +212,20 @@ A menu that opens a form that asks to be sure is a `tui.Stack` of screens:
 
 Example: [`trips`](../examples/trips/main.zig).
 
+## Searching as the user types
+
+Wait for a pause, search in the background, and show only the last answer:
+
+- `Cmd.after(id, delay)` on each key: the timer starts over, and its `.tick` comes once the
+  typing stops;
+- `Cmd.workLatest(id, arg)` on that tick: the search still running is canceled, and nothing
+  of it arrives; `Cmd.cancel(id)` stops it with nothing in its place;
+- a job cannot see the model, so give it the text in memory it owns: a copy it frees, or
+  `Model.unstarted` does if it was canceled before it began.
+
+The `combobox` component does all of it, given a `work` function. Example:
+[`trips`](../examples/trips/main.zig).
+
 ## Accessible prompts
 
 With `ACCESSIBLE` set to a true value, prompts become plain lines for screen readers:

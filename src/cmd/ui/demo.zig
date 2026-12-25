@@ -18,6 +18,7 @@ const registry = struct {
     const Select = @import("../tui/registry/select.zig");
     const MultiSelect = @import("../tui/registry/multiselect.zig");
     const Filter = @import("../tui/registry/filter.zig");
+    const Combobox = @import("../tui/registry/combobox.zig");
     const Spinner = @import("../tui/registry/spinner.zig");
     const Progress = @import("../tui/registry/progress.zig");
     const MultiProgress = @import("../tui/registry/multiprogress.zig");
@@ -72,6 +73,7 @@ const Demo = struct {
 
 const demos = [_]Demo{
     .{ .name = "chart", .run = chart },
+    .{ .name = "combobox", .run = combobox },
     .{ .name = "confirm", .run = confirm },
     .{ .name = "editor", .run = editor },
     .{ .name = "filepicker", .run = filepicker },
@@ -243,6 +245,13 @@ fn filepicker(r: *Runner) !void {
     defer model.deinit();
     model.height = 8;
     try r.show(registry.FilePicker, &model, term.inline_options);
+}
+
+fn combobox(r: *Runner) !void {
+    var model: registry.Combobox = try .init(r.ctx.gpa, fruits);
+    defer model.deinit();
+    model.open = true;
+    try r.show(registry.Combobox, &model, term.inline_options);
 }
 
 fn filter(r: *Runner) !void {
@@ -586,7 +595,7 @@ test "every demo draws a first frame" {
     }
     const listed = try cli.testing.run(app, &.{"demo"}, .{});
     defer listed.deinit();
-    try testing.expect(std.mem.startsWith(u8, listed.out, "chart\nconfirm\n"));
+    try testing.expect(std.mem.startsWith(u8, listed.out, "chart\ncombobox\nconfirm\n"));
     const unknown = try cli.testing.run(app, &.{ "demo", "nope" }, .{});
     defer unknown.deinit();
     try testing.expectEqual(2, unknown.status);

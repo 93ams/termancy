@@ -65,6 +65,8 @@ strict: bool = true,
 fuzzy: bool = true,
 /// Off: matches keep the items' order.
 sort: bool = true,
+/// Off: every item shows, in the items' order, as when something else has matched them.
+narrow: bool = true,
 /// Draw from the bottom up, the query last.
 reverse: bool = false,
 /// Size the list to the terminal's height, less the header, query, and count rows.
@@ -156,10 +158,10 @@ pub fn refilter(filter: *Filter) Allocator.Error!void {
     filter.matches.clearRetainingCapacity();
     for (filter.items, 0..) |item, i| {
         if (std.mem.eql(u8, item, pattern)) filter.offers_query = false;
-        const points = filter.scoreOf(pattern, item) orelse continue;
+        const points = if (filter.narrow) filter.scoreOf(pattern, item) orelse continue else 0;
         try filter.matches.append(filter.gpa, .{ .index = i, .score = points });
     }
-    if (filter.fuzzy and filter.sort and pattern.len > 0) {
+    if (filter.narrow and filter.fuzzy and filter.sort and pattern.len > 0) {
         std.mem.sort(Match, filter.matches.items, filter.items, better);
     }
     filter.shown.clearRetainingCapacity();
@@ -401,7 +403,7 @@ fn writeCount(filter: *const Filter, w: *Writer) Writer.Error!void {
 }
 
 /// Writes list row `row` as the list lays it out, `buffer` holding its text meanwhile.
-fn writeRow(
+pub fn writeRow(
     filter: *const Filter,
     w: *Writer,
     buffer: *Writer.Allocating,

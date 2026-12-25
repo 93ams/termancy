@@ -45,6 +45,11 @@
             .files = .{"filter.zig"},
             .requires = .{ "input", "list" },
         },
+        .combobox = .{
+            .summary = "A text input with a drop-down of matching choices, given or loaded as you type",
+            .files = .{"combobox.zig"},
+            .requires = .{"filter"},
+        },
         .spinner = .{
             .summary = "An animated spinner with a title",
             .files = .{"spinner.zig"},

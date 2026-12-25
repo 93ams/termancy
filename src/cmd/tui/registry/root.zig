@@ -36,6 +36,7 @@ pub const Input = @import("input.zig");
 pub const Timer = @import("timer.zig");
 pub const help = @import("help.zig");
 pub const Filter = @import("filter.zig");
+pub const Combobox = @import("combobox.zig");
 pub const Markdown = @import("markdown.zig");
 pub const Toast = @import("toast.zig");
 pub const palette = @import("palette.zig");
@@ -75,6 +76,7 @@ pub const files = [_]File{
     .{ .name = "diffview.zig", .source = @embedFile("diffview.zig") },
     .{ .name = "editor.zig", .source = @embedFile("editor.zig") },
     .{ .name = "filepicker.zig", .source = @embedFile("filepicker.zig") },
+    .{ .name = "combobox.zig", .source = @embedFile("combobox.zig") },
     .{ .name = "filter.zig", .source = @embedFile("filter.zig") },
     .{ .name = "form.zig", .source = @embedFile("form.zig") },
     .{ .name = "help.zig", .source = @embedFile("help.zig") },
@@ -123,6 +125,7 @@ test {
     std.testing.refAllDecls(@import("editor.zig"));
     std.testing.refAllDecls(@import("filepicker.zig"));
     std.testing.refAllDecls(@import("filter.zig"));
+    std.testing.refAllDecls(@import("combobox.zig"));
     std.testing.refAllDecls(@import("form.zig"));
     std.testing.refAllDecls(@import("help.zig"));
     std.testing.refAllDecls(@import("hints.zig"));
@@ -190,7 +193,7 @@ test "each component's look is its styles from tui.Theme.default" {
         @import("diffview.zig"),      @import("logview.zig"),           @import("image.zig"),
         @import("terminal.zig"),      @import("tooltip.zig"),           @import("menu.zig"),
         @import("search.zig"),        @import("help.zig").Help(Action), @import("treetable.zig"),
-        @import("hints.zig"),         @import("devtools.zig"),
+        @import("hints.zig"),         @import("devtools.zig"),          @import("combobox.zig"),
     };
     inline for (components) |Component| {
         const themed = Component.Styles.fromTheme(tui.Theme.default);
@@ -439,6 +442,15 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         fn filter(a: std.mem.Allocator) !Filter {
             return .init(a, &fruits);
         }
+        fn combobox(a: std.mem.Allocator) !Combobox {
+            return .init(a, &fruits);
+        }
+        fn combo(s: usize, n: u64) tui.testing.MonkeyOptions(Combobox) {
+            var o = options(Combobox, s, n);
+            o.fit = true;
+            o.min_size.width = 10;
+            return o;
+        }
         fn multiselect(a: std.mem.Allocator) !MultiSelect {
             return .init(a, .{ .items = &fruits });
         }
@@ -491,6 +503,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Select, Select{ .list = .{ .items = &S.fruits } }, S.options(Select, steps, seed));
     try m(MultiSelect, S.multiselect, S.options(MultiSelect, steps, seed));
     try m(Filter, S.filter, S.options(Filter, steps, seed));
+    try m(Combobox, S.combobox, S.combo(steps, seed));
     try m(Spinner, Spinner{}, S.options(Spinner, steps, seed));
     try m(Stopwatch, Stopwatch{}, S.options(Stopwatch, steps, seed));
     try m(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer, steps, seed));

@@ -29,6 +29,7 @@ pub const german: Messages = .{
     .filter_placeholder = "Filtern...",
     .filter_label = "Filter",
     .no_match = "Kein Treffer.",
+    .loading = "Lädt...",
     .text_label = "Text",
     .path_label = "Pfad",
     .path_again = "Den Pfad von etwas Wählbarem eingeben.",

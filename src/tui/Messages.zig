@@ -62,6 +62,8 @@ filter_placeholder: []const u8 = "Filter...",
 /// The label of a typed query, asked plainly.
 filter_label: []const u8 = "Filter",
 no_match: []const u8 = "No match.",
+/// In place of the choices that are on their way (`combobox`).
+loading: []const u8 = "Loading...",
 /// The label of a typed line, asked plainly, when the input has no prompt of its own.
 text_label: []const u8 = "Text",
 /// The label of a typed path, asked plainly (`filepicker`).
@@ -88,7 +90,8 @@ required_label: []const u8 = "{0} (required)",
 none: []const u8 = "none",
 /// What a typed answer a check refuses says (`prompts`).
 invalid_answer: []const u8 = "Not a valid answer",
-/// What a `table` cell refuses: text that is not a number, or not one of its choices.
+/// What a `table` cell refuses: text that is not a number, or not one of its choices
+/// (`combobox` too).
 not_a_number: []const u8 = "Not a number",
 not_a_choice: []const u8 = "Not one of the choices",
 /// Before the columns of a chosen row that can be changed, asked plainly (`table`).
