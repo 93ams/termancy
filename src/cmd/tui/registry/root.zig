@@ -455,6 +455,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                 },
                 .invariant = switch (M) {
                     Input => &inputCursor,
+                    Combobox => &comboboxCursor,
                     Textarea => &textareaCursor,
                     Editor => &editorCursor,
                     else => null,
@@ -475,6 +476,9 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             const off = across >= floor.width and input.cursorColumn() >= across;
             return if (off) "the cursor is off the row" else null;
         }
+        fn comboboxCursor(box: *const Combobox) ?[]const u8 {
+            return inputCursor(&box.filter.query);
+        }
         fn textareaCursor(area: *const Textarea) ?[]const u8 {
             const at = area.cursorPosition();
             const across = area.terminal_width orelse return null;
@@ -493,13 +497,9 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             return .init(a, &fruits);
         }
         fn combobox(a: std.mem.Allocator) !Combobox {
-            return .init(a, &fruits);
-        }
-        fn combo(s: usize, n: u64) tui.testing.MonkeyOptions(Combobox) {
-            var o = options(Combobox, s, n);
-            o.fit = true;
-            o.min_size.width = 10;
-            return o;
+            var box: Combobox = try .init(a, &fruits);
+            box.filter.query.prompt = "Which of the fruits? "; // wider than some terminals
+            return box;
         }
         fn multiselect(a: std.mem.Allocator) !MultiSelect {
             return .init(a, .{ .items = &fruits });
@@ -557,11 +557,11 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     try m(Select, Select{ .list = .{ .items = &S.fruits } }, S.options(Select, steps, seed));
     try m(MultiSelect, S.multiselect, S.options(MultiSelect, steps, seed));
     try m(Filter, S.filter, S.options(Filter, steps, seed));
-    try m(Combobox, S.combobox, S.combo(steps, seed));
-    try m(Spinner, Spinner{}, S.options(Spinner, steps, seed));
+    try m(Combobox, S.combobox, S.options(Combobox, steps, seed));
+    try m(Spinner, Spinner{ .title = "Fetching" }, S.options(Spinner, steps, seed));
     try m(Stopwatch, Stopwatch{}, S.options(Stopwatch, steps, seed));
     try m(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer, steps, seed));
-    try m(Paginator, Paginator{ .pages = 4 }, S.options(Paginator, steps, seed));
+    try m(Paginator, Paginator{ .pages = 12 }, S.options(Paginator, steps, seed));
     try m(Progress, Progress{ .total = 10 }, S.options(Progress, steps, seed));
     try m(MultiProgress, MultiProgress{ .tasks = &bars }, S.options(MultiProgress, steps, seed));
     try m(Tabs, Tabs{
@@ -646,6 +646,13 @@ test "ctrl+v pastes where a text field is active, line breaks as spaces in one-l
         try pasteKey(&d);
         try testing.expectEqualStrings("a b", d.model().query.value());
         try testing.expectEqual(1, d.model().matches.items.len);
+    }
+    {
+        var d: Driver(Combobox) = try .init(gpa, try .init(gpa, &.{ "a b", "c" }), .{});
+        defer d.deinit();
+        try pasteKey(&d);
+        try testing.expectEqualStrings("a b", d.model().value());
+        try testing.expect(d.model().open);
     }
     {
         const P = palette.Palette(enum { save });

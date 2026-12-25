@@ -222,8 +222,8 @@ pub fn update(box: *Combobox, msg: tui.Msg) tui.Cmd {
         },
         .resize => |size| {
             const columns = @min(size.width, box.width orelse size.width);
-            box.filter.query.width = columns;
-            box.filter.query.scroll();
+            box.filter.query.width = box.width;
+            box.filter.query.resize(size.width);
             box.filter.list.width = columns;
             box.room = size.height -| 1;
             box.filter.list.height = @min(box.rows, box.room);
@@ -621,8 +621,8 @@ test "a loading box survives a monkey, and leaks nothing" {
         .seed = seed,
         .steps = 500,
         .size = .{ .width = 40, .height = 8 },
-        .min_size = .{ .width = 10, .height = 1 },
         .program = .{ .mouse = true, .alt_screen = true },
         .fit = true,
+        .fit_size = .{ .width = 6, .height = 1 },
     });
 }

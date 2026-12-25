@@ -23,6 +23,8 @@ frames: []const []const u8 = &frame_sets.dots,
 interval: std.Io.Duration = .fromMilliseconds(80),
 /// Written after the spinner; none when empty.
 title: []const u8 = "",
+/// The terminal's width, from the last resize; a longer title is cut.
+terminal_width: ?usize = null,
 /// The index of the frame shown.
 frame: usize = 0,
 /// The id of this spinner's timer.
@@ -55,6 +57,7 @@ pub fn update(spinner: *Spinner, msg: tui.Msg) tui.Cmd {
             spinner.frame = (spinner.frame + 1) % spinner.frames.len;
             return .tick(spinner.interval, spinner.tick_id);
         },
+        .resize => |size| spinner.terminal_width = size.width,
         else => {},
     }
     return .none;
@@ -66,10 +69,13 @@ pub fn progress(_: *const Spinner) tui.term.ansi.Progress {
 }
 
 pub fn view(spinner: *const Spinner, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    try spinner.styles.spinner.paint(w, spinner.frames[spinner.frame]);
+    const mark = spinner.frames[spinner.frame];
+    try spinner.styles.spinner.paint(w, mark);
     if (spinner.title.len == 0) return;
     try w.writeByte(' ');
-    try spinner.styles.title.paint(w, spinner.title);
+    const used = tui.width.of(mark) + 1;
+    const room = if (spinner.terminal_width) |columns| columns -| used else null;
+    try spinner.styles.title.paintCut(w, spinner.title, room);
 }
 
 const testing = std.testing;
@@ -113,4 +119,13 @@ test "without a title, only the spinner" {
     };
     try spinner.view(&w);
     try testing.expectEqualStrings("∙●∙", w.buffered());
+}
+
+test "a title too long for the terminal is cut" {
+    var d: tui.testing.Driver(Spinner) = try .init(testing.allocator, .{
+        .frames = &.{"*"},
+        .title = "Fetching the index",
+    }, .{ .program = .{ .size = .{ .width = 12, .height = 1 } } });
+    defer d.deinit();
+    try d.expectFrame("* Fetching …");
 }

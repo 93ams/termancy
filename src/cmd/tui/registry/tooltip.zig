@@ -100,11 +100,14 @@ pub fn over(
     var lines = std.mem.splitScalar(u8, text, '\n');
     var first = true;
     while (lines.next()) |line| {
-        if (!first) note.writeByte('\n') catch break;
-        first = false;
-        t.styles.note.paint(&note, " ") catch break;
-        t.styles.note.paint(&note, line) catch break;
-        t.styles.note.paint(&note, " ") catch break;
+        var rows: tui.width.Wrapper = .init(line, @max(size.width -| 2, 1));
+        while (rows.next()) |row| {
+            if (!first) note.writeByte('\n') catch break;
+            first = false;
+            t.styles.note.paint(&note, " ") catch break;
+            t.styles.note.paint(&note, row.bytes) catch break;
+            t.styles.note.paint(&note, " ") catch break;
+        }
     }
     const block = tui.layout.size(note.buffered());
     const area = t.hover.area;
@@ -183,4 +186,21 @@ test "the note goes above the part when there is no room below" {
     try t.over(&w, "\n\nbtn", "hi", .{ .width = 30, .height = 3 });
     const spaces = "          " ++ "          " ++ "      ";
     try testing.expectEqualStrings("\n" ++ spaces ++ "\x1b[0m hi \x1b[0m\nbtn", w.buffered());
+}
+
+test "a note wider than the screen wraps" {
+    var t: Tooltip = .{ .zone = 1, .shown = true, .styles = .{ .note = .{} } };
+    t.hover = .{ .over = .{ .index = 0, .x = 0, .y = 0 }, .area = .{
+        .x = 0,
+        .y = 0,
+        .width = 4,
+        .height = 1,
+    }, .x = 0, .y = 0 };
+    var buffer: [256]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    try t.over(&w, "btn\n\n", "saves the file", .{ .width = 11, .height = 3 });
+    const size = tui.layout.size(w.buffered());
+    try testing.expect(size.width <= 11);
+    try testing.expectEqual(3, size.height);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "file") != null);
 }

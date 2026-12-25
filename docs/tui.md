@@ -262,7 +262,7 @@ it owns its model.
   on its zones' parts, resizes, pastes, focus, and time passing, restarting it when it
   quits. After each event it checks that nothing failed, the `invariant` if given, and with
   `fit` that the frame fits the terminal (from `fit_size` up, for a model that needs some
-  room); the testing allocator finds leaks. A failure
+  room; smaller terminals, down to `min_size`, are still tried); the testing allocator finds leaks. A failure
   prints the seed, the step, and the events to replay; `trace` prints them as they happen,
   for a panic. `zig build test` runs every component that runs on its own a little;
   `zig build monkey` runs them at length, seed after seed.

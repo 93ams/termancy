@@ -24,6 +24,8 @@ per_page: usize = 10,
 pages: usize = 1,
 active_dot: []const u8 = "●",
 inactive_dot: []const u8 = "○",
+/// The terminal's width, from the last resize: more dots than fit show as numbers.
+terminal_width: ?usize = null,
 /// Turn pages with the keys in `update`.
 keys: bool = true,
 styles: Styles = .{},
@@ -75,6 +77,7 @@ pub fn useTheme(p: *Paginator, theme: tui.Theme) void {
 }
 
 pub fn update(p: *Paginator, msg: tui.Msg) tui.Cmd {
+    if (msg == .resize) p.terminal_width = msg.resize.width;
     if (!p.keys or msg != .key) return .none;
     const key = msg.key;
     if (key.matches("right") or key.matches("l") or key.matches("pgdown")) p.nextPage();
@@ -83,7 +86,9 @@ pub fn update(p: *Paginator, msg: tui.Msg) tui.Cmd {
 }
 
 pub fn view(p: *const Paginator, w: *Writer) Writer.Error!void {
-    switch (p.kind) {
+    const dots = tui.width.of(p.inactive_dot) * (p.pages - 1) + tui.width.of(p.active_dot);
+    const fits = dots <= p.terminal_width orelse dots;
+    switch (if (fits) p.kind else .arabic) {
         .arabic => {
             var buffer: [48]u8 = undefined;
             const pages = .{ p.page + 1, p.pages };
@@ -129,4 +134,13 @@ test "pages of items, turned with keys" {
     try testing.expectEqualStrings("3/3", numbers);
     p.setTotal(2);
     try testing.expectEqual(0, p.page);
+}
+
+test "more dots than the terminal has columns show as numbers" {
+    var d: tui.testing.Driver(Paginator) = try .init(testing.allocator, .{ .pages = 8 }, .{
+        .program = .{ .size = .{ .width = 7, .height = 1 } },
+    });
+    defer d.deinit();
+    try d.press("right");
+    try d.expectFrame("2/8");
 }

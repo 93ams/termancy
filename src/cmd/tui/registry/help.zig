@@ -26,7 +26,7 @@ pub fn Help(comptime Action: type) type {
         /// The key that toggles the full help; null for none.
         toggle_key: ?[]const u8 = "?",
         styles: Styles = .{},
-        /// The terminal's width, for the short line when `width` is not set.
+        /// The terminal's width, which bounds `width`.
         width_from_terminal: ?usize = null,
 
         const Self = @This();
@@ -53,9 +53,7 @@ pub fn Help(comptime Action: type) type {
                     const toggle = tui.input.Key.parse(name) catch return .none;
                     if (key.eql(toggle)) h.full = !h.full;
                 },
-                .resize => |size| if (h.width == null) {
-                    h.width_from_terminal = size.width;
-                },
+                .resize => |size| h.width_from_terminal = size.width,
                 else => {},
             }
             return .none;
@@ -65,12 +63,13 @@ pub fn Help(comptime Action: type) type {
             if (h.full) return h.keymap.writeFullHelp(w, .{
                 .key_style = h.styles.key,
                 .help_style = h.styles.description,
+                .width = tui.layout.narrower(h.width, h.width_from_terminal),
             });
             try h.keymap.writeHelp(w, .{
                 .key_style = h.styles.key,
                 .help_style = h.styles.description,
                 .separator_style = h.styles.separator,
-                .width = h.width orelse h.width_from_terminal,
+                .width = tui.layout.narrower(h.width, h.width_from_terminal),
             });
         }
     };

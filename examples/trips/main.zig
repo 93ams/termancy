@@ -178,7 +178,7 @@ const Trips = struct {
         try t.list.view(w);
         if (t.names.items.len == 0) try w.writeAll("none yet");
         try w.writeAll("\n\n");
-        try keys.writeHelp(w, .{});
+        try keys.writeHelp(w, .{ .width = t.list.width });
     }
 };
 
@@ -256,4 +256,27 @@ test "a search opened later knows the terminal's width, and its language" {
     try d.press("a");
     try d.typeText("a long way from here");
     try d.expectFrame("Where to? om here \nLädt...");
+}
+
+test "ctrl+v pastes into the search, the screen on top" {
+    const gpa = testing.allocator;
+    var d: tui.testing.Driver(App) = try .init(gpa, try start(gpa), .{});
+    defer d.deinit();
+    try d.press("a");
+    try d.press("ctrl+v");
+    // The terminal's answer to the question for its clipboard: "a\nb".
+    try d.feed("\x1b]52;c;YQpi\x07\x1b[?62;22c");
+    try testing.expectEqualStrings("a b", d.model().top().add.box.value());
+}
+
+test "every screen fits the terminal, whatever is pressed" {
+    for (1..5) |seed| try tui.testing.monkey(App, start, .{
+        .seed = seed,
+        .steps = 300,
+        .size = .{ .width = 40, .height = 16 },
+        .fit = true,
+        // The list takes up to ten rows, whatever the terminal has.
+        .fit_size = .{ .width = 10, .height = 16 },
+        .program = .{ .alt_screen = true, .mouse = true },
+    });
 }

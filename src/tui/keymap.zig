@@ -36,6 +36,7 @@ const Writer = std.Io.Writer;
 const input = @import("term").input;
 const Style = @import("term").Style;
 const display = @import("term").width;
+const layout = @import("term").layout;
 
 /// Bindings from keys to values of `Action`.
 pub fn Keymap(comptime Action: type) type {
@@ -166,6 +167,7 @@ pub fn Keymap(comptime Action: type) type {
             var help_widths: [16]usize = @splat(0);
             var heights: [16]usize = @splat(0);
             const shown = @min(columns, key_widths.len);
+            var total = options.gap * (shown - 1);
             for (keymap.bindings) |b| {
                 if (!b.enabled or b.help.len == 0 or b.column >= shown) continue;
                 var label_buffer: [64]u8 = undefined;
@@ -176,6 +178,9 @@ pub fn Keymap(comptime Action: type) type {
             }
             var rows: usize = 0;
             for (heights[0..shown]) |h| rows = @max(rows, h);
+            for (key_widths[0..shown], help_widths[0..shown]) |k, h| total += k + 1 + h;
+            if (options.width) |width| if (total > width)
+                return keymap.writeStackedHelp(w, options, width, key_widths[0..shown]);
             for (0..rows) |row| {
                 if (row > 0) try w.writeByte('\n');
                 // Spaces wait until something follows them, so rows end without them.
@@ -202,6 +207,28 @@ pub fn Keymap(comptime Action: type) type {
                     pad = help_widths[column] - display.of(b.help);
                 }
             }
+        }
+
+        /// The full help on a terminal too narrow for it: a binding a row, by column.
+        fn writeStackedHelp(
+            keymap: Self,
+            w: *Writer,
+            options: FullHelpOptions,
+            width: usize,
+            key_widths: []const usize,
+        ) Writer.Error!void {
+            var first = true;
+            for (key_widths, 0..) |keys, column| for (keymap.bindings) |b| {
+                if (!b.enabled or b.help.len == 0 or b.column != column) continue;
+                if (!first) try w.writeByte('\n');
+                first = false;
+                var label_buffer: [64]u8 = undefined;
+                const label = b.label orelse labelOf(&label_buffer, b.keys);
+                const room = layout.beside(keys, width -| 1);
+                try options.key_style.paintCut(w, label, room);
+                try w.splatByteAll(' ', room -| display.of(label) + 1);
+                try options.help_style.paintCut(w, b.help, width -| (room + 1));
+            };
         }
 
         /// Writes the enabled bindings that have help, as `keys help` joined by
@@ -439,6 +466,9 @@ pub const FullHelpOptions = struct {
     help_style: Style = .{ .dim = true },
     /// Spaces between columns.
     gap: usize = 4,
+    /// Columns of the terminal the help may take: where it needs more, its columns go one
+    /// below another, and what is still too long is cut.
+    width: ?usize = null,
 };
 
 /// How `Keymap.writeHelp` writes the help line.
@@ -531,6 +561,13 @@ test "Keymap.writeFullHelp" {
     var w: Writer = .fixed(&buffer);
     try columns.writeFullHelp(&w, .{ .help_style = .{} });
     try testing.expectEqualStrings("↑/k up      q quit\n↓/j down", w.buffered());
+    // Too narrow for the columns side by side, then for the longest row.
+    w = .fixed(&buffer);
+    try columns.writeFullHelp(&w, .{ .help_style = .{}, .width = 15 });
+    try testing.expectEqualStrings("↑/k up\n↓/j down\nq quit", w.buffered());
+    w = .fixed(&buffer);
+    try columns.writeFullHelp(&w, .{ .help_style = .{}, .width = 7 });
+    try testing.expectEqualStrings("↑/k up\n↓/j do…\nq quit", w.buffered());
 }
 
 test "Keymap.check" {

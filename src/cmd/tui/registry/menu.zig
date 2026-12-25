@@ -195,11 +195,23 @@ fn close(m: *Menu, event: Event) Event {
 
 /// The box: a border around one row per item, each as wide as the widest.
 pub fn view(m: *const Menu, w: *Writer) Writer.Error!void {
+    try m.writeBox(w, null);
+}
+
+/// `view` in `columns`: without the shortcuts where they leave the labels too few, and with
+/// long labels cut.
+fn writeBox(m: *const Menu, w: *Writer, columns: ?usize) Writer.Error!void {
     var label_width: usize = 0;
     var shortcut_width: usize = 0;
     for (m.items) |item| {
         label_width = @max(label_width, tui.width.of(item.label));
         shortcut_width = @max(shortcut_width, tui.width.of(item.shortcut));
+    }
+    if (columns) |total| {
+        const room = total -| 4;
+        if (room < 2 + shortcut_width + @min(label_width, 8)) shortcut_width = 0;
+        const beside = if (shortcut_width > 0) 2 + shortcut_width else 0;
+        label_width = @min(label_width, room -| beside);
     }
     const inner = 1 + label_width + (if (shortcut_width > 0) 2 + shortcut_width else 0) + 1;
     try m.rule(w, "╭", "╮", inner);
@@ -215,8 +227,14 @@ pub fn view(m: *const Menu, w: *Writer) Writer.Error!void {
                 else if (i == m.cursor) m.styles.cursor else m.styles.item;
                 try style.writeSgr(w);
                 try w.writeByte(' ');
-                try w.writeAll(a.label);
-                var pad = label_width - tui.width.of(a.label) + 1;
+                var buffer: [512]u8 = undefined;
+                var cut: Writer = .fixed(&buffer);
+                const long = tui.width.of(a.label) > label_width;
+                if (long) tui.width.truncate(&cut, a.label, label_width, "…") catch {};
+                // A wide character that did not fit whole leaves a column to pad.
+                const label = if (long) cut.buffered() else a.label;
+                try w.writeAll(label);
+                var pad = label_width - tui.width.of(label) + 1;
                 if (shortcut_width > 0) {
                     pad += 2 + shortcut_width - tui.width.of(a.shortcut);
                     try w.splatByteAll(' ', pad - 1);
@@ -259,7 +277,7 @@ pub fn over(
     if (!m.open) return w.writeAll(screen);
     var buffer: [8192]u8 = undefined;
     var box: Writer = .fixed(&buffer);
-    m.view(&box) catch return w.writeAll(screen);
+    m.writeBox(&box, size.width) catch return w.writeAll(screen);
     const block = tui.layout.size(box.buffered());
     const x = @min(m.x, size.width -| block.width);
     const y = @min(m.y, size.height -| block.height);
@@ -364,4 +382,26 @@ test "while open, ticks and resizes still reach the host" {
     try testing.expectEqual(Event.consumed, m.handle(.{ .paste = "x" }));
     try testing.expectEqual(Event.ignored, m.handle(.{ .resize = .{ .width = 9, .height = 9 } }));
     try testing.expect(!m.open);
+}
+
+test "on a narrow screen the shortcuts go first, then the labels are cut" {
+    var m: Menu = .{
+        .items = &.{
+            .{ .label = "Copy", .shortcut = "ctrl+c" },
+            .{ .label = "Paste special" },
+            .{ .label = "中文字中文" },
+        },
+        .open = true,
+    };
+    var buffer: [1024]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    try m.writeBox(&w, 12);
+    var text: [512]u8 = undefined;
+    var plain: Writer = .fixed(&text);
+    try tui.ansi.downsample(&plain, w.buffered(), .none);
+    var bare: [512]u8 = undefined;
+    var out: Writer = .fixed(&bare);
+    try tui.ansi.strip(&out, plain.buffered());
+    const expected = "╭──────────╮\n│ Copy     │\n│ Paste s… │\n│ 中文字…  │\n╰──────────╯";
+    try testing.expectEqualStrings(expected, out.buffered());
 }

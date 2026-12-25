@@ -424,7 +424,8 @@ pub fn MonkeyOptions(comptime Model: type) type {
         steps: usize = 200,
         /// The terminal's size at start, and the largest a resize makes.
         size: Size = .{ .width = 80, .height = 24 },
-        /// The smallest a resize makes.
+        /// The smallest a resize makes; nothing is tried below it (`fit_size` only spares the
+        /// smaller ones the check that the frame fits).
         min_size: Size = .{ .width = 1, .height = 1 },
         /// How the program runs; its `size` is `size`.
         program: program_zig.Options = .{},
@@ -1941,4 +1942,15 @@ test "monkey: a model survives random events, and a broken invariant is found" {
         .invariant = Bad.fewPresses,
         .quiet = true,
     }));
+    // "ok" does not fit one column, which `fit_size` leaves out.
+    try testing.expectError(error.MonkeyFailed, monkey(Bad, Bad{}, .{
+        .size = .{ .width = 3, .height = 2 },
+        .fit = true,
+        .quiet = true,
+    }));
+    try monkey(Bad, Bad{}, .{
+        .size = .{ .width = 3, .height = 2 },
+        .fit = true,
+        .fit_size = .{ .width = 2, .height = 1 },
+    });
 }
