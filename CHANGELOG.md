@@ -9,6 +9,9 @@ git history.
 
 ### Breaking
 
+- **`tui.Cmd.Item` has `cancel` and `cancel_timer` variants,** so exhaustive switches need
+  branches; `Program.takeWork` returns a `Program.Job`, finished with `Job.end`, and the
+  `queued_work` field is gone.
 - **`tui.sources.process` and canceled children:** a child that does not inherit standard
   input runs in its own process group (a job object on Windows), so it cannot read
   `/dev/tty` and canceling stops everything it started. A canceled or timed-out child that
@@ -248,6 +251,15 @@ git history.
 
 ### Added
 
+- **Canceling background work:** `tui.Cmd.cancel(id)` stops the `work` and `stream` jobs
+  with that id, and `workLatest` and `streamLatest` make the newest job replace older ones;
+  nothing of a canceled job reaches the model, and the program never waits for it.
+  `Model.unstarted` frees the argument of one that never began.
+- **`tui.Cmd.after`,** a timer each call starts over (debounce), and `Cmd.cancelTimer`.
+- **`tui.Stack`:** a program of several screens: push one, pop it with a typed result for
+  the screen below; ticks and job results go to the screen that asked. Example `trips`.
+- **The `combobox` component:** a text input with a drop-down of matching choices, given or
+  loaded as you type, with keys, the mouse, and plain mode.
 - **`sys.walk`:** walks a directory tree as git sees it (nested `.gitignore` files,
   `info/exclude`, global excludes), with options for symbolic links, depth, kinds, and
   hidden files; an unreadable directory is reported and the walk goes on. `sys.gitignore`
@@ -1004,6 +1016,8 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`tui.testing.monkey`'s `fit` check** no longer measures a frame the program has yet to
+  redraw.
 - **`cfg.csv` no longer loses a row** whose only field is empty: it is written `""`, not a
   blank line, which readers skip.
 - **Canceling `sys.process.stream`, `tui.sources.process`, or a `cli` plugin** while it
