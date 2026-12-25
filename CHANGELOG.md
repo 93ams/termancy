@@ -257,6 +257,14 @@ git history.
 
 ### Added
 
+- **`sys.Proxy`:** HTTP requests go through `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and
+  `NO_PROXY`, for any `std.http.Client`; `termancy update`, `md`, and `cfg -c URL` honor them. A
+  proxy that refuses is an error: nothing is sent around it or in clear text. Only `http://`
+  proxies are supported.
+- **`sys.Cache`:** values kept between runs, with an expiry, a size limit, and stale values
+  served while one caller refreshes them; for slow shell completions.
+- **`sys.RotatingFile`:** a log file that starts anew by size or by time and keeps the last few.
+- **`sys.otlp`:** spans to an OpenTelemetry collector over OTLP/HTTP, sent only when asked.
 - **`term.markdown.Stream`** renders Markdown as it arrives, each finished block once.
 - **The `chat` component:** a conversation whose messages stream in as Markdown, over an input
   box; it follows the end until you scroll up.
@@ -1057,6 +1065,9 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **`cfg.http.Remote` sends its `headers`,** `Authorization` included, which it never did, and
+  drops them when a redirect leaves the server.
+- **A redirect from http to https** no longer panics in `sys.download` and `cfg.http`.
 - **A selection copies a line that was wrapped to fit as the one line it is,** not as several.
 - **`cli.mcp` ended by SIGTERM, SIGHUP, or Ctrl-C** no longer leaves the commands of running
   calls behind; on Windows they end with the server.
