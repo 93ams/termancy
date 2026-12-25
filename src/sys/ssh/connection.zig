@@ -405,6 +405,70 @@ pub const Mux = struct {
     }
 };
 
+/// Writes data to a channel, waiting for the window as needed.
+pub const ChannelWriter = struct {
+    channel: *Channel,
+    interface: Io.Writer,
+
+    pub fn init(channel: *Channel, buffer: []u8) ChannelWriter {
+        return .{ .channel = channel, .interface = .{
+            .buffer = buffer,
+            .vtable = &.{ .drain = drain },
+        } };
+    }
+
+    fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+        const cw: *ChannelWriter = @alignCast(@fieldParentPtr("interface", w));
+        try cw.send(w.buffered());
+        w.end = 0;
+        var n: usize = 0;
+        for (data[0 .. data.len - 1]) |d| {
+            try cw.send(d);
+            n += d.len;
+        }
+        const last = data[data.len - 1];
+        for (0..splat) |_| try cw.send(last);
+        return n + last.len * splat;
+    }
+
+    fn send(cw: *ChannelWriter, bytes: []const u8) Io.Writer.Error!void {
+        cw.channel.write(msg.channel_data, bytes) catch return error.WriteFailed;
+    }
+};
+
+/// Reads a channel's data until its end; standard error is dropped.
+pub const ChannelReader = struct {
+    channel: *Channel,
+    /// What `Channel.next` gave and was not read yet.
+    rest: []const u8 = "",
+    ended: bool = false,
+    interface: Io.Reader,
+
+    pub fn init(channel: *Channel, buffer: []u8) ChannelReader {
+        return .{ .channel = channel, .interface = .{
+            .buffer = buffer,
+            .vtable = &.{ .stream = stream },
+            .seek = 0,
+            .end = 0,
+        } };
+    }
+
+    fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const cr: *ChannelReader = @alignCast(@fieldParentPtr("interface", r));
+        while (cr.rest.len == 0) {
+            if (cr.ended) return error.EndOfStream;
+            switch (cr.channel.next(.none) catch return error.ReadFailed) {
+                .data => |d| cr.rest = d,
+                .eof, .closed => cr.ended = true,
+                else => {},
+            }
+        }
+        const n = try w.write(limit.sliceConst(cr.rest));
+        cr.rest = cr.rest[n..];
+        return n;
+    }
+};
+
 /// Connects to `host` (a name or an address) on `port`.
 pub fn dial(io: Io, host: []const u8, port: u16) !Io.net.Stream {
     const options: Io.net.IpAddress.ConnectOptions = .{ .mode = .stream };

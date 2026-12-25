@@ -3,7 +3,7 @@
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
-//! certificates; update patches; `.gitignore` files; proxies' URLs,
+//! certificates; `ssh_config` files; update patches; `.gitignore` files; proxies' URLs,
 //! exceptions, and answers; cache entries; and OTLP's headers variable.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
@@ -20,6 +20,7 @@ const cbor = @import("security/cbor.zig");
 const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
+const config = @import("ssh/config.zig");
 const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
@@ -795,3 +796,39 @@ fn fuzzOtlpHeaders(_: void, smith: *testing.Smith) anyerror!void {
 test "fuzz: OTLP headers" {
     try fuzzWith(fuzzOtlpHeaders, &.{ "authorization=Basic%20YTpi, x-tenant = 7", "a=%0d%0ab" });
 }
+
+// OpenSSH's client configuration.
+
+/// Any text resolves or fails; what resolves has what a connection needs, and the same text
+/// under a `Host` line that takes the host says the same.
+fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const query: config.Query = .{ .path = "c", .host = "db", .home = "/h", .local_user = "ann" };
+    const host = config.resolveText(arena, text, query) catch |err| switch (err) {
+        error.InvalidConfig, error.Unsupported => return,
+        else => return err,
+    };
+    try testing.expect(host.port != 0 and host.user.len > 0);
+    for (host.jumps) |jump| try testing.expect(jump.host.len > 0 and jump.host[0] != '-');
+    const under = try std.mem.concat(arena, u8, &.{ "Host other d?\n", text });
+    const same = try config.resolveText(arena, under, query);
+    try testing.expectEqualStrings(host.hostname, same.hostname);
+    try testing.expectEqualDeep(host.jumps, same.jumps);
+    try testing.expectEqualDeep(host.identity_files, same.identity_files);
+}
+
+test "fuzz: ssh_config" {
+    try fuzzWith(fuzzConfig, &([_][]const u8{
+        "Host d* !dx\n HostName %h.x\n User=u # c\n Port 22\nHost *\n ProxyJump a@b:1,[::1]:2\n",
+        "Match host \"d*,!e\" !user root\n IdentityFile \"~/k %p\"\n IdentitiesOnly yes\n",
+        "Match all\nUserKnownHostsFile /a ~/b\nStrictHostKeyChecking ask\nInclude x\nFoo bar\n",
+        "ProxyCommand none\nMatch canonical exec=a\nMatch exec 'b c'\nCanonicalizeHostname no\n",
+    } ++ config_regressions));
+}
+
+/// Inputs that once broke the configuration parser.
+const config_regressions = [_][]const u8{};

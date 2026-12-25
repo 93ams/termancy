@@ -159,10 +159,7 @@ pub const Session = struct {
 
     /// A writer over `write`, buffered in `buffer`.
     pub fn writer(s: *Session, buffer: []u8) SessionWriter {
-        return .{ .session = s, .interface = .{
-            .buffer = buffer,
-            .vtable = &.{ .drain = SessionWriter.drain },
-        } };
+        return .init(s.channel, buffer);
     }
 
     /// Ends the session with `status`, as the command's exit status.
@@ -181,24 +178,7 @@ pub const Session = struct {
     }
 };
 
-pub const SessionWriter = struct {
-    session: *Session,
-    interface: Io.Writer,
-
-    fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
-        const sw: *SessionWriter = @alignCast(@fieldParentPtr("interface", w));
-        sw.session.write(w.buffered()) catch return error.WriteFailed;
-        w.end = 0;
-        var n: usize = 0;
-        for (data[0 .. data.len - 1]) |d| {
-            sw.session.write(d) catch return error.WriteFailed;
-            n += d.len;
-        }
-        const last = data[data.len - 1];
-        for (0..splat) |_| sw.session.write(last) catch return error.WriteFailed;
-        return n + last.len * splat;
-    }
-};
+pub const SessionWriter = connection.ChannelWriter;
 
 /// Sends the exit status, end of output, and close (once).
 fn finish(c: *Channel, status: u32) void {

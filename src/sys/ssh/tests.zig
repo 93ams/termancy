@@ -394,6 +394,111 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
     try testing.expectEqualStrings("ping through the tunnel", back);
 }
 
+fn allowSecond(_: ?*anyopaque, _: []const u8, key: keys.PublicKey) bool {
+    return std.mem.eql(u8, key.blob, &keys.KeyPair.fromSeed(@splat(2)).publicBlob());
+}
+
+test "several keys, tried in order" {
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .public_key = allowSecond },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const held: [2]keys.KeyPair = .{ .fromSeed(@splat(1)), .fromSeed(@splat(2)) };
+    var config: Client.Config = .{
+        .user = "a",
+        .verify_host_key = trust,
+        .identities = held[0..1],
+    };
+    try testing.expectError(error.AuthenticationFailed, f.connect(config));
+    config.identities = &held;
+    (try f.connect(config)).close();
+}
+
+/// Trusts one key.
+const Only = struct {
+    key: keys.KeyPair,
+
+    fn check(context: ?*anyopaque, key: keys.PublicKey) bool {
+        const only: *const Only = @ptrCast(@alignCast(context.?));
+        return std.mem.eql(u8, key.blob, &only.key.publicBlob());
+    }
+};
+
+test "a server reached through two others (ssh -J), its own host key checked" {
+    var ends: [3]Fixture = undefined;
+    for (&ends, 0..) |*f, i| f.* = .{
+        .config = .{
+            .host_key = .fromSeed(@splat(@intCast(20 + i))),
+            .handler = handler,
+            .anyone = true,
+            .direct_tcpip = allowForward,
+        },
+        .listener = undefined,
+    };
+    var started: usize = 0;
+    defer for (ends[0..started]) |*f| f.stop();
+    for (&ends) |*f| {
+        try f.start();
+        started += 1;
+    }
+    var trusted: [3]Only = undefined;
+    for (&trusted, ends) |*t, f| t.* = .{ .key = f.config.host_key };
+    const first = try ends[0].connect(.{
+        .user = "a",
+        .verify_host_key = Only.check,
+        .context = &trusted[0],
+    });
+    defer first.close();
+    const second = try first.connectThrough("127.0.0.1", ends[1].port(), .{
+        .user = "b",
+        .verify_host_key = Only.check,
+        .context = &trusted[1],
+    });
+    defer second.close();
+    // The far server's key, not one of those in between.
+    try testing.expectError(error.HostKeyRejected, second.connectThrough(
+        "127.0.0.1",
+        ends[2].port(),
+        .{ .user = "c", .verify_host_key = Only.check, .context = &trusted[1] },
+    ));
+    const third = try second.connectThrough("127.0.0.1", ends[2].port(), .{
+        .user = "c",
+        .verify_host_key = Only.check,
+        .context = &trusted[2],
+    });
+    defer third.close();
+    const result = try third.run(testing.allocator, "through");
+    defer result.deinit(testing.allocator);
+    try testing.expectEqualStrings("through", result.stdout);
+    try testing.expectEqual(3, result.status);
+    // More than either window, both ways.
+    const s = try third.session();
+    defer s.close();
+    try s.exec("sink");
+    const chunk: [40000]u8 = @splat('y');
+    var sent: usize = 0;
+    while (sent < big) : (sent += chunk.len) try s.write(&chunk);
+    s.closeInput();
+    var got: usize = 0;
+    while (true) switch (try s.read(.none)) {
+        .data => |d| got += d.len,
+        .closed => break,
+        else => {},
+    };
+    try testing.expectEqual(sent, got);
+    // Nothing listens there: the server in between refuses the channel.
+    var closed = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(testing.io, .{});
+    const nobody = closed.socket.address.getPort();
+    closed.deinit(testing.io);
+    try testing.expectError(error.ChannelRefused, second.connectThrough(
+        "127.0.0.1",
+        nobody,
+        .{ .user = "c", .verify_host_key = trust },
+    ));
+}
+
 /// An ssh-agent in the test: it holds an RSA key (which the client must pass over) and the
 /// keys `held`, and signs with them, counting.
 const FakeAgent = struct {

@@ -144,8 +144,8 @@ fn hostsMatch(patterns: []const u8, name: []const u8) bool {
     var it = std.mem.splitScalar(u8, patterns, ',');
     while (it.next()) |pattern| {
         if (pattern.len > 0 and pattern[0] == '!') {
-            if (glob(pattern[1..], name)) return false;
-        } else if (glob(pattern, name)) matched = true;
+            if (glob(pattern[1..], name, true)) return false;
+        } else if (glob(pattern, name, true)) matched = true;
     }
     return matched;
 }
@@ -167,16 +167,44 @@ fn hashedMatch(field: []const u8, name: []const u8) bool {
     return std.crypto.timing_safe.eql([HmacSha1.mac_length]u8, mac, expected);
 }
 
-/// `*` and `?` wildcards, ASCII case ignored.
-fn glob(pattern: []const u8, name: []const u8) bool {
-    if (pattern.len == 0) return name.len == 0;
-    if (pattern[0] == '*') {
-        for (0..name.len + 1) |i| if (glob(pattern[1..], name[i..])) return true;
-        return false;
+/// `*` and `?` wildcards; with `fold`, ASCII case is ignored. Internal.
+pub fn glob(pattern: []const u8, name: []const u8, fold: bool) bool {
+    var p: usize = 0;
+    var n: usize = 0;
+    // Where the last `*` was, and how much of the name it has taken: enough to go back to,
+    // so a pattern of many stars stays quadratic.
+    var star: ?usize = null;
+    var taken: usize = 0;
+    while (n < name.len) {
+        if (p < pattern.len and pattern[p] == '*') {
+            star = p;
+            taken = n;
+            p += 1;
+        } else if (p < pattern.len and (pattern[p] == '?' or pattern[p] == name[n] or
+            (fold and std.ascii.toLower(pattern[p]) == std.ascii.toLower(name[n]))))
+        {
+            p += 1;
+            n += 1;
+        } else if (star) |s| {
+            p = s + 1;
+            taken += 1;
+            n = taken;
+        } else return false;
     }
-    if (name.len == 0) return false;
-    if (pattern[0] != '?' and std.ascii.toLower(pattern[0]) != name[0]) return false;
-    return glob(pattern[1..], name[1..]);
+    while (p < pattern.len and pattern[p] == '*') p += 1;
+    return p == pattern.len;
+}
+
+test glob {
+    try testing.expect(glob("*.lan", "a.b.LAN", true));
+    try testing.expect(!glob("*.lan", "a.b.LAN", false));
+    try testing.expect(glob("a*b?c*", "axxbxbyczz", false));
+    try testing.expect(!glob("a*b?c", "axxbxbycz", false));
+    try testing.expect(glob("", "", false) and glob("**", "", false) and !glob("?", "", false));
+    // Many stars, and no match: exponential when each was tried again.
+    const as: [200]u8 = @splat('a');
+    const stars: [30][2]u8 = @splat("*a".*);
+    try testing.expect(!glob(@ptrCast(&stars), as[0..199] ++ "b", false));
 }
 
 /// A host key check against a `known_hosts` file, for `Client.Config.verify_host_key`

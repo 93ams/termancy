@@ -2,8 +2,9 @@
 //! `known_hosts` or a function of the caller's; nothing is trusted silently), logs in with
 //! an Ed25519 key or a password, and opens sessions: commands with their input, output,
 //! and exit status, or shells on a terminal. It also forwards local connections through the
-//! server (`ssh -L`). One task, started by `connect`, reads the connection. Keys are
-//! tried as OpenSSH tries them: `identity`, then the Ed25519 keys an ssh-agent holds, then
+//! server (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`).
+//! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
+//! them: `identity` and `identities`, then the Ed25519 keys an ssh-agent holds, then
 //! `default_identity`.
 //!
 //! ```zig
@@ -33,9 +34,7 @@ const msg = transport_layer.msg;
 
 gpa: Allocator,
 io: Io,
-stream: Io.net.Stream,
-reader: Io.net.Stream.Reader,
-writer: Io.net.Stream.Writer,
+link: Link,
 in_buffer: [64 * 1024]u8,
 out_buffer: [64 * 1024]u8,
 transport: Transport,
@@ -45,6 +44,22 @@ reading: ?Io.Future(void) = null,
 agent_tasks: Io.Group = .init,
 agent_socket: ?[]const u8 = null,
 
+/// What the connection runs over.
+const Link = union(enum) {
+    stream: struct {
+        stream: Io.net.Stream,
+        reader: Io.net.Stream.Reader,
+        writer: Io.net.Stream.Writer,
+    },
+    /// A channel of another client's (`connectThrough`).
+    channel: struct {
+        via: *Client,
+        channel: *Channel,
+        reader: connection.ChannelReader,
+        writer: connection.ChannelWriter,
+    },
+};
+
 pub const Config = struct {
     user: []const u8,
     /// Whether `key` is the server's (as `KnownHosts.Verifier.check` decides); required,
@@ -53,6 +68,8 @@ pub const Config = struct {
     context: ?*anyopaque = null,
     /// The key to log in with (as `ssh -i`).
     identity: ?keys.KeyPair = null,
+    /// More keys to log in with, tried in order after `identity`.
+    identities: []const keys.KeyPair = &.{},
     /// An ssh-agent whose Ed25519 keys to log in with, after `identity`; other kinds are
     /// skipped.
     agent: ?*Agent = null,
@@ -83,13 +100,47 @@ pub fn connect(gpa: Allocator, io: Io, stream: Io.net.Stream, config: Config) Er
         stream.close(io);
         return err;
     };
+    c.link = .{ .stream = .{
+        .stream = stream,
+        .reader = stream.reader(io, &c.in_buffer),
+        .writer = stream.writer(io, &c.out_buffer),
+    } };
+    const l = &c.link.stream;
+    c.transport = .initClient(gpa, io, &l.reader.interface, &l.writer.interface, config.version);
+    c.transport.socket_err = &l.reader.err;
+    return c.start(gpa, io, config);
+}
+
+/// Connects to the server at `host`:`port` as `via`'s server sees it, through a channel of
+/// `via` (as `ssh -J` does): `via`'s server carries the bytes but cannot read them, and the
+/// host key checked is the far server's. Close the client returned before `via`.
+pub fn connectThrough(
+    via: *Client,
+    host: []const u8,
+    port: u16,
+    config: Config,
+) (Error || error{ ChannelRefused, TooManyChannels })!*Client {
+    const channel = try via.openForward(host, port);
+    const c = via.gpa.create(Client) catch |err| {
+        via.finishChannel(channel);
+        return err;
+    };
+    c.link = .{ .channel = .{
+        .via = via,
+        .channel = channel,
+        .reader = .init(channel, &c.in_buffer),
+        .writer = .init(channel, &c.out_buffer),
+    } };
+    const l = &c.link.channel;
+    const r = &l.reader.interface;
+    c.transport = .initClient(via.gpa, via.io, r, &l.writer.interface, config.version);
+    return c.start(via.gpa, via.io, config);
+}
+
+/// The rest of `connect`, once `link` and `transport` are set; closes the client on error.
+fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.gpa = gpa;
     c.io = io;
-    c.stream = stream;
-    c.reader = stream.reader(io, &c.in_buffer);
-    c.writer = stream.writer(io, &c.out_buffer);
-    c.transport = .initClient(gpa, io, &c.reader.interface, &c.writer.interface, config.version);
-    c.transport.socket_err = &c.reader.err;
     c.transport.host_key_preference = config.host_key_algorithms;
     c.transport.rekey = config.rekey;
     c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
@@ -115,8 +166,13 @@ pub fn close(c: *Client) void {
     if (c.reading) |*f| f.cancel(c.io);
     c.agent_tasks.cancel(c.io);
     c.transport.disconnect(.by_application, "bye");
-    c.stream.shutdown(c.io, .both) catch {};
-    c.stream.close(c.io);
+    switch (c.link) {
+        .stream => |l| {
+            l.stream.shutdown(c.io, .both) catch {};
+            l.stream.close(c.io);
+        },
+        .channel => |l| l.via.finishChannel(l.channel),
+    }
     c.transport.deinit();
     c.gpa.destroy(c);
 }
@@ -139,6 +195,7 @@ fn authenticate(c: *Client, config: Config) Error!void {
     // "none" first: some servers let anyone in, and the others list what they take.
     if (try c.tryLogin(config.user, .none)) return;
     if (config.identity) |key| if (try c.tryLogin(config.user, .{ .key = key })) return;
+    for (config.identities) |key| if (try c.tryLogin(config.user, .{ .key = key })) return;
     if (config.agent) |agent| if (try c.tryAgent(config.user, agent)) return;
     if (config.default_identity) |key|
         if (try c.tryLogin(config.user, .{ .key = key })) return;
@@ -505,14 +562,19 @@ pub fn forwardLocal(c: *Client, listener: *Io.net.Server, host: []const u8, port
     }
 }
 
-fn forwardOne(c: *Client, stream: Io.net.Stream, host: []const u8, port: u16) void {
+/// Opens a channel to `host`:`port` as the server sees it.
+fn openForward(c: *Client, host: []const u8, port: u16) !*Channel {
     var b: wire.Builder = .init(c.gpa);
     defer b.deinit();
-    b.string(host) catch return stream.close(c.io);
-    b.int(port) catch return stream.close(c.io);
-    b.string("127.0.0.1") catch return stream.close(c.io);
-    b.int(0) catch return stream.close(c.io);
-    const ch = c.openChannel("direct-tcpip", b.bytes()) catch return stream.close(c.io);
+    try b.string(host);
+    try b.int(port);
+    try b.string("127.0.0.1");
+    try b.int(0);
+    return c.openChannel("direct-tcpip", b.bytes());
+}
+
+fn forwardOne(c: *Client, stream: Io.net.Stream, host: []const u8, port: u16) void {
+    const ch = c.openForward(host, port) catch return stream.close(c.io);
     connection.pump(ch, stream);
     c.finishChannel(ch);
 }

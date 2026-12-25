@@ -8,6 +8,7 @@
 //! | `Client` | the client: host key checks, logins, commands, shells, `ssh -L` |
 //! | `Agent` | an ssh-agent's keys and signatures, over `$SSH_AUTH_SOCK` |
 //! | `known_hosts` | OpenSSH's `known_hosts`: host keys checked and recorded |
+//! | `config` | OpenSSH's `~/.ssh/config`: what it says of a host, jump hosts included |
 //! | `certificate` | OpenSSH user certificates, checked against trusted CAs |
 //! | `sftp` | an SFTP v3 server, rooted at a directory |
 //! | `connection` | channels and their windows, for either side |
@@ -21,6 +22,7 @@ pub const wire = @import("wire.zig");
 pub const transport = @import("transport.zig");
 pub const connection = @import("connection.zig");
 pub const known_hosts = @import("known_hosts.zig");
+pub const config = @import("config.zig");
 pub const certificate = @import("certificate.zig");
 pub const sftp = @import("sftp.zig");
 pub const Server = @import("Server.zig");
@@ -36,6 +38,7 @@ test {
     std.testing.refAllDecls(Client);
     std.testing.refAllDecls(Agent);
     std.testing.refAllDecls(known_hosts);
+    std.testing.refAllDecls(config);
     std.testing.refAllDecls(certificate);
     std.testing.refAllDecls(sftp);
     std.testing.refAllDecls(connection);
