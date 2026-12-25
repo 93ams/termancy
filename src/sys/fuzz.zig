@@ -4,7 +4,8 @@
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
 //! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
-//! files; proxies' URLs, exceptions, and answers; cache entries; and OTLP's headers variable.
+//! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
+//! cache entries; and OTLP's headers variable.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -16,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const wire = @import("ssh/wire.zig");
 const transport = @import("ssh/transport.zig");
 const keys = @import("ssh/keys.zig");
+const login = @import("security/login.zig");
 const cbor = @import("security/cbor.zig");
 const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
@@ -915,5 +917,33 @@ test "fuzz: SFTP answers" {
         start ++ "\x00\x04\x00\x00\x00\x02" ++ "\x80\x0c\x00\x00\x00\x01" ++
             "\x00\x00\x00\x00\x00\x00\x00\x00" ++
             "\x20\x05\x00\x00\x00\x01h" ++ "\x40\x06\x00\x00\x00\x02hi",
+    });
+}
+
+// Logins.
+
+/// Whatever the browser brings back: only with the state asked for is it an answer, and a
+/// code of it can be shown and sent on.
+fn fuzzReturn(_: void, smith: *testing.Smith) anyerror!void {
+    const query = try take(smith);
+    defer testing.allocator.free(query);
+    const target = try std.mem.concat(testing.allocator, u8, &.{ "/callback?", query });
+    defer testing.allocator.free(target);
+    const buffer = try testing.allocator.alloc(u8, target.len);
+    defer testing.allocator.free(buffer);
+    for ([_]?[]const u8{ null, "https://a" }) |issuer| {
+        const back = login.parseReturn(buffer, target, "s", issuer) orelse continue;
+        try testing.expect(std.mem.indexOf(u8, query, "state=") != null);
+        if (issuer != null and back == .code)
+            try testing.expect(std.mem.indexOf(u8, query, "iss=") != null);
+        if (back == .code) for (back.code) |c| try testing.expect(std.ascii.isPrint(c));
+    }
+}
+
+test "fuzz: a login's return" {
+    try fuzzWith(fuzzReturn, &.{
+        "code=a%20b+c&state=s&iss=https%3A%2F%2Fa",
+        "state=s&error=access_denied&error_description=x",
+        "code=1&code=2&state=%73",
     });
 }

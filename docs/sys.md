@@ -32,6 +32,7 @@ Nothing starts a thread or touches the network unless the function called says s
 | `secure` | page-locked, dump-excluded, zero-on-free `Allocator`; constant-time `eql`; `Secret` |
 | `sandbox` | path policy against traversal and symlink escapes |
 | `oauth` | PKCE, device flow |
+| `login` | a login kept: `login` in the browser (RFC 8252: a port of the loopback, PKCE, `state`, and `iss` checked) or by device code, `accessToken` renewed under a lock so that processes spend a refresh token once, `logout` with revocation. Takes your `std.http.Client`, an `opener`, and a store with the `get`, `set`, and `delete` of `cfg.keychain.Keychain`; without a working one it refuses, unless `allow_file` ([cookbook](cookbook.md#logging-users-in)) |
 | `webauthn` | request and assertion types, every relying-party check (RP IDs against the Public Suffix List), ES256 and EdDSA signatures from COSE keys, sign counts |
 | `ctap` | CTAP2 over CTAPHID to a security key, with its PIN; the Linux hidraw transport |
 | `cbor` | |

@@ -34,6 +34,7 @@ pub const security = @import("security/root.zig");
 pub const secure = security.secure;
 pub const sandbox = security.sandbox;
 pub const oauth = security.oauth;
+pub const login = security.login;
 pub const webauthn = security.webauthn;
 pub const ctap = security.ctap;
 pub const windows_hello = security.windows_hello;
