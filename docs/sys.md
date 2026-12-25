@@ -20,6 +20,8 @@ Nothing starts a thread or touches the network unless the function called says s
 | `proctitle` | hide secret arguments from `ps`, Task Manager included |
 | `dynlib` | hot reload |
 | `retry` | `Backoff`: a loop of your own asks it, after each failure, whether to try again, and it waits: exponential with full jitter (an injectable random source), a longest wait, an overall deadline, a predicate for the errors worth retrying, a server's own delay honored up to a cap; `error.Canceled` is never retried. `retryAfter` reads a `Retry-After` header, seconds or a date. `Backoff.next` is the decision alone, without a clock or a sleep |
+| `walk` | `Walker.next`: what is under a directory as git sees it, without `.git` and what is ignored: nested `.gitignore` files, those above the start up to the repository's root, `info/exclude` (of worktrees and submodules too), on request the user's global file and more ignore files such as `.ignore`; hidden files, kinds, depth, `skip`, and following symbolic links without going round are options; a directory that cannot be read is an entry with a `problem`. No threads. The index is not read, so a tracked file that is ignored is left out |
+| `gitignore` | the patterns alone: `Rules.parse`, `Rules.ignores(path, kind, .{})`, `wildmatch`; checked against git itself, no exponential backtracking |
 | `watch` | wait until one of a set of files changes, or a timeout passes: inotify, kqueue, or Windows change notifications on each file's directory (so a rename over the file is seen), polling on WASI, network file systems, or when the kernel refuses; cancelable through `Io`. Its own module (`src/watch`), which `cfg.Watch` and `tui.sources.follow` use too |
 
 ## Security

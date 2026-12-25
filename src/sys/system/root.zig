@@ -40,6 +40,10 @@ pub const event = @import("event.zig");
 /// Trying again after a failure: exponential backoff with jitter, a deadline, and a
 /// server's `Retry-After`.
 pub const retry = @import("retry.zig");
+/// The files under a directory, without `.git` and what `.gitignore` files ignore.
+pub const walk = @import("walk.zig");
+/// The patterns of a `.gitignore` alone: whether they ignore a path.
+pub const gitignore = @import("gitignore.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -49,6 +53,8 @@ test {
     std.testing.refAllDecls(process);
     std.testing.refAllDecls(event);
     std.testing.refAllDecls(retry);
+    std.testing.refAllDecls(walk);
+    std.testing.refAllDecls(gitignore);
     std.testing.refAllDecls(exe);
     std.testing.refAllDecls(env);
     std.testing.refAllDecls(signal);

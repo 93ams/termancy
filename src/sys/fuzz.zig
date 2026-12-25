@@ -3,7 +3,7 @@
 //! `authorized_keys` lines, private key files, and SSH signatures; the CBOR that
 //! WebAuthn authenticators send, their authenticator data and COSE keys, and their CTAPHID
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
-//! certificates; and update patches.
+//! certificates; update patches; and `.gitignore` files.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -20,6 +20,7 @@ const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
 const delta = @import("distribution/delta.zig");
+const gitignore = @import("system/gitignore.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -654,4 +655,51 @@ test "fuzz: update patches" {
     const empty = try delta.diff(gpa, delta_old, "");
     defer gpa.free(empty);
     try fuzzWith(fuzzDelta, &.{ patch, empty });
+}
+
+// Ignore files.
+
+/// A path (up to the first line break) and an ignore file: any bytes parse, matching reads
+/// nothing outside of either and takes a bounded number of steps, and a path with each
+/// byte escaped is a pattern that matches that path only.
+fn fuzzGitignore(_: void, smith: *testing.Smith) anyerror!void {
+    const gpa = testing.allocator;
+    const bytes = try take(smith);
+    defer gpa.free(bytes);
+    const line_end = std.mem.indexOfScalar(u8, bytes, '\n') orelse bytes.len;
+    const path = bytes[0..@min(line_end, 256)];
+    var rules: gitignore.Rules = try .parse(gpa, bytes[@min(line_end + 1, bytes.len)..]);
+    defer rules.deinit(gpa);
+    for (rules.patterns) |*pattern| {
+        for ([_]gitignore.Options{
+            .{},
+            .{ .slashes = false },
+            .{ .ignore_case = true },
+        }) |options| {
+            var steps: usize = 0;
+            _ = gitignore.wildmatchCounting(pattern.glob, path, options, &steps);
+            const most = (pattern.glob.len + 1) * (path.len + 1) * (path.len + 1);
+            try testing.expect(steps <= most);
+        }
+    }
+    for ([_]gitignore.Kind{ .file, .directory }) |kind| {
+        const itself = rules.verdict(path, kind, .{});
+        if (itself == .ignored) try testing.expect(rules.ignores(path, kind, .{}));
+    }
+    const escaped = try gpa.alloc(u8, path.len * 2);
+    defer gpa.free(escaped);
+    for (path, 0..) |c, i| escaped[2 * i ..][0..2].* = .{ '\\', c };
+    try testing.expect(gitignore.wildmatch(escaped, path, .{}));
+    if (path.len > 0) try testing.expect(!gitignore.wildmatch(escaped, path[1..], .{}));
+}
+
+const gitignore_seeds = [_][]const u8{
+    "src/a.log\n*.log\n!keep.log\n/out/\n",
+    "a/b/c/d\n**/b/**\na/**/d\n**/*c/*\n***\n",
+    "Foo-9]\r\n\xef\xbb\xbf[A-F]?[[:alpha:]o]*[]0-9]\\]\r\n#c\n\\#d\\ \n[!a",
+    "aaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaa\n*a*a*a*a*a*a*a*b\n**/*a/**/*a*b\n",
+};
+
+test "fuzz: .gitignore patterns" {
+    try fuzzWith(fuzzGitignore, &gitignore_seeds);
 }

@@ -23,6 +23,8 @@ pub const dynlib = system.dynlib;
 pub const timezone = system.timezone;
 pub const event = system.event;
 pub const retry = system.retry;
+pub const walk = system.walk;
+pub const gitignore = system.gitignore;
 /// Waiting until files change: inotify, kqueue, Windows change notifications, or polling.
 pub const watch = @import("watch");
 
