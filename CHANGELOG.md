@@ -257,6 +257,14 @@ git history.
 
 ### Added
 
+- **`term.markdown.Stream`** renders Markdown as it arrives, each finished block once.
+- **The `chat` component:** a conversation whose messages stream in as Markdown, over an input
+  box; it follows the end until you scroll up.
+- **The `jsonview` component, and `termancy cfg view <file>`:** a configuration file as a tree
+  that folds and searches, with keys that copy a value or its path; secrets hidden.
+- **`term.wrap_mark`, `term.width.wrapStyledMarked`, `Row.writeMarked`, and `partialEnd`, and
+  `term.markdown.Options.mark_wraps`,** for views of your own that wrap text. The marks (OSC
+  7702) are in what a component's `view` writes and never reach the terminal.
 - **`ctx.rows(Row)`** writes rows as they come, page by page, in every output format, with
   `--fields`; an error midway closes the list, so JSON and YAML stay valid documents.
 - **Resumable flows:** `.resumable` and `Flow.runResumable` add `--resume`, which goes on where
@@ -1049,6 +1057,7 @@ From a review before the repository went public:
 
 ### Fixed
 
+- **A selection copies a line that was wrapped to fit as the one line it is,** not as several.
 - **`cli.mcp` ended by SIGTERM, SIGHUP, or Ctrl-C** no longer leaves the commands of running
   calls behind; on Windows they end with the server.
 - **A damaged ZON file no longer crashes the program:** a character literal cut inside a
