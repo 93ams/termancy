@@ -42,15 +42,19 @@
 //! | `pub fn clipboard(*const Model, *Writer) !void` | the text `Cmd.clipboard` copies |
 //! | `pub fn handoff`, `pub fn work`, `pub fn stream` | see `Cmd.handoff`, `Cmd.work`, `Cmd.stream` |
 //! | `pub fn dropped(Allocator, Message) void` | frees an `.app` message that is never delivered |
+//! | `pub fn unstarted(Allocator, id: u32, arg: u64) void` | frees what `arg` points at, for a job that never began |
 //! | `pub fn useTheme(*Model, Theme) void` | restyles the model, with `Options.theme` |
 //! | `pub fn useMessages(*Model, *const Messages) void` | its words, with `Options.messages` |
 //! | `pub fn frameDrawn(*Model, FrameStats) void` | told of each frame drawn, for devtools |
 //!
 //! Who frees a message's payload: the model, once `update` receives it (or `filter`
 //! returns null for it). A message posted from another thread (`post`, a stream's sink) or
-//! returned by `Model.work` that the model never receives, because the program quit first
-//! or `deinit` found it still queued, goes to `Model.dropped` with the program's
-//! allocator; without `dropped` it is forgotten.
+//! returned by `Model.work` that the model never receives, because its job was canceled
+//! (`Cmd.cancel`), the program quit first, or `deinit` found it still queued, goes to
+//! `Model.dropped` with the program's allocator; without `dropped` it is forgotten.
+//! Likewise `Model.unstarted` is given the `id` and `arg` of a job canceled, or left behind
+//! by a quit, before it began: a job that owns what its `arg` points at frees it itself
+//! once it runs, and `unstarted` frees it otherwise.
 //!
 //! The program core is free of I/O and clocks: `start`, `send`, `feed`, `advance`, and
 //! `resize` drive it and write frames to a `*std.Io.Writer`. `run` connects it to a
@@ -181,6 +185,22 @@ pub const Cmd = struct {
         window_size,
         /// Read the system clipboard into a `.paste` message (see `paste`).
         paste,
+        /// Stop the background jobs with these ids (see `cancel`).
+        cancel: Ids,
+    };
+
+    /// A range of job ids, both ends included; `cancel` names one.
+    pub const Ids = struct {
+        first: u32,
+        last: u32,
+
+        pub fn one(id: u32) Ids {
+            return .{ .first = id, .last = id };
+        }
+
+        fn has(ids: Ids, id: u32) bool {
+            return ids.first <= id and id <= ids.last;
+        }
     };
 
     /// What the mouse reports (`Cmd.mouse`).
@@ -199,6 +219,8 @@ pub const Cmd = struct {
         arg: u64 = 0,
         /// A `Cmd.stream`, not a `Cmd.work`.
         stream: bool = false,
+        /// Cancel the jobs with this id first (`workLatest`, `streamLatest`).
+        latest: bool = false,
     };
 
     /// A timer: after `after`, the model receives `.tick = id`. Timers fire once; set the
@@ -247,9 +269,9 @@ pub const Cmd = struct {
     /// output, a file being followed, a build's log. Each `sink.send(msg)` arrives as an
     /// `.app` message, in order; payloads that point at memory must outlive their
     /// delivery (the model frees them). The stream ends when the function returns, and is
-    /// canceled when the program quits: blocking `Io` calls in it then fail with
-    /// `error.Canceled`, and it should return. Messages it sent that were not delivered go
-    /// to `Model.dropped`. Like `work`, it cannot see the model, and allocates with the
+    /// canceled when the program quits, or by `cancel`: a blocking `Io` call in it then fails
+    /// with `error.Canceled`, once, and it should return. `sink` is good until it does.
+    /// Messages it sent that were not delivered go to `Model.dropped`. Like `work`, it cannot see the model, and allocates with the
     /// program's allocator. `tui.sources` has streams for a child process, a followed file,
     /// and a socket. Streams need concurrency: without it (a single-threaded `Io`), `run`
     /// fails with `error.ConcurrencyUnavailable` rather than hang on a source that never
@@ -259,15 +281,38 @@ pub const Cmd = struct {
         return one(.{ .stream = .{ .id = id, .arg = arg, .stream = true } });
     }
 
+    /// `work` that replaces what is already running with this id: `cancel(id)`, then
+    /// `work(id, arg)`. For a search as the user types, where only the last answer counts.
+    pub fn workLatest(id: u32, arg: u64) Cmd {
+        return one(.{ .work = .{ .id = id, .arg = arg, .latest = true } });
+    }
+
+    /// `stream` that replaces what is already running with this id: `cancel(id)`, then
+    /// `stream(id, arg)`. For following another file in place of the last one.
+    pub fn streamLatest(id: u32, arg: u64) Cmd {
+        return one(.{ .stream = .{ .id = id, .arg = arg, .stream = true, .latest = true } });
+    }
+
+    /// Stops every `work` and `stream` job with this id, queued or running; the two share
+    /// their ids, which are not those of timers. From here on nothing such a
+    /// job made reaches the model, not even what it had already sent: that goes to
+    /// `Model.dropped`. The program does not wait for the job, whose next blocking `Io` call
+    /// fails with `error.Canceled`; one that makes none runs to its end unheard, and a quit
+    /// waits for it. A job that had not begun never does (see `Model.unstarted`). Jobs asked
+    /// for after this, with the same id too, run as usual. Nothing happens without one.
+    pub fn cancel(id: u32) Cmd {
+        return one(.{ .cancel = .one(id) });
+    }
+
     /// Stops the process as Ctrl-Z does in a shell: the terminal is restored, the process
     /// group stopped with SIGTSTP, and when the shell continues it (`fg`), the program
     /// takes the terminal back and redraws. Nothing happens on Windows, which has no job
     /// control.
     pub const suspend_process: Cmd = one(.suspend_process);
 
-    /// A timer `id` firing after `after`.
-    pub fn tick(after: Io.Duration, id: u32) Cmd {
-        return one(.{ .tick = .{ .after = after, .id = id } });
+    /// A timer `id` firing after `delay`.
+    pub fn tick(delay: Io.Duration, id: u32) Cmd {
+        return one(.{ .tick = .{ .after = delay, .id = id } });
     }
 
     /// A timer `id` firing at the next multiple of `period` on the program's clock, as
@@ -539,8 +584,10 @@ pub fn Program(comptime Model: type) type {
         pending: ?Release = null,
         /// The frame is off screen and the modes are off, until `reacquire`.
         released: bool = false,
-        /// Background work asked for and not started yet (see `takeWork`).
-        queued_work: std.ArrayList(Cmd.Work) = .empty,
+        /// Background jobs asked for (see `takeWork`), until they end or are canceled: what a
+        /// job not in here made is not for the model.
+        jobs: std.ArrayList(Asked) = .empty,
+        job_seq: u64 = 0,
         /// What `Model.above` wrote, to print above the frame.
         above: std.ArrayList(u8) = .empty,
         /// Full-screen now (`Options.alt_screen`, then `Cmd.altScreen`).
@@ -561,7 +608,7 @@ pub fn Program(comptime Model: type) type {
         /// Where the cursor was last shown, when it was.
         cursor_shown: ?Cursor = null,
         /// Messages posted from other threads (`post`), and the lock that guards them.
-        inbox: std.ArrayList(Self.Msg) = .empty,
+        inbox: std.ArrayList(Posted) = .empty,
         inbox_lock: std.atomic.Mutex = .unlocked,
         /// Some thread has posted: `run` checks the inbox, often when `post` cannot wake it.
         posting: std.atomic.Value(bool) = .init(false),
@@ -613,6 +660,10 @@ pub fn Program(comptime Model: type) type {
         pub const Error = ViewError || Io.Writer.Error || Allocator.Error;
 
         const Timer = struct { deadline: Io.Timestamp, id: u32, seq: u64 };
+        /// A job in `jobs`; `seq` tells it from others with its id, and is never 0.
+        const Asked = struct { work: Cmd.Work, seq: u64, taken: bool = false };
+        /// A message in `inbox`, and the `seq` of the job that sent it, or 0.
+        const Posted = struct { msg: Self.Msg, job: u64 = 0 };
         const ReflowProbe = struct {
             rewrapped: usize,
             cut: usize,
@@ -662,11 +713,12 @@ pub fn Program(comptime Model: type) type {
             p.scratch.deinit(p.gpa);
             p.cells.deinit();
             p.renderer.deinit();
-            p.queued_work.deinit(p.gpa);
+            for (p.jobs.items) |job| if (!job.taken) unstarted(p.gpa, job.work);
+            p.jobs.deinit(p.gpa);
             p.above.deinit(p.gpa);
             p.title_shown.deinit(p.gpa);
             p.selection.deinit(p.gpa);
-            for (p.inbox.items) |msg| p.drop(msg);
+            for (p.inbox.items) |posted| p.drop(posted.msg);
             p.inbox.deinit(p.gpa);
             p.* = undefined;
         }
@@ -744,9 +796,13 @@ pub fn Program(comptime Model: type) type {
         /// Queues `msg` for the model from any thread, as Bubble Tea's `Program.Send`: `run`
         /// delivers it within a few milliseconds. (`send` is for the program's own thread.)
         pub fn post(p: *Self, msg: Self.Msg) Allocator.Error!void {
+            return p.enqueue(.{ .msg = msg });
+        }
+
+        fn enqueue(p: *Self, posted: Posted) Allocator.Error!void {
             while (!p.inbox_lock.tryLock()) std.atomic.spinLoopHint();
             defer p.inbox_lock.unlock();
-            try p.inbox.append(p.gpa, msg);
+            try p.inbox.append(p.gpa, posted);
             p.posting.store(true, .release);
             if (!p.wakeable.load(.acquire)) return;
             if (builtin.os.tag != .windows) return winch.wake();
@@ -759,7 +815,8 @@ pub fn Program(comptime Model: type) type {
             p.wake_event = event;
         }
 
-        /// A sink that posts to this program, for `Model.stream`.
+        /// A sink that posts to this program, whatever is canceled; a stream's own is
+        /// `Job.sink`.
         pub fn sink(p: *Self) Sink(App) {
             return .{ .context = p, .sendFn = sinkSend };
         }
@@ -781,9 +838,12 @@ pub fn Program(comptime Model: type) type {
             };
             defer posted.deinit(p.gpa);
             if (posted.items.len == 0) return;
-            for (posted.items, 1..) |msg, after| {
-                errdefer for (posted.items[after..]) |rest| p.drop(rest);
-                try p.apply(msg);
+            for (posted.items, 1..) |item, after| {
+                errdefer for (posted.items[after..]) |rest| p.drop(rest.msg);
+                // Asked for each: the message before it may have canceled its job.
+                if (item.job != 0 and !p.wants(item.job)) {
+                    p.drop(item.msg);
+                } else try p.apply(item.msg);
             }
             try p.settle();
         }
@@ -1084,12 +1144,12 @@ pub fn Program(comptime Model: type) type {
         fn execute(p: *Self, cmd: Cmd) Allocator.Error!void {
             for (cmd.slice()) |item| switch (item) {
                 .quit => p.state = .quitting,
-                .tick => |tick| try p.addTimer(p.now.addDuration(tick.after), tick.id),
+                .tick => |tick| try p.addTimer(p.now.addDuration(tick.after), tick),
                 .every => |tick| {
                     const period: i96 = @max(tick.after.nanoseconds, 1);
                     const now = p.now.nanoseconds;
                     const next = now + (period - @mod(now, period));
-                    try p.addTimer(.{ .nanoseconds = next }, tick.id);
+                    try p.addTimer(.{ .nanoseconds = next }, tick);
                 },
                 .handoff => |id| {
                     if (!@hasDecl(Model, "handoff")) {
@@ -1103,14 +1163,14 @@ pub fn Program(comptime Model: type) type {
                         @panic(@typeName(Model) ++ " returned Cmd.work but has no work and " ++
                             "Message");
                     }
-                    try p.queued_work.append(p.gpa, job);
+                    try p.queueJob(job);
                 },
                 .stream => |job| {
                     if (!@hasDecl(Model, "stream") or App == void) {
                         @panic(@typeName(Model) ++ " returned Cmd.stream but has no stream " ++
                             "and Message");
                     }
-                    try p.queued_work.append(p.gpa, job);
+                    try p.queueJob(job);
                 },
                 .clipboard => {
                     if (!@hasDecl(Model, "clipboard")) {
@@ -1144,6 +1204,7 @@ pub fn Program(comptime Model: type) type {
                         p.dirty = true;
                     } else p.paste_system = true;
                 },
+                .cancel => |ids| if (App != void) p.cancelJobs(ids),
             };
         }
 
@@ -1173,8 +1234,9 @@ pub fn Program(comptime Model: type) type {
             try p.send(.{ .paste = text });
         }
 
-        fn addTimer(p: *Self, deadline: Io.Timestamp, id: u32) Allocator.Error!void {
-            try p.timers.append(p.gpa, .{ .deadline = deadline, .id = id, .seq = p.timer_seq });
+        fn addTimer(p: *Self, deadline: Io.Timestamp, tick: Cmd.Tick) Allocator.Error!void {
+            const timer: Timer = .{ .deadline = deadline, .id = tick.id, .seq = p.timer_seq };
+            try p.timers.append(p.gpa, timer);
             p.timer_seq += 1;
         }
 
@@ -1196,11 +1258,85 @@ pub fn Program(comptime Model: type) type {
             p.dirty = true;
         }
 
+        fn queueJob(p: *Self, work: Cmd.Work) Allocator.Error!void {
+            errdefer unstarted(p.gpa, work);
+            if (work.latest) p.cancelJobs(.one(work.id));
+            p.job_seq += 1;
+            try p.jobs.append(p.gpa, .{ .work = work, .seq = p.job_seq });
+        }
+
+        /// Forgets the jobs with these ids, so nothing they make is delivered; whoever runs
+        /// one learns it from `Job.canceled`.
+        fn cancelJobs(p: *Self, ids: Cmd.Ids) void {
+            var i = p.jobs.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (!ids.has(p.jobs.items[i].work.id)) continue;
+                const job = p.jobs.orderedRemove(i);
+                if (!job.taken) unstarted(p.gpa, job.work);
+            }
+        }
+
+        /// Gives a job that never began to `Model.unstarted`, to free what its `arg` owns.
+        fn unstarted(gpa: Allocator, work: Cmd.Work) void {
+            if (@hasDecl(Model, "unstarted")) Model.unstarted(gpa, work.id, work.arg);
+        }
+
+        fn indexOfJob(p: *const Self, seq: u64) ?usize {
+            for (p.jobs.items, 0..) |job, i| if (job.seq == seq) return i;
+            return null;
+        }
+
+        /// Whether the job's messages are for the model: it was not canceled.
+        fn wants(p: *const Self, seq: u64) bool {
+            return p.indexOfJob(seq) != null;
+        }
+
+        /// A background job, for whoever runs it. A stream's must stay where it is until the
+        /// stream returns: `sink` points at it.
+        pub const Job = struct {
+            program: *Self,
+            work: Cmd.Work,
+            seq: u64,
+
+            /// Whether `Cmd.cancel` stopped it. For the program's own thread, as are the rest
+            /// but `sink`.
+            pub fn canceled(job: *const Job) bool {
+                return !job.program.wants(job.seq);
+            }
+
+            /// The sink for `Model.stream`, whose messages are dropped once it is canceled.
+            pub fn sink(job: *Job) Sink(App) {
+                return .{ .context = job, .sendFn = jobSend };
+            }
+
+            /// Ends the job: delivers what `Model.work` returned (null for a stream, whose
+            /// last messages are delivered instead), or drops it when it was canceled.
+            pub fn end(job: *const Job, result: ?App) Error!void {
+                const p = job.program;
+                if (result == null) try p.deliverPosted();
+                const index = p.indexOfJob(job.seq) orelse {
+                    if (result) |app| p.drop(.{ .app = app });
+                    return;
+                };
+                _ = p.jobs.orderedRemove(index);
+                if (result) |app| try p.send(.{ .app = app });
+            }
+        };
+
+        fn jobSend(context: *anyopaque, msg: App) Allocator.Error!void {
+            const job: *Job = @ptrCast(@alignCast(context));
+            return job.program.enqueue(.{ .msg = .{ .app = msg }, .job = job.seq });
+        }
+
         /// The next background job asked for, for whoever runs them: `run` starts each
-        /// concurrently, `testing.Driver` runs it at once. Deliver its result with `send`.
-        pub fn takeWork(p: *Self) ?Cmd.Work {
-            if (p.queued_work.items.len == 0) return null;
-            return p.queued_work.orderedRemove(0);
+        /// concurrently, `testing.Driver` runs it at once. Finish it with `Job.end`.
+        pub fn takeWork(p: *Self) ?Job {
+            for (p.jobs.items) |*job| if (!job.taken) {
+                job.taken = true;
+                return .{ .program = p, .work = job.work, .seq = job.seq };
+            };
+            return null;
         }
 
         /// Draws the view if it changed, then tears down if the program is quitting.
@@ -1564,7 +1700,7 @@ pub fn Program(comptime Model: type) type {
                 // what was last recorded.
                 terminal.recordModes(p.modes());
                 try jobs.start(p);
-                try jobs.collect(p);
+                try jobs.collect();
                 try p.pasteFromSystem(io);
                 if (p.done()) break;
                 if (p.pending != null) {
@@ -1668,7 +1804,7 @@ pub fn Program(comptime Model: type) type {
             defer jobs.cancelAll(p);
             while (!p.done()) {
                 try jobs.start(p);
-                try jobs.collect(p);
+                try jobs.collect();
                 if (p.done()) break;
                 if (p.pending != null) {
                     _ = try p.release();
@@ -1729,33 +1865,61 @@ pub fn Program(comptime Model: type) type {
         const Jobs = struct {
             gpa: Allocator,
             io: Io,
-            running: std.ArrayList(*Job) = .empty,
+            running: std.ArrayList(*Running) = .empty,
 
-            const Job = struct {
-                work: Cmd.Work,
+            const Running = struct {
+                job: Job,
                 done: std.atomic.Value(bool) = .init(false),
                 result: App = undefined,
                 future: Io.Future(void) = undefined,
+                /// Once canceled: the task that cancels `future`, which waits for the job
+                /// to notice, so the program need not; and that it is over.
+                reaper: ?Io.Future(void) = null,
+                reaped: std.atomic.Value(bool) = .init(false),
 
-                fn run(job: *Job, io: Io, gpa: Allocator, p: *Self) void {
-                    if (job.work.stream) {
+                fn run(r: *Running, io: Io, gpa: Allocator) void {
+                    const work = r.job.work;
+                    if (work.stream) {
                         if (@hasDecl(Model, "stream")) {
-                            Model.stream(io, gpa, job.work.id, job.work.arg, p.sink());
+                            Model.stream(io, gpa, work.id, work.arg, r.job.sink());
                         }
                     } else if (@hasDecl(Model, "work")) {
-                        job.result = Model.work(io, gpa, job.work.id, job.work.arg);
+                        r.result = Model.work(io, gpa, work.id, work.arg);
                     }
-                    job.done.store(true, .release);
+                    r.done.store(true, .release);
+                }
+
+                fn reap(r: *Running, io: Io) void {
+                    r.future.cancel(io);
+                    r.reaped.store(true, .release);
+                }
+
+                /// Whether the job has returned, and its task (and its reaper's) been let go.
+                /// Never waits for the job; one canceled is told so.
+                fn over(r: *Running, io: Io) bool {
+                    if (r.reaper) |*reaper| {
+                        if (!r.reaped.load(.acquire)) return false;
+                        reaper.await(io);
+                        return true;
+                    }
+                    if (r.done.load(.acquire)) {
+                        r.future.await(io);
+                        return true;
+                    }
+                    // Without a task to spare it goes on unheard; the next look tries again.
+                    if (r.job.canceled()) r.reaper = io.concurrent(reap, .{ r, io }) catch null;
+                    return false;
                 }
             };
 
             const enabled = (@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and App != void;
 
             /// Whether to look for finished jobs often: work is running, or a stream is and
-            /// its posts cannot wake the loop.
+            /// its posts cannot wake the loop. Nobody waits for one canceled.
             fn busy(jobs: *const Jobs, p: *const Self) bool {
-                for (jobs.running.items) |job| {
-                    if (!job.work.stream or !p.wakeable.load(.acquire)) return true;
+                for (jobs.running.items) |r| {
+                    if (r.job.canceled()) continue;
+                    if (!r.job.work.stream or !p.wakeable.load(.acquire)) return true;
                 }
                 return false;
             }
@@ -1764,37 +1928,42 @@ pub fn Program(comptime Model: type) type {
             /// on a stream, which may never end.
             fn start(jobs: *Jobs, p: *Self) (Error || Io.ConcurrentError)!void {
                 if (!enabled) return;
-                while (p.takeWork()) |work| {
-                    const job = try jobs.gpa.create(Job);
-                    job.* = .{ .work = work };
-                    const args = .{ job, jobs.io, jobs.gpa, p };
-                    job.future = jobs.io.concurrent(Job.run, args) catch |err| {
-                        defer jobs.gpa.destroy(job);
-                        if (work.stream) return err;
-                        Job.run(job, jobs.io, jobs.gpa, p);
-                        try p.send(.{ .app = job.result });
+                while (p.takeWork()) |job| {
+                    const r = r: {
+                        errdefer unstarted(p.gpa, job.work);
+                        try jobs.running.ensureUnusedCapacity(jobs.gpa, 1);
+                        break :r try jobs.gpa.create(Running);
+                    };
+                    r.* = .{ .job = job };
+                    r.future = jobs.io.concurrent(Running.run, .{ r, jobs.io, jobs.gpa }) catch |err| {
+                        defer jobs.gpa.destroy(r);
+                        if (job.work.stream) {
+                            unstarted(p.gpa, job.work);
+                            return err;
+                        }
+                        r.run(jobs.io, jobs.gpa);
+                        try job.end(r.result);
                         continue;
                     };
-                    try jobs.running.append(jobs.gpa, job);
+                    jobs.running.appendAssumeCapacity(r);
                 }
             }
 
-            /// Delivers the results of the jobs that finished.
-            fn collect(jobs: *Jobs, p: *Self) Error!void {
+            /// Delivers the results of the jobs that finished, and stops the canceled ones.
+            fn collect(jobs: *Jobs) Error!void {
                 if (!enabled) return;
                 var i: usize = 0;
                 while (i < jobs.running.items.len) {
-                    const job = jobs.running.items[i];
-                    if (!job.done.load(.acquire)) {
+                    const r = jobs.running.items[i];
+                    if (!r.over(jobs.io)) {
                         i += 1;
                         continue;
                     }
-                    job.future.await(jobs.io);
                     _ = jobs.running.orderedRemove(i);
-                    const result = job.result;
-                    const stream = job.work.stream;
-                    jobs.gpa.destroy(job);
-                    if (!stream) try p.send(.{ .app = result });
+                    const job = r.job;
+                    const result: ?App = if (job.work.stream) null else r.result;
+                    jobs.gpa.destroy(r);
+                    try job.end(result);
                 }
             }
 
@@ -1802,11 +1971,11 @@ pub fn Program(comptime Model: type) type {
             /// goes to `Model.dropped`.
             fn cancelAll(jobs: *Jobs, p: *Self) void {
                 if (enabled) {
-                    for (jobs.running.items) |job| {
-                        job.future.cancel(jobs.io);
-                        const finished = job.done.load(.acquire);
-                        if (!job.work.stream and finished) p.drop(.{ .app = job.result });
-                        jobs.gpa.destroy(job);
+                    for (jobs.running.items) |r| {
+                        if (r.reaper) |*reaper| reaper.await(jobs.io) else r.future.cancel(jobs.io);
+                        const finished = r.done.load(.acquire);
+                        if (!r.job.work.stream and finished) p.drop(.{ .app = r.result });
+                        jobs.gpa.destroy(r);
                     }
                 }
                 jobs.running.deinit(jobs.gpa);
@@ -2296,7 +2465,7 @@ test "background work runs concurrently and its result arrives as a message" {
     try jobs.start(&p);
     var waited: usize = 0;
     while (p.model.value == 0 and waited < 2000) : (waited += 1) {
-        try jobs.collect(&p);
+        try jobs.collect();
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
     try std.testing.expectEqual(42, p.model.value);
@@ -2343,7 +2512,7 @@ test "a stream's messages arrive in order while it runs, and quitting cancels it
     try jobs.start(&p);
     var waited: usize = 0;
     while (p.model.sum < 6 and waited < 2000) : (waited += 1) {
-        try jobs.collect(&p);
+        try jobs.collect();
         try p.deliverPosted();
         std.testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
@@ -2352,6 +2521,286 @@ test "a stream's messages arrive in order while it runs, and quitting cancels it
     // Still running, blocked; the program's end cancels it (and the test would hang if not).
     if (jobs.running.items.len > 0) try std.testing.expect(!jobs.running.items[0].done.load(.acquire));
     jobs.cancelAll(&p);
+}
+
+/// Jobs that ignore being canceled until `gate` opens, for the tests of `Cmd.cancel`. A
+/// message is its job's `arg`; a stream sends it when it begins, and once more at its end.
+const Stubborn = struct {
+    received: [8]u64 = undefined,
+    len: usize = 0,
+    /// Cancel job 1 on the first message.
+    cancel_on_message: bool = false,
+
+    pub const Message = u64;
+
+    var gate: std.atomic.Value(bool) = .init(true);
+    var began: std.atomic.Value(u32) = .init(0);
+    var dropped_sum: u64 = 0;
+    var unstarted_sum: u64 = 0;
+
+    fn reset(open: bool) void {
+        gate.store(open, .release);
+        began.store(0, .release);
+        dropped_sum = 0;
+        unstarted_sum = 0;
+    }
+
+    pub fn update(m: *Stubborn, msg: StubbornMsg) Cmd {
+        switch (msg) {
+            .app => |n| {
+                m.received[m.len] = n;
+                m.len += 1;
+                if (m.cancel_on_message) return .cancel(1);
+            },
+            .key => |key| if (key.printable()) |c| switch (c) {
+                'c' => return .cancel(1),
+                'q' => return .quit,
+                's' => return .stream(1, 7),
+                'S' => return .streamLatest(1, 8),
+                // Two at once, the second in place of the first.
+                'b' => return .batch(&.{ .work(1, 5), .workLatest(1, 6), .work(2, 9) }),
+                else => return .workLatest(1, c - '0'),
+            },
+            else => {},
+        }
+        return .none;
+    }
+
+    fn wait(io: Io) void {
+        _ = began.fetchAdd(1, .acq_rel);
+        while (!gate.load(.acquire)) io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+
+    pub fn work(io: Io, _: Allocator, _: u32, arg: u64) u64 {
+        wait(io);
+        return arg;
+    }
+
+    pub fn stream(io: Io, _: Allocator, _: u32, arg: u64, sink: Sink(u64)) void {
+        sink.send(arg) catch {};
+        wait(io);
+        sink.send(arg) catch {};
+    }
+
+    pub fn dropped(_: Allocator, n: u64) void {
+        dropped_sum += n;
+    }
+
+    pub fn unstarted(_: Allocator, _: u32, arg: u64) void {
+        unstarted_sum += arg;
+    }
+
+    pub fn view(m: *const Stubborn, w: *Io.Writer) Io.Writer.Error!void {
+        for (m.received[0..m.len]) |n| try w.print("{d} ", .{n});
+    }
+};
+const StubbornMsg = Message(u64);
+
+/// What `run`'s loop does each time round, until `condition`, for at most two seconds.
+fn pump(p: anytype, jobs: anytype, condition: *const fn (@TypeOf(p), @TypeOf(jobs)) bool) !void {
+    for (0..2000) |_| {
+        try jobs.start(p);
+        try jobs.collect();
+        try p.deliverPosted();
+        if (condition(p, jobs)) return;
+        testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    return error.TimedOut;
+}
+
+const StubbornTest = struct {
+    const P = Program(Stubborn);
+
+    fn begun(_: *P, _: *P.Jobs) bool {
+        return Stubborn.began.load(.acquire) > 0;
+    }
+    fn answered(p: *P, _: *P.Jobs) bool {
+        return p.model.len > 0;
+    }
+    fn idle(_: *P, jobs: *P.Jobs) bool {
+        return jobs.running.items.len == 0;
+    }
+};
+
+test "Cmd.cancel: a job that will not stop holds nothing up, and nothing of it arrives" {
+    Stubborn.reset(false);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Stubborn = .{};
+    var p: StubbornTest.P = .init(testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
+    defer jobs.cancelAll(&p);
+    try p.feed("1");
+    try pump(&p, &jobs, StubbornTest.begun);
+    try p.feed("c");
+    // Told, still running, and no longer worth polling for.
+    try jobs.collect();
+    try testing.expectEqual(1, jobs.running.items.len);
+    try testing.expect(jobs.running.items[0].reaper != null);
+    try testing.expect(!jobs.busy(&p));
+    // The newest replaces the ones before; the one that began ends in its own time.
+    try p.feed("2");
+    try jobs.start(&p);
+    try p.feed("3");
+    try jobs.start(&p);
+    try testing.expectEqual(3, jobs.running.items.len);
+    Stubborn.gate.store(true, .release);
+    try pump(&p, &jobs, StubbornTest.idle);
+    try testing.expectEqualSlices(u64, &.{3}, model.received[0..model.len]);
+    try testing.expectEqual(1 + 2, Stubborn.dropped_sum);
+}
+
+test "Cmd.cancel: a stream's messages, those in the inbox too, are dropped" {
+    Stubborn.reset(false);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Stubborn = .{};
+    var p: StubbornTest.P = .init(testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
+    defer jobs.cancelAll(&p);
+    try p.feed("s");
+    try jobs.start(&p);
+    while (Stubborn.began.load(.acquire) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    try testing.expectEqual(1, p.inbox.items.len);
+    try p.post(.{ .app = 100 }); // not the stream's
+    try p.feed("S"); // the next one, in its place
+    Stubborn.gate.store(true, .release);
+    try jobs.start(&p);
+    try pump(&p, &jobs, StubbornTest.idle);
+    try testing.expectEqualSlices(u64, &.{ 100, 8, 8 }, model.received[0..model.len]);
+    try testing.expectEqual(7 + 7, Stubborn.dropped_sum);
+}
+
+test "Cmd.cancel: quitting waits for a canceled job, and drops what it made" {
+    Stubborn.reset(false);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Stubborn = .{};
+    var p: StubbornTest.P = .init(testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = testing.io };
+    try p.feed("1");
+    try pump(&p, &jobs, StubbornTest.begun);
+    try p.feed("s"); // another with its id, to cancel at the quit
+    try jobs.start(&p);
+    try p.feed("c");
+    try jobs.collect();
+    try p.feed("4q"); // never started: `unstarted`, at `deinit`
+    const opener = struct {
+        fn run(io: Io) void {
+            io.sleep(.fromMilliseconds(20), .awake) catch {};
+            Stubborn.gate.store(true, .release);
+        }
+    }.run;
+    var opening = try testing.io.concurrent(opener, .{testing.io});
+    defer opening.await(testing.io);
+    jobs.cancelAll(&p);
+    try testing.expectEqual(0, model.len);
+    try testing.expectEqual(1, Stubborn.dropped_sum); // the stream's wait in the inbox
+}
+
+test "Cmd.cancel in the driver, through a wrapper, and before a job began" {
+    Stubborn.reset(true);
+    const Wrapper = struct {
+        model: Stubborn = .{},
+        const F = @import("forward.zig").Forward(@This(), Stubborn, "model");
+        pub const Message = F.Message;
+        pub const work = F.work;
+        pub const stream = F.stream;
+        pub const dropped = F.dropped;
+        pub const unstarted = F.unstarted;
+        pub fn update(w: *@This(), msg: StubbornMsg) Cmd {
+            return w.model.update(msg);
+        }
+        pub fn view(w: *const @This(), out: *Io.Writer) Io.Writer.Error!void {
+            try w.model.view(out);
+        }
+    };
+    var d: @import("testing.zig").Driver(Wrapper) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    // Typed in one go, so the first is replaced before it runs, as is the batch's first.
+    try d.typeText("12b");
+    try testing.expectEqual(1 + 2 + 5, Stubborn.unstarted_sum);
+    try d.expectFrame("6 9 ");
+    // Canceled by its own first message: the second does not arrive.
+    d.model().model.cancel_on_message = true;
+    try d.press("s");
+    try d.expectFrame("6 9 7 ");
+    try testing.expectEqual(7, Stubborn.dropped_sum);
+}
+
+test "Cmd.cancel without concurrency, and in a model without jobs" {
+    Stubborn.reset(true);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Stubborn = .{};
+    var p: StubbornTest.P = .init(testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    try p.start();
+    const single = std.Io.Threaded.global_single_threaded.io();
+    var jobs: StubbornTest.P.Jobs = .{ .gpa = testing.allocator, .io = single };
+    defer jobs.cancelAll(&p);
+    try p.feed("1cb"); // canceled before it could run; then 6 and 9
+    try jobs.start(&p);
+    try testing.expectEqualSlices(u64, &.{ 6, 9 }, model.received[0..model.len]);
+    try testing.expectEqual(1 + 5, Stubborn.unstarted_sum);
+
+    const Idle = struct {
+        pub fn update(_: *@This(), _: Msg) Cmd {
+            return .cancel(1);
+        }
+        pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+    };
+    var d: @import("testing.zig").Driver(Idle) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.press("x");
+}
+
+test "runSession: a canceled job does not hold the program up" {
+    Stubborn.reset(false);
+    const Session = struct {
+        step: usize = 0,
+        pub fn next(s: *@This(), _: Io.Timeout) Io.Cancelable!union(enum) {
+            data: []const u8,
+            resize: Size,
+            signal: []const u8,
+            eof,
+            timeout,
+            closed,
+        } {
+            s.step += 1;
+            switch (s.step) {
+                1 => return .{ .data = "1" },
+                2 => {
+                    while (Stubborn.began.load(.acquire) == 0) {
+                        try testing.io.sleep(.fromMilliseconds(1), .awake);
+                    }
+                    return .{ .data = "2" };
+                },
+                // The program is back here, with the first job canceled and still running.
+                3 => Stubborn.gate.store(true, .release),
+                else => {
+                    try testing.io.sleep(.fromMilliseconds(1), .awake);
+                    if (s.step > 200) return .{ .data = "q" };
+                },
+            }
+            return .timeout;
+        }
+    };
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Stubborn = .{};
+    var p: StubbornTest.P = .init(testing.allocator, &model, &out.writer, .{});
+    defer p.deinit();
+    var session: Session = .{};
+    _ = try p.runSession(testing.io, &session);
+    try testing.expectEqualSlices(u64, &.{2}, model.received[0..model.len]);
+    try testing.expectEqual(1, Stubborn.dropped_sum);
 }
 
 test "Options.theme: the dark theme at start, then the one for the background reported" {

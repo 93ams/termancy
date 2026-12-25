@@ -160,14 +160,16 @@ pub fn Driver(comptime Model: type) type {
         fn lend(d: *Self) Error!void {
             try d.program.pasteFromSystem(d.io);
             if ((@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and Program.App != void) {
-                while (d.program.takeWork()) |work| {
+                while (d.program.takeWork()) |taken| {
+                    var job = taken;
+                    const work = job.work;
                     if (work.stream) {
                         if (@hasDecl(Model, "stream")) {
-                            Model.stream(d.io, d.gpa, work.id, work.arg, d.program.sink());
+                            Model.stream(d.io, d.gpa, work.id, work.arg, job.sink());
                         }
-                        try d.program.deliverPosted();
+                        try job.end(null);
                     } else if (@hasDecl(Model, "work")) {
-                        try d.program.send(.{ .app = Model.work(d.io, d.gpa, work.id, work.arg) });
+                        try job.end(Model.work(d.io, d.gpa, work.id, work.arg));
                     }
                 }
             }

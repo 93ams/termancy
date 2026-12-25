@@ -9,7 +9,7 @@
 //! pub const start = F.start;
 //! pub const work = F.work;
 //! // ... cursor, title, clipboard, filter, above, progress, notification, handoff,
-//! // stream, dropped, useMessages
+//! // stream, dropped, unstarted, useMessages
 //! ```
 //!
 //! Zig cannot declare something only when `Model` has it, so a wrapper always has them:
@@ -99,6 +99,10 @@ pub fn Forward(comptime Wrapper: type, comptime Model: type, comptime field: []c
         pub fn dropped(gpa: Allocator, msg: Message) void {
             if (@hasDecl(Model, "dropped")) Model.dropped(gpa, msg);
         }
+
+        pub fn unstarted(gpa: Allocator, id: u32, arg: u64) void {
+            if (@hasDecl(Model, "unstarted")) Model.unstarted(gpa, id, arg);
+        }
     };
 }
 
@@ -160,6 +164,7 @@ const Plain = struct {
     pub const work = F.work;
     pub const stream = F.stream;
     pub const dropped = F.dropped;
+    pub const unstarted = F.unstarted;
 
     pub fn update(p: *@This(), msg: program.Message(u64)) Cmd {
         return p.model.update(msg);

@@ -80,10 +80,18 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 | | |
 |---|---|
 | `Cmd.work(id, arg)` | runs the model's `work` function in the background and delivers its result as a message |
+| `Cmd.stream(id, arg)` | runs the model's `stream` function in the background, whose messages arrive as it sends them |
+| `Cmd.cancel(id)` | stops the `work` and `stream` jobs with that id: nothing they made arrives any more, and the program does not wait for them |
+| `Cmd.workLatest(id, arg)`, `Cmd.streamLatest(id, arg)` | the same as `work` and `stream`, canceling the jobs with that id first |
+| `Cmd.tick(delay, id)`, `Cmd.every(period, id)` | a timer, which arrives once as `.tick = id`; `every` keeps in step with the clock |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
 | `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v in `input`, `textarea`, and `form` |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
+
+A message or a result the model never receives goes to its `dropped(gpa, message)`, to be
+freed. A job whose `arg` points at memory it owns frees that itself; if it is canceled, or the
+program quits, before it began, the model's `unstarted(gpa, id, arg)` frees it instead.
 
 ## Drawing
 

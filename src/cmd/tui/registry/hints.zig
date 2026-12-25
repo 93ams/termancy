@@ -264,6 +264,7 @@ pub fn Wrap(comptime Model: type) type {
         pub const work = F.work;
         pub const stream = F.stream;
         pub const dropped = F.dropped;
+        pub const unstarted = F.unstarted;
         const Msg = tui.Message(Message);
 
         pub fn deinit(s: *Self) void {
