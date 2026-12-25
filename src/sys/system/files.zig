@@ -345,8 +345,8 @@ test "join keeps the separator the base uses" {
     }
 }
 
-/// Whether the test directory's file system records POSIX modes (drvfs and FAT do not).
-fn honorsModes(dir: Io.Dir) !bool {
+/// For tests: whether the directory's file system records POSIX modes (drvfs and FAT do not).
+pub fn honorsModes(dir: Io.Dir) !bool {
     if (!has_modes) return false;
     try dir.writeFile(testing.io, .{ .sub_path = "probe", .data = "" });
     defer dir.deleteFile(testing.io, "probe") catch {};

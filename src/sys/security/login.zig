@@ -1184,7 +1184,7 @@ test "no keychain: refused before the browser opens, or a file, if the program c
     try l.login(.browser, &ui);
     try expectToken("access-1", try l.accessToken(testing.allocator));
     const st = try f.tmp.dir.statFile(testing.io, "login/default", .{});
-    if (builtin.os.tag != .windows)
+    if (try files.honorsModes(f.tmp.dir))
         try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
     // Once there is a keychain, the next login moves there.
     f.kept.works = true;

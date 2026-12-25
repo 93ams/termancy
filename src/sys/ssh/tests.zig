@@ -12,6 +12,7 @@ const Server = @import("Server.zig");
 const Client = @import("Client.zig");
 const SftpClient = @import("SftpClient.zig");
 const Agent = @import("Agent.zig");
+const files = @import("../system/files.zig");
 const wire = @import("wire.zig");
 const transport = @import("transport.zig");
 
@@ -433,7 +434,7 @@ fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
     try testing.expectEqual(Seen{ .done = data.len, .total = data.len }, seen);
     const st = try s.lstat(try at.at("d/f"));
     try testing.expectEqual(data.len, st.size.?);
-    if (builtin.os.tag != .windows) try testing.expectEqual(0o600, st.mode.?);
+    if (try files.honorsModes(tmp)) try testing.expectEqual(0o600, st.mode.?);
 
     seen = .{};
     try s.get(try at.at("d/f"), tmp, "back", .{ .progress = progress });
