@@ -294,8 +294,14 @@ test retryAfter {
     try testing.expectEqual(30, retryAfter("Sun, 06 Nov 1994 08:50:07 GMT", now).?.toSeconds());
     try testing.expectEqual(0, retryAfter("Sat, 05 Nov 1994 08:49:37 GMT", now).?.toSeconds());
     for ([_][]const u8{
-        "",                              "-1",                            "1.5",
-        "soon",                          "Sun, 06 Nov 1994 08:49:37 UTC", "Sun, 06 Foo 1994 08:49:37 GMT",
-        "Sun, 06 Nov 1994 25:49:37 GMT", "Sun, 00 Nov 1994 08:49:37 GMT", "Sun  06 Nov 1994 08:49:37 GMT",
+        "",
+        "-1",
+        "1.5",
+        "soon",
+        "Sun, 06 Nov 1994 08:49:37 UTC",
+        "Sun, 06 Foo 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 25:49:37 GMT",
+        "Sun, 00 Nov 1994 08:49:37 GMT",
+        "Sun  06 Nov 1994 08:49:37 GMT",
     }) |bad| try testing.expectEqual(null, retryAfter(bad, now));
 }
