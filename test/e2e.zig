@@ -1991,6 +1991,37 @@ pub fn addCases(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.St
     addProjectChains(b, exe, step);
     addShellCompletion(b, exe, step);
     addServiceChecks(b, exe, step);
+    addDocumentTests(b, exe, step);
+}
+
+/// The `console` blocks of docs/termancy.md, and termancy's own command line compared with
+/// itself, the new side printed by the program. The release before goes in its place by hand
+/// (docs/development.md).
+fn addDocumentTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step) void {
+    const document = b.addRunArtifact(exe);
+    document.setName("e2e: docs/termancy.md shows what termancy prints");
+    document.clearEnvironment();
+    document.addArgs(&.{ "cli", "test" });
+    document.addFileArg(b.path("docs/termancy.md"));
+    document.addPrefixedArtifactArg("--program=termancy=", exe);
+    document.expectStdErrEqual("");
+    document.expectExitCode(0);
+    step.dependOn(&document.step);
+
+    const tree = b.addRunArtifact(exe);
+    tree.clearEnvironment();
+    tree.addArgs(&.{ "cli", "docs", "--format", "json" });
+    const compat = b.addRunArtifact(exe);
+    compat.setName("e2e: termancy cli compat finds no change from itself");
+    compat.clearEnvironment();
+    compat.addArgs(&.{ "cli", "compat" });
+    compat.addFileArg(tree.captureStdOut(.{ .basename = "cli.json" }));
+    compat.addArg("--");
+    compat.addArtifactArg(exe);
+    compat.addArgs(&.{ "cli", "docs", "--format", "json" });
+    compat.expectStdOutEqual("0 breaking, 0 warnings, 0 added\n");
+    compat.expectExitCode(0);
+    step.dependOn(&compat.step);
 }
 
 /// The definitions `termancy service show` writes, checked by the tools that read them:

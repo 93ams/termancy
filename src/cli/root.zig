@@ -141,6 +141,8 @@ pub const Flow = flow.Flow;
 pub const version = @import("version.zig");
 /// Running an app in a test: `testing.run(app, args, .{ .env = ... })`.
 pub const testing = @import("testing.zig");
+/// Documents whose `console` blocks are tests: `testing.checkTranscript`.
+pub const transcript = @import("transcript.zig");
 
 /// The library's own parts, public for its files and for the curious, but not stable:
 /// they change in any release (see docs/stability.md).
@@ -211,4 +213,5 @@ test {
     std.testing.refAllDecls(i18n.messages);
     std.testing.refAllDecls(version);
     std.testing.refAllDecls(testing);
+    std.testing.refAllDecls(transcript);
 }

@@ -8,6 +8,7 @@ const init = @import("init.zig");
 const add = @import("add.zig");
 const repl = @import("repl.zig");
 const compat = @import("compat.zig");
+const transcript = @import("test.zig");
 
 pub const command = cli.command(.{
     .name = "cli",
@@ -17,6 +18,7 @@ pub const command = cli.command(.{
         add.command,
         docs.command,
         compat.command,
+        transcript.command,
         repl.command,
         cli.complete.command,
     },
@@ -28,6 +30,7 @@ test {
     std.testing.refAllDecls(add);
     std.testing.refAllDecls(repl);
     std.testing.refAllDecls(compat);
+    std.testing.refAllDecls(transcript);
     std.testing.refAllDecls(@import("flagspec.zig"));
     std.testing.refAllDecls(@import("templates.zig"));
     std.testing.refAllDecls(@import("project.zig"));

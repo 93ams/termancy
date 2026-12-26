@@ -87,6 +87,41 @@ only literal attributes can be set and removed, it is an error.
 it ([how](cfg.md#validation-and-errors)): by its path from the file, or as `--schema-ref` says (a
 URL to publish the schema at; empty for no reference).
 
+With this `termancy.toml`:
+
+```toml file=termancy.toml
+# The defaults.
+[server]
+host = "localhost"
+port = 8080
+
+[profiles.prod.server]
+host = "example.com"
+```
+
+```console
+$ termancy cfg get server.port
+8080
+$ termancy cfg --profile prod get server.host
+example.com
+$ termancy cfg get server.prot
+? 1
+termancy: key "server.prot" is not set
+$ termancy cfg set server.port 9090 -c termancy.toml
+$ termancy cfg show
+server:
+  host: localhost
+  port: 9090
+$ termancy cfg convert termancy.toml --to yaml
+server:
+  host: localhost
+  port: 9090
+profiles:
+  prod:
+    server:
+      host: example.com
+```
+
 ### In an editor
 
 An editor that starts `termancy cfg lsp` shows, as a TOML, YAML, JSON, JSONC, ZON, dotenv, INI,

@@ -103,6 +103,12 @@ fn compare(
     return error.GoldenMismatch;
 }
 
+/// Whether a test should rewrite what it compares with: `TERMANCY_UPDATE_GOLDEN` is set, and
+/// not under CI. For expectations kept elsewhere than in a golden file.
+pub fn updating() bool {
+    return updateRequested() and !inCi();
+}
+
 fn updateRequested() bool {
     if (!builtin.is_test) return false;
     return std.testing.environ.containsUnempty(

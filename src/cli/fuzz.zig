@@ -1,7 +1,7 @@
 //! Coverage-guided fuzz tests of `cli`'s parsers of untrusted input: the messages an MCP
 //! client sends (`mcp.zig`), the reports of progress in what a command writes
-//! (`progress.zig`), the saved state of a flow (`flow_state.zig`), and the exports of command
-//! trees (`compat.zig`). See
+//! (`progress.zig`), the saved state of a flow (`flow_state.zig`), the exports of command
+//! trees (`compat.zig`), and documents whose commands are tests (`transcript.zig`). See
 //! `sys/fuzz.zig` for how to run them and add regressions.
 //! A test root of its own, which `zig build unit` runs too: the fuzzer needs LLVM, which
 //! takes minutes over the library's other tests.
@@ -11,6 +11,7 @@ const testing = std.testing;
 const mcp = @import("cli").mcp;
 const progress = @import("cli").internal.progress;
 const compat = @import("cli").compat;
+const transcript = @import("cli").transcript;
 const flow_state = @import("cli").internal.flow_state;
 
 /// The longest input a target reads.
@@ -117,4 +118,63 @@ test "fuzz: exports of command trees" {
         input(tree("b", "\"int\"")),
     };
     try testing.fuzz({}, fuzzCompat, .{ .corpus = &seeds });
+}
+
+/// Prints the same whatever the command.
+const Printer = struct {
+    result: transcript.Result,
+
+    pub fn run(p: Printer, _: transcript.Command) !transcript.Outcome {
+        return .{ .ran = p.result };
+    }
+
+    pub fn write(_: Printer, _: transcript.File) !void {}
+};
+
+/// A document rewritten with what its commands print passes, and has as many commands.
+fn fuzzTranscript(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const buffer = try arena.alloc(u8, max_input);
+    const text = buffer[0..smith.slice(buffer)];
+    const output = try arena.alloc(u8, 256);
+    const printed = output[0..smith.slice(output)];
+    const printer: Printer = .{ .result = .{
+        .status = @intCast(printed.len % 3),
+        .out = printed,
+        .err = "",
+    } };
+    try checkRewrite(arena, text, printer);
+}
+
+fn checkRewrite(arena: std.mem.Allocator, text: []const u8, printer: Printer) !void {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const steps = transcript.parse(arena, text, null) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.BadFile => return,
+    };
+    for (steps) |step| if (step == .command) {
+        _ = try transcript.Words.split(arena, step.command.text);
+    };
+    _ = try transcript.check(arena, &out.writer, "x", text, steps, printer, .{});
+    const report = try transcript.check(arena, &out.writer, "x", text, steps, printer, .{
+        .update = true,
+    });
+    const updated = report.updated orelse return;
+    const again = try transcript.parse(arena, updated, null);
+    try testing.expectEqual(steps.len, again.len);
+    const second = try transcript.check(arena, &out.writer, "x", updated, again, printer, .{});
+    errdefer std.debug.print("{s}\n", .{updated});
+    try testing.expectEqual(0, second.failed);
+    try testing.expectEqual(report.skipped, second.skipped);
+}
+
+test "fuzz: documents whose commands are tests" {
+    const seeds = comptime [_][]const u8{
+        input("```console\n$ a\nb\n...\n\n$ c\n? 2\n[..]d\n```\n") ++ input("b\n$ x\n```\nd"),
+        input(" ~~~console\r\n $ a\\\r\n > b\r\n ~~~\r\n") ++ input("? 1\n> 2\n\n~~~\n"),
+        input("```toml file=a/b\nx\n```\n``` console shell,ignore\n$ a|b\n? failed") ++ input(""),
+    };
+    try testing.fuzz({}, fuzzTranscript, .{ .corpus = &seeds });
 }
