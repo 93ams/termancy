@@ -129,6 +129,9 @@ pub const Transport = struct {
     /// When `in` is a socket's reader, its own error: `take` reads it to tell a hang-up
     /// from a failure. Set by whoever made the reader.
     socket_err: ?*const ?Io.net.Stream.Reader.Error = null,
+    /// The same of `out`, a socket's writer: `send` tells a cancelation, which is seen only
+    /// once, from a failure.
+    socket_write_err: ?*const ?Io.net.Stream.Writer.Error = null,
     role: Role = .server,
     /// A server's own key (unused by a client).
     host_key: keys.KeyPair,
@@ -480,8 +483,14 @@ pub const Transport = struct {
     pub fn send(t: *Transport, payload: []const u8) Error!void {
         try t.send_lock.lock(t.io);
         defer t.send_lock.unlock(t.io);
-        try t.sendOrHold(payload);
-        try t.out.flush();
+        t.sendOrHold(payload) catch |err| return t.writeError(err);
+        t.out.flush() catch |err| return t.writeError(err);
+    }
+
+    fn writeError(t: *const Transport, err: Error) Error {
+        if (err != error.WriteFailed) return err;
+        const cause = (t.socket_write_err orelse return err).* orelse return err;
+        return if (cause == error.Canceled) error.Canceled else err;
     }
 
     /// Says why and hangs up (best effort).

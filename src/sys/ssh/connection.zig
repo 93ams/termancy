@@ -91,7 +91,7 @@ pub const Channel = struct {
             b[0] = msg.channel_window_adjust;
             std.mem.writeInt(u32, b[1..5], c.remote_id, .big);
             std.mem.writeInt(u32, b[5..9], adjust, .big);
-            c.send(&b) catch {};
+            c.send(&b) catch |err| if (err == error.Canceled) c.mux.io.recancel();
         }
         return event;
     }
@@ -267,7 +267,8 @@ pub const Channel = struct {
         var b: [5]u8 = undefined;
         b[0] = number;
         std.mem.writeInt(u32, b[1..5], c.remote_id, .big);
-        c.mux.transport.send(&b) catch {};
+        // The reader sends too, and would read on for ever without its cancelation.
+        c.mux.transport.send(&b) catch |err| if (err == error.Canceled) c.mux.io.recancel();
     }
 };
 
@@ -601,6 +602,29 @@ test "a channel not confirmed yet is out of the other side's reach, and can be t
     try testing.expectEqualStrings("x", c.inbox.items);
     m.drop(&c);
     try testing.expectEqual(null, m.get(0));
+}
+
+test "closing a channel keeps a cancelation for the reader" {
+    const testing = std.testing;
+    var in: Io.Reader = .fixed("");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
+    defer t.deinit();
+    var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    var c: Channel = .{ .mux = &m };
+    defer c.deinit();
+    const closing = struct {
+        fn closing(channel: *Channel) Io.Cancelable!void {
+            channel.close();
+            try channel.mux.io.sleep(.fromSeconds(5), .awake);
+        }
+    }.closing;
+    // Another task is sending, for as long as this one waits.
+    try t.send_lock.lock(testing.io);
+    defer t.send_lock.unlock(testing.io);
+    var future = try testing.io.concurrent(closing, .{&c});
+    try testing.expectError(error.Canceled, future.cancel(testing.io));
 }
 
 test "nothing follows our CLOSE: its number may be another channel's by then" {

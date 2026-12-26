@@ -933,6 +933,7 @@ pub fn serveConnection(
         .mux = .{ .gpa = gpa, .io = io, .transport = undefined },
     };
     conn.transport.socket_err = &reader.err;
+    conn.transport.socket_write_err = &writer.err;
     conn.transport.rekey = config.rekey;
     conn.mux.transport = &conn.transport;
     defer conn.transport.deinit();
