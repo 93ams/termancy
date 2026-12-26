@@ -130,6 +130,9 @@ const copies = setupServing(" --sftp .") ++
     \\"$termancy" ssh get -q -F config box:there/sent back
     \\echo "get $?"
     \\cmp sent back/sent && cmp sent there/sent && ls there
+    \\sed "s|/known|/none $dir/known|;s/accept-new/yes/" config >two
+    \\"$termancy" ssh get -q -F two box:there/sent again 2>/dev/null
+    \\echo "known from the second file $?"
     \\"$termancy" ssh get -q -F config box:none 2>&1
     \\"$termancy" ssh get -F config odd:x 2>&1
     \\[ -e ran ] || echo "not run"
@@ -276,6 +279,7 @@ pub fn addCases(
 
     const copying = shell(b, exe, sh, "e2e: termancy ssh put and get, with an ssh_config", copies);
     copying.expectStdOutEqual("put 0\nwarned\nget 0\nsent\n" ++
+        "known from the second file 0\n" ++
         "termancy: box:none: FileNotFound\n" ++
         "termancy: config:10: ProxyCommand: not supported, and needed here\nnot run\n");
     step.dependOn(&copying.step);

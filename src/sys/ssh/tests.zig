@@ -316,6 +316,31 @@ test "host keys: refused by the check, and known_hosts" {
     verifier.policy = .strict;
     (try f.connect(config)).close();
     try testing.expectEqual(.known, verifier.found);
+    // On file in the second of two, the first missing; revoked in either.
+    verifier.path = "nothing-here/known_hosts";
+    verifier.more_paths = &.{path};
+    (try f.connect(config)).close();
+    const revoked = try std.fmt.allocPrint(testing.allocator, "{s}/revoked", .{
+        path_buffer[0..dir_len],
+    });
+    defer testing.allocator.free(revoked);
+    {
+        var line: Io.Writer.Allocating = .init(testing.allocator);
+        defer line.deinit();
+        try line.writer.writeAll("@revoked * ");
+        const blob = hostKey().publicBlob();
+        try (try keys.PublicKey.parse(&blob)).writeLine(&line.writer, ""); // no line break
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "revoked", .data = line.written() });
+    }
+    verifier.path = path;
+    verifier.more_paths = &.{revoked};
+    try testing.expectError(error.HostKeyRejected, f.connect(config));
+    try testing.expectEqual(.revoked, verifier.found);
+    verifier.path = revoked;
+    verifier.more_paths = &.{path};
+    try testing.expectError(error.HostKeyRejected, f.connect(config));
+    verifier.path = path;
+    verifier.more_paths = &.{};
     // Another key on file for this address and port: changed, refused even accepting new.
     var line: Io.Writer.Allocating = .init(testing.allocator);
     defer line.deinit();

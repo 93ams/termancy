@@ -275,6 +275,8 @@ pub const Verifier = struct {
     io: Io,
     /// The file (relative to the working directory, or absolute).
     path: []const u8,
+    /// Files read besides it, as if they were one with it; new keys go into `path`.
+    more_paths: []const []const u8 = &.{},
     host: []const u8,
     port: u16 = 22,
     policy: Policy = .strict,
@@ -339,13 +341,24 @@ pub const Verifier = struct {
         }
     }
 
-    /// The file's text (empty when there is no file).
+    /// The files' text (a missing one's is empty). One that cannot be read is an error, as it
+    /// may revoke a key.
     pub fn read(v: *const Verifier) ![]u8 {
-        return Io.Dir.cwd().readFileAlloc(v.io, v.path, v.gpa, .limited(16 << 20)) catch |err|
-            switch (err) {
-                error.FileNotFound => try v.gpa.alloc(u8, 0),
-                else => |e| e,
-            };
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(v.gpa);
+        try v.addFile(&text, v.path);
+        for (v.more_paths) |path| try v.addFile(&text, path);
+        return text.toOwnedSlice(v.gpa);
+    }
+
+    fn addFile(v: *const Verifier, text: *std.ArrayList(u8), path: []const u8) !void {
+        const limit: Io.Limit = .limited(16 << 20);
+        const one = Io.Dir.cwd().readFileAlloc(v.io, path, v.gpa, limit) catch |err|
+            return if (err == error.FileNotFound) {} else err;
+        defer v.gpa.free(one);
+        try text.appendSlice(v.gpa, one);
+        // The last line may lack its end.
+        try text.append(v.gpa, '\n');
     }
 
     fn append(v: *const Verifier, key: keys.PublicKey) !void {

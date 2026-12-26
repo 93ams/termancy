@@ -713,16 +713,14 @@ const Remote = struct {
     ) !*sys.ssh.Client {
         const agent = if (hop.identities_only) null else remote.agent;
         const host = hop.hostname;
-        const known_path = flags.known_hosts orelse known: {
-            const files = hop.known_hosts_files orelse
-                break :known try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "known_hosts" });
-            if (files.len == 0)
-                return ctx.fail("{s}: no known_hosts file to check its key with", .{host});
-            // shortcut: only the first is read; a host in another is unknown, so refused.
-            // Upgrade when `known_hosts.Verifier` takes several.
-            if (files.len > 1) ctx.warn("{s}: only {s} is read for its key", .{ host, files[0] });
-            break :known files[0];
-        };
+        const known_paths = if (flags.known_hosts) |path|
+            &.{path}
+        else
+            hop.known_hosts_files orelse
+                &.{try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "known_hosts" })};
+        if (known_paths.len == 0)
+            return ctx.fail("{s}: no known_hosts file to check its key with", .{host});
+        const known_names = try std.mem.join(ctx.arena, " or ", known_paths);
         var identities: std.ArrayList(keys.PrivateKey) = .empty;
         var defaults: std.ArrayList(keys.PrivateKey) = .empty;
         defer for ([_][]keys.PrivateKey{ identities.items, defaults.items }) |list|
@@ -770,7 +768,8 @@ const Remote = struct {
         var verifier: sys.ssh.known_hosts.Verifier = .{
             .gpa = ctx.gpa,
             .io = ctx.io,
-            .path = known_path,
+            .path = known_paths[0],
+            .more_paths = known_paths[1..],
             .host = host,
             .port = hop.port,
             .policy = if (flags.accept_new)
@@ -778,7 +777,11 @@ const Remote = struct {
             else
                 hop.strict_host_key_checking.policy(),
         };
-        const known = try verifier.read();
+        const known = verifier.read() catch |err|
+            return if (err == error.OutOfMemory) err else ctx.fail(
+                "{s}: cannot read {s}: {t}",
+                .{ host, known_names, err },
+            );
         defer ctx.gpa.free(known);
         const all = sys.ssh.transport.host_key_algorithms;
         // The client reads it again whenever it changes keys.
@@ -817,22 +820,22 @@ const Remote = struct {
                 .unknown => if (verifier.certificate_problem) |problem| ctx.fail(
                     "{s}: the host's certificate is not accepted ({t}), and its key {s} is " ++
                         "not in {s}",
-                    .{ host, problem, verifier.fingerprint, known_path },
+                    .{ host, problem, verifier.fingerprint, known_names },
                 ) else ctx.fail(
                     "{s}: unknown host key {s}; check it, then run again with --accept-new " ++
                         "to record it in {s}",
-                    .{ host, verifier.fingerprint, known_path },
+                    .{ host, verifier.fingerprint, known_paths[0] },
                 ),
                 .changed => ctx.fail(
                     "{s}: the host key changed (now {s}): someone may be in between. If the " ++
                         "change is expected, remove the old key from {s}",
-                    .{ host, verifier.fingerprint, known_path },
+                    .{ host, verifier.fingerprint, known_names },
                 ),
                 .revoked => ctx.fail("{s}: the host key {s} is revoked", .{
                     host,
                     verifier.fingerprint,
                 }),
-                .known => ctx.fail("{s}: cannot read {s}", .{ host, known_path }),
+                .known => ctx.fail("{s}: cannot read {s}", .{ host, known_names }),
             },
             error.AuthenticationFailed => ctx.fail("{s}@{s}: login refused", .{ hop.user, host }),
             else => ctx.fail("{s}: {s}", .{ host, @errorName(err) }),
@@ -840,7 +843,7 @@ const Remote = struct {
         if (verifier.added) ctx.warn("added {s} ({s}) to {s}", .{
             host,
             verifier.fingerprint,
-            known_path,
+            known_paths[0],
         });
         return new;
     }
