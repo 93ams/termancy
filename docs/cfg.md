@@ -244,7 +244,8 @@ it.
 - `When` (`tomorrow 9am`, `2 days ago`, `2026-12-24T10:00`; `field.When`, see
   [field.md](field.md#times-people-type)) reads a point in time from a string or a TOML
   date-time, resolved later with `resolve(now, zone)`.
-- `cfg.migrate.run` upgrades documents through a list of versioned migrations.
+- `cfg.migrate` upgrades trees, documents, and loaded files between versions of the settings
+  ([below](#migrating-files)).
 - `glob` matches keys.
 - `cfg.query.run(arena, tree, query, &diag)` returns the values a query matches, with their
   paths. A query is a dotted path with more steps: `[n]` (negative from the end), `.*` and
@@ -388,6 +389,67 @@ and no value of a file is shown.
   compared whole. `cfg.merge.threeText(arena, format, ours_source, base, theirs)` makes the
   same changes to the text with `edit.applyAll`, keeping its comments, or writes the tree
   whole (`in_place` false) where an edit cannot be made in place.
+
+### Migrating files
+
+When a setting is renamed, moved, split, or changes its meaning, users' files can follow. A
+new name alone is said where the setting is: `.renamed_from = "request_timeout"` in its place
+reads the old key, with a warning. Anything more is a step, of a version:
+
+```zig
+const migrations = [_]cfg.migrate.Migration{
+    .{ .to = 2, .steps = &.{
+        .{ .rename = .{ .from = "port", .to = "server.port" } }, // moved
+        .{ .change = .{ .from = "timeout", .to = "timeout_ms", .with = toMillis } },
+    } },
+    .{ .to = 3, .steps = &.{ .{ .remove = "legacy" }, .{ .custom = splitAddress } } },
+};
+
+config.useMigrations(&migrations, .{}); // before loading
+try config.loadFile(io, .cwd(), "app.toml", null, &diag);
+```
+
+An old file is now read as a current one, and nothing is written. To offer writing it, as a
+command with a dry run or as a question:
+
+```zig
+const files = try cfg.migrate.plan(Settings, &config, ctx.io, ctx.arena, .{}, &diag);
+for (files) |file| try file.print(&config, ctx.arena, ctx.out); // - port = 80, + server.port = 80
+if (ctx.dry_run or files.len == 0) return;
+try ctx.confirm("Bring the settings up to date?", .{});
+for (files) |file| if (file.text != null) {
+    const backup = try file.write(ctx.io, ctx.arena); // app.toml.bak
+};
+```
+
+- **Versions.** A file says its version under `schema_version` (`Options.version_key`); one
+  that does not is version 1, and gets one when a step changes it. One newer than the last
+  migration is `error.TooNew` on loading, and never written. The key is taken out of what
+  `Config` reads, so the settings type need not have it. A person who writes a new file and
+  leaves the version out has written version 1, so give a value whose meaning changed a new
+  key: steps for old keys then find nothing in it.
+- **In place.** `cfg.migrate.document` changes only the bytes it must (`cfg.edit`): a renamed
+  key keeps its line, one that moves to another table takes along the comments directly above
+  and after it. The result reads back as the migrated tree, and migrating it again changes
+  nothing. Where that cannot be (HCL's blocks and templates, a table inside a YAML flow
+  mapping, tables in a list that `custom` changed), `text` is null and `declined` says why;
+  `.rewrite` allows writing the file whole, without its comments, except in HCL. Encrypted files are read,
+  and left to their owner to write.
+- **Both keys set.** The new one stays, as with `.renamed_from`; the old one goes, with a
+  warning that `print` shows.
+- **Several files.** Each file `Config` loaded has its own version and its own plan: included
+  ones, variants, a `conf.d`. `set` applies only to the lowest, since in another it would hide
+  what a lower file says. Every other step also applies inside each `profiles.<name>` (for `run` and `document`,
+  when `Options.profiles_key` names that table).
+- **Writing.** `File.write` first checks that the file is still what `plan` read
+  (`error.FileChanged`), copies it to `<name>.bak`, and replaces it atomically, keeping its
+  permissions. If it is interrupted between files, planning again finds the rest.
+- `setInFile` refuses a file that is behind (`error.NotEditable`), as an old key and a new one
+  side by side belong to neither version, and gives a file without a version the current one.
+- Environment variables, flags, and text the program loads itself are not migrated. Old keys
+  match exactly, also with `useCaseInsensitiveKeys`.
+
+`examples/settings` has the command (`migrate`) and the question (`edit`).
 
 ## Secrets
 

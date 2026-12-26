@@ -42,7 +42,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   operating-system support grow. A minor release may break them, and lists how in the
   CHANGELOG under **Breaking**; a patch release does not. New there, and so the likeliest to
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
-  `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`, `sys.RotatingFile`, `sys.otlp`,
+  `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`,
+  `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
   `connectCommand`, `forwardRemote`, `Interactive`, and the fields of `Config` for keys and
   certificates, `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`,
@@ -66,6 +67,10 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
   `toml.inlineTables`, `json.rootString`, `http.fromMime`, and `dotenv.nestedPath`, `locate.namesMatch`,
   `path.isBare`, and `path.writeSegment`.
+- `Config.useMigrations`, `edit.rename`, and of `migrate` the steps on text and files:
+  `document`, `plan`, `File`, `PlanOptions`, `renamedKeys`, `Reading`, the `change` step, and
+  the fields of `Options` but `version_key`: new. `edit.same`, `edit.asStored`, and
+  `edit.pruneEmptied`, `Config.replaceFile`, and `Config.underSecret` are helpers.
 - `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
   `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
   been used for a release.
