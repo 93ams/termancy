@@ -6,6 +6,7 @@ const std = @import("std");
 const cli = @import("cli");
 const field = @import("field");
 const sys = @import("sys");
+const term = @import("term");
 const keys = sys.ssh.keys;
 const mnemonic = sys.mnemonic;
 const Io = std.Io;
@@ -132,7 +133,8 @@ pub const command = cli.command(.{
             \\anyone, when the server allows it), run the command after --, and show its output;
             \\termancy ends with the command's exit status (255 when it has none). Keys are
             \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only. Standard
-            \\input is not sent (as ssh -n). A host not in known_hosts is refused unless
+            \\input is not sent (as ssh -n). At a terminal, what the server asks (a password, a
+            \\code) is asked there; without one, such a login fails. A host not in known_hosts is refused unless
             \\--accept-new, which records it; a changed key is always refused.
             \\
             \\No OpenSSH configuration is read unless -F names it. Nothing in one is ever run: a
@@ -772,11 +774,16 @@ const Remote = struct {
         defer ctx.gpa.free(known);
         // The client reads it again whenever it changes keys.
         const preference = try ctx.arena.alloc([]const u8, 8);
+        var asker: Asker = .{ .ctx = ctx, .user = hop.user, .host = host };
         const config: sys.ssh.Client.Config = .{
             .user = hop.user,
             .identities = identities.items,
             .agent = agent,
             .default_identities = defaults.items,
+            .interactive = if (ctx.interactive and ctx.in != null and ctx.terminal != null)
+                .{ .context = &asker, .answer = Asker.answer }
+            else
+                null,
             .verify_host_key = sys.ssh.known_hosts.Verifier.check,
             .context = &verifier,
             .host_key_algorithms = sys.ssh.known_hosts.algorithms(
@@ -823,6 +830,93 @@ const Remote = struct {
         return new;
     }
 };
+
+/// Asks at the terminal what a server asks.
+const Asker = struct {
+    ctx: *cli.Context,
+    user: []const u8,
+    host: []const u8,
+
+    fn answer(
+        context: ?*anyopaque,
+        challenge: sys.ssh.Client.Challenge,
+        answers: *sys.ssh.Client.Answers,
+    ) anyerror!void {
+        const a: *Asker = @ptrCast(@alignCast(context.?));
+        const io = a.ctx.io;
+        const out = a.ctx.err;
+        for ([_][]const u8{ challenge.name, challenge.instruction }) |text|
+            if (text.len > 0) try out.print("{f}\n", .{Plain{ .text = text }});
+        for (challenge.prompts) |p| {
+            // Who asks, as ssh says it: the rest is the server's text.
+            try out.print("({s}@{s}) {f}", .{ a.user, a.host, Plain{ .text = p.text } });
+            try out.flush();
+            // Never shown because it could not be hidden.
+            const saved = if (p.echo)
+                null
+            else
+                term.Terminal.echoOff(io, a.ctx.terminal.?) orelse return error.NotATerminal;
+            defer if (saved) |mode| {
+                term.Terminal.echoRestore(io, a.ctx.terminal.?, mode);
+                out.writeByte('\n') catch {};
+                out.flush() catch {};
+            };
+            // Null at the end of input (Ctrl-D): no answer.
+            const line = try a.ctx.in.?.takeDelimiter('\n') orelse return error.EndOfStream;
+            defer std.crypto.secureZero(u8, line);
+            try answers.add(std.mem.trimEnd(u8, line, "\r"));
+        }
+    }
+};
+
+/// Untrusted text for a terminal: its line breaks and tabs, and no other control character
+/// (C0, DEL, and C1, whose bytes start escape sequences), nor marks that reorder what is
+/// shown. Bytes that are not UTF-8 become `?`.
+const Plain = struct {
+    text: []const u8,
+
+    pub fn format(p: Plain, w: *Io.Writer) Io.Writer.Error!void {
+        var i: usize = 0;
+        while (i < p.text.len) {
+            const len = std.unicode.utf8ByteSequenceLength(p.text[i]) catch 0;
+            const bytes = p.text[i..@min(i + len, p.text.len)];
+            const decoded = if (len > 0 and bytes.len == len)
+                std.unicode.utf8Decode(bytes) catch null
+            else
+                null;
+            const c = decoded orelse {
+                // Only the first byte is known to be wrong.
+                i += 1;
+                try w.writeByte('?');
+                continue;
+            };
+            i += len;
+            switch (c) {
+                '\n', '\t' => {},
+                0...8, 11...0x1f, 0x7f...0x9f => continue,
+                0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => continue,
+                else => {},
+            }
+            try w.writeAll(bytes);
+        }
+    }
+};
+
+test Plain {
+    for ([_][2][]const u8{
+        .{ "Password: ", "Password: " },
+        .{ "a\tb\r\nc\n", "a\tb\nc\n" },
+        .{ "\x1b[2J\x1b]0;x\x07red\x08\x7f", "[2J]0;xred" },
+        .{ "\xc2\x9b2J\x9b2J", "2J?2J" },
+        .{ "caf\xc3\xa9 \xe2\x80\xaex \xc3", "caf\xc3\xa9 x ?" },
+        .{ "\xff\xe2\x1b[0m", "??[0m" },
+        .{ "\xf0\x9f\x98", "???" },
+    }) |case| {
+        var buffer: [64]u8 = undefined;
+        const got = try std.fmt.bufPrint(&buffer, "{f}", .{Plain{ .text = case[0] }});
+        try std.testing.expectEqualStrings(case[1], got);
+    }
+}
 
 /// `readPrivate` for a key that may be done without.
 fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {

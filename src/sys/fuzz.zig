@@ -23,6 +23,7 @@ const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
 const config = @import("ssh/config.zig");
+const Client = @import("ssh/Client.zig");
 const SftpClient = @import("ssh/SftpClient.zig");
 const sftp = @import("ssh/sftp.zig");
 const delta = @import("distribution/delta.zig");
@@ -284,6 +285,31 @@ test "fuzz: ssh ext-info" {
     try b.string("server-sig-algs");
     try b.names(&.{ "ssh-ed25519", "rsa-sha2-512" });
     try fuzzWith(fuzzExtInfo, &.{b.bytes()});
+}
+
+/// What a server asks lies inside its message, however many prompts it claims.
+fn fuzzChallenge(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    var buffer: [Client.Challenge.max_prompts]Client.Challenge.Prompt = undefined;
+    const challenge = Client.Challenge.parse(bytes, &buffer) catch return;
+    var total = challenge.name.len + challenge.instruction.len;
+    for (challenge.prompts) |p| total += p.text.len;
+    try testing.expect(total < bytes.len);
+}
+
+test "fuzz: keyboard-interactive questions" {
+    var b: wire.Builder = .init(testing.allocator);
+    defer b.deinit();
+    try b.byte(transport.msg.userauth_info_request);
+    for ([_][]const u8{ "name", "instruction", "" }) |text| try b.string(text);
+    try b.int(2);
+    try b.string("Password: ");
+    try b.boolean(false);
+    try b.string("Token: ");
+    try b.boolean(true);
+    try fuzzWith(fuzzChallenge, &.{b.bytes()});
 }
 
 /// A plaintext packet carrying `payload`.

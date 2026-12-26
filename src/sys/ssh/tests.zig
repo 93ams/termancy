@@ -868,6 +868,213 @@ test "ECDSA and RSA keys log in, from files and from the agent, never with SHA-1
     }
 }
 
+/// One connection answered by a script: what a server that asks questions says.
+const Scripted = struct {
+    listener: Io.net.Server,
+    script: *const fn (t: *transport.Transport) anyerror!void,
+    future: Io.Future(anyerror!void) = undefined,
+
+    fn start(s: *Scripted) !void {
+        const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+        s.listener = try address.listen(testing.io, .{});
+        s.future = try testing.io.concurrent(run, .{s});
+    }
+
+    fn run(s: *Scripted) anyerror!void {
+        const stream = try s.listener.accept(testing.io);
+        defer stream.close(testing.io);
+        var in_buffer: [4096]u8 = undefined;
+        var out_buffer: [4096]u8 = undefined;
+        var r = stream.reader(testing.io, &in_buffer);
+        var w = stream.writer(testing.io, &out_buffer);
+        const gpa = testing.allocator;
+        var t: transport.Transport =
+            .init(gpa, testing.io, &r.interface, &w.interface, hostKey(), "SSH-2.0-script");
+        defer t.deinit();
+        try t.handshake();
+        _ = try t.read();
+        try say(&t, .{ transport.msg.service_accept, "ssh-userauth" });
+        try s.script(&t);
+    }
+
+    fn connect(s: *Scripted, config: Client.Config) !*Client {
+        const stream = try s.listener.socket.address.connect(testing.io, .{ .mode = .stream });
+        return Client.connect(testing.allocator, testing.io, stream, config);
+    }
+
+    /// Sends a message of these values: a number (its first), booleans, integers, strings.
+    fn say(t: *transport.Transport, values: anytype) !void {
+        var b: wire.Builder = .init(testing.allocator);
+        defer b.deinit();
+        inline for (values, 0..) |v, i| switch (@TypeOf(v)) {
+            bool => try b.boolean(v),
+            comptime_int => if (i == 0) try b.byte(v) else try b.int(v),
+            else => try b.string(v),
+        };
+        try t.send(b.bytes());
+    }
+
+    /// Reads the next login request, which must be for `method`; what follows its name.
+    fn expectRequest(t: *transport.Transport, method: []const u8) !wire.Reader {
+        var r: wire.Reader = .init((try t.read())[1..]);
+        _ = try r.string();
+        _ = try r.string();
+        try testing.expectEqualStrings(method, try r.string());
+        return r;
+    }
+
+    fn expectAnswers(t: *transport.Transport, want: []const []const u8) !void {
+        const reply = try t.read();
+        try testing.expectEqual(transport.msg.userauth_info_response, reply[0]);
+        var r: wire.Reader = .init(reply[1..]);
+        try testing.expectEqual(want.len, try r.int());
+        for (want) |text| try testing.expectEqualStrings(text, try r.string());
+        try testing.expect(r.done());
+    }
+};
+
+/// Answers "code" with `code` and the rest with the prompt's own text, hidden ones shouted.
+const Answering = struct {
+    code: []const u8 = "123",
+    seen: usize = 0,
+    said: usize = 0,
+
+    fn answer(
+        context: ?*anyopaque,
+        challenge: Client.Challenge,
+        answers: *Client.Answers,
+    ) anyerror!void {
+        const a: *Answering = @ptrCast(@alignCast(context.?));
+        a.seen += 1;
+        a.said += challenge.instruction.len;
+        for (challenge.prompts) |p| {
+            if (std.mem.eql(u8, p.text, "code")) {
+                try testing.expect(!p.echo);
+                try answers.add(a.code);
+            } else try answers.add(p.text);
+        }
+    }
+
+    fn giveUp(_: ?*anyopaque, _: Client.Challenge, _: *Client.Answers) anyerror!void {
+        return error.NobodyThere;
+    }
+};
+
+test "a key, then the server's questions: several rounds, a wrong code tried again" {
+    const msg = transport.msg;
+    var s: Scripted = .{
+        .listener = undefined,
+        .script = struct {
+            fn script(t: *transport.Transport) anyerror!void {
+                _ = try Scripted.expectRequest(t, "none");
+                try Scripted.say(t, .{ msg.userauth_failure, "publickey", false });
+                // The first key is refused, the second a step on the way; the third never offered.
+                _ = try Scripted.expectRequest(t, "publickey");
+                try Scripted.say(t, .{ msg.userauth_failure, "publickey", false });
+                _ = try Scripted.expectRequest(t, "publickey");
+                const second = agentKey(2).publicBlob();
+                try Scripted.say(t, .{ msg.userauth_pk_ok, "ssh-ed25519", &second });
+                _ = try Scripted.expectRequest(t, "publickey");
+                const both = "keyboard-interactive,password";
+                try Scripted.say(t, .{ msg.userauth_failure, both, true });
+                for ([_]bool{ false, true }) |right| {
+                    _ = try Scripted.expectRequest(t, "keyboard-interactive");
+                    const prompts = .{ 2, "who", true, "code", false };
+                    try Scripted.say(t, .{ msg.userauth_info_request, "", "hello", "" } ++ prompts);
+                    try Scripted.expectAnswers(t, &.{ "who", "123" });
+                    if (!right) {
+                        const again = "keyboard-interactive";
+                        try Scripted.say(t, .{ msg.userauth_failure, again, false });
+                        continue;
+                    }
+                    // Something said, nothing asked: still answered.
+                    try Scripted.say(t, .{ msg.userauth_info_request, "", "welcome", "", 0 });
+                    try Scripted.expectAnswers(t, &.{});
+                    try Scripted.say(t, .{msg.userauth_success});
+                }
+                _ = t.read() catch {};
+            }
+        }.script,
+    };
+    try s.start();
+    defer s.listener.deinit(testing.io);
+    var answering: Answering = .{};
+    const client = s.connect(.{
+        .user = "hal",
+        .verify_host_key = trust,
+        .identities = &.{
+            .{ .ed25519 = agentKey(1) },
+            .{ .ed25519 = agentKey(2) },
+            .{ .ed25519 = agentKey(3) },
+        },
+        .interactive = .{ .context = &answering, .answer = Answering.answer },
+    });
+    if (client) |c| c.close() else |_| {}
+    try s.future.await(testing.io);
+    _ = try client;
+    try testing.expectEqual(3, answering.seen);
+    try testing.expectEqual("hello".len * 2 + "welcome".len, answering.said);
+}
+
+test "questions: nobody to answer, a server that asks without end, and too many prompts" {
+    const msg = transport.msg;
+    const Script = struct {
+        fn first(t: *transport.Transport) !void {
+            _ = try Scripted.expectRequest(t, "none");
+            const methods = "keyboard-interactive,password";
+            try Scripted.say(t, .{ msg.userauth_failure, methods, false });
+            _ = try Scripted.expectRequest(t, "keyboard-interactive");
+        }
+
+        /// The password is tried when nobody answers.
+        fn nobody(t: *transport.Transport) anyerror!void {
+            try first(t);
+            try Scripted.say(t, .{ msg.userauth_info_request, "", "", "", 1, "code", false });
+            var r = try Scripted.expectRequest(t, "password");
+            try testing.expect(!try r.boolean());
+            try testing.expectEqualStrings("secret", try r.string());
+            try Scripted.say(t, .{msg.userauth_success});
+            _ = t.read() catch {};
+        }
+
+        fn endless(t: *transport.Transport) anyerror!void {
+            try first(t);
+            while (true) {
+                Scripted.say(t, .{ msg.userauth_info_request, "", "", "", 0 }) catch return;
+                _ = t.read() catch return;
+            }
+        }
+
+        fn many(t: *transport.Transport) anyerror!void {
+            try first(t);
+            try Scripted.say(t, .{ msg.userauth_info_request, "", "", "", 1 << 31, "x", true });
+            _ = t.read() catch {};
+        }
+    };
+    var answering: Answering = .{};
+    const cases = .{
+        .{ Script.nobody, Answering.giveUp, {} },
+        .{ Script.endless, Answering.answer, error.ProtocolError },
+        .{ Script.many, Answering.answer, error.Malformed },
+    };
+    inline for (cases) |case| {
+        var s: Scripted = .{ .listener = undefined, .script = case[0] };
+        try s.start();
+        defer s.listener.deinit(testing.io);
+        const client = s.connect(.{
+            .user = "hal",
+            .verify_host_key = trust,
+            .password = "secret",
+            .interactive = .{ .context = &answering, .answer = case[1] },
+        });
+        if (client) |c| c.close() else |_| {}
+        try s.future.await(testing.io);
+        if (@TypeOf(case[2]) == void) _ = try client else {
+            try testing.expectError(case[2], client);
+        }
+    }
+}
+
 test "the agent over a Windows named pipe, as OpenSSH's agent listens" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     const windows = std.os.windows;

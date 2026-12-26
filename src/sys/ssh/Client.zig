@@ -1,9 +1,9 @@
 //! An SSH client: connects over a stream, checks the server's host key (with
 //! `known_hosts` or a function of the caller's; nothing is trusted silently), logs in with
-//! a key or a password, or both where the server wants both, and opens sessions: commands
-//! with their input, output, and exit status, or shells on a terminal. It also forwards
-//! local connections through the server (`ssh -L`), and reaches further servers through it
-//! (`ssh -J`, `connectThrough`).
+//! a key, answers to the server's questions, or a password, or several of them where the
+//! server wants several, and opens sessions: commands with their input, output, and exit
+//! status, or shells on a terminal. It also forwards local connections through the server
+//! (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
 //! `default_identities`; RSA keys sign with SHA-2 only.
@@ -83,6 +83,9 @@ pub const Config = struct {
     agent_socket: ?[]const u8 = null,
     /// The password to log in with, when no key does, or not alone.
     password: ?[]const u8 = null,
+    /// Answers the server's questions, as its password and the codes of two-factor logins are
+    /// asked for (`keyboard-interactive`); tried after the keys.
+    interactive: ?Interactive = null,
     /// The version this client says it is.
     version: []const u8 = "SSH-2.0-termancy",
     /// The host key algorithms to offer, best first (put the kinds already known for the
@@ -91,6 +94,67 @@ pub const Config = struct {
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
     /// When to exchange new keys.
     rekey: transport_layer.Rekey = .{},
+};
+
+/// Who answers a server's questions (RFC 4256).
+pub const Interactive = struct {
+    context: ?*anyopaque = null,
+    /// Answers `challenge` with `answers.add`, once for each prompt, in order. A server may
+    /// ask several times, and with no prompts at all, only to say something. An error (nobody
+    /// to ask, say) gives up on this way in, not on the login; error.Canceled ends it.
+    answer: *const fn (
+        context: ?*anyopaque,
+        challenge: Challenge,
+        answers: *Answers,
+    ) anyerror!void,
+
+    /// The times a refused login is started over, as OpenSSH's NumberOfPasswordPrompts.
+    const max_tries = 3;
+    /// The challenges answered in one try.
+    const max_challenges = 16;
+};
+
+/// What a server asks. Its text may hold any bytes: take out control characters before a
+/// terminal shows it, and say that the server asks. Valid during the call.
+pub const Challenge = struct {
+    name: []const u8,
+    instruction: []const u8,
+    prompts: []const Prompt,
+
+    pub const Prompt = struct {
+        text: []const u8,
+        /// Whether to show what is typed; a password or a code is not.
+        echo: bool,
+    };
+
+    pub const max_prompts = 32;
+
+    /// Reads an `SSH_MSG_USERAUTH_INFO_REQUEST`, its prompts into `buffer`.
+    pub fn parse(payload: []const u8, buffer: *[max_prompts]Prompt) wire.Error!Challenge {
+        var r: wire.Reader = .init(payload[1..]);
+        const name = try r.string();
+        const instruction = try r.string();
+        _ = try r.string(); // the language
+        const n = try r.int();
+        if (n > max_prompts) return error.Malformed;
+        for (buffer[0..n]) |*p| p.* = .{ .text = try r.string(), .echo = try r.boolean() };
+        return .{ .name = name, .instruction = instruction, .prompts = buffer[0..n] };
+    }
+};
+
+/// The answers to a challenge; overwritten once sent.
+pub const Answers = struct {
+    buffer: [4096]u8 = undefined,
+    len: usize = 0,
+    count: usize = 0,
+
+    pub fn add(a: *Answers, text: []const u8) error{AnswerTooLong}!void {
+        if (a.buffer.len - a.len < 4 + text.len) return error.AnswerTooLong;
+        std.mem.writeInt(u32, a.buffer[a.len..][0..4], @intCast(text.len), .big);
+        @memcpy(a.buffer[a.len + 4 ..][0..text.len], text);
+        a.len += 4 + text.len;
+        a.count += 1;
+    }
 };
 
 pub const Error = error{ HostKeyRejected, AuthenticationFailed } || transport_layer.Error ||
@@ -207,7 +271,11 @@ const Login = struct {
     c: *Client,
     config: *const Config,
     /// The methods the server's last refusal named.
-    methods: struct { publickey: bool = false, password: bool = false } = .{},
+    methods: struct {
+        publickey: bool = false,
+        password: bool = false,
+        interactive: bool = false,
+    } = .{},
     /// The server accepted something, and wants more.
     stepped: bool = false,
 
@@ -221,11 +289,12 @@ const Login = struct {
             var b = try l.request("none");
             defer l.free(&b);
             try l.c.transport.send(b.bytes());
-            if (try l.answer(null) == msg.userauth_success) return true;
+            if ((try l.answer(null))[0] == msg.userauth_success) return true;
         }
         for (0..max_rounds) |_| {
             l.stepped = false;
             if (try l.publicKeys()) return true;
+            if (try l.interactive()) return true;
             if (try l.password()) return true;
             if (!l.stepped) break;
         }
@@ -249,25 +318,26 @@ const Login = struct {
         b.deinit();
     }
 
-    /// The number of the server's answer: success, failure (which says what it would still
-    /// take), or `other`, a message only some methods get.
-    fn answer(l: *Login, other: ?u8) Error!u8 {
+    /// The server's answer: success, failure (which says what it would still take), or
+    /// `other`, a message only some methods get. Valid until the next one.
+    fn answer(l: *Login, other: ?u8) Error![]const u8 {
         while (true) {
             const reply = try l.c.transport.read();
             switch (reply[0]) {
                 msg.userauth_banner => continue,
-                msg.userauth_success => return reply[0],
+                msg.userauth_success => return reply,
                 msg.userauth_failure => {
                     var r: wire.Reader = .init(reply[1..]);
                     const list = try r.string();
                     l.methods = .{
                         .publickey = wire.listHas(list, "publickey"),
                         .password = wire.listHas(list, "password"),
+                        .interactive = wire.listHas(list, "keyboard-interactive"),
                     };
                     if (try r.boolean()) l.stepped = true;
-                    return reply[0];
+                    return reply;
                 },
-                else => if (reply[0] == other) return reply[0] else return error.ProtocolError,
+                else => if (reply[0] == other) return reply else return error.ProtocolError,
             }
         }
     }
@@ -282,7 +352,62 @@ const Login = struct {
         try b.list.ensureUnusedCapacity(b.gpa, 4 + given.len);
         try b.string(given);
         try l.c.transport.send(b.bytes());
-        return try l.answer(null) == msg.userauth_success;
+        return (try l.answer(null))[0] == msg.userauth_success;
+    }
+
+    /// `keyboard-interactive`: starts over when what was answered is refused.
+    fn interactive(l: *Login) Error!bool {
+        const who = l.config.interactive orelse return false;
+        for (0..Interactive.max_tries) |_| {
+            if (!l.methods.interactive) return false;
+            const before = l.stepped;
+            l.stepped = false;
+            defer l.stepped = l.stepped or before;
+            {
+                var b = try l.request("keyboard-interactive");
+                defer l.free(&b);
+                try b.string("");
+                try b.string("");
+                try l.c.transport.send(b.bytes());
+            }
+            var asked = false;
+            for (0..Interactive.max_challenges) |_| {
+                const reply = try l.answer(msg.userauth_info_request);
+                switch (reply[0]) {
+                    msg.userauth_info_request => {},
+                    msg.userauth_success => return true,
+                    else => break,
+                }
+                var prompts: [Challenge.max_prompts]Challenge.Prompt = undefined;
+                const challenge = try Challenge.parse(reply, &prompts);
+                if (challenge.prompts.len > 0) asked = true;
+                if (!try l.respond(who, challenge)) return false;
+            } else return error.ProtocolError;
+            // A step taken, or nothing that another answer could change.
+            if (l.stepped or !asked) return false;
+        }
+        return false;
+    }
+
+    /// Has `who` answer; whether they did.
+    fn respond(l: *Login, who: Interactive, challenge: Challenge) Error!bool {
+        var answers: Answers = .{};
+        defer std.crypto.secureZero(u8, &answers.buffer);
+        who.answer(who.context, challenge, &answers) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        if (answers.count != challenge.prompts.len) return false;
+        var b: wire.Builder = .init(l.c.gpa);
+        defer l.free(&b);
+        // Whole at once: a list that grew would leave copies of the answers behind.
+        try b.list.ensureUnusedCapacity(b.gpa, 5 + answers.len);
+        try b.byte(msg.userauth_info_response);
+        try b.int(@intCast(answers.count));
+        try b.raw(answers.buffer[0..answers.len]);
+        try l.c.transport.send(b.bytes());
+        return true;
     }
 
     /// What signs: a private key here, or the agent that holds it.
@@ -348,7 +473,7 @@ const Login = struct {
         try b.string(algorithm);
         try b.string(blob);
         try c.transport.send(b.bytes());
-        switch (try l.answer(msg.userauth_pk_ok)) {
+        switch ((try l.answer(msg.userauth_pk_ok))[0]) {
             msg.userauth_pk_ok => {},
             else => |number| return number == msg.userauth_success,
         }
@@ -370,7 +495,7 @@ const Login = struct {
                 return false),
         }
         try c.transport.send(b.bytes());
-        return try l.answer(null) == msg.userauth_success;
+        return (try l.answer(null))[0] == msg.userauth_success;
     }
 };
 

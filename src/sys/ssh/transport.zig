@@ -37,6 +37,9 @@ pub const msg = struct {
     pub const userauth_success = 52;
     pub const userauth_banner = 53;
     pub const userauth_pk_ok = 60;
+    /// The same number, in answer to a `keyboard-interactive` request.
+    pub const userauth_info_request = 60;
+    pub const userauth_info_response = 61;
     pub const global_request = 80;
     pub const request_success = 81;
     pub const request_failure = 82;
