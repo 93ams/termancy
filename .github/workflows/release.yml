@@ -2,6 +2,13 @@
 # as `termancy update` expects (termancy-<os>-<cpu>.tar.gz, .zip for Windows), with SHA256SUMS, an
 # Ed25519 signature beside each archive, and Homebrew, Scoop, and winget manifests.
 #
+# Linux also gets termancy-<cpu>.deb and .rpm, named as Debian and rpm name CPUs and without
+# the version, so that releases/latest/download/ links to them. termancy.cdx.json is the bill
+# of materials. All are signed like the archives; termancy update ignores them.
+#
+# GitHub attests that this workflow built each file, from which commit (build provenance).
+# `gh attestation verify <file> --repo 93ams/termancy` checks it.
+#
 # Each archive also gets patches from the newest release and the newest stable one
 # (<archive>.from-<version>.patch, signed too), which termancy update downloads instead of
 # the archive when it runs that version. SHA256SUMS lists the executable each archive holds
@@ -24,6 +31,9 @@ on:
 
 permissions:
   contents: write
+  # For the provenance: a certificate for this workflow's identity, and storing what it signs.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -63,7 +73,12 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           date=$(git log -1 --format=%cs)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) # what the packages' files are dated
+          export SOURCE_DATE_EPOCH
           mkdir dist
+          termancy=zig-out/bin/termancy
+          $termancy cli docs --format man --dir man
+          for shell in bash zsh fish; do $termancy cli completion $shell > "termancy.$shell"; done
           notices="LICENSE LICENSE-COMPONENTS NOTICE third-party"
           for target in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos \
                         x86_64-windows aarch64-windows; do
@@ -88,11 +103,33 @@ jobs:
               archive=termancy-$os-$cpu.tar.gz exe=termancy
               tar -czf "dist/$archive" -C "out/$target/bin" $exe -C "$GITHUB_WORKSPACE" $notices
             fi
+            if [ "$os" = linux ]; then
+              termancy=out/x86_64-linux-musl/bin/termancy # ReleaseSafe: quicker, and runs here
+              for format in deb rpm; do
+                name=$cpu
+                [ $format = deb ] && name=$(echo "$cpu" | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+                $termancy release package "out/$target/bin/termancy" -f $format \
+                  -o "dist/termancy-$name.$format" --version "$TAG" --license Apache-2.0 \
+                  --description "Configuration tooling and terminal interfaces" \
+                  --homepage "https://github.com/$GITHUB_REPOSITORY" \
+                  --maintainer "93ams <93ams@users.noreply.github.com>" \
+                  --man man --bash termancy.bash --zsh termancy.zsh --fish termancy.fish \
+                  --license-file LICENSE --license-file LICENSE-COMPONENTS \
+                  --license-file NOTICE --license-file third-party/Unicode-3.0.txt
+              done
+            fi
             sum=$(sha256sum < "out/$target/bin/$exe" | cut -d' ' -f1)
             printf '%s  %s.unpacked\n' "$sum" "$archive" >> unpacked.sums
           done
           (cd dist && sha256sum * > SHA256SUMS)
           cat unpacked.sums >> dist/SHA256SUMS
+
+      - name: Bill of materials
+        run: |
+          zig-out/bin/termancy release sbom --sums dist/SHA256SUMS --license Apache-2.0 \
+            --homepage "https://github.com/$GITHUB_REPOSITORY" > termancy.cdx.json
+          mv termancy.cdx.json dist/
+          (cd dist && sha256sum termancy.cdx.json >> SHA256SUMS)
 
       - name: Patches from earlier releases
         env:
@@ -141,9 +178,10 @@ jobs:
           fi
           cd dist
           shopt -s nullglob # a release without patches
-          ../zig-out/bin/termancy release sign *.tar.gz *.zip *.patch
+          files=(*.tar.gz *.zip *.patch *.deb *.rpm *.cdx.json)
+          ../zig-out/bin/termancy release sign "${files[@]}"
           key=$(sed -n 's/^const public_key = "\(.*\)";$/\1/p' ../src/cmd/update.zig)
-          ../zig-out/bin/termancy release verify --public-key "$key" *.tar.gz *.zip *.patch
+          ../zig-out/bin/termancy release verify --public-key "$key" "${files[@]}"
 
       - name: Manifests
         run: |
@@ -161,6 +199,13 @@ jobs:
         with:
           name: release-rehearsal
           path: dist
+
+      # Not in a rehearsal: what is attested goes into a public log for good.
+      - name: Provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
 
       - name: Publish
         if: github.ref_type == 'tag'
