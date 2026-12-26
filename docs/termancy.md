@@ -196,6 +196,8 @@ An app offers the same for its own settings with a command of its own
 |---|---|
 | `cli init <name>`, `cli add <path...>` (`--flow`) | generate a project, and commands (or flows) in it |
 | `cli docs` (`--format markdown\|man\|html\|json`, `--dir`, `--stylesheet`), `cli completion <shell>` | documentation and shell completion |
+| `cli compat <old.json> (<new.json> \| -- command...)` | what a new version of a command line breaks, from its `docs --format json`; exit 1 if anything ([how](cli.md#breaking-changes)) |
+| `cli test <file>... --program <path>` (`--shell`, `--update`, `--timeout`) | run the commands a document shows, and compare what they print ([how](cli.md#documentation-that-is-tested)) |
 | `cli repl` | termancy's commands as an interactive shell, or a script on stdin |
 | `tui init`, `add <component>...`, `list`, `diff <component>`, `demo [component]` | copy components into a project (any subdirectory of it; `init` wires the nearest `build.zig`), keep them current, and try them first |
 
@@ -327,11 +329,33 @@ the path can come from `TERMANCY_FILE_PATH`.
 | command | |
 |---|---|
 | `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
-| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included |
+| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L` and `-R` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
 | `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
 | `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys.md#deb-and-rpm-packages)) |
 | `release sbom` (`--sums`, `--license`) | a CycloneDX 1.6 bill of materials from `build.zig.zon` and `SHA256SUMS` |
+
+### Forwarding ports
+
+```sh
+termancy ssh run -L 5432:localhost:5432 ann@db.example.com            # until Ctrl-C, as ssh -N
+termancy ssh run -L 5432:db:5432 ann@bastion -- 'pg_isready -p 5432'  # while a command runs
+termancy ssh run -R 0:localhost:8080 ann@example.com                  # says which port it got
+```
+
+`[bind:]port:host:hostport`, IPv6 addresses in brackets, each flag as often as wanted. What
+listens does so on the loopback unless a bind address is given (`*` or nothing before the first
+`:` for every address); for `-R`, the server's `GatewayPorts` has the last word. Other than `ssh`:
+
+- A port that cannot be had, here or there, is an error (status 1), as with
+  `ExitOnForwardFailure=yes`.
+- `-L` listens on 127.0.0.1 and not on ::1 as well, `*` is every IPv4 address, and port 0 has the
+  system choose, as for `-R`.
+- Without a command, Ctrl-C ends it with status 130, and a lost connection with 255. With one,
+  connections still open are cut when it ends; `ssh` waits for them.
+- At most 8 are open at once, the command's included; the next is refused, with a warning.
+- No Unix sockets, no SOCKS (`-D`, or `-R` with a port alone), and `-F` does not follow the
+  configuration's `LocalForward` and `RemoteForward`.
 
 ## System
 

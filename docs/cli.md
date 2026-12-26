@@ -280,7 +280,8 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
   for tool schemas). `cli.docs.writeManTree` writes one man page per command, with an
   ENVIRONMENT section for the variables its flags read and an EXIT STATUS section
   (`App.exit_statuses` adds the app's own codes, a command's `.exit_statuses` its own).
-  `cli.docs.command` mounts it as `docs`.
+  `cli.docs.command` mounts it as `docs`. Two JSON exports can be
+  [compared](#breaking-changes).
 - **Bug reports:** `cli.debug.command` mounts `debug-info`, which prints Markdown to paste
   into an issue: the version, the operating system, the terminal and what it can do, the
   locale, and the app's environment variables (those its flags read and those starting with
@@ -674,3 +675,63 @@ file descriptor 1 is the build runner's protocol pipe, and bytes written there d
 (`std.c.write(1, ...)`, `std.Io.File.stdout()`, a child process) would hang the build. `run`
 points it at a file while the app runs and fails with `error.WroteToStdout`, printing what
 was written, when anything lands there (not on Windows).
+
+### Documentation that is tested
+
+`try cli.testing.checkTranscript(app, "README.md", .{})` runs the commands a document shows and
+compares what they print, so that it cannot go stale. The conventions are
+[trycmd](https://docs.rs/trycmd)'s, and mostly those of cram:
+
+```text
+~~~toml file=app.toml
+port = 80
+~~~
+
+~~~console
+$ app get port
+80
+$ app get prot
+? 1
+app: unknown key[..]
+...
+~~~
+```
+
+- **What runs:** `console` blocks only, fenced with `~~~` or with backticks. A `$ ` line is split
+  into words as a shell splits it, and `> ` lines continue it; `NAME=value` before the command is
+  set for it. Commands of one document share a temporary directory, into which a block with
+  `file=` is written.
+- **What is compared:** the exit status (`? 2` right after the command, `? failed` for any but
+  0; else 0), then standard output followed by standard error. trycmd mixes the two as they come.
+  `[..]` stands for any text in a line, `...` alone for any lines. White space at the ends of
+  lines, blank lines at the end, and a missing last line break are not compared.
+- **What does not match** is printed as `README.md:12:` with a diff. `TERMANCY_UPDATE_GOLDEN=1`
+  rewrites the document instead (not under CI), keeping the patterns that still hold.
+- **Skipping:** `console ignore`. A document without any command fails.
+- **No shell:** `|`, `>`, `$HOME`, `*` outside quotes are a failure that says so, never passed on.
+  `console shell` marks a block for one, which needs `termancy cli test --shell`.
+
+`termancy cli test README.md --program zig-out/bin/app` does the same with any executable, in
+any language: only the programs named run, in an empty directory, which is also their `HOME`,
+with a clean environment and a time limit; `--update` rewrites. In build.zig, tell the test of
+the document (`run_tests.addFileInput(b.path("README.md"))`), or it is not run again when only
+that changed. [termancy.md](termancy.md#cfg-configuration-files) is tested so.
+
+## Breaking changes
+
+`termancy cli compat old.json -- ./app docs --format json` compares the command line an app has
+with the one it had (`docs --format json`, kept from the last release) and exits 1 if a script
+written for the old one could break. The app needs `cli.docs.command`; a second file does in
+place of the command after `--`. `cli.compat.parse` and `compare` are the library behind it.
+
+| | |
+|---|---|
+| breaking | a command, alias, flag, short name, or variable removed, or given to another; a type, choice, bound, or length narrowed; something now required; fewer arguments taken, or more needed; new constraints between flags; a confirmation asked for |
+| warning | another default; newly deprecated; newly hidden, or removed while hidden |
+| added | all that is new, or takes more than it did |
+
+- **Deprecated** things still work, so removing one is breaking, and the message says that it was
+  deprecated. **Hidden** ones were never promised.
+- A renamed command or flag that keeps its old name as an alias is not broken.
+- Not seen: checks written as functions, what a command does and prints, exit statuses, and
+  prefixes of names that became ambiguous (`App.prefix_matching`).

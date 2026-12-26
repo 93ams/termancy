@@ -30,7 +30,7 @@ docs/                                         these pages
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
 | `zig build coverage` | line coverage of the unit tests with kcov, into `zig-out/coverage` |
-| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, and transport, server-sent events, what `sys.http` reads in an answer, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, what goes into packages, and MCP and language-server messages (`--fuzz=200K` stops) |
+| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, and transport, server-sent events, what `sys.http` reads in an answer, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, what goes into packages, MCP and language-server messages, exports of command trees, and documents whose commands are tests (`--fuzz=200K` stops) |
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, `--help`'s startup time, and the bytes `tui` writes per frame for a spinner tick, a table scroll, and a keystroke (`bench/frames.zig`) |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`) |
@@ -176,11 +176,21 @@ GitHub Pages.
    archives, packages, signatures, and manifests as the artifact `release-rehearsal`. It attests
    nothing either: that goes into a public log for good, so the `Provenance` step first runs for
    a tag.
-3. Set `.version` in `build.zig.zon`, turn `## Unreleased` in the CHANGELOG into
+3. From the second release on, see what breaks scripts, with the program of the release before
+   (`termancy-old`):
+
+   ```sh
+   termancy-old cli docs --format json > old.json
+   zig-out/bin/termancy cli compat old.json -- zig-out/bin/termancy cli docs --format json
+   ```
+
+   Whatever it calls breaking belongs under **Breaking** in the CHANGELOG, and from 1.0 in a
+   major version only.
+4. Set `.version` in `build.zig.zon`, turn `## Unreleased` in the CHANGELOG into
    `## <version> - <date>` under a new empty one, commit, and push.
-4. `git tag v<version> && git push origin v<version>`. The workflow refuses a tag that is not
+5. `git tag v<version> && git push origin v<version>`. The workflow refuses a tag that is not
    the version termancy reports, and a tag with a hyphen (`v0.2.0-rc.1`) makes a pre-release.
-5. Try what the README says: the `curl` line, `scoop install`, `apt install` and `dnf install`,
+6. Try what the README says: the `curl` line, `scoop install`, `apt install` and `dnf install`,
    `gh attestation verify <file> --repo 93ams/termancy`, and, from the second release on,
    `termancy update` with the version before.
 

@@ -46,7 +46,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`,
   `sys.http`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
-  `connectCommand`, `forwardRemote`, `Interactive`, and the fields of `Config` for keys and
+  `connectCommand`, `forwardRemote`, `ForwardFailure`, `wait`,
+  `hangUp`, `Interactive`, and the fields of `Config` for keys and
   certificates, `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`,
   `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and `more_paths`,
   `sys.ctap.register`, `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
@@ -93,6 +94,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
 - `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until
   they have been used for a release. The protocol's own revisions may be added and dropped in any release.
+- `cli.compat`, `cli.transcript`, and `cli.testing.checkTranscript` (`TranscriptOptions`): new,
+  they stay outside until they have been used for a release. What counts as breaking may be
+  refined in any release.
 - `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
   `StarterOptions`, `Rules`, `lint`, `LintOptions`, `isSecretName`, and `env_key`, `cfg.lsp`, and
   `Diagnostic.about`: new.

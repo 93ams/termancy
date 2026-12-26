@@ -29,7 +29,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 | status | meaning |
 |---|---|
 | 0 | success |
-| 1 | the command failed (message on stderr). `cfg validate`, `cfg fmt --check`, `cfg diff`, and `ui confirm` also use 1 for "no" |
+| 1 | the command failed (message on stderr). `cfg validate`, `cfg fmt --check`, `cfg diff`, `cli compat`, `cli test`, and `ui confirm` also use 1 for "no" |
 | 2 | usage error: unknown command or flag, invalid value, missing argument, a flag a non-interactive run must pass (message and `Run '... --help'` on stderr) |
 | 124 | `ui`: `--timeout` passed (`timed out` on stderr), as timeout(1) |
 | 126, 127 | `ui spin`: the command could not be run (126) or was not found (127), as in sh(1) |
@@ -183,7 +183,8 @@ The command tree. One object per command, recursively under `subcommands`:
   "deprecated": null,
   "runnable": true,
   "topic": false,
-  "args": {"min": 1, "max": 1, "usage": "<key>", "positionals": []},
+  "args": {"min": 1, "max": 1, "usage": "<key>", "positionals": [], "passthrough": false,
+           "interspersed": true},
   "flags": [
     {
       "name": "default",
@@ -202,10 +203,19 @@ The command tree. One object per command, recursively under `subcommands`:
       "deprecated": null,
       "aliases": [],
       "minimum": null,
-      "maximum": null
+      "maximum": null,
+      "value_type": "string",
+      "range": null,
+      "min_length": null,
+      "max_length": null,
+      "pattern": null,
+      "separator": null,
+      "requires": []
     }
   ],
   "constraints": {"exclusive": [], "together": [], "one_required": []},
+  "confirm": false,
+  "hidden": {"commands": [], "flags": []},
   "subcommands": []
 }
 ```
@@ -214,13 +224,39 @@ The command tree. One object per command, recursively under `subcommands`:
   `integer`, `number`, `string`).
 - `aliases` are other names the flag accepts; `minimum` and `maximum` are inclusive bounds
   on a numeric value, `null` when unbounded.
+- `value_type` is `bool`, `int`, `float`, `string`, `enum`, or `custom` (a type of the app's
+  own, named by `label`); `range` is the lowest and highest number an integer type holds.
+  `min_length`, `max_length`, and `pattern` (a glob) are the checks on a text, `separator` is
+  what a list is split at, and `requires` names the flags one needs with it.
 - `args.max` is `null` when unlimited. `args.positionals` describes typed positionals, in
   order: `{"name": string, "type": string, "choices": [string], "required": bool,
-  "repeatable": bool}`; it is empty for commands that take untyped words.
+  "repeatable": bool, "value_type": string, "label": string, "range": [int, int] or null}`; it
+  is empty for commands that take untyped words. `args.passthrough` is true when words after
+  `--` are a command, and `args.interspersed` when flags may follow arguments.
+- `confirm` is true for a command that asks before it runs (`--yes` answers).
 - `topic` is true for a help topic: a page of text (`description`) rather than a command.
 - Inherited persistent flags are listed on every command they apply to, with
   `"inherited": true`.
-- Hidden commands and flags are omitted.
+- Hidden commands and flags are named under `hidden` and otherwise omitted.
+
+## `termancy cli compat -o json`
+
+What a new version of a command line breaks ([cli.md](cli.md#breaking-changes)):
+
+```json
+{
+  "breaking": 1,
+  "warnings": 0,
+  "added": 0,
+  "changes": [
+    {"level": "breaking", "command": "app serve", "subject": "--port", "message": "removed"}
+  ]
+}
+```
+
+`level` is `breaking`, `warning`, or `added`; `subject` is `--flag`, `<argument>`, or empty for
+the command itself; `message` is for people. The exit status is 0 without a breaking change, 1
+with one, and 2 when the two could not be compared.
 
 ## Shell completion protocol
 
