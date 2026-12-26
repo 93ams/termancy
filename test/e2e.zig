@@ -1707,6 +1707,28 @@ const cases = [_]Case{
         .status = 127,
     },
 
+    // mcp; test/mcp/check.zig has it talk to a server
+    .{
+        .name = "mcp tools of no server",
+        .args = &.{ "mcp", "tools" },
+        .stderr = "termancy: give a --url, or a server to start after --, and not both\n" ++
+            "Run 'termancy mcp tools --help' for usage.\n",
+        .status = 2,
+    },
+    .{
+        .name = "mcp call of a server that is not there",
+        .args = &.{ "mcp", "call", "x", "--", "termancy-e2e-none" },
+        .stderr = "termancy: termancy-e2e-none: command not found\n",
+        .status = 127,
+    },
+    .{
+        .name = "mcp does not send a token over plain http",
+        .args = &.{ "mcp", "tools", "--url", "http://termancy.invalid/mcp" },
+        .env = &.{.{ "TERMANCY_MCP_TOKEN", "s3cret" }},
+        .stderr = "termancy: a token is not sent over plain http\n",
+        .status = 1,
+    },
+
     // dirs, info, update, release, passkey
     .{
         .name = "dirs on any OS",
@@ -1836,6 +1858,7 @@ const cases = [_]Case{
             "record\tRecord terminal sessions from tapes, as GIFs and more (vhs, asciinema)\n" ++
             "explain\tExplain the escape sequences in a program's output\n" ++
             "trace\tShow where a run spent its time, from its OpenTelemetry spans\n" ++
+            "mcp\tList and call the tools of an MCP server\n" ++
             "serve\tServe a terminal program over SSH (wish) or the web (ttyd)\n" ++
             "ssh\tSSH: run commands remotely; keys: make, show, back up as words, sign, verify\n" ++
             "passkey\tSign in with a passkey or security key, or create one, from a script\n" ++

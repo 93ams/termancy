@@ -771,6 +771,7 @@ pub fn build(b: *std.Build) void {
     }));
     _ = mcp_check.addOutputDirectoryArg("state");
     mcp_check.addArtifactArg(mcp_app);
+    mcp_check.addArtifactArg(exe);
     mcp_check.expectExitCode(0);
     end_to_end.dependOn(&mcp_check.step);
     // What `cli` does only as a process of its own: streams closed early, signals, reruns.

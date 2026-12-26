@@ -1,7 +1,7 @@
 //! `zig build e2e`'s check of `cli.mcp`: starts `test/mcp/app.zig` as an MCP client does,
-//! over pipes, and talks to it.
+//! over pipes, and talks to it. Then `termancy mcp`, which is `sys.mcp.Client`, does.
 //!
-//! Arguments: `<dir> <mcp-app>`; `<dir>` is for the files the commands write.
+//! Arguments: `<dir> <mcp-app> <termancy>`; `<dir>` is for the files the commands write.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -164,6 +164,7 @@ fn overHttp(
     io: Io,
     dir: []const u8,
     exe: []const u8,
+    termancy: []const u8,
     inherited: *const std.process.Environ.Map,
 ) !void {
     var environ = try inherited.clone(arena);
@@ -182,6 +183,8 @@ fn overHttp(
     const line = try reader.interface.takeDelimiterExclusive('\n');
     const url = try std.Uri.parse(line);
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(url.port.?) };
+    try environ.put("TERMANCY_MCP_TOKEN", http_token);
+    try expectClient(arena, io, termancy, &environ, &.{ "--url", line });
 
     try expectContains(
         try posted(arena, io, address, "echo", "{\"name\":\"x\",\"count\":2}"),
@@ -215,6 +218,36 @@ fn overHttp(
             try expect(term == .exited and term.exited == 128 + @backingInt(std.posix.SIG.TERM));
         }
         try waitForSilence(io, path);
+    }
+}
+
+/// `termancy mcp` with the server that `server` names: a tool that answers, one that fails, and
+/// one that is not there.
+fn expectClient(
+    arena: std.mem.Allocator,
+    io: Io,
+    termancy: []const u8,
+    environ: *const std.process.Environ.Map,
+    server: []const []const u8,
+) !void {
+    const cases = [_]struct { []const []const u8, u8, []const u8, []const u8 }{
+        .{ &.{"tools"}, 0, "mcp-app_echo\n    Say what was given\n", "" },
+        .{ &.{ "call", "mcp-app_echo", "{\"name\":\"\u{e4}\"}" }, 0, "\"name\": \"\u{e4}\"", "" },
+        .{ &.{ "call", "mcp-app_boom" }, 1, "", "boom" },
+        .{ &.{ "call", "none" }, 1, "", "none" },
+    };
+    for (cases) |case| {
+        const args, const status, const out, const err = case;
+        const program = [_][]const u8{ termancy, "mcp" };
+        const argv = try std.mem.concat(arena, []const u8, &.{ &program, args, server });
+        const ran = try std.process.run(arena, io, .{
+            .argv = argv,
+            .environ_map = environ,
+        });
+        errdefer std.debug.print("{s}{s}", .{ ran.stdout, ran.stderr });
+        try expect(ran.term == .exited and ran.term.exited == status);
+        try expectContains(ran.stdout, out);
+        try expectContains(ran.stderr, err);
     }
 }
 
@@ -515,7 +548,8 @@ pub fn main(init: std.process.Init) !void {
         try waitForSilence(io, stubborn_file);
     }
 
-    try overHttp(arena, io, dir, args[2], &environ);
+    try expectClient(arena, io, args[3], &environ, &.{ "--", args[2], "mcp" });
+    try overHttp(arena, io, dir, args[2], args[3], &environ);
 
     // A client of an earlier revision.
     var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };
