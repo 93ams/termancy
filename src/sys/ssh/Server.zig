@@ -760,11 +760,20 @@ const Connection = struct {
                 error.ConnectionAborted => continue,
                 else => return,
             };
-            conn.forwardBack(f, stream) catch stream.close(conn.io);
+            if (!conn.wentOn(stream, conn.forwardBack(f, stream))) return;
         }
     }
 
-    fn forwardBack(conn: *Connection, f: *Forward, stream: Io.net.Stream) !void {
+    /// Whether to accept more after `opened`, `stream`'s `openBack`; closes the stream if that
+    /// failed. A cancel is seen once: swallowed here, the next accept would wait for ever.
+    fn wentOn(conn: *Connection, stream: Io.net.Stream, opened: anyerror!bool) bool {
+        return opened catch |err| {
+            stream.close(conn.io);
+            return err != error.Canceled;
+        };
+    }
+
+    fn forwardBack(conn: *Connection, f: *Forward, stream: Io.net.Stream) !bool {
         var origin: [64]u8 = undefined;
         var w: Io.Writer = .fixed(&origin);
         stream.socket.address.format(&w) catch {};
@@ -776,16 +785,18 @@ const Connection = struct {
         try b.int(f.port);
         try b.string(std.mem.trim(u8, shown[0..colon], "[]"));
         try b.int(stream.socket.address.getPort());
-        try conn.openBack(stream, "forwarded-tcpip", b.bytes());
+        return conn.openBack(stream, "forwarded-tcpip", b.bytes());
     }
 
-    /// Opens a channel of `kind` to the client for `stream`, and carries it once open.
+    /// Opens a channel of `kind` to the client for `stream`, and carries it once open. An
+    /// error leaves the stream to the caller; false, once it is not, that nothing can be sent
+    /// any more (or this task was canceled while it did).
     fn openBack(
         conn: *Connection,
         stream: Io.net.Stream,
         kind: []const u8,
         extra: []const u8,
-    ) !void {
+    ) !bool {
         const s = try conn.newServed(true);
         s.channel.opening = true;
         conn.mux.add(&s.channel) catch |err| {
@@ -801,7 +812,8 @@ const Connection = struct {
             s.channel.refused = true;
             return err;
         };
-        conn.mux.sendOpen(&s.channel, kind, extra) catch {};
+        conn.mux.sendOpen(&s.channel, kind, extra) catch return false;
+        return true;
     }
 
     /// The forwarded agent's socket, made on the first request; whether there is one.
@@ -845,7 +857,8 @@ const Connection = struct {
                 error.ConnectionAborted => continue,
                 else => return,
             };
-            conn.openBack(stream, "auth-agent@openssh.com", "") catch stream.close(conn.io);
+            const opened = conn.openBack(stream, "auth-agent@openssh.com", "");
+            if (!conn.wentOn(stream, opened)) return;
         }
     }
 
