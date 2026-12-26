@@ -18,7 +18,9 @@
 //! effective tree lives in a second arena that is reset whenever it is rebuilt, so a
 //! `Value` or string returned by `get` and friends is valid **until the next call that
 //! changes the configuration**. `decode` copies into the long-lived arena instead, so its
-//! result lives until `deinit`.
+//! result lives until `deinit`; `decodeInto` copies into the caller's. A `reload` leaves
+//! nothing in the long-lived arena, so a program may reload for as long as it runs: what it
+//! replaces is freed, and what its diagnostic says lives until the next one.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -94,6 +96,10 @@ pub const max_expanded_len = max_file_size;
 gpa: Allocator,
 /// Long-lived: layers, their sources, settings, decoded results.
 arena: std.heap.ArenaAllocator,
+/// What `reload` says of a failure, reset by the next.
+reload_messages: std.heap.ArenaAllocator,
+/// `reload` is running, so failures go in `reload_messages` rather than `arena`.
+reloading: bool = false,
 /// The `file` layer and its sources, rebuilt from `files` whenever one changes.
 file_arena: std.heap.ArenaAllocator,
 /// Every loaded source, in load order, each in its own arena so `reload` can replace it.
@@ -259,7 +265,13 @@ pub const Source = struct {
 /// }
 /// ```
 pub fn init(gpa: Allocator) Config {
-    return .{ .gpa = gpa, .arena = .init(gpa), .cache = .init(gpa), .file_arena = .init(gpa) };
+    return .{
+        .gpa = gpa,
+        .arena = .init(gpa),
+        .reload_messages = .init(gpa),
+        .cache = .init(gpa),
+        .file_arena = .init(gpa),
+    };
 }
 
 /// `init` for the settings type `X` (a struct, or `cfg.settings(...)`), `register`ed from
@@ -279,12 +291,19 @@ pub fn deinit(config: *Config) void {
     config.files.deinit(config.gpa);
     config.file_arena.deinit();
     config.cache.deinit();
+    config.reload_messages.deinit();
     config.arena.deinit();
     config.* = undefined;
 }
 
 fn invalidate(config: *Config) void {
     config.effective = null;
+}
+
+/// Where a load describes its failure: it lives until `deinit`, or for a `reload`, which
+/// may fail any number of times, until the next one.
+fn messages(config: *Config) Allocator {
+    return if (config.reloading) config.reload_messages.allocator() else config.arena.allocator();
 }
 
 // -- Sources ---------------------------------------------------------------------------
@@ -665,7 +684,7 @@ fn loadIncluding(
     defer config.gpa.free(resolved);
     for (chain.items, 0..) |pending, i| {
         if (!std.mem.eql(u8, pending, resolved)) continue;
-        const a = config.arena.allocator();
+        const a = config.messages();
         var cycle: std.ArrayList(u8) = .empty;
         for (chain.items[i..]) |link| {
             try cycle.appendSlice(a, link);
@@ -761,7 +780,7 @@ fn readFile(
     var tree = config.parseSource(a, source, f, diag) catch |err| {
         // The caller's path may be gone by the time the diagnostic is read.
         if (err == error.SyntaxError) if (diag) |d| {
-            d.file = config.arena.allocator().dupe(u8, file_path) catch "";
+            d.file = config.messages().dupe(u8, file_path) catch "";
         };
         return err;
     };
@@ -942,8 +961,8 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
     const loaded = source.load(source.context, io, a, &local) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (diag) |d| d.* = .{
-            .key = try config.arena.allocator().dupe(u8, source.name),
-            .message = try std.fmt.allocPrint(config.arena.allocator(), "{s}{s}{s}", .{
+            .key = try config.messages().dupe(u8, source.name),
+            .message = try std.fmt.allocPrint(config.messages(), "{s}{s}{s}", .{
                 @errorName(err),
                 if (local.message.len > 0) ": " else "",
                 local.message,
@@ -953,7 +972,7 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
     };
     if (loaded != .table) {
         if (diag) |d| d.* = .{
-            .key = try config.arena.allocator().dupe(u8, source.name),
+            .key = try config.messages().dupe(u8, source.name),
             .message = "a configuration source must load a table",
         };
         return error.SourceFailed;
@@ -1025,7 +1044,7 @@ fn parseSource(
     };
     const tree = parsed catch |err| {
         // A message the parser allocated (ZON's) would go with the source's arena.
-        if (diag) |d| d.message = try config.arena.allocator().dupe(u8, d.message);
+        if (diag) |d| d.message = try config.messages().dupe(u8, d.message);
         return err;
     };
     if (tree != .table) {
@@ -1089,15 +1108,19 @@ pub fn loadDir(
 /// Reads every file `loadFile` and `loadDir` loaded again, following their includes as
 /// they are now, and returns what changed in the effective configuration, sorted by key, in
 /// `arena`. Sources given to `loadText` keep their contents. If any file fails to read or
-/// parse, nothing changes and the error is returned. Watching for changes stays the
-/// caller's: call this from a timer, a signal handler's flag, or a file-change
-/// notification.
+/// parse, nothing changes and the error is returned, described in `diag` until the next
+/// `reload`. What was loaded before is freed, so reloading over and over does not grow.
+/// Watching for changes stays the caller's: call this from a timer, a signal handler's
+/// flag, or a file-change notification.
 pub fn reload(
     config: *Config,
     io: Io,
     arena: Allocator,
     diag: ?*Diagnostic,
 ) (LoadError || Allocator.Error)![]const differ.Change {
+    _ = config.reload_messages.reset(.retain_capacity);
+    config.reloading = true;
+    defer config.reloading = false;
     const before = try (try config.resolve()).clone(arena);
     // Built beside the loaded files, then swapped in; given text moves across unread.
     var fresh: std.ArrayList(FileSource) = .empty;
@@ -2104,7 +2127,7 @@ fn expandSecrets(
                 std.mem.indexOfScalarPos(u8, text, start, '}')) orelse {
                 if (!command) break;
                 if (diag) |d| d.* = .{
-                    .key = try config.arena.allocator().dupe(u8, key),
+                    .key = try config.messages().dupe(u8, key),
                     .message = "no secret: a ${secret:cmd:...} without its closing } " ++
                         "outside quotes",
                 };
@@ -2151,9 +2174,9 @@ fn expandSecrets(
                     why = " (no keychain: needs macOS, Windows, or secret-tool from libsecret)";
                 }
                 if (diag) |d| d.* = .{
-                    .key = try config.arena.allocator().dupe(u8, key),
+                    .key = try config.messages().dupe(u8, key),
                     .message = try std.fmt.allocPrint(
-                        config.arena.allocator(),
+                        config.messages(),
                         "{s} {s}{s}",
                         .{
                             if (is_secret) "no secret" else "nothing for",
@@ -2966,19 +2989,31 @@ pub fn decode(
     options: decoding.Options,
     diag: ?*Diagnostic,
 ) decoding.Error!settings_.Of(X).Type {
+    return config.decodeInto(config.arena.allocator(), X, options, diag);
+}
+
+/// `decode`, with the result in `arena`, which may outlive the configuration or be freed
+/// before it: for a program that decodes again and again, or hands the settings to another
+/// thread. The messages of `diag` and of the lists in `options` are in `arena` too.
+pub fn decodeInto(
+    config: *Config,
+    arena: Allocator,
+    comptime X: type,
+    options: decoding.Options,
+    diag: ?*Diagnostic,
+) decoding.Error!settings_.Of(X).Type {
     const T = X;
     try config.register(T);
-    const a = config.arena.allocator();
-    if (options.warnings) |list| try config.duplicateKeys(a, list);
+    if (options.warnings) |list| try config.duplicateKeys(arena, list);
     defer if (options.warnings) |list| config.locateAll(list.items);
     // Asked-for values go in the flag layer, and decoding starts again: a few times at most.
     for (0..max_asks) |_| {
         if (config.ask == null) break;
         var probe: Diagnostic = .{};
         var problems: std.ArrayList(Diagnostic) = .empty;
-        const copy = try (try config.resolve()).clone(a);
+        const copy = try (try config.resolve()).clone(arena);
         const tried: decoding.Options = .{ .unknown = options.unknownKeys(), .errors = &problems };
-        if (decoding.decode(T, a, copy, tried, &probe)) |_| break else |err| switch (err) {
+        if (decoding.decode(T, arena, copy, tried, &probe)) |_| break else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         }
@@ -2996,15 +3031,15 @@ pub fn decode(
         }
         if (!answered) break;
     }
-    const copy = try (try config.resolve()).clone(a);
-    return decoding.decode(T, a, copy, options, diag) catch |err| {
+    const copy = try (try config.resolve()).clone(arena);
+    return decoding.decode(T, arena, copy, options, diag) catch |err| {
         if (diag) |d| {
             config.locateDiagnostic(d);
-            try config.hintMissing(a, d);
+            try config.hintMissing(arena, d);
         }
         if (options.errors) |list| {
             config.locateAll(list.items);
-            for (list.items) |*d| try config.hintMissing(a, d);
+            for (list.items) |*d| try config.hintMissing(arena, d);
         }
         return err;
     };
@@ -5424,6 +5459,70 @@ test "unsetInFile removes the key, and the default applies again" {
     const written = try tmp.dir.readFileAlloc(io, "app.yaml", testing.allocator, .unlimited);
     defer testing.allocator.free(written);
     try testing.expectEqualStrings("# kept\nmode: slow\nserver:\n  host: a\n", written);
+}
+
+test "reload over and over holds steady memory, whatever fails" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var config: Config = .init(counting.allocator());
+    defer config.deinit();
+    try config.useIncludes("include");
+    // A source that is down every third time.
+    const Flaky = struct {
+        loads: usize = 0,
+
+        fn load(context: ?*anyopaque, _: Io, arena: Allocator, diag: ?*Diagnostic) anyerror!Value {
+            const s: *@This() = @ptrCast(@alignCast(context.?));
+            s.loads += 1;
+            if (s.loads % 3 == 0) {
+                diag.?.message = try std.fmt.allocPrint(arena, "no answer to {d}", .{s.loads});
+                return error.Down;
+            }
+            var tree: Value = .empty_table;
+            try tree.put(arena, "loads", .{ .int = @intCast(s.loads % 10) });
+            return tree;
+        }
+    };
+    var flaky: Flaky = .{};
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 0\n" });
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    try config.loadFrom(io, .{ .context = &flaky, .name = "flaky", .load = Flaky.load }, null);
+    const texts = [_][]const u8{
+        "port = 1\nname = \"a longer value, to be freed\"\n",
+        "port = = 1\n",
+        "include = \"more.toml\"\nport = 2\n",
+        "include = \"app.toml\"\n",
+        "include = \"missing.toml\"\n",
+        "token = \"${secret:env:NOT_SET}\"\n",
+        "include = 3\n",
+    };
+    var peak: usize = 0;
+    var failures: usize = 0;
+    for (0..700) |i| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = texts[i % texts.len] });
+        try tmp.dir.writeFile(io, .{
+            .sub_path = "more.toml",
+            .data = if (i % 2 == 0) "more = 1\n" else "more = [1, 2]\n",
+        });
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var diag: Diagnostic = .{};
+        if (config.reload(io, arena.allocator(), &diag)) |_| {} else |err| {
+            failures += 1;
+            try testing.expect(diag.message.len > 0 or err == error.FileNotFound);
+        }
+        const live = counting.allocated_bytes - counting.freed_bytes;
+        // Every pairing of a text with a source that is up or down, twice over.
+        // Arenas keep blocks of varying sizes, so the bound has a little room.
+        if (i < 2 * 3 * texts.len) {
+            peak = @max(peak, live);
+        } else try testing.expect(live <= peak + 4096);
+    }
+    try testing.expect(failures > 400);
+    // What was loaded still is: the last good reload's.
+    try testing.expect((try config.get("port")) != null);
 }
 
 test "setInFile names a format it cannot edit in place, and rewrites when allowed" {

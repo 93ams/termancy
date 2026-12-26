@@ -90,6 +90,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
   `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
   `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,
+  `Config.decodeInto`,
   `Config.setInFile`, `Config.unsetInFile`, and their `FileEditOptions` and
   `FileEditError`, `Config.pairs`, `Config.writeExplained`, `Config.checkProfiles`,
   `Config.profileChainOf`, `Config.inherits_key`, `Origin.profile`, and `schema.envExample` and

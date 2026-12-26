@@ -522,6 +522,43 @@ test "a document from a URL, re-checked with its ETag, through a watch" {
     try std.testing.expectEqual(5, (try watch.poll(io)).?.value.value.port);
 }
 
+test "a watch over a URL holds steady memory, whether it changes or is down" {
+    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    var server: TestServer = .{
+        .listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{}),
+        .etag = null,
+    };
+    defer server.listener.deinit(io);
+    var serving = try io.concurrent(TestServer.serve, .{ &server, io });
+    defer serving.cancel(io);
+    var counting: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    const gpa = counting.allocator();
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var url_buffer: [64]u8 = undefined;
+    const url = try testUrl(&url_buffer, &server, "/config");
+    var remote: Remote = .init(gpa, &client, url, .{ .timeout = null });
+    defer remote.deinit();
+    var config: Config = .init(gpa);
+    defer config.deinit();
+    try config.loadFrom(io, remote.source(), null);
+    const Settings = struct { port: u16 = 0 };
+    var watch: @import("watch.zig").Watch(Settings) = .init(gpa, &config, .{});
+    defer watch.deinit();
+    var peak: usize = 0;
+    var updates: usize = 0;
+    for (0..300) |i| {
+        server.status = if (i % 5 < 2) .service_unavailable else .ok;
+        server.body = if (i % 2 == 0) "port = 1\n" else "port = 2222 # a longer one\n";
+        if (try watch.poll(io) != null) updates += 1;
+        const live = counting.allocated_bytes - counting.freed_bytes;
+        // Arenas keep blocks of varying sizes, so the bound has a little room.
+        if (i < 100) peak = @max(peak, live) else try std.testing.expect(live <= peak + 4096);
+    }
+    try std.testing.expect(updates > 150);
+}
+
 test "a watch canceled during a request returns without reporting a failure" {
     if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
     const io = std.testing.io;

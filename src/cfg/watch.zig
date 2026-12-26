@@ -16,10 +16,13 @@
 //! the model's message (see docs/cfg.md). `poll` is one step of it, for a loop of your own.
 //!
 //! The watch uses its `Config` and nothing else may meanwhile: in a tui stream, the stream
-//! owns it. Decoded values stay valid until the `Config` is deinitialized.
-// shortcut: each decode, and each failed reload's message, allocates in the Config's arena,
-// which only `deinit` frees, so a watch grows with every change (and every poll while a
-// source stays down); upgrade to an arena per value if a long-running program needs it.
+//! owns it.
+//!
+//! Memory: a watch keeps the value in force and the one it replaced, however often it
+//! reloads. A value is valid until the first `poll` after the one that reported the next
+//! value, so that `send` may still use the old one; the last, until `deinit`. Everything
+//! else an update holds is valid until the next poll. To keep a value longer, or to hand it to
+//! another thread, copy it, or decode one of your own in `send` with `Config.decodeInto`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -44,7 +47,7 @@ pub fn Watch(comptime X: type) type {
         pub const Update = union(enum) {
             /// The first value, or a new one after a change; `changes` says what changed
             /// (none for the first), sorted by key, valid until the next poll: read or
-            /// copy it in `send`.
+            /// copy it in `send`. `value` is valid until the poll after the next value's.
             value: struct { value: T, changes: []const Change },
             /// The sources changed but did not load or decode. `last` is the value still in
             /// force, null before the first. `diag` is valid until the next poll.
@@ -52,9 +55,15 @@ pub fn Watch(comptime X: type) type {
         };
 
         config: *Config,
+        /// The lists for `errors` and `warnings` hold what the last poll found: each poll
+        /// empties them.
         options: decoding.Options,
         /// For the changes a poll reports.
         arena: std.heap.ArenaAllocator,
+        /// `last`, and beside it the value before it or the last failed decode, which the
+        /// next poll frees.
+        values: [2]std.heap.ArenaAllocator,
+        current: u1 = 0,
         /// The last value that decoded.
         last: ?T = null,
         decoded: bool = false,
@@ -63,10 +72,16 @@ pub fn Watch(comptime X: type) type {
         failure: ?u64 = null,
 
         pub fn init(gpa: Allocator, config: *Config, options: decoding.Options) W {
-            return .{ .config = config, .options = options, .arena = .init(gpa) };
+            return .{
+                .config = config,
+                .options = options,
+                .arena = .init(gpa),
+                .values = .{ .init(gpa), .init(gpa) },
+            };
         }
 
         pub fn deinit(w: *W) void {
+            for (&w.values) |*value| value.deinit();
             w.arena.deinit();
             w.* = undefined;
         }
@@ -78,6 +93,10 @@ pub fn Watch(comptime X: type) type {
         pub fn poll(w: *W, io: Io) (Allocator.Error || Io.Cancelable)!?Update {
             _ = w.arena.reset(.retain_capacity);
             const a = w.arena.allocator();
+            const spare = &w.values[1 - w.current];
+            _ = spare.reset(.retain_capacity);
+            if (w.options.errors) |list| list.* = .empty;
+            if (w.options.warnings) |list| list.* = .empty;
             var diag: Diagnostic = .{};
             var changes: []const Change = &.{};
             if (w.decoded) {
@@ -93,11 +112,14 @@ pub fn Watch(comptime X: type) type {
                 if (changes.len == 0 and w.failure == null) return null;
             }
             w.decoded = true;
-            const value = w.config.decode(X, w.options, &diag) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return w.failed(err, diag),
-            };
+            const into = spare.allocator();
+            const value = w.config.decodeInto(into, X, w.options, &diag) catch |err|
+                switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return w.failed(err, diag),
+                };
             w.last = value;
+            w.current = 1 - w.current;
             w.failure = null;
             return .{ .value = .{ .value = value, .changes = changes } };
         }
@@ -205,6 +227,109 @@ test "a watch reports the first value, a change, a failure once, and the fix" {
 
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 4\n" });
     try testing.expectEqual(4, (try watch.poll(io)).?.value.value.port);
+}
+
+test "a watch holds steady memory, and each value as long as it says" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = counting.allocator();
+    var config: Config = .init(gpa);
+    defer config.deinit();
+    try config.useIncludes("include");
+    // A source that is down half the time, saying something else each time.
+    const Flaky = struct {
+        loads: usize = 0,
+
+        fn load(
+            context: ?*anyopaque,
+            _: Io,
+            arena: Allocator,
+            diag: ?*Diagnostic,
+        ) anyerror!@import("value.zig").Value {
+            const s: *@This() = @ptrCast(@alignCast(context.?));
+            s.loads += 1;
+            if (s.loads % 16 >= 8) {
+                diag.?.message = try std.fmt.allocPrint(arena, "no answer, {d:0>8}", .{s.loads});
+                return error.Down;
+            }
+            return .empty_table;
+        }
+        fn changed(_: ?*anyopaque, _: Io) bool {
+            return true;
+        }
+    };
+    var flaky: Flaky = .{};
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 1\n" });
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    try config.loadFrom(io, .{
+        .context = &flaky,
+        .name = "flaky",
+        .load = Flaky.load,
+        .changed = Flaky.changed,
+    }, null);
+    var errors: std.ArrayList(Diagnostic) = .empty;
+    var warnings: std.ArrayList(Diagnostic) = .empty;
+    var watch: Watch(Settings) = .init(gpa, &config, .{
+        .unknown = .warn,
+        .errors = &errors,
+        .warnings = &warnings,
+    });
+    defer watch.deinit();
+    const texts = [_][]const u8{
+        "port = 2\nname = \"first\"\nnmae = 1\n",
+        "port = = 3\n",
+        "port = 70000\nname = [1]\n",
+        "include = \"more.toml\"\nport = 3\nname = \"second\"\n",
+        "include = \"more.toml\"\nport = 4\n",
+    };
+    var peak: usize = 0;
+    var seen: [2]usize = @splat(0);
+    var last: ?Settings = null;
+    var kept: std.ArrayList(u8) = .empty;
+    defer kept.deinit(testing.allocator);
+    for (0..800) |i| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = texts[i % texts.len] });
+        var name: [32]u8 = undefined;
+        const more = try std.fmt.bufPrint(&name, "name = \"included {d}\"\n", .{i % 7});
+        try tmp.dir.writeFile(io, .{ .sub_path = "more.toml", .data = more });
+        if (try watch.poll(io)) |update| switch (update) {
+            .value => |v| {
+                seen[0] += 1;
+                // The value it replaces is still there to compare with.
+                if (last) |old| try testing.expectEqualStrings(kept.items, old.name);
+                last = v.value;
+                kept.clearRetainingCapacity();
+                try kept.appendSlice(testing.allocator, v.value.name);
+            },
+            .failed => |f| {
+                seen[1] += 1;
+                try testing.expect(f.diag.message.len > 0);
+                try testing.expectEqualDeep(last, f.last);
+            },
+        };
+        try testing.expectEqualDeep(last, watch.last);
+        const live = counting.allocated_bytes - counting.freed_bytes;
+        // Every text with a source that is up and one that is down, twice over.
+        // Arenas keep blocks of varying sizes, so the bound has a little room.
+        if (i < 160) peak = @max(peak, live) else try testing.expect(live <= peak + 4096);
+    }
+    try testing.expect(seen[0] > 100 and seen[1] > 100);
+}
+
+test "a value to keep is decoded into memory of its own" {
+    const io = testing.io;
+    var config: Config = .init(testing.allocator);
+    try config.loadText("given", "name = \"kept\"\n", .toml, null);
+    var watch: Watch(Settings) = .init(testing.allocator, &config, .{});
+    _ = (try watch.poll(io)).?.value;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const kept = try config.decodeInto(arena.allocator(), Settings, .{}, null);
+    watch.deinit();
+    config.deinit();
+    try testing.expectEqualStrings("kept", kept.name);
 }
 
 test "a cancel that comes while a file is checked for changes is not lost" {

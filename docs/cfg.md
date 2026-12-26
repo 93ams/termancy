@@ -128,7 +128,9 @@ setting's variable after its help, set to its default, secrets blank
 
 Reloading:
 
-- `reload` reads every source again and returns what changed.
+- `reload` reads every source again and returns what changed. What it replaces is freed, so a
+  program may reload for as long as it runs; a failure's diagnostic lives until the next
+  `reload`.
 - `changed(io)` says whether a loaded file (or one it includes) changed on disk, with one
   `stat` each, for a watch loop that calls `reload`. A file read within
   `Config.racy_window_ns` (two seconds) of its last write is compared by its bytes too,
@@ -157,13 +159,23 @@ try watch.run(io, .fromSeconds(2), struct {
 }{});
 ```
 
+A watch keeps two values: the one in force and the one it replaced, so it does not grow
+however often it reloads. A value is good until the first poll after the one that reported the
+next (`send` may still compare with the old one), and the last one until `watch.deinit`; a
+failure's `last` is that same value in force. `changes`, a failure's `diag`, and the lists given
+as `.errors` and `.warnings` are what one poll found, and good until the next.
+
+So code that goes on using a value while the watch runs, on another thread or in a `tui`
+model, takes one of its own: `config.decodeInto(arena, app, .{}, &diag)` in `send` decodes the
+same settings into memory the caller owns. (`config.decode` keeps every result until
+`config.deinit`; use `decodeInto` too where a program calls it over and over.)
+
 In a `tui` program the watch runs in `Model.stream`, which owns the `Config` (nothing else
-may use it meanwhile), and its sink wraps each update in the model's message; decoded
-values live as long as the `Config`, so the model may keep them, but `changes` lives only
-until the next poll, so copy it in `send` if the model needs it:
+may use it meanwhile), and its sink sends the model settings the model owns:
 
 ```zig
-const Message = union(enum) { config: cfg.Watch(app).Update, ... };
+const Loaded = struct { settings: app.Type, arena: std.heap.ArenaAllocator };
+const Message = union(enum) { config: Loaded, ... }; // on .config: free the old arena, keep this
 
 pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) void {
     var config: cfg.Config = cfg.Config.initFor(app, gpa) catch return;
@@ -172,12 +184,18 @@ pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) v
     var watch: cfg.Watch(app) = .init(gpa, &config, .{});
     defer watch.deinit();
     const Forward = struct {
+        gpa: Allocator,
+        config: *cfg.Config,
         sink: tui.Sink(Message),
         pub fn send(f: @This(), update: cfg.Watch(app).Update) !void {
-            try f.sink.send(.{ .config = update });
+            if (update != .value) return; // or send a copy of the diagnostic
+            var arena: std.heap.ArenaAllocator = .init(f.gpa);
+            errdefer arena.deinit();
+            const settings = try f.config.decodeInto(arena.allocator(), app, .{}, null);
+            try f.sink.send(.{ .config = .{ .settings = settings, .arena = arena } });
         }
     };
-    watch.run(io, .fromSeconds(1), Forward{ .sink = sink }) catch {};
+    watch.run(io, .fromSeconds(1), Forward{ .gpa = gpa, .config = &config, .sink = sink }) catch {};
 }
 ```
 
