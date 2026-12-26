@@ -36,6 +36,11 @@ const registry = struct {
     const Prompts = @import("../tui/registry/prompts.zig");
     const Split = @import("../tui/registry/split.zig");
     const Terminal = @import("../tui/registry/terminal.zig");
+    const Help = @import("../tui/registry/help.zig").Help;
+    const Paginator = @import("../tui/registry/paginator.zig");
+    const Stopwatch = @import("../tui/registry/stopwatch.zig");
+    const Timer = @import("../tui/registry/timer.zig");
+    const Shell = @import("../tui/registry/shell.zig");
 };
 
 const Flags = struct {
@@ -83,6 +88,7 @@ const demos = [_]Demo{
     .{ .name = "filter", .run = filter },
     .{ .name = "flow", .run = flowDemo },
     .{ .name = "form", .run = formDemo },
+    .{ .name = "help", .run = help },
     .{ .name = "input", .run = input },
     .{ .name = "jsonview", .run = jsonview },
     .{ .name = "list", .run = list },
@@ -90,13 +96,17 @@ const demos = [_]Demo{
     .{ .name = "multiprogress", .run = multiprogress },
     .{ .name = "multiselect", .run = multiselect },
     .{ .name = "pager", .run = pager },
+    .{ .name = "paginator", .run = paginator },
     .{ .name = "progress", .run = progress },
     .{ .name = "select", .run = select },
+    .{ .name = "shell", .run = shellLine },
     .{ .name = "spinner", .run = spinner },
+    .{ .name = "stopwatch", .run = stopwatch },
     .{ .name = "table", .run = table },
     .{ .name = "tabs", .run = tabs },
     .{ .name = "terminal", .run = terminalDemo },
     .{ .name = "textarea", .run = textarea },
+    .{ .name = "timer", .run = timer },
     .{ .name = "tree", .run = tree },
     .{ .name = "viewport", .run = viewport },
 };
@@ -155,6 +165,7 @@ const Runner = struct {
 fn Quittable(comptime Inner: type) type {
     return struct {
         inner: Inner,
+        keys: []const u8 = "q to quit",
 
         const Self = @This();
         pub const Message = if (@hasDecl(Inner, "Message")) Inner.Message else void;
@@ -171,7 +182,7 @@ fn Quittable(comptime Inner: type) type {
         pub fn view(q: *const Self, w: *std.Io.Writer) anyerror!void {
             try q.inner.view(w);
             try w.writeAll("\n\n");
-            try hint.paint(w, "q to quit");
+            try hint.paint(w, q.keys);
         }
     };
 }
@@ -402,6 +413,41 @@ fn chatDemo(r: *Runner) !void {
     try r.show(ChatDemo, &model, .{ .alt_screen = true, .mouse = true, .selection = .{} });
 }
 
+/// A line that counts, with its keys on another: ? shows all of them.
+const HelpDemo = struct {
+    help: registry.Help(Action) = .{ .keymap = .{ .bindings = &.{
+        .{ .keys = &.{ "up", "k" }, .action = .up, .help = "add one" },
+        .{ .keys = &.{ "down", "j" }, .action = .down, .help = "take one" },
+        .{ .keys = &.{"0"}, .action = .reset, .help = "start over", .column = 1 },
+        .{ .keys = &.{"?"}, .action = .help, .help = "all the keys", .column = 1 },
+        .{ .keys = &.{ "q", "esc" }, .action = .quit, .help = "quit", .column = 1 },
+    } } },
+    count: i64 = 0,
+
+    const Action = enum { up, down, reset, help, quit };
+
+    pub fn update(d: *HelpDemo, msg: tui.Msg) tui.Cmd {
+        if (msg == .key) if (d.help.keymap.match(msg.key)) |action| switch (action) {
+            .up => d.count += 1,
+            .down => d.count -= 1,
+            .reset => d.count = 0,
+            .help => {}, // the component's own
+            .quit => return .quit,
+        };
+        return d.help.update(msg);
+    }
+
+    pub fn view(d: *const HelpDemo, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("count: {d}\n\n", .{d.count});
+        try d.help.view(w);
+    }
+};
+
+fn help(r: *Runner) !void {
+    var model: HelpDemo = .{};
+    try r.show(HelpDemo, &model, term.inline_options);
+}
+
 fn input(r: *Runner) !void {
     var model: registry.Input = .{
         .gpa = r.ctx.gpa,
@@ -475,6 +521,35 @@ fn pager(r: *Runner) !void {
     try r.show(registry.Pager, &model, .{ .alt_screen = true });
 }
 
+/// The items of one page over the dots.
+const PagesDemo = struct {
+    pages: registry.Paginator,
+
+    pub fn update(d: *PagesDemo, msg: tui.Msg) tui.Cmd {
+        return d.pages.update(msg);
+    }
+
+    pub fn view(d: *const PagesDemo, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const range = d.pages.bounds(fruits.len);
+        // The rows of a whole page, so that the dots stay where they are.
+        for (range.start..range.start + d.pages.per_page) |i| {
+            if (i < range.end) try w.writeAll(fruits[i]);
+            try w.writeByte('\n');
+        }
+        try w.writeByte('\n');
+        try d.pages.view(w);
+    }
+};
+
+fn paginator(r: *Runner) !void {
+    var model: Quittable(PagesDemo) = .{
+        .inner = .{ .pages = .{ .per_page = 5 } },
+        .keys = "left and right turn the page, q to quit",
+    };
+    model.inner.pages.setTotal(fruits.len);
+    try r.show(@TypeOf(model), &model, term.inline_options);
+}
+
 fn progress(r: *Runner) !void {
     var model: Quittable(registry.Progress) = .{ .inner = .{ .total = 100, .show_eta = false } };
     model.inner.set(42, .zero);
@@ -489,8 +564,43 @@ fn select(r: *Runner) !void {
     try r.show(registry.Select, &model, term.inline_options);
 }
 
+const shell_words: []const []const u8 = &.{ "get", "keys", "set", "show" };
+
+/// The words the line's last one begins.
+fn completeWord(_: *anyopaque, arena: std.mem.Allocator, line: []const u8) ![]const []const u8 {
+    const start = if (std.mem.lastIndexOfScalar(u8, line, ' ')) |space| space + 1 else 0;
+    var found: std.ArrayList([]const u8) = .empty;
+    for (shell_words) |word| {
+        if (std.mem.startsWith(u8, word, line[start..])) try found.append(arena, word);
+    }
+    return found.items;
+}
+
+/// One line, printed when it is entered. The terminal demo runs a real shell.
+fn shellLine(r: *Runner) !void {
+    if (!r.flags.svg and !r.ctx.quiet) try r.ctx.err.writeAll(
+        "up for earlier lines, tab completes get, keys, set, show\n",
+    );
+    var model: registry.Shell = .{
+        .input = .{ .gpa = r.ctx.gpa, .prompt = "app> " },
+        .history = &.{ "keys", "get port", "set port 8080" },
+        .completer = .{ .context = r, .function = completeWord },
+    };
+    defer model.deinit();
+    try r.show(registry.Shell, &model, term.inline_options);
+    if (model.status == .submitted) try r.ctx.out.print("{s}\n", .{model.value()});
+}
+
 fn spinner(r: *Runner) !void {
     var model: Quittable(registry.Spinner) = .{ .inner = .{ .title = "Fetching the index..." } };
+    try r.show(@TypeOf(model), &model, term.inline_options);
+}
+
+fn stopwatch(r: *Runner) !void {
+    var model: Quittable(registry.Stopwatch) = .{
+        .inner = .{ .interval = .fromMilliseconds(100) },
+        .keys = "space to stop and start, r to reset, q to quit",
+    };
     try r.show(@TypeOf(model), &model, term.inline_options);
 }
 
@@ -629,6 +739,14 @@ fn editor(r: *Runner) !void {
     model.area.cursor = 0;
     model.refresh();
     try r.show(registry.Editor, &model, .{ .alt_screen = true });
+}
+
+fn timer(r: *Runner) !void {
+    var model: Quittable(registry.Timer) = .{
+        .inner = .{ .timeout = .fromSeconds(5) },
+        .keys = "space to stop and start, q to quit; it ends by itself at 0",
+    };
+    try r.show(@TypeOf(model), &model, term.inline_options);
 }
 
 fn tree(r: *Runner) !void {

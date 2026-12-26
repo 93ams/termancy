@@ -814,6 +814,19 @@ const pty_cases = [_]PtyCase{
         .stdout = "created lib (library)\n",
     },
     .{
+        // From the history, then a word completed.
+        .name = "demo shell: history and completion, the line printed",
+        .command = "\"$TERMANCY\" ui demo shell",
+        .keys = "\\033[A\\025k\\t\\r",
+        .stdout = "keys \n",
+    },
+    .{
+        .name = "demo timer: ends by itself",
+        .command = "\"$TERMANCY\" ui demo timer && echo done",
+        .keys = "",
+        .stdout = "done\n",
+    },
+    .{
         .name = "ACCESSIBLE: choose by number",
         .command = "\"$TERMANCY\" ui choose a b c",
         .keys = "9\\r2\\r",
