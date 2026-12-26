@@ -1,24 +1,24 @@
 //! OpenSSH's client configuration (`ssh_config`, `~/.ssh/config`): what it says of one host.
 //! The caller names the file, and nothing else is read but what it includes. Nothing in it is
-//! ever run.
+//! run here; a `ProxyCommand` is returned for the caller to run.
 //!
 //! ```zig
 //! const hops = try sys.ssh.config.route(arena, io, .{
 //!     .path = path, .host = "db", .home = home, .local_user = user,
 //! });
 //! // The jump hosts in order, then the host itself: dial the first, and reach each next one
-//! // with `Client.connectThrough`.
+//! // with `Client.connectThrough`. The first may have a `proxy_command`, for
+//! // `Client.connectCommand`.
 //! ```
 //!
 //! Followed: `Host` patterns with `!`, `Match` (`all`, `host`, `originalhost`, `user`,
 //! `localuser`, `canonical`, each with `!`), `Include`, `HostName`, `User`, `Port`,
 //! `IdentityFile`, `CertificateFile`, `IdentitiesOnly`, `UserKnownHostsFile`,
-//! `StrictHostKeyChecking`, and `ProxyJump`; the first value given wins, except that every
+//! `StrictHostKeyChecking`, `ProxyJump`, and `ProxyCommand`; the first value given wins, except that every
 //! `IdentityFile` and `CertificateFile` counts. The tokens `%h %n %p %r %u %d %%` are expanded, and a leading `~/`.
 //!
 //! What would send the connection another way and cannot be followed is `error.Unsupported`,
-//! with `Query.problem` saying what and where: `ProxyCommand`, `CanonicalizeHostname`, a
-//! `Match` that depends on a criterion not evaluated here (`exec`, `final`, `localnetwork`,
+//! with `Query.problem` saying what and where: `CanonicalizeHostname`, a `Match` that depends on a criterion not evaluated here (`exec`, `final`, `localnetwork`,
 //! ...), and tokens not listed above. Any other option that is not followed is listed in
 //! `Host.ignored`, unless it is known not to change how one connects or whom one trusts
 //! (`LogLevel`, `ServerAliveInterval`, ...). Both only where the option applies to the host.
@@ -81,6 +81,9 @@ pub const Host = struct {
     strict_host_key_checking: StrictHostKeyChecking,
     /// The hosts to go through, the first to connect to first. See `route`.
     jumps: []const Jump,
+    /// The `ProxyCommand`, its tokens expanded: what carries the connection instead of TCP.
+    /// OpenSSH has `$SHELL -c "exec COMMAND"` run it (`Client.connectCommand` can).
+    proxy_command: ?[]const u8 = null,
     /// Options that apply and are not followed: show them to the user.
     ignored: []const Problem,
 };
@@ -109,6 +112,10 @@ pub const Error = error{
     InvalidConfig,
     /// See the top of the file.
     Unsupported,
+    /// A host or user name in the `ProxyCommand` holds what a shell could take for more than a
+    /// name (anything but letters, digits, `._:@+/=,%-`, and bytes past ASCII; a leading `-`
+    /// too): names come from links and other files, and must not run anything.
+    UnsafeName,
     /// Files include each other, or too many.
     TooManyIncludes,
     /// A jump host is reached through itself.
@@ -167,7 +174,11 @@ pub fn resolveText(arena: Allocator, text: []const u8, query: Query) Error!Host 
     return p.finish();
 }
 
-const Proxy = union(enum) { none, jumps: []const u8 };
+const Proxy = union(enum) {
+    none,
+    jumps: []const u8,
+    command: struct { text: []const u8, at: Problem },
+};
 
 /// Whether the lines being read apply: `never` inside a file included from a block that does
 /// not, whatever its own `Host` lines say.
@@ -362,12 +373,13 @@ const Parser = struct {
                 _ = try p.parseJumps(spelled, v);
             },
             .proxycommand => {
-                // The rest of the line, whatever it holds. Never run.
+                // The rest of the line, whatever it holds: a shell reads it.
                 if (rest.len == 0) return p.fail(error.InvalidConfig, spelled);
                 if (p.proxy != null) return;
-                if (!std.ascii.eqlIgnoreCase(rest, "none"))
-                    return p.fail(error.Unsupported, spelled);
-                p.proxy = .none;
+                p.proxy = if (std.ascii.eqlIgnoreCase(rest, "none"))
+                    .none
+                else
+                    .{ .command = .{ .text = rest, .at = p.here(spelled) } };
             },
         }
     }
@@ -495,6 +507,15 @@ const Parser = struct {
 
     fn expand(p: *Parser, option: []const u8, text: []const u8, tokens: Tokens) Error![]const u8 {
         if (std.mem.indexOf(u8, text, "${") != null) return p.fail(error.Unsupported, option);
+        return p.expandTokens(option, text, tokens);
+    }
+
+    fn expandTokens(
+        p: *Parser,
+        option: []const u8,
+        text: []const u8,
+        tokens: Tokens,
+    ) Error![]const u8 {
         if (std.mem.indexOfScalar(u8, text, '%') == null) return text;
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -512,6 +533,32 @@ const Parser = struct {
             try out.appendSlice(p.arena, value orelse return p.fail(error.Unsupported, option));
         }
         return out.items;
+    }
+
+    /// A command for a shell, its variables left to it; the names put in must not be able to
+    /// say anything to it.
+    fn expandCommand(
+        p: *Parser,
+        option: []const u8,
+        text: []const u8,
+        tokens: Tokens,
+    ) Error![]const u8 {
+        var i: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, text, i, '%')) |at| : (i = at + 2) {
+            const name = switch (if (at + 1 < text.len) text[at + 1] else 0) {
+                'h' => tokens.h.?,
+                'n' => tokens.n.?,
+                'r' => tokens.r.?,
+                else => continue,
+            };
+            if (!isPlainName(name)) return p.fail(error.UnsafeName, option);
+        }
+        return p.expandTokens(option, text, .{
+            .h = tokens.h,
+            .n = tokens.n,
+            .p = tokens.p,
+            .r = tokens.r,
+        });
     }
 
     /// `[user@]host[:port]` or `ssh://...`, separated by commas.
@@ -566,10 +613,18 @@ const Parser = struct {
                 to.* = try p.expand(at.option, try p.tilde(at.option, from), tokens);
             known = out;
         }
-        const hops: []const Jump = if (p.proxy) |proxy| switch (proxy) {
-            .none => &.{},
-            .jumps => |text| try p.parseJumps("ProxyJump", try p.expand("ProxyJump", text, tokens)),
-        } else &.{};
+        var hops: []const Jump = &.{};
+        var command: ?[]const u8 = null;
+        if (p.proxy) |proxy| switch (proxy) {
+            .none => {},
+            .jumps => |text| hops =
+                try p.parseJumps("ProxyJump", try p.expand("ProxyJump", text, tokens)),
+            .command => |c| {
+                p.path = c.at.path;
+                p.line = c.at.line;
+                command = try p.expandCommand(c.at.option, c.text, tokens);
+            },
+        };
         return .{
             .alias = q.host,
             .hostname = hostname,
@@ -581,10 +636,23 @@ const Parser = struct {
             .known_hosts_files = known,
             .strict_host_key_checking = p.strict orelse .ask,
             .jumps = hops,
+            .proxy_command = command,
             .ignored = p.ignored.items,
         };
     }
 };
+
+/// Whether a shell takes `name` for a word, and a program for no option; see
+/// `error.UnsafeName`.
+fn isPlainName(name: []const u8) bool {
+    if (name.len == 0 or name[0] == '-') return false;
+    for (name) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', 0x80...0xff => {},
+        '.', '_', ':', '@', '+', '/', '=', ',', '%', '-' => {},
+        else => return false,
+    };
+    return true;
+}
 
 fn parseBool(text: []const u8) ?bool {
     for ([_][]const u8{ "yes", "true" }) |t| if (std.ascii.eqlIgnoreCase(text, t)) return true;
@@ -816,7 +884,10 @@ test "what cannot be followed is an error where it applies, and only there" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const cases = [_]struct { []const u8, Error, []const u8 }{
-        .{ "ProxyCommand nc %h %p", error.Unsupported, "ProxyCommand" },
+        .{ "ProxyCommand nc %h %u", error.Unsupported, "ProxyCommand" },
+        .{ "User a;b\nProxyCommand nc -l %r", error.UnsafeName, "ProxyCommand" },
+        .{ "User -oX\nProxyCommand nc -l %r", error.UnsafeName, "ProxyCommand" },
+        .{ "HostName $(x)\nProxyCommand nc %h", error.UnsafeName, "ProxyCommand" },
         .{ "\nMatch exec \"touch /tmp/no\"", error.Unsupported, "Match exec" },
         .{ "Match host x exec=true", error.Unsupported, "Match exec" },
         .{ "Match final", error.Unsupported, "Match final" },
@@ -846,6 +917,33 @@ test "what cannot be followed is an error where it applies, and only there" {
     _ = try resolveText(arena, "ProxyJump b\nProxyCommand x\nMatch host y exec z", testQuery("x"));
     const none = try resolveText(arena, "ProxyCommand none\nProxyJump b", testQuery("x"));
     try testing.expectEqual(0, none.jumps.len);
+}
+
+test "ProxyCommand: tokens put in, the rest left to the shell, names a shell could run refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = "ProxyCommand=nc -X \"${X}\" %h %p '%n' %r 100%% # $(x)\nProxyJump b\nHostName h.%h";
+    const h = try resolveText(arena, text, testQuery("DB"));
+    try testing.expectEqualStrings(
+        "nc -X \"${X}\" h.db 22 'DB' ann 100% # $(x)",
+        h.proxy_command.?,
+    );
+    try testing.expectEqual(0, h.jumps.len);
+    for ([_][]const u8{
+        "$(touch ran)",     "a;b", "a b", "`x`", "a|b", "a&b", "a>b",   "a'b",    "a\"b", "a\\b", "a\nb",
+        "-oProxyCommand=x", "",    "a*",  "~a",  "#a",  "a!b", "{a,b}", "a\x00b", "$a",
+    }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        const command = "ProxyCommand nc %n";
+        try testing.expectError(error.UnsafeName, resolveText(arena, command, testQuery(name)));
+        var q = testQuery("db");
+        q.user = name;
+        try testing.expectError(error.UnsafeName, resolveText(arena, "ProxyCommand nc %r", q));
+        // Not put in, it does nothing.
+        _ = try resolveText(arena, "ProxyCommand nc 1 %%n", testQuery(name));
+    }
+    _ = try resolveText(arena, "ProxyCommand nc %n", testQuery("fe80::1%eth0"));
 }
 
 /// A temporary directory with `files` in it, and its path.

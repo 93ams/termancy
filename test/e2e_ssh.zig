@@ -10,8 +10,8 @@
 //! - OpenSSH's `ssh` re-keying every kilobyte into `termancy serve`, its data intact.
 //!   Skipped without `ssh`.
 //! - OpenSSH's `ssh -L` and `ssh -R` against `sys.ssh.Server` with forwarding
-//!   allowed, each tunnel carrying our client back to the server itself (this file's
-//!   `main`). Skipped without `ssh`.
+//!   allowed, each tunnel carrying our client back to the server itself, and `ssh -W` as
+//!   our client's ProxyCommand (this file's `main`). Skipped without `ssh`.
 //!
 //! All are skipped on systems without pseudo-terminals.
 
@@ -121,7 +121,9 @@ const copies = setupServing(" --sftp .") ++
     \\printf 'Host box\n HostName 127.0.0.1\n Port %s\n User alice\n' $port >config
     \\printf ' IdentityFile ~/client\n UserKnownHostsFile %s/known\n' "$dir" >>config
     \\printf ' StrictHostKeyChecking accept-new\n Tunnel yes\n' >>config
-    \\printf 'Host odd\n ProxyCommand touch ran\n' >>config
+    \\echo 'echo "$1" >ran; exit 0' >proxy
+    \\printf 'Host odd\n User x\n ProxyCommand sh proxy %%h\n' >>config
+    \\printf 'Host a* -*\n ProxyCommand touch no; nc %%h\n' >>config
     \\head -c 300000 /dev/urandom >sent
     \\mkdir there back
     \\"$termancy" ssh put -F config sent box:there/ 2>err.log
@@ -135,7 +137,10 @@ const copies = setupServing(" --sftp .") ++
     \\echo "known from the second file $?"
     \\"$termancy" ssh get -q -F config box:none 2>&1
     \\"$termancy" ssh get -F config odd:x 2>&1
-    \\[ -e ran ] || echo "not run"
+    \\echo "ran for $(cat ran)"
+    \\"$termancy" ssh get -F config 'a$(touch no):x' 2>&1
+    \\"$termancy" ssh get -F config -- '-oX:x' 2>&1
+    \\[ -e no ] || echo "not run"
 ;
 
 /// OpenSSH's options for every client below: no configuration, no host key checks.
@@ -278,10 +283,13 @@ pub fn addCases(
     step.dependOn(&client.step);
 
     const copying = shell(b, exe, sh, "e2e: termancy ssh put and get, with an ssh_config", copies);
+    const unsafe = "termancy: config:13: ProxyCommand: the host or user name has characters a " ++
+        "shell could take for a command\n";
     copying.expectStdOutEqual("put 0\nwarned\nget 0\nsent\n" ++
         "known from the second file 0\n" ++
         "termancy: box:none: FileNotFound\n" ++
-        "termancy: config:10: ProxyCommand: not supported, and needed here\nnot run\n");
+        "termancy: odd: Disconnected\nran for odd\n" ++
+        unsafe ++ unsafe ++ "not run\n");
     step.dependOn(&copying.step);
 
     const ignoring = shell(b, exe, sh, "e2e: termancy serve ends a program ignoring SIGHUP", stubborn);
@@ -332,8 +340,9 @@ pub fn addCases(
         }),
     });
     const tunnels = b.addRunArtifact(forwarding);
-    tunnels.setName("e2e: ssh -L and ssh -R through sys.ssh.Server");
-    tunnels.expectStdOutEqual("-L: through -L 0\n-R: through -R 0\n");
+    tunnels.setName("e2e: ssh -L, -R, and -W through sys.ssh.Server");
+    tunnels.expectStdOutEqual("-L: through -L 0\n-R: through -R 0\n" ++
+        "ProxyCommand: through -W 0\n");
     tunnels.expectExitCode(0);
     step.dependOn(&tunnels.step);
 }
@@ -439,6 +448,18 @@ pub fn main(init: std.process.Init) !void {
         defer result.deinit(gpa);
         try out.print("{s}: {s} {d}\n", .{ flag, result.stdout, result.status orelse 255 });
     }
+    var command_buffer: [256]u8 = undefined;
+    const command = try std.fmt.bufPrint(&command_buffer, "exec ssh -F /dev/null -o BatchMode=yes " ++
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR " ++
+        "-p {d} -W 127.0.0.1:{d} e2e@127.0.0.1", .{ port, port });
+    const client = try ssh.Client.connectCommand(gpa, io, &.{ "sh", "-c", command }, .{
+        .user = "e2e",
+        .verify_host_key = isOurs,
+    });
+    defer client.close();
+    const result = try client.run(gpa, "through -W");
+    defer result.deinit(gpa);
+    try out.print("ProxyCommand: {s} {d}\n", .{ result.stdout, result.status orelse 255 });
     try out.flush();
 }
 

@@ -135,11 +135,13 @@ pub const command = cli.command(.{
             \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only; one with
             \\a certificate beside it (key-cert.pub) is offered with it first. Standard
             \\input is not sent (as ssh -n). At a terminal, what the server asks (a password, a
-            \\code) is asked there; without one, such a login fails. A host not in known_hosts is refused unless
-            \\--accept-new, which records it; a changed key is always refused.
+            \\code) is asked there; without one, such a login fails.
             \\
-            \\No OpenSSH configuration is read unless -F names it. Nothing in one is ever run: a
-            \\host with a ProxyCommand is refused, and options not followed are warned of.
+            \\A host not in known_hosts is refused unless --accept-new, which records it; a changed
+            \\key is always refused. A host certificate from a @cert-authority there passes.
+            \\
+            \\No OpenSSH configuration is read unless -F names it. Its ProxyCommand is run, as ssh
+            \\runs it, and nothing else in it; options not followed are warned of.
             ,
             .args = .{
                 .min = 1,
@@ -677,6 +679,10 @@ const Remote = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Unsupported => ctx.fail("{f}: not supported, and needed here", .{problem}),
                 error.InvalidConfig => ctx.fail("{f}: not valid", .{problem}),
+                error.UnsafeName => ctx.fail(
+                    "{f}: the host or user name has characters a shell could take for a command",
+                    .{problem},
+                ),
                 else => ctx.fail("{s}: {t}", .{ path, err }),
             };
         }
@@ -810,7 +816,16 @@ const Remote = struct {
         };
         const connected = if (remote.hops.items.len > 0)
             remote.last().connectThrough(host, hop.port, config)
-        else connected: {
+        else if (hop.proxy_command) |proxy| connected: {
+            // shortcut: no shell to give it to on Windows; run it with cmd.exe, quoted for it,
+            // if it is wanted there.
+            if (@import("builtin").os.tag == .windows)
+                return ctx.fail("{s}: ProxyCommand is not supported on Windows", .{host});
+            const shell = ctx.environ.get("SHELL") orelse "";
+            const exec = try std.mem.concat(ctx.arena, u8, &.{ "exec ", proxy });
+            const argv = [_][]const u8{ if (shell.len > 0) shell else "/bin/sh", "-c", exec };
+            break :connected sys.ssh.Client.connectCommand(ctx.gpa, ctx.io, &argv, config);
+        } else connected: {
             const stream = sys.ssh.connection.dial(ctx.io, host, hop.port) catch |err|
                 return ctx.fail("{s}:{d}: {s}", .{ host, hop.port, @errorName(err) });
             break :connected sys.ssh.Client.connect(ctx.gpa, ctx.io, stream, config);

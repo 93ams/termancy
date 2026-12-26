@@ -3,7 +3,8 @@
 //! a key, answers to the server's questions, or a password, or several of them where the
 //! server wants several, and opens sessions: commands with their input, output, and exit
 //! status, or shells on a terminal. It also forwards local connections through the server
-//! (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`).
+//! (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`), or its
+//! server through a program (`ProxyCommand`, `connectCommand`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
 //! `default_identities`; RSA keys sign with SHA-2 only. A key with a certificate among
@@ -24,6 +25,7 @@ const Client = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const proctree = @import("proctree");
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
@@ -61,6 +63,14 @@ const Link = union(enum) {
         channel: *Channel,
         reader: connection.ChannelReader,
         writer: connection.ChannelWriter,
+    },
+    /// A program's standard input and output (`connectCommand`).
+    process: struct {
+        tree: proctree.Tree,
+        reader: Io.File.Reader,
+        writer: Io.File.Writer,
+        /// Behind a pointer, so that only a program that connects this way holds the code.
+        stop: *const fn (tree: *proctree.Tree, io: Io) void,
     },
 };
 
@@ -217,6 +227,36 @@ pub fn connectThrough(
     return c.start(via.gpa, via.io, config);
 }
 
+/// Connects over the standard input and output of the program `argv`, as ssh does with a
+/// `ProxyCommand` (`&.{ shell, "-c", "exec " ++ command }`); `close` stops it. It shares this
+/// process's terminal and standard error, so it can ask for a password of its own. What it
+/// starts in turn is not stopped: it finds its input at an end.
+pub fn connectCommand(
+    gpa: Allocator,
+    io: Io,
+    argv: []const []const u8,
+    config: Config,
+) (Error || std.process.SpawnError)!*Client {
+    const c = try gpa.create(Client);
+    const tree = proctree.Tree.spawn(
+        io,
+        .{ .argv = argv, .stdin = .pipe, .stdout = .pipe },
+        .child,
+    ) catch |err| {
+        gpa.destroy(c);
+        return err;
+    };
+    c.link = .{ .process = .{
+        .tree = tree,
+        .reader = tree.child.stdout.?.readerStreaming(io, &c.in_buffer),
+        .writer = tree.child.stdin.?.writerStreaming(io, &c.out_buffer),
+        .stop = proctree.Tree.stop,
+    } };
+    const l = &c.link.process;
+    c.transport = .initClient(gpa, io, &l.reader.interface, &l.writer.interface, config.version);
+    return c.start(gpa, io, config);
+}
+
 /// The rest of `connect`, once `link` and `transport` are set; closes the client on error.
 fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.gpa = gpa;
@@ -257,6 +297,7 @@ pub fn close(c: *Client) void {
             l.stream.close(c.io);
         },
         .channel => |l| l.via.finishChannel(l.channel),
+        .process => |*l| l.stop(&l.tree, c.io),
     }
     c.transport.deinit();
     c.gpa.destroy(c);

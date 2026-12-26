@@ -959,6 +959,30 @@ test "user certificates log in: for the keys of files and of the agent, and the 
     }
 }
 
+test "a program carries the connection (ProxyCommand), and is stopped with it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = path_buffer[0..try tmp.dir.realPath(testing.io, &path_buffer)];
+    const config: Client.Config = .{ .user = "kim", .verify_host_key = trust };
+    // An end at once; and our own words back, then no end until it is stopped.
+    for ([_][]const u8{ "exec true", "cd \"$0\"; echo $$ >pid; exec cat" }) |command| {
+        const argv = [_][]const u8{ "/bin/sh", "-c", command, dir };
+        const client = Client.connectCommand(testing.allocator, testing.io, &argv, config);
+        try testing.expect(std.meta.isError(client));
+    }
+    var buffer: [16]u8 = undefined;
+    const text = try tmp.dir.readFile(testing.io, "pid", &buffer);
+    const pid = try std.fmt.parseInt(std.posix.pid_t, std.mem.trimEnd(u8, text, "\n"), 10);
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, @fromBackingInt(@intCast(0))));
+    const missing = [_][]const u8{"/nothing/here"};
+    try testing.expectError(
+        error.FileNotFound,
+        Client.connectCommand(testing.allocator, testing.io, &missing, config),
+    );
+}
+
 /// One connection answered by a script: what a server that asks questions says.
 const Scripted = struct {
     listener: Io.net.Server,

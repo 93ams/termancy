@@ -919,7 +919,7 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
     const arena = arena_state.allocator();
     const query: config.Query = .{ .path = "c", .host = "db", .home = "/h", .local_user = "ann" };
     const host = config.resolveText(arena, text, query) catch |err| switch (err) {
-        error.InvalidConfig, error.Unsupported => return,
+        error.InvalidConfig, error.Unsupported, error.UnsafeName => return,
         else => return err,
     };
     try testing.expect(host.port != 0 and host.user.len > 0);
@@ -929,6 +929,14 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
     try testing.expectEqualStrings(host.hostname, same.hostname);
     try testing.expectEqualDeep(host.jumps, same.jumps);
     try testing.expectEqualDeep(host.identity_files, same.identity_files);
+    try testing.expectEqualDeep(host.proxy_command, same.proxy_command);
+    // A name that could run something is never put into a command.
+    var hostile = query;
+    hostile.host = "d;$(x)";
+    hostile.user = "u;$(x)";
+    const other = config.resolveText(arena, text, hostile) catch return;
+    if (other.proxy_command) |command| if (std.mem.indexOf(u8, text, ";$(x)") == null)
+        try testing.expect(std.mem.indexOf(u8, command, ";$(x)") == null);
 }
 
 test "fuzz: ssh_config" {
@@ -937,6 +945,7 @@ test "fuzz: ssh_config" {
         "Match host \"d*,!e\" !user root\n IdentityFile \"~/k %p\"\n IdentitiesOnly yes\n",
         "Match all\nUserKnownHostsFile /a ~/b\nStrictHostKeyChecking ask\nInclude x\nFoo bar\n",
         "ProxyCommand none\nMatch canonical exec=a\nMatch exec 'b c'\nCanonicalizeHostname no\n",
+        "Host d*\nProxyCommand nc -X \"${X}\" %h %p %r%% # %n\nUser u\nHostName %h.x\n",
     } ++ config_regressions));
 }
 
