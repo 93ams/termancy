@@ -8,6 +8,7 @@ const Io = std.Io;
 const testing = std.testing;
 const keys = @import("keys.zig");
 const certificate = @import("certificate.zig");
+const connection = @import("connection.zig");
 const known_hosts = @import("known_hosts.zig");
 const Server = @import("Server.zig");
 const Client = @import("Client.zig");
@@ -514,6 +515,148 @@ fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
     try s.remove(try at.at("d/sub/g"));
     try s.rmdir(try at.at("d/sub"));
     try s.rmdir(try at.at("d"));
+}
+
+fn allowListen(_: ?*anyopaque, _: []const u8, address: []const u8, port: u16) bool {
+    return std.mem.eql(u8, address, "localhost") and port == 0;
+}
+
+/// Says `text` over a new connection to `port`, and expects `back` before its end.
+fn expectEcho(port: u16, text: []const u8, back: []const u8) !void {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try address.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    var out_buffer: [16]u8 = undefined;
+    var w = stream.writer(testing.io, &out_buffer);
+    w.interface.writeAll(text) catch {};
+    w.interface.flush() catch {};
+    stream.shutdown(testing.io, .send) catch {};
+    var in_buffer: [64]u8 = undefined;
+    var r = stream.reader(testing.io, &in_buffer);
+    const got = try r.interface.allocRemaining(testing.allocator, .limited(64));
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(back, got);
+}
+
+test "remote forwarding (ssh -R): refused, on a port the server chooses, and canceled" {
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var target = try loopback.listen(testing.io, .{ .reuse_address = true });
+    defer target.deinit(testing.io);
+    const target_port = target.socket.address.getPort();
+    {
+        const client = try f.connect(.{ .user = "lou", .verify_host_key = trust });
+        defer client.close();
+        const refused = client.forwardRemote("localhost", 0, "127.0.0.1", target_port);
+        try testing.expectError(error.Refused, refused);
+        try testing.expectEqual(null, client.forwards);
+    }
+    f.stop();
+    f.config.tcpip_forward = allowListen;
+    try f.start();
+    const client = try f.connect(.{ .user = "lou", .verify_host_key = trust });
+    defer client.close();
+    try testing.expectError(error.Refused, client.forwardRemote("", 0, "127.0.0.1", target_port));
+
+    const forwarded = try client.forwardRemote("localhost", 0, "127.0.0.1", target_port);
+    try testing.expect(forwarded.port != 0);
+    var echoing = try testing.io.concurrent(echo, .{&target});
+    try expectEcho(forwarded.port, "ping the other way", "ping the other way");
+    echoing.await(testing.io);
+
+    // Nothing listens where this one goes: its connections end, and the rest goes on.
+    var gone = try loopback.listen(testing.io, .{});
+    const gone_port = gone.socket.address.getPort();
+    gone.deinit(testing.io);
+    const nowhere = try client.forwardRemote("localhost", 0, "127.0.0.1", gone_port);
+    try testing.expect(nowhere.port != forwarded.port);
+    try expectClosed(nowhere.port);
+    nowhere.cancel();
+
+    // More connections than there are channels: the server cannot open them all.
+    var held: [connection.max_channels + 2]Io.net.Stream = undefined;
+    const address = try Io.net.IpAddress.parse("127.0.0.1", forwarded.port);
+    for (&held) |*stream| stream.* = try address.connect(testing.io, .{ .mode = .stream });
+    for (held) |stream| stream.close(testing.io);
+
+    const port = forwarded.port;
+    forwarded.cancel();
+    try testing.expectEqual(null, client.forwards);
+    const again = address.connect(testing.io, .{ .mode = .stream });
+    if (again) |stream| {
+        stream.close(testing.io);
+        std.debug.print("still listening on {d}\n", .{port});
+        return error.StillListening;
+    } else |_| {}
+    // Left for the client to free.
+    _ = try client.forwardRemote("localhost", 0, "127.0.0.1", target_port);
+}
+
+/// A connection to `port` is made, and ended by the other side.
+fn expectClosed(port: u16) !void {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try address.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    var buffer: [16]u8 = undefined;
+    var r = stream.reader(testing.io, &buffer);
+    try testing.expect(std.meta.isError(r.interface.takeByte()));
+}
+
+test "remote forwarding: a server that opens what was not asked for, or answers out of turn" {
+    const msg = transport.msg;
+    const script = struct {
+        var ready: Io.Event = .unset;
+        /// The refusal of `id`, which the client's request may come before; whether it did.
+        fn refused(t: *transport.Transport, id: u32) !bool {
+            var reply = try t.read();
+            const asked = reply[0] == msg.global_request;
+            if (asked) reply = try t.read();
+            try testing.expectEqual(msg.channel_open_failure, reply[0]);
+            var r: wire.Reader = .init(reply[1..]);
+            try testing.expectEqual(id, try r.int());
+            return asked;
+        }
+
+        fn script(t: *transport.Transport) anyerror!void {
+            _ = try Scripted.expectRequest(t, "none");
+            try Scripted.say(t, .{msg.userauth_success});
+            // Answers to nothing.
+            try t.send(&.{msg.request_success});
+            try t.send(&.{msg.request_failure});
+            const open = .{ msg.channel_open, "forwarded-tcpip" };
+            try Scripted.say(t, open ++ .{ 5, 1000, 1000, "h", 7, "o", 1 });
+            _ = try refused(t, 5);
+            ready.set(testing.io);
+            // Asked for: on h, port 7.
+            _ = try t.read();
+            try t.send(&.{msg.request_success});
+            try Scripted.say(t, open ++ .{ 6, 1000, 1000, "h", 8, "o", 1 });
+            var asked = try refused(t, 6);
+            try Scripted.say(t, open ++ .{ 7, 1000, 1000, "other", 7, "o", 1 });
+            if (try refused(t, 7)) asked = true;
+            // Asked for port 0, and told no port.
+            if (!asked) _ = try t.read();
+            try t.send(&.{msg.request_success});
+            while (true) _ = t.read() catch return;
+        }
+    };
+    script.ready = .unset;
+    var s: Scripted = .{ .listener = undefined, .script = script.script };
+    try s.start();
+    defer s.listener.deinit(testing.io);
+    const client = try s.connect(.{ .user = "moe", .verify_host_key = trust });
+    script.ready.waitUncancelable(testing.io);
+    const f = client.forwardRemote("h", 7, "127.0.0.1", 1);
+    const none = client.forwardRemote("h", 0, "127.0.0.1", 1);
+    client.close();
+    try s.future.await(testing.io);
+    _ = try f;
+    try testing.expectError(error.Disconnected, none);
 }
 
 test "sftp: files and directories, through a session" {

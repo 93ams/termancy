@@ -48,6 +48,9 @@ pub const Channel = struct {
     local_window: u32 = window_size,
     /// Opened by this side and not answered yet.
     opening: bool = false,
+    /// Opened by the other side and not confirmed yet: what they send for it is dropped, as
+    /// they cannot know its number, so its owner may still take it back (`Mux.drop`).
+    accepting: bool = false,
     inbox: std.ArrayList(u8) = .empty,
     errbox: std.ArrayList(u8) = .empty,
     taken: std.ArrayList(u8) = .empty,
@@ -293,7 +296,32 @@ pub const Mux = struct {
         if (id >= max_channels) return null;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        return m.channels[id];
+        const c = m.channels[id] orelse return null;
+        return if (c.accepting) null else c;
+    }
+
+    /// Takes back a channel that is `accepting`; it may be freed then.
+    pub fn drop(m: *Mux, c: *Channel) void {
+        m.lock.lockUncancelable(m.io);
+        defer m.lock.unlock(m.io);
+        if (m.channels[c.local_id] == c) m.channels[c.local_id] = null;
+    }
+
+    /// Takes the channel they opened, which must be `add`ed and `accepting`.
+    pub fn confirm(m: *Mux, c: *Channel) !void {
+        {
+            m.lock.lockUncancelable(m.io);
+            defer m.lock.unlock(m.io);
+            c.accepting = false;
+        }
+        var b: wire.Builder = .init(m.gpa);
+        defer b.deinit();
+        try b.byte(msg.channel_open_confirmation);
+        try b.int(c.remote_id);
+        try b.int(c.local_id);
+        try b.int(window_size);
+        try b.int(max_packet);
+        try c.send(b.bytes());
     }
 
     /// Asks the other side to open `c` (made with `.opening = true`) as a channel of
@@ -550,6 +578,29 @@ fn pumpUp(c: *Channel, stream: Io.net.Stream) void {
         c.write(msg.channel_data, got) catch return;
         r.interface.toss(got.len);
     }
+}
+
+test "a channel not confirmed yet is out of the other side's reach, and can be taken back" {
+    const testing = std.testing;
+    var in: Io.Reader = .fixed("");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
+    defer t.deinit();
+    var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    var c: Channel = .{ .mux = &m, .accepting = true };
+    defer c.deinit();
+    try m.add(&c);
+    // Channel 0: data, and a close.
+    const data = [_]u8{ msg.channel_data, 0, 0, 0, 0, 0, 0, 0, 1, 'x' };
+    try testing.expectEqual(.done, try m.dispatch(&data));
+    try testing.expectEqual(.done, try m.dispatch(&.{ msg.channel_close, 0, 0, 0, 0 }));
+    try testing.expect(c.inbox.items.len == 0 and !c.closed);
+    try m.confirm(&c);
+    try testing.expectEqual(.done, try m.dispatch(&data));
+    try testing.expectEqualStrings("x", c.inbox.items);
+    m.drop(&c);
+    try testing.expectEqual(null, m.get(0));
 }
 
 test "nothing follows our CLOSE: its number may be another channel's by then" {

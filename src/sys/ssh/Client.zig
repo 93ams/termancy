@@ -3,7 +3,7 @@
 //! a key, answers to the server's questions, or a password, or several of them where the
 //! server wants several, and opens sessions: commands with their input, output, and exit
 //! status, or shells on a terminal. It also forwards local connections through the server
-//! (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`), or its
+//! (`ssh -L`) and the server's to here (`ssh -R`), and reaches further servers through it (`ssh -J`, `connectThrough`), or its
 //! server through a program (`ProxyCommand`, `connectCommand`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
@@ -46,9 +46,16 @@ out_buffer: [64 * 1024]u8,
 transport: Transport,
 mux: connection.Mux,
 reading: ?Io.Future(void) = null,
-/// The forwarded agent's connections (`Config.agent_socket`).
-agent_tasks: Io.Group = .init,
+/// The connections the server makes to here: to `Config.agent_socket` or of `forwards`.
+carried: Io.Group = .init,
 agent_socket: ?[]const u8 = null,
+/// Held from a global request to its answer.
+asking: Io.Mutex = .init,
+/// These three under `mux.lock`: the answer (`awaited` by a forward that takes a port), the
+/// ports the server listens on for us, and whether the reader has ended.
+answer: union(enum) { none, awaited: ?*RemoteForward, given: bool } = .none,
+forwards: ?*RemoteForward = null,
+ended: bool = false,
 
 /// What the connection runs over.
 const Link = union(enum) {
@@ -265,7 +272,11 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.transport.rekey = config.rekey;
     c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
     c.reading = null;
-    c.agent_tasks = .init;
+    c.carried = .init;
+    c.asking = .init;
+    c.answer = .none;
+    c.forwards = null;
+    c.ended = false;
     c.agent_socket = config.agent_socket;
     errdefer c.close();
     try c.transport.handshake();
@@ -289,7 +300,11 @@ pub fn close(c: *Client) void {
     // The reader stops first: a read cut off by `shutdown` fails on Windows with
     // `error.Unexpected` (and a stack trace in Debug) where POSIX ends the stream.
     if (c.reading) |*f| f.cancel(c.io);
-    c.agent_tasks.cancel(c.io);
+    c.carried.cancel(c.io);
+    while (c.forwards) |f| {
+        c.forwards = f.next;
+        f.free();
+    }
     c.transport.disconnect(.by_application, "bye");
     switch (c.link) {
         .stream => |l| {
@@ -576,20 +591,24 @@ const Login = struct {
     }
 };
 
-/// Reads the connection until it ends, refusing what the client does not take.
+/// Reads the connection until it ends.
 fn readLoop(c: *Client) void {
     defer {
+        c.mux.lock.lockUncancelable(c.io);
+        c.ended = true;
+        c.mux.lock.unlock(c.io);
         var left: [connection.max_channels]*Channel = undefined;
         _ = c.mux.closeAll(&left);
     }
     while (true) {
         const payload = c.transport.read() catch return;
         const handled = c.mux.dispatch(payload) catch return;
-        if (handled == .unhandled) c.refuse(payload) catch return;
+        if (handled == .unhandled) c.handle(payload) catch return;
     }
 }
 
-fn refuse(c: *Client, payload: []const u8) !void {
+/// What is not about a channel this client has: most of it refused.
+fn handle(c: *Client, payload: []const u8) !void {
     var r: wire.Reader = .init(payload[1..]);
     switch (payload[0]) {
         msg.global_request => {
@@ -606,64 +625,242 @@ fn refuse(c: *Client, payload: []const u8) !void {
             std.mem.writeInt(u32, b[1..5], ch.remote_id, .big);
             ch.send(&b) catch |err| if (err != error.Disconnected) return err;
         },
-        msg.channel_open => {
-            const kind = try r.string();
-            if (c.agent_socket != null and std.mem.eql(u8, kind, "auth-agent@openssh.com"))
-                return c.acceptAgent(&r);
-            var b: wire.Builder = .init(c.gpa);
-            defer b.deinit();
-            try b.byte(msg.channel_open_failure);
-            try b.int(try r.int());
-            try b.int(1);
-            try b.string("not taken");
-            try b.string("");
-            try c.transport.send(b.bytes());
-        },
+        msg.channel_open => try c.accept(&r),
+        msg.request_success, msg.request_failure => try c.answered(payload),
         else => {},
     }
 }
 
-/// The server connects to the forwarded agent: a channel carried to `agent_socket`.
-fn acceptAgent(c: *Client, r: *wire.Reader) !void {
+/// Why an open is refused (RFC 4254 5.1).
+const Refusal = enum(u32) { prohibited = 1, connect_failed = 2, resource_shortage = 4 };
+
+fn refuseOpen(c: *Client, remote_id: u32, why: Refusal) !void {
+    var b: wire.Builder = .init(c.gpa);
+    defer b.deinit();
+    try b.byte(msg.channel_open_failure);
+    try b.int(remote_id);
+    try b.int(@backingInt(why));
+    try b.string("not taken");
+    try b.string("");
+    try c.transport.send(b.bytes());
+}
+
+/// Where a channel the server opened is carried to.
+const Target = union(enum) {
+    /// `agent_socket`.
+    agent,
+    /// `host` is the target's own.
+    port: struct { host: []const u8, port: u16 },
+
+    fn free(target: Target, gpa: Allocator) void {
+        if (target == .port) gpa.free(target.port.host);
+    }
+};
+
+/// The server opens a channel: a connection to the forwarded agent, or to a port it listens
+/// on for us. A task of its own connects it to where it goes; a server can start no more of
+/// them than there are channels.
+fn accept(c: *Client, r: *wire.Reader) !void {
+    const kind = try r.string();
     const remote_id = try r.int();
     const remote_window = try r.int();
     const remote_max_packet = @max(try r.int(), 256);
+    const target: Target = if (std.mem.eql(u8, kind, "auth-agent@openssh.com") and
+        c.agent_socket != null)
+        .agent
+    else if (std.mem.eql(u8, kind, "forwarded-tcpip"))
+        try c.findForward(try r.string(), try r.int()) orelse
+            return c.refuseOpen(remote_id, .prohibited)
+    else
+        return c.refuseOpen(remote_id, .prohibited);
+    errdefer target.free(c.gpa);
     const ch = try c.gpa.create(Channel);
+    errdefer c.gpa.destroy(ch);
     ch.* = .{
         .mux = &c.mux,
         .remote_id = remote_id,
         .remote_window = remote_window,
         .remote_max_packet = remote_max_packet,
+        .accepting = true,
     };
-    c.mux.add(ch) catch |err| {
-        c.gpa.destroy(ch);
-        return err;
+    const started = started: {
+        c.mux.add(ch) catch |err| break :started err;
+        c.carried.concurrent(c.io, carry, .{ c, ch, target }) catch |err| {
+            c.mux.drop(ch);
+            break :started err;
+        };
+        return;
     };
-    var b: wire.Builder = .init(c.gpa);
-    defer b.deinit();
-    try b.byte(msg.channel_open_confirmation);
-    try b.int(ch.remote_id);
-    try b.int(ch.local_id);
-    try b.int(connection.window_size);
-    try b.int(connection.max_packet);
-    try c.transport.send(b.bytes());
-    c.agent_tasks.concurrent(c.io, carryAgent, .{ c, ch }) catch {
-        // shortcut: the channel is closed but never freed (it leaks) when no task can
-        // start, as with an Io without concurrency; free it on the server's close if
-        // agent forwarding is wanted there.
-        ch.close();
-    };
+    if (started == error.Canceled) return error.Canceled;
+    try c.refuseOpen(remote_id, .resource_shortage);
+    target.free(c.gpa);
+    c.gpa.destroy(ch);
 }
 
-fn carryAgent(c: *Client, ch: *Channel) void {
+/// Connects `ch` to `target`, and only then takes it.
+fn carry(c: *Client, ch: *Channel, target: Target) void {
     defer {
-        ch.waitClosed();
         ch.deinit();
         c.gpa.destroy(ch);
     }
-    const address = Io.net.UnixAddress.init(c.agent_socket.?) catch return ch.close();
-    const stream = address.connect(c.io) catch return ch.close();
-    connection.pump(ch, stream);
+    const connected = c.dialTarget(target);
+    target.free(c.gpa);
+    const stream = connected catch {
+        c.mux.drop(ch);
+        return c.refuseOpen(ch.remote_id, .connect_failed) catch {};
+    };
+    if (c.mux.confirm(ch)) |_| {
+        connection.pump(ch, stream);
+    } else |_| {
+        stream.close(c.io);
+        ch.close();
+    }
+    ch.waitClosed();
+}
+
+fn dialTarget(c: *Client, target: Target) !Io.net.Stream {
+    switch (target) {
+        .agent => {
+            const address = try Io.net.UnixAddress.init(c.agent_socket.?);
+            return address.connect(c.io);
+        },
+        .port => |p| return connection.dial(c.io, p.host, p.port),
+    }
+}
+
+/// A port the server listens on for this client (`forwardRemote`).
+pub const RemoteForward = struct {
+    client: *Client,
+    /// Where it listens, as asked.
+    address: []const u8,
+    /// The port it listens on, chosen by the server if 0 was asked for.
+    port: u16,
+    host: []const u8,
+    host_port: u16,
+    next: ?*RemoteForward = null,
+
+    /// Has the server stop listening, and frees it; connections under way go on.
+    pub fn cancel(f: *RemoteForward) void {
+        const c = f.client;
+        c.asking.lockUncancelable(c.io);
+        defer c.asking.unlock(c.io);
+        f.unlink();
+        defer f.free();
+        // One that fails, or is refused, leaves nothing here that would take a connection.
+        _ = c.ask("cancel-tcpip-forward", f, null) catch {};
+    }
+
+    fn unlink(f: *RemoteForward) void {
+        const m = &f.client.mux;
+        m.lock.lockUncancelable(m.io);
+        defer m.lock.unlock(m.io);
+        var at = &f.client.forwards;
+        while (at.*) |have| : (at = &have.next) if (have == f) {
+            at.* = f.next;
+            return;
+        };
+    }
+
+    fn free(f: *RemoteForward) void {
+        const gpa = f.client.gpa;
+        gpa.free(f.address);
+        gpa.free(f.host);
+        gpa.destroy(f);
+    }
+};
+
+/// Asks the server to listen on `address` (`""` for all of its own, `"localhost"`) and `port`
+/// (0 for one it chooses: `RemoteForward.port`), and connects each connection made there to
+/// `host`:`host_port` as seen from here (`ssh -R`), at most `connection.max_channels` at once,
+/// sessions included. error.Refused when it will not. End it with `cancel`, or with the client.
+pub fn forwardRemote(
+    c: *Client,
+    address: []const u8,
+    port: u16,
+    host: []const u8,
+    host_port: u16,
+) !*RemoteForward {
+    const f = f: {
+        const own_address = try c.gpa.dupe(u8, address);
+        errdefer c.gpa.free(own_address);
+        const own_host = try c.gpa.dupe(u8, host);
+        errdefer c.gpa.free(own_host);
+        const f = try c.gpa.create(RemoteForward);
+        f.* = .{
+            .client = c,
+            .address = own_address,
+            .port = port,
+            .host = own_host,
+            .host_port = host_port,
+        };
+        break :f f;
+    };
+    errdefer f.free();
+    try c.asking.lock(c.io);
+    defer c.asking.unlock(c.io);
+    {
+        c.mux.lock.lockUncancelable(c.io);
+        defer c.mux.lock.unlock(c.io);
+        f.next = c.forwards;
+        c.forwards = f;
+    }
+    errdefer f.unlink();
+    if (!try c.ask("tcpip-forward", f, f)) return error.Refused;
+    return f;
+}
+
+/// Sends the global request `name` for `f` and waits for its answer; `chosen` learns the port,
+/// if it asked for any. The caller holds `asking`, since answers bear no number. Waiting is not
+/// cancelable: a late answer would be taken for the next one's.
+fn ask(c: *Client, name: []const u8, f: *const RemoteForward, chosen: ?*RemoteForward) !bool {
+    var b: wire.Builder = .init(c.gpa);
+    defer b.deinit();
+    try b.byte(msg.global_request);
+    try b.string(name);
+    try b.boolean(true);
+    try b.string(f.address);
+    try b.int(f.port);
+    const m = &c.mux;
+    {
+        m.lock.lockUncancelable(m.io);
+        defer m.lock.unlock(m.io);
+        c.answer = .{ .awaited = chosen };
+    }
+    try c.transport.send(b.bytes());
+    m.lock.lockUncancelable(m.io);
+    defer m.lock.unlock(m.io);
+    while (c.answer == .awaited and !c.ended) m.changed.waitUncancelable(m.io, &m.lock);
+    defer c.answer = .none;
+    return if (c.answer == .given) c.answer.given else error.Disconnected;
+}
+
+/// The server's answer to `ask`.
+fn answered(c: *Client, payload: []const u8) !void {
+    const m = &c.mux;
+    m.lock.lockUncancelable(m.io);
+    defer m.lock.unlock(m.io);
+    if (c.answer != .awaited) return;
+    const ok = payload[0] == msg.request_success;
+    if (ok) if (c.answer.awaited) |f| if (f.port == 0) {
+        var r: wire.Reader = .init(payload[1..]);
+        f.port = std.math.cast(u16, try r.int()) orelse return error.ProtocolError;
+        if (f.port == 0) return error.ProtocolError;
+    };
+    c.answer = .{ .given = ok };
+    m.changed.broadcast(m.io);
+}
+
+/// Where a connection to `address`:`port` at the server goes; null if we asked for no such.
+fn findForward(c: *Client, address: []const u8, port: u32) Allocator.Error!?Target {
+    c.mux.lock.lockUncancelable(c.io);
+    defer c.mux.lock.unlock(c.io);
+    var at = c.forwards;
+    while (at) |f| : (at = f.next) {
+        if (f.port != port or !std.mem.eql(u8, f.address, address)) continue;
+        // Copied: `cancel` frees it while a connection is being made.
+        return .{ .port = .{ .host = try c.gpa.dupe(u8, f.host), .port = f.host_port } };
+    }
+    return null;
 }
 
 /// Opens a channel of `kind` (with `extra` after the window and packet size); the
