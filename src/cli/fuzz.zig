@@ -1,6 +1,7 @@
 //! Coverage-guided fuzz tests of `cli`'s parsers of untrusted input: the messages an MCP
 //! client sends (`mcp.zig`), the reports of progress in what a command writes
-//! (`progress.zig`), and the saved state of a flow (`flow_state.zig`). See
+//! (`progress.zig`), the saved state of a flow (`flow_state.zig`), and the exports of command
+//! trees (`compat.zig`). See
 //! `sys/fuzz.zig` for how to run them and add regressions.
 //! A test root of its own, which `zig build unit` runs too: the fuzzer needs LLVM, which
 //! takes minutes over the library's other tests.
@@ -9,6 +10,7 @@ const std = @import("std");
 const testing = std.testing;
 const mcp = @import("cli").mcp;
 const progress = @import("cli").internal.progress;
+const compat = @import("cli").compat;
 const flow_state = @import("cli").internal.flow_state;
 
 /// The longest input a target reads.
@@ -74,4 +76,45 @@ test "fuzz: the saved state of a flow" {
             "\"server.port\":\"65535\",\"tags\":[\"a\",\"\"],\"ratio\":1e-5}}"),
     };
     try testing.fuzz({}, fuzzFlowState, .{ .corpus = &seeds });
+}
+
+/// Two exports, compared both ways: a tree has no changes from itself.
+fn fuzzCompat(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const buffer = try arena.alloc(u8, max_input);
+    const a = compat.parse(arena, buffer[0..smith.slice(buffer)]) catch return;
+    for (try compat.compare(arena, a, a)) |change| {
+        // Unless it names two things alike, as no app can.
+        try testing.expect(change.level != .added);
+    }
+    const other = compat.parse(arena, comptime tree("b", "\"enum\"")) catch unreachable;
+    _ = try compat.compare(arena, a, other);
+    _ = try compat.compare(arena, other, a);
+}
+
+/// An export: a command with one argument, a flag, and a subcommand.
+fn tree(comptime name: []const u8, comptime value_type: []const u8) []const u8 {
+    const rest = "\"hidden\":{\"commands\":[\"h\"],\"flags\":[\"g\"]},\"confirm\":false," ++
+        "\"constraints\":{\"exclusive\":[[\"f\",\"g\"]],\"together\":[[\"f\",\"g\"]]," ++
+        "\"one_required\":[[\"f\"]]},\"deprecated\":null,\"runnable\":true,\"topic\":false," ++
+        "\"args\":{\"min\":1,\"max\":null,\"passthrough\":false,\"interspersed\":true," ++
+        "\"positionals\":[{\"name\":\"p\",\"choices\":[],\"value_type\":\"int\",\"label\":\"int\"," ++
+        "\"range\":[0,255]}]},\"flags\":[{\"name\":\"f\",\"short\":\"f\",\"kind\":\"value\"," ++
+        "\"label\":\"x\",\"choices\":[\"a\"],\"default\":\"a\",\"env\":\"F\",\"required\":true," ++
+        "\"repeatable\":true,\"inherited\":true,\"deprecated\":null,\"aliases\":[\"e\"]," ++
+        "\"minimum\":1,\"maximum\":2.5,\"range\":null,\"min_length\":1,\"max_length\":3," ++
+        "\"pattern\":\"a*\",\"separator\":\",\",\"requires\":[\"f\"],\"value_type\":" ++ value_type ++
+        "}],\"aliases\":[\"c\"],";
+    return "{\"name\":\"" ++ name ++ "\"," ++ rest ++ "\"subcommands\":[{\"name\":\"s\"," ++ rest ++
+        "\"subcommands\":[]}]}";
+}
+
+test "fuzz: exports of command trees" {
+    const seeds = comptime [_][]const u8{
+        input(tree("a", "\"string\"")),
+        input(tree("b", "\"int\"")),
+    };
+    try testing.fuzz({}, fuzzCompat, .{ .corpus = &seeds });
 }

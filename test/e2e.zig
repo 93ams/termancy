@@ -1392,7 +1392,14 @@ const cases = [_]Case{
         \\              "deprecated": null,
         \\              "aliases": [],
         \\              "minimum": null,
-        \\              "maximum": null
+        \\              "maximum": null,
+        \\              "value_type": "string",
+        \\              "range": null,
+        \\              "min_length": null,
+        \\              "max_length": null,
+        \\              "pattern": null,
+        \\              "separator": null,
+        \\              "requires": []
         \\            },
         ,
     },

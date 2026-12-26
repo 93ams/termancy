@@ -107,6 +107,8 @@ pub const complete = @import("complete.zig");
 pub const docs = @import("docs.zig");
 /// A command tree as JSON, for tools that read it.
 pub const json = @import("json.zig");
+/// What changed between two versions of a command tree, and what of it breaks scripts.
+pub const compat = @import("compat.zig");
 /// The app's commands as tools for language models, over the Model Context Protocol:
 /// `mcp.command`.
 pub const mcp = @import("mcp.zig");
@@ -180,6 +182,7 @@ test {
     std.testing.refAllDecls(complete);
     std.testing.refAllDecls(docs);
     std.testing.refAllDecls(json);
+    std.testing.refAllDecls(compat);
     std.testing.refAllDecls(mcp);
     std.testing.refAllDecls(internal.shell);
     std.testing.refAllDecls(internal.values);

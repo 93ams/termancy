@@ -4,8 +4,9 @@
 //!
 //! ```text
 //! name, path, summary, description, examples, aliases, deprecated (string|null),
-//! runnable, topic, args {min, max (null: unlimited), usage, positionals [...]}, flags [...],
-//! constraints {exclusive, together, one_required}, subcommands [...]
+//! runnable, topic, args {min, max (null: unlimited), usage, positionals [...], passthrough,
+//! interspersed}, flags [...], constraints {exclusive, together, one_required},
+//! subcommands [...], confirm, hidden {commands, flags}
 //! ```
 //!
 //! and every flag object:
@@ -13,10 +14,14 @@
 //! ```text
 //! name, short (string|null), help, kind (bool|count|value), type, label, choices,
 //! default (string|null), env (string|null), required, repeatable, persistent, inherited,
-//! deprecated (string|null), aliases, minimum (number|null), maximum (number|null)
+//! deprecated (string|null), aliases, minimum (number|null), maximum (number|null),
+//! value_type (bool|int|float|string|enum|custom), range ([lowest, highest]|null),
+//! min_length (number|null), max_length (number|null), pattern (string|null),
+//! separator (string|null), requires
 //! ```
 //!
-//! Hidden commands and hidden flags are left out. A command lists every flag it accepts:
+//! Hidden commands and hidden flags are left out, but for their names in `hidden`: they
+//! still work, which `compat.zig` has to know. A command lists every flag it accepts:
 //! its own, then those inherited from ancestors' `persistent_flags` (`inherited: true`).
 //!
 //! ## Mapping onto LLM tool schemas
@@ -105,9 +110,16 @@ fn command(json: *Stringify, path: *[max_depth]*const Command, depth: usize) Wri
         try field(json, "choices", positional.choices);
         try field(json, "required", positional.required);
         try field(json, "repeatable", positional.repeatable);
+        try field(json, "value_type", @tagName(positional.value_type));
+        try field(json, "label", positional.value_name);
+        try field(json, "range", if (positional.value_type != .int)
+            null
+        else if (positional.accepts) |accepts| intRange(accepts) else null);
         try json.endObject();
     }
     try json.endArray();
+    try field(json, "passthrough", cmd.args.passthrough);
+    try field(json, "interspersed", cmd.args.interspersed);
     try json.endObject();
     try flags(json, current);
     try json.objectField("constraints");
@@ -124,6 +136,21 @@ fn command(json: *Stringify, path: *[max_depth]*const Command, depth: usize) Wri
         try command(json, path, depth + 1);
     }
     try json.endArray();
+    try field(json, "confirm", cmd.confirm != null);
+    try json.objectField("hidden");
+    try json.beginObject();
+    try json.objectField("commands");
+    try json.beginArray();
+    for (cmd.subcommands) |sub| if (sub.hidden) try json.write(sub.name);
+    try json.endArray();
+    try json.objectField("flags");
+    try json.beginArray();
+    var it = parse.visible(current);
+    while (it.next()) |flag| {
+        if (flag.hidden and !isShadowed(current, flag)) try json.write(flag.name);
+    }
+    try json.endArray();
+    try json.endObject();
     try json.endObject();
 }
 
@@ -167,7 +194,56 @@ fn flagObject(json: *Stringify, path: []const *const Command, flag: *const Flag)
     try field(json, "aliases", flag.aliases);
     try field(json, "minimum", if (flag.minimum()) |b| b.number else null);
     try field(json, "maximum", if (flag.maximum()) |b| b.number else null);
+    try field(json, "value_type", switch (flag.kind) {
+        .value => @tagName(flag.value_type),
+        .bool => "bool",
+        .count => "int",
+    });
+    const is_int = flag.kind == .value and flag.value_type == .int;
+    try field(json, "range", if (is_int) intRange(flag.accepts) else null);
+    var min_len: ?usize = null;
+    var max_len: ?usize = null;
+    var pattern: ?[]const u8 = null;
+    for (flag.about) |about| switch (about) {
+        .min_len => |n| min_len = n,
+        .max_len => |n| max_len = n,
+        .glob => |g| pattern = g,
+        .min, .max, .one_of => {},
+    };
+    try field(json, "min_length", min_len);
+    try field(json, "max_length", max_len);
+    try field(json, "pattern", pattern);
+    try field(json, "separator", if (flag.split) |*byte| @as([]const u8, byte[0..1]) else null);
+    try field(json, "requires", flag.requires);
     try json.endObject();
+}
+
+/// The lowest and highest numbers an integer type takes, found by asking `accepts`: a flag
+/// does not say its type. Numbers beyond 64 bits are not looked for.
+fn intRange(accepts: *const fn ([]const u8) bool) [2]i128 {
+    var ends: [2]i128 = .{ 0, 0 };
+    for (&ends, [_]i128{ -1, 1 }) |*end, sign| {
+        var bit: u7 = 64;
+        while (bit > 0) {
+            bit -= 1;
+            var buffer: [24]u8 = undefined;
+            const n = end.* + sign * (@as(i128, 1) << bit);
+            const text = std.fmt.bufPrint(&buffer, "{d}", .{n}) catch unreachable;
+            if (accepts(text)) end.* = n;
+        }
+    }
+    return ends;
+}
+
+test intRange {
+    const values = @import("values.zig");
+    try testing.expectEqual([2]i128{ 0, 65535 }, intRange(values.checker(u16)));
+    try testing.expectEqual([2]i128{ -128, 127 }, intRange(values.checker(i8)));
+    try testing.expectEqual(
+        [2]i128{ std.math.minInt(i64), std.math.maxInt(i64) },
+        intRange(values.checker(i64)),
+    );
+    try testing.expectEqual([2]i128{ 0, std.math.maxInt(u64) }, intRange(values.checker(u64)));
 }
 
 fn field(json: *Stringify, name: []const u8, value: anytype) Writer.Error!void {
@@ -291,7 +367,9 @@ test write {
         \\    "min": 0,
         \\    "max": 0,
         \\    "usage": "",
-        \\    "positionals": []
+        \\    "positionals": [],
+        \\    "passthrough": false,
+        \\    "interspersed": true
         \\  },
         \\  "flags": [
         \\    {
@@ -311,7 +389,14 @@ test write {
         \\      "deprecated": null,
         \\      "aliases": [],
         \\      "minimum": null,
-        \\      "maximum": null
+        \\      "maximum": null,
+        \\      "value_type": "int",
+        \\      "range": null,
+        \\      "min_length": null,
+        \\      "max_length": null,
+        \\      "pattern": null,
+        \\      "separator": null,
+        \\      "requires": []
         \\    }
         \\  ],
         \\  "constraints": {
@@ -336,7 +421,9 @@ test write {
         \\        "min": 2,
         \\        "max": null,
         \\        "usage": "<key> <value>...",
-        \\        "positionals": []
+        \\        "positionals": [],
+        \\        "passthrough": false,
+        \\        "interspersed": true
         \\      },
         \\      "flags": [
         \\        {
@@ -356,7 +443,14 @@ test write {
         \\          "deprecated": null,
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "string",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        },
         \\        {
         \\          "name": "mode",
@@ -378,7 +472,14 @@ test write {
         \\          "deprecated": null,
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "enum",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        },
         \\        {
         \\          "name": "tag",
@@ -397,7 +498,14 @@ test write {
         \\          "deprecated": "use labels",
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "string",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        },
         \\        {
         \\          "name": "ratio",
@@ -416,7 +524,14 @@ test write {
         \\          "deprecated": null,
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "float",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        },
         \\        {
         \\          "name": "dry-run",
@@ -435,7 +550,14 @@ test write {
         \\          "deprecated": null,
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "bool",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        },
         \\        {
         \\          "name": "verbose",
@@ -454,7 +576,14 @@ test write {
         \\          "deprecated": null,
         \\          "aliases": [],
         \\          "minimum": null,
-        \\          "maximum": null
+        \\          "maximum": null,
+        \\          "value_type": "int",
+        \\          "range": null,
+        \\          "min_length": null,
+        \\          "max_length": null,
+        \\          "pattern": null,
+        \\          "separator": null,
+        \\          "requires": []
         \\        }
         \\      ],
         \\      "constraints": {
@@ -467,9 +596,23 @@ test write {
         \\        "together": [],
         \\        "one_required": []
         \\      },
-        \\      "subcommands": []
+        \\      "subcommands": [],
+        \\      "confirm": false,
+        \\      "hidden": {
+        \\        "commands": [],
+        \\        "flags": [
+        \\          "secret"
+        \\        ]
+        \\      }
         \\    }
-        \\  ]
+        \\  ],
+        \\  "confirm": false,
+        \\  "hidden": {
+        \\    "commands": [
+        \\      "hidden"
+        \\    ],
+        \\    "flags": []
+        \\  }
         \\}
         \\
     , out.written());
@@ -531,14 +674,20 @@ test "typed positionals are described" {
         \\          "safe"
         \\        ],
         \\        "required": true,
-        \\        "repeatable": false
+        \\        "repeatable": false,
+        \\        "value_type": "enum",
+        \\        "label": "fast|safe",
+        \\        "range": null
         \\      },
         \\      {
         \\        "name": "files",
         \\        "type": "string",
         \\        "choices": [],
         \\        "required": false,
-        \\        "repeatable": true
+        \\        "repeatable": true,
+        \\        "value_type": "string",
+        \\        "label": "string",
+        \\        "range": null
         \\      }
         \\    ]
     ;
