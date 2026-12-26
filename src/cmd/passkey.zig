@@ -2,7 +2,7 @@
 //! options a relying party sends for `navigator.credentials.get()` and `create()`, in their
 //! JSON form, ask the authenticator, and print the response in its JSON form, ready to send
 //! back. On Windows, Windows Hello asks (a security key, or the PIN, face, or fingerprint);
-//! on Linux, the first FIDO key under /dev/hidraw.
+//! on Linux and macOS, the first FIDO key plugged in.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -25,7 +25,7 @@ const authenticator_spec: field.Field(Authenticator) = .{
 };
 
 const pin_spec: field.Field([]const u8) = .{
-    .help = "Linux: the security key's PIN, which most keys that have one need to make a " ++
+    .help = "Linux, macOS: the security key's PIN, which most keys that have one need to make a " ++
         "credential, or when the relying party requires user verification; better given " ++
         "through $TERMANCY_FIDO_PIN",
     .secret = true,
@@ -64,9 +64,9 @@ pub const command = cli.command(.{
     \\A WebAuthn client: get and create read the options a relying party sends (the JSON
     \\form of navigator.credentials.get() and create(), from the file or standard input),
     \\ask the authenticator, and print the response's JSON form. On Windows, Windows Hello
-    \\asks; on Linux, the first FIDO security key plugged in, over USB. A key with a PIN
-    \\needs it to create a credential, and to sign when the relying party requires user
-    \\verification.
+    \\asks; on Linux and macOS, the first FIDO security key plugged in, over USB. A key
+    \\with a PIN needs it to create a credential, and to sign when the relying party
+    \\requires user verification.
     ,
     .subcommands = .{
         cli.command(.{
@@ -101,7 +101,7 @@ fn runGet(ctx: *cli.Context, flags: GetFlags) !void {
         .windows => windows_hello.assert(ctx.arena, options, flags.origin, .{
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
-        .linux => get: {
+        .linux, .macos => get: {
             var key: Key = undefined;
             var channel = try openKey(ctx, &key, options.rp_id);
             defer key.close();
@@ -123,7 +123,7 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
         .windows => windows_hello.register(ctx.arena, options, flags.origin, .{
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
-        .linux => create: {
+        .linux, .macos => create: {
             var key: Key = undefined;
             var channel = try openKey(ctx, &key, options.rp.id);
             defer key.close();
@@ -185,11 +185,29 @@ fn helloFailed(ctx: *cli.Context, err: windows_hello.Error) error{ CommandFailed
     };
 }
 
-const Key = ctap.Hidraw;
+const Key = if (builtin.os.tag == .macos) ctap.IoHid else ctap.Hidraw;
 
 /// Opens the first security key into `key`, which the caller closes, and says on standard
 /// error when to touch it.
 fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
+    try plugIn(ctx, key);
+    errdefer key.close();
+    const channel = ctap.Channel.open(ctx.io, key.device()) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => return ctx.fail("the security key does not answer as a FIDO key: {t}", .{err}),
+    };
+    try webauthn.writePresencePrompt(ctx.err, rp_id);
+    try ctx.err.flush();
+    return channel;
+}
+
+fn plugIn(ctx: *cli.Context, key: *Key) !void {
+    if (builtin.os.tag == .macos) return key.open(ctx.io) catch |err| switch (err) {
+        error.NoDevice => ctx.fail("no FIDO security key found", .{}),
+        error.AccessDenied => ctx.fail("macOS does not let this program open the security key", .{}),
+        error.DeviceBusy => ctx.fail(busy, .{}),
+        error.Unavailable, error.OpenFailed => ctx.fail("cannot open the security key: {t}", .{err}),
+    };
     const paths = try Key.list(ctx.arena, ctx.io);
     if (paths.len == 0) return ctx.fail("no FIDO security key found (in /dev/hidraw*)", .{});
     key.* = Key.open(ctx.io, paths[0]) catch |err| return switch (err) {
@@ -201,22 +219,25 @@ fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
         ),
         else => ctx.fail("{s}: cannot open: {t}", .{ paths[0], err }),
     };
-    errdefer key.close();
-    const channel = ctap.Channel.open(ctx.io, key.device()) catch |err|
-        return ctx.fail("the security key does not answer as a FIDO key: {t}", .{err});
-    try webauthn.writePresencePrompt(ctx.err, rp_id);
-    try ctx.err.flush();
-    return channel;
 }
+
+const busy = "another program is using the security key";
 
 fn pinOf(flag: []const u8) ?[]const u8 {
     return if (flag.len > 0) flag else null;
 }
 
-fn keyFailed(ctx: *cli.Context, err: ctap.AssertError) error{ CommandFailed, OutOfMemory } {
-    if (err == error.OutOfMemory) return error.OutOfMemory;
-    if (keyMessage(err)) |message| return ctx.fail("{s}", .{message});
-    return ctx.fail("the security key failed: {t}", .{err});
+fn keyFailed(
+    ctx: *cli.Context,
+    err: ctap.AssertError,
+) error{ CommandFailed, OutOfMemory, Canceled } {
+    return switch (err) {
+        error.OutOfMemory, error.Canceled => |e| e,
+        else => if (keyMessage(err)) |message|
+            ctx.fail("{s}", .{message})
+        else
+            ctx.fail("the security key failed: {t}", .{err}),
+    };
 }
 
 /// What went wrong, and what to do about it; null when the error's name says all there is.
@@ -238,7 +259,7 @@ fn keyMessage(err: ctap.AssertError) ?[]const u8 {
         error.KeyStoreFull => "the security key has no room for another discoverable credential",
         error.OperationDenied => "the security key refused",
         error.UserActionTimeout, error.Timeout => "the security key was not touched in time",
-        error.ChannelBusy => "another program is using the security key",
+        error.ChannelBusy => busy,
         error.DeviceFailed => "the security key was unplugged, or stopped answering",
         else => null,
     };

@@ -16,7 +16,8 @@
 //! Three layers, each usable alone:
 //!
 //! - `Device` reads and writes 64-byte HID reports. `Hidraw` is the Linux one: the
-//!   `/dev/hidraw*` nodes whose report descriptor declares the FIDO usage page.
+//!   `/dev/hidraw*` nodes whose report descriptor declares the FIDO usage page. `IoHid` is
+//!   macOS's, over IOKit.
 //! - `Channel` is CTAPHID (CTAP 2.1 §11.2): a channel from INIT, messages split into
 //!   packets, and the keepalives a key sends while it waits for a touch.
 //! - `getInfo`, `makeCredential`, `getAssertion`, and the whole ceremonies `register` and
@@ -25,7 +26,7 @@
 //!   token from the key (`getPinToken`, either PIN/UV auth protocol), which user
 //!   verification needs on a key that has a PIN set.
 //!
-//! **Not implemented:** devices on macOS (IOKit) and Windows. On Windows an unelevated
+//! **Not implemented:** devices on Windows. There an unelevated
 //! process cannot open a FIDO device; Windows Hello (`webauthn.dll`) owns them, and
 //! `windows_hello.assert` asks it for the same `webauthn.Assertion`. Nor setting or
 //! changing a PIN, or built-in user verification tokens (`getPinUvAuthTokenUsingUv`).
@@ -43,6 +44,8 @@ const cbor = @import("cbor.zig");
 const secure = @import("secure.zig");
 const webauthn = @import("webauthn.zig");
 
+pub const IoHid = @import("IoHid.zig");
+
 /// The size of a CTAPHID report.
 pub const report_len = 64;
 pub const Report = [report_len]u8;
@@ -57,6 +60,8 @@ pub const Device = struct {
         DeviceFailed,
         /// No report arrived in time, or the request's deadline passed.
         Timeout,
+        /// The task was canceled (`std.Io`).
+        Canceled,
     };
 
     pub const VTable = struct {
@@ -73,6 +78,10 @@ pub const Device = struct {
         return device.vtable.read(device.context, report, timeout_ms);
     }
 };
+
+/// How long a `Device` waits for a report before it looks whether its task was canceled:
+/// neither poll(2) nor macOS's run loop hears of that.
+pub const cancel_poll_ms = 100;
 
 /// CTAPHID commands, without the high bit the first packet sets.
 pub const Command = enum(u7) {
@@ -152,7 +161,9 @@ pub const Channel = struct {
     }
 
     /// Sends `payload` as `command` and returns the reply's payload, in `out`, which
-    /// should hold `max_payload` bytes.
+    /// should hold `max_payload` bytes. A key still at a CTAP2 command when the time is up
+    /// or the task is canceled is told to stop, so that it does not go on asking for a
+    /// touch; open another channel after that, as this one may still get its answer.
     pub fn transact(
         channel: *Channel,
         command: Command,
@@ -162,7 +173,12 @@ pub const Channel = struct {
     ) ChannelError![]u8 {
         const start: Io.Timestamp = .now(channel.io, .awake);
         try channel.send(command, payload);
-        return channel.receive(command, out, keepalive, start);
+        return channel.receive(command, out, keepalive, start) catch |err| {
+            if (command == .cbor and (err == error.Timeout or err == error.Canceled)) {
+                channel.send(.cancel, "") catch |late| if (late == error.Canceled) return late;
+            }
+            return err;
+        };
     }
 
     /// The next report, waiting no longer than `timeout_ms`, nor past `deadline_ms` after
@@ -272,8 +288,6 @@ pub const CommandError = ChannelError || Allocator.Error || error{
     UnsupportedAlgorithm,
     /// `makeCredential`: the key has no room for another discoverable credential.
     KeyStoreFull,
-    /// The request was canceled.
-    Canceled,
     /// Another CTAP2 status code.
     AuthenticatorError,
 };
@@ -289,7 +303,6 @@ fn statusError(status: u8) CommandError {
         0x26 => error.UnsupportedAlgorithm,
         0x28 => error.KeyStoreFull,
         0x2b, 0x2c => error.UnsupportedOption,
-        0x2d => error.Canceled,
         0x2e => error.NoCredentials,
         0x27 => error.OperationDenied,
         0x2f, 0x3a => error.UserActionTimeout,
@@ -1172,7 +1185,7 @@ pub const Hidraw = struct {
         var buffer: [report_len + 1]u8 = undefined;
         buffer[0] = 0;
         @memcpy(buffer[1..], report);
-        hid.file.writeStreamingAll(hid.io, &buffer) catch return error.DeviceFailed;
+        hid.file.writeStreamingAll(hid.io, &buffer) catch |err| return failure(err);
     }
 
     fn read(context: *anyopaque, report: *Report, timeout_ms: u32) Device.Error!void {
@@ -1183,11 +1196,21 @@ pub const Hidraw = struct {
             .events = std.posix.POLL.IN,
             .revents = 0,
         }};
-        const timeout: i32 = @intCast(@min(timeout_ms, std.math.maxInt(i32)));
-        const ready = std.posix.poll(&fds, timeout) catch return error.DeviceFailed;
-        if (ready == 0) return error.Timeout;
-        const n = hid.file.readStreaming(hid.io, &.{report}) catch return error.DeviceFailed;
+        var left = timeout_ms;
+        while (true) {
+            try hid.io.checkCancel();
+            const slice = @min(left, cancel_poll_ms);
+            const ready = std.posix.poll(&fds, @intCast(slice)) catch return error.DeviceFailed;
+            if (ready > 0) break;
+            left -= slice;
+            if (left == 0) return error.Timeout;
+        }
+        const n = hid.file.readStreaming(hid.io, &.{report}) catch |err| return failure(err);
         if (n != report_len) return error.DeviceFailed;
+    }
+
+    fn failure(err: anyerror) Device.Error {
+        return if (err == error.Canceled) error.Canceled else error.DeviceFailed;
     }
 };
 
@@ -1228,6 +1251,9 @@ const FakeKey = struct {
     certificate: ?[]const u8 = null,
     /// Answers another program's INIT on the broadcast channel first.
     foreign_init: bool = false,
+    /// Says it waits for a touch, and then nothing.
+    untouched: bool = false,
+    canceled: bool = false,
 
     fn device(key: *FakeKey) Device {
         return .{ .context = key, .vtable = &.{ .write = write, .read = read } };
@@ -1278,11 +1304,13 @@ const FakeKey = struct {
                 key.queue(0x0909_0909, .ping, "someone else's");
                 const waiting: u8 = @backingInt(KeepaliveStatus.user_presence_needed);
                 key.queue(key.cid, .keepalive, &.{waiting});
+                if (key.untouched) return;
                 var reply: [1024]u8 = undefined;
                 var w: Io.Writer = .fixed(&reply);
                 try key.answer(payload, &w);
                 key.queue(key.cid, .cbor, w.buffered());
             },
+            .cancel => key.canceled = true,
             else => key.queue(key.cid, .@"error", &.{0x01}),
         }
     }
@@ -1650,6 +1678,18 @@ test "assert takes the request's timeout as a hint: 0 is the default" {
     }
 }
 
+test "Channel: a key nobody touches is told to stop" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var key: FakeKey = .{ .pair = .generate(testing.io) };
+    var channel: Channel = try .open(testing.io, key.device());
+    _ = try getInfo(arena.allocator(), &channel);
+    try testing.expect(!key.canceled);
+    key.untouched = true;
+    try testing.expectError(error.Timeout, getInfo(arena.allocator(), &channel));
+    try testing.expect(key.canceled);
+}
+
 test "Channel.open waits past another program's INIT" {
     var key: FakeKey = .{ .pair = .generate(testing.io), .foreign_init = true };
     const channel: Channel = try .open(testing.io, key.device());
@@ -1962,6 +2002,8 @@ test statusError {
     try testing.expectEqual(error.PinRequired, statusError(0x3c));
     try testing.expectEqual(error.CredentialExcluded, statusError(0x19));
     try testing.expectEqual(error.KeyStoreFull, statusError(0x28));
+    // KEEPALIVE_CANCEL: `error.Canceled` is a task's, not the key's to claim.
+    try testing.expectEqual(error.AuthenticatorError, statusError(0x2d));
     try testing.expectEqual(error.AuthenticatorError, statusError(0x7f));
 }
 
@@ -1978,6 +2020,29 @@ test isFido {
     try testing.expect(!isFido(&keyboard));
     try testing.expect(!isFido(fido[0..2]));
     try testing.expect(!isFido(""));
+}
+
+test "Hidraw.read: a whole report, a timeout, a cancel, and a device gone" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    // A pipe in the device's place: reads and polls alike.
+    const ends = try Io.Threaded.pipe2(.{ .CLOEXEC = true });
+    const input: Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = false } };
+    const output: Io.File = .{ .handle = ends[1], .flags = .{ .nonblocking = false } };
+    var hid: Hidraw = .{ .io = io, .file = input };
+    defer hid.close();
+    const sent: Report = @splat(7);
+    try output.writeStreamingAll(io, &sent);
+    var got: Report = undefined;
+    try hid.device().read(&got, 1000);
+    try testing.expectEqualSlices(u8, &sent, &got);
+    try testing.expectError(error.Timeout, hid.device().read(&got, 1));
+    if (io.concurrent(Device.read, .{ hid.device(), &got, 60_000 })) |started| {
+        var task = started;
+        try testing.expectError(error.Canceled, task.cancel(io));
+    } else |_| {}
+    output.close(io);
+    try testing.expectError(error.DeviceFailed, hid.device().read(&got, 1000));
 }
 
 test "Hidraw.list finds no key where there is none" {

@@ -14,6 +14,7 @@ pub const windows_hello = @import("windows_hello.zig");
 pub const cbor = @import("cbor.zig");
 pub const mnemonic = @import("mnemonic.zig");
 const JsonObject = @import("JsonObject.zig");
+const IoHid = @import("IoHid.zig");
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -25,6 +26,7 @@ test {
     std.testing.refAllDecls(login);
     std.testing.refAllDecls(webauthn);
     std.testing.refAllDecls(ctap);
+    std.testing.refAllDecls(IoHid);
     std.testing.refAllDecls(windows_hello);
     std.testing.refAllDecls(cbor);
     std.testing.refAllDecls(mnemonic);
