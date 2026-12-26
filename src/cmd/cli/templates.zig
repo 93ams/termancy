@@ -208,6 +208,9 @@ pub fn apiMainZig(w: *Writer, name: []const u8) Writer.Error!void {
         \\const cli = @import("cli");
         \\const operations = @import("api/operations.zig");
         \\
+        \\/// The API's, for commands of your own.
+        \\pub const types = @import("api/types.zig");
+        \\
         \\pub const version = "0.1.0";
         \\
         \\pub const root = cli.command(.{{
@@ -227,7 +230,7 @@ pub fn apiMainZig(w: *Writer, name: []const u8) Writer.Error!void {
         \\
         \\test {{
         \\    _ = operations;
-        \\    _ = @import("api/types.zig");
+        \\    _ = types;
         \\    {s}
         \\}}
         \\

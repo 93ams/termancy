@@ -7,6 +7,8 @@ const std = @import("std");
 const Case = struct {
     name: []const u8,
     from: []const u8,
+    args: []const []const u8 = &.{},
+    is_directory: bool = false,
     /// The files `from` refers to, for the build to know of them.
     others: []const []const u8 = &.{},
     tests: []const u8,
@@ -22,6 +24,27 @@ const cases = [_]Case{
         .tests = "test/api/openapi.zig",
         .is_built = true,
     },
+    .{
+        .name = "depot",
+        .from = "test/api/proto",
+        .args = &.{"--protocol=connect"},
+        .is_directory = true,
+        .others = &protos,
+        .tests = "test/api/connect.zig",
+    },
+    .{
+        // `.http`, as there are rules.
+        .name = "depot_rest",
+        .from = "test/api/proto",
+        .is_directory = true,
+        .others = &protos,
+        .tests = "test/api/rest.zig",
+    },
+};
+
+const protos = [_][]const u8{
+    "test/api/proto/depot/v1/depot.proto",
+    "test/api/proto/common/money.proto",
 };
 
 /// `modules` are what a project imports, for this machine.
@@ -37,7 +60,11 @@ pub fn addCases(
         init.clearEnvironment();
         init.addArgs(&.{ "cli", "init", case.name, "--force" });
         init.addPrefixedDirectoryArg("--module-path=", b.path("."));
-        init.addPrefixedFileArg("--from=", b.path(case.from));
+        init.addArgs(case.args);
+        if (case.is_directory)
+            init.addPrefixedDirectoryArg("--from=", b.path(case.from))
+        else
+            init.addPrefixedFileArg("--from=", b.path(case.from));
         for (case.others) |other| init.addFileInput(b.path(other));
         const project = init.addPrefixedOutputDirectoryArg("--dir=", case.name);
         init.expectExitCode(0);

@@ -253,6 +253,14 @@ fn run(
             "or set {s}_SERVER",
         .{ server, api.env },
     );
+    // A language model that was told to by a page it read could have the credentials sent away.
+    if (ctx.environ.contains(cli.mcp.variable)) if (globals.server) |given| {
+        const own = ctx.environ.get(
+            try std.fmt.allocPrint(ctx.arena, "{s}_SERVER", .{api.env}),
+        ) orelse "";
+        if (!std.mem.eql(u8, given, own))
+            return ctx.usageError("a tool cannot choose the server: set {s}_SERVER", .{api.env});
+    };
     var proxy: sys.Proxy = undefined;
     proxy.init(ctx.gpa, ctx.io, ctx.environ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

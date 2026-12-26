@@ -132,9 +132,9 @@ test "forms, files, and raw bodies" {
     try get.expect(0, "\x00png", "");
 
     // A model with these commands as tools cannot send a file away.
-    const tool = try server.run(&shop.root, &.{
+    const tool = try cli.testing.run(.{ .root = &shop.root }, &.{
         "items", "put-photo", "7", "--body=@/etc/passwd",
-    }, &.{.{ cli.mcp.variable, "1" }});
+    }, .{ .env = &.{ .{ cli.mcp.variable, "1" }, .{ "SHOP_SERVER", "http://127.0.0.1:1" } } });
     defer tool.deinit();
     try tool.expect(1, "", "shop: /etc/passwd: a tool cannot send files\n");
 }

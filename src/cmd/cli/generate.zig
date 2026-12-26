@@ -17,23 +17,33 @@ const project = @import("project.zig");
 const templates = @import("templates.zig");
 const emit = @import("gen/emit.zig");
 const openapi = @import("gen/openapi.zig");
+const services = @import("gen/services.zig");
 const Model = @import("gen/model.zig").Model;
 
 const GenerateFlags = struct {
     dir: []const u8 = ".",
     from: ?[]const u8 = null,
+    proto_path: []const []const u8 = &.{},
+    protocol: ?services.Protocol = null,
     force: bool = false,
 };
 const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateFlags){ .fields = .{
     .dir = .{ .help = "The project directory" },
     .from = .{ .help = from_help ++ " (default: the one src/api/api.zon names)" },
+    .proto_path = .{ .help = proto_path_help },
+    .protocol = .{ .help = protocol_help },
     .force = .{ .help = "Replace files in src/api that were edited" },
 } }}), .{ .fields = .{
     .dir = .{ .short = 'C', .value_name = "path" },
     .from = .{ .value_name = "path" },
+    .proto_path = .{ .short = 'I', .value_name = "dir" },
 } });
 
-pub const from_help = "The API's description: an OpenAPI 3 document, as JSON or YAML";
+pub const from_help = "The API's description: an OpenAPI 3 document (JSON or YAML), a .proto " ++
+    "file, or a directory of them";
+pub const proto_path_help = "Where the files that .proto files import are";
+pub const protocol_help = "How the methods of .proto services are called: as Connect does, or " ++
+    "by their google.api.http rules (default: by the rules, if there are any)";
 
 pub const command = cli.command(.{
     .name = "generate",
@@ -46,12 +56,17 @@ pub const command = cli.command(.{
     \\The files in src/api/ are not to be edited; one that was is not replaced without --force.
     \\What is yours goes into src/client.zig, which is written once, and src/cmd/.
     \\
+    \\A service in a .proto file is a group of commands, called over HTTP/1.1 with JSON, by the
+    \\Connect protocol or google.api.http rules. A server that speaks only native gRPC, which
+    \\needs HTTP/2, cannot be called.
+    \\
     \\To start a new application this way: termancy cli init NAME --from FILE.
     ,
     .flags = generate_flags,
     .examples =
     \\termancy cli generate
     \\termancy cli generate --from ../api/openapi.yaml
+    \\termancy cli generate --from proto/shop/v1 --proto-path proto
     ,
     .run = run,
 });
@@ -71,6 +86,26 @@ const Record = struct {
 /// What to generate from. Paths are relative to the project, `/` between their parts.
 pub const Source = struct {
     from: []const u8,
+    /// For `.proto` files.
+    proto_paths: []const []const u8 = &.{},
+    protocol: ?services.Protocol = null,
+
+    /// What the flags give, whose paths are from the working directory.
+    pub fn of(
+        ctx: *cli.Context,
+        dir: Io.Dir,
+        from: []const u8,
+        proto_paths: []const []const u8,
+        protocol: ?services.Protocol,
+    ) !Source {
+        const paths = try ctx.arena.alloc([]const u8, proto_paths.len);
+        for (proto_paths, paths) |path, *out| out.* = try relativeTo(ctx, dir, path);
+        return .{
+            .from = try relativeTo(ctx, dir, from),
+            .proto_paths = paths,
+            .protocol = protocol,
+        };
+    }
 };
 
 /// One file to write, by its path in the project.
@@ -95,7 +130,13 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
         );
         break :none Record{ .name = try projectName(ctx, &plan), .source = .{ .from = "" } };
     };
-    if (flags.from) |from| record.source.from = try relativeTo(ctx, dir, from);
+    if (flags.from) |from| {
+        record.source = try .of(ctx, dir, from, flags.proto_path, flags.protocol);
+    } else {
+        if (flags.proto_path.len > 0)
+            return ctx.usageError("--proto-path is given with --from", .{});
+        if (flags.protocol) |protocol| record.source.protocol = protocol;
+    }
     const made = try generate(ctx, dir, record.name, record.source);
 
     var edited: std.ArrayList(u8) = .empty;
@@ -161,9 +202,22 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
     const name = root.table.get("name") orelse return error.InvalidManifest;
     const from = root.table.get("from") orelse return error.InvalidManifest;
     if (name != .string or from != .string) return error.InvalidManifest;
+    var source: Source = .{ .from = from.string };
+    if (root.table.get("proto_paths")) |list| {
+        if (list != .array) return error.InvalidManifest;
+        const paths = try arena.alloc([]const u8, list.array.items.len);
+        for (list.array.items, paths) |item, *path|
+            path.* = if (item == .string) item.string else return error.InvalidManifest;
+        source.proto_paths = paths;
+    }
+    if (root.table.get("protocol")) |value| {
+        if (value != .string) return error.InvalidManifest;
+        source.protocol = std.meta.stringToEnum(services.Protocol, value.string) orelse
+            return error.InvalidManifest;
+    }
     return .{
         .name = name.string,
-        .source = .{ .from = from.string },
+        .source = source,
         .files = try manifest.parseFiles(arena, root),
     };
 }
@@ -172,6 +226,13 @@ fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
     var root: cfg.Value = .empty_table;
     try root.table.put(arena, "name", .{ .string = record.name });
     try root.table.put(arena, "from", .{ .string = record.source.from });
+    if (record.source.proto_paths.len > 0) {
+        var list: cfg.Array = .empty;
+        for (record.source.proto_paths) |path| try list.append(arena, .{ .string = path });
+        try root.table.put(arena, "proto_paths", .{ .array = list });
+    }
+    if (record.source.protocol) |protocol|
+        try root.table.put(arena, "protocol", .{ .string = @tagName(protocol) });
     try root.table.put(arena, "files", try manifest.filesValue(arena, record.files));
     var out: Io.Writer.Allocating = .init(arena);
     cfg.zon.write(&out.writer, root, .{}) catch return error.OutOfMemory;
@@ -211,13 +272,23 @@ pub fn relativeTo(ctx: *cli.Context, dir: Io.Dir, path: []const u8) ![]const u8 
 
 /// The files of `src/api/` for the program `name`. Says on standard error what of the API is
 /// not in them.
-pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, source: Source) !Generated {
+pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, given: Source) !Generated {
     const arena = ctx.arena;
     var m: Model = try .init(arena, name);
-    try readOpenApi(ctx, dir, source.from, &m);
-    if (m.groups.count() == 0) return ctx.fail("{s}: no operation to write a command for{s}", .{
-        source.from, if (m.notes.items.len > 0) ":" else "",
-    });
+    var source = given;
+    const stat = dir.statFile(ctx.io, source.from, .{}) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ source.from, err });
+    if (stat.kind == .directory or std.mem.endsWith(u8, source.from, ".proto")) {
+        source.protocol = try readProtos(ctx, dir, source, stat.kind == .directory, &m);
+        try ctx.err.print("methods are called by {s}; a server that speaks only native gRPC " ++
+            "cannot be called\n", .{switch (source.protocol.?) {
+            .connect => "the Connect protocol",
+            .http => "their google.api.http rules",
+        }});
+    } else try readOpenApi(ctx, dir, source.from, &m);
+    try report(ctx, &m);
+    if (m.groups.count() == 0)
+        return ctx.fail("{s}: no operation to write a command for", .{source.from});
 
     var operations: Io.Writer.Allocating = .init(arena);
     emit.operations(&operations.writer, &m) catch return error.OutOfMemory;
@@ -242,7 +313,6 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, source: Source
         .path = folder ++ record_name,
         .content = try renderRecord(arena, record),
     });
-    try report(ctx, &m);
     return .{ .files = files.items, .client = .{
         .path = client_path,
         .content = try templates.render(arena, templates.clientZig, .{}),
@@ -326,6 +396,95 @@ fn readOpenApi(ctx: *cli.Context, dir: Io.Dir, from: []const u8, m: *Model) !voi
         error.InvalidApi => return ctx.fail("{s}: {s}", .{ from, files.problem }),
         else => |e| return e,
     };
+}
+
+// -- .proto --------------------------------------------------------------------------------
+
+const max_protos = 10_000;
+
+const Roots = struct {
+    ctx: *cli.Context,
+    dirs: []const Io.Dir,
+
+    fn load(context: *anyopaque, path: []const u8) services.Error!?[]const u8 {
+        const r: *Roots = @ptrCast(@alignCast(context));
+        for (r.dirs) |dir| {
+            project.checkInside(r.ctx.io, dir, path) catch continue;
+            return dir.readFileAlloc(
+                r.ctx.io,
+                path,
+                r.ctx.arena,
+                .limited(max_document),
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                else => continue,
+            };
+        }
+        return null;
+    }
+};
+
+/// The files of `source.from`, by their paths from the root that has them, as others import
+/// them; its own directory is the last of the roots.
+fn readProtos(
+    ctx: *cli.Context,
+    dir: Io.Dir,
+    source: Source,
+    is_directory: bool,
+    m: *Model,
+) !services.Protocol {
+    const arena = ctx.arena;
+    const from = source.from;
+    const own = if (is_directory) from else std.fs.path.dirname(from) orelse ".";
+    const roots = try std.mem.concat(arena, []const u8, &.{ source.proto_paths, &.{own} });
+    const dirs = try arena.alloc(Io.Dir, roots.len);
+    var prefix: []const u8 = "";
+    var opened: usize = 0;
+    defer for (dirs[0..opened]) |*d| d.close(ctx.io);
+    const own_real = dir.realPathFileAlloc(ctx.io, own, arena) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ own, err });
+    for (roots, dirs) |root, *d| {
+        d.* = dir.openDir(ctx.io, root, .{ .iterate = true }) catch |err|
+            return ctx.fail("{s}: cannot open: {t}", .{ root, err });
+        opened += 1;
+        if (prefix.len > 0) continue;
+        const real = dir.realPathFileAlloc(ctx.io, root, arena) catch |err|
+            return ctx.fail("{s}: cannot open: {t}", .{ root, err });
+        if (own_real.len > real.len + 1 and std.mem.startsWith(u8, own_real, real) and
+            std.fs.path.isSep(own_real[real.len]))
+            prefix = try std.mem.concat(arena, u8, &.{ own_real[real.len + 1 ..], "/" });
+    }
+    var paths: std.ArrayList([]const u8) = .empty;
+    if (is_directory) {
+        var walker = try dirs[dirs.len - 1].walk(arena);
+        while (walker.next(ctx.io) catch |err|
+            return ctx.fail("{s}: cannot list: {t}", .{ from, err })) |entry|
+        {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".proto")) continue;
+            if (paths.items.len == max_protos)
+                return ctx.fail("{s}: more than {d} .proto files", .{ from, max_protos });
+            const path = try std.mem.concat(arena, u8, &.{ prefix, entry.path });
+            std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
+            try paths.append(arena, path);
+        }
+        // Whatever order the file system has them in.
+        std.mem.sort([]const u8, paths.items, {}, lessThan);
+    } else {
+        const path = try std.mem.concat(arena, u8, &.{ prefix, std.fs.path.basename(from) });
+        std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
+        try paths.append(arena, path);
+    }
+    var context: Roots = .{ .ctx = ctx, .dirs = dirs };
+    var files: services.Files = .{ .context = &context, .load = Roots.load };
+    return services.read(m, &files, paths.items, source.protocol) catch |err| switch (err) {
+        error.InvalidApi => ctx.fail("{s}", .{files.problem}),
+        else => |e| e,
+    };
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 const testing = std.testing;

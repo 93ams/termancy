@@ -112,6 +112,15 @@ pub const Model = struct {
         return m;
     }
 
+    /// The one scheme of an API that says nothing of any: many want a token all the same.
+    pub fn defaultScheme(m: *Model) Allocator.Error!void {
+        m.api.schemes = try m.arena.dupe(operation.Scheme, &.{.{
+            .name = "token",
+            .env = try std.mem.concat(m.arena, u8, &.{ m.api.env, "_TOKEN" }),
+        }});
+        m.api.security = &.{&.{"token"}};
+    }
+
     pub fn note(
         m: *Model,
         where: []const u8,
@@ -381,6 +390,12 @@ pub const Model = struct {
             if (!has) try chosen.append(m.arena, name);
         }
         return chosen.items;
+    }
+
+    /// The type of the field of `t` that is called `name` in JSON.
+    pub fn fieldType(m: *const Model, t: Type, name: []const u8) ?Type {
+        for (m.record(t) orelse return null) |f| if (std.mem.eql(u8, f.name, name)) return f.type;
+        return null;
     }
 
     /// Whether `t` has a field `name`, whatever its case and separators; its real name.

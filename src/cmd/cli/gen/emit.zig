@@ -34,8 +34,11 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         \\
         \\/// For the root command's `.subcommands`.
         \\pub const commands = [_]cli.Command{
-        \\
     );
+    // As zig fmt has them.
+    for (m.groups.values()) |group| {
+        if (group.operations.items.len > 0) break try w.writeByte('\n');
+    }
     for (m.groups.values()) |group| {
         if (group.operations.items.len == 0) continue;
         try w.writeAll("    api.group(");
@@ -248,6 +251,12 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
                 const numbered = choices.numbers.len > 0;
                 try w.writeAll(if (numbered) "enum(i32) {\n" else "enum {\n");
                 for (choices.names, 0..) |name, i| {
+                    // `allow_alias`: another name of a tag before it.
+                    if (numbered and std.mem.findScalar(
+                        i32,
+                        choices.numbers[0..i],
+                        choices.numbers[i],
+                    ) != null) continue;
                     try w.writeAll("    ");
                     try identifier(w, name);
                     if (numbered) try w.print(" = {d}", .{choices.numbers[i]});
@@ -259,6 +268,7 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
         }
         try w.writeAll(";\n\n");
     }
+    if (m.defs.items.len == 0) return w.writeAll("test {}\n");
     try w.writeAll("test {\n");
     for (m.defs.items) |def| try w.print("    _ = @sizeOf({s});\n", .{def.name});
     try w.writeAll("}\n");
@@ -305,7 +315,7 @@ fn record(w: *Writer, m: *const Model, fields: []const Field) Writer.Error!void 
             .map => " = .{}",
             .any => " = .null",
             .def => " = @fromBackingInt(@as(i32, 0))",
-        } else if (f.required) "" else " = null");
+        } else if (f.required and !f.nullable) "" else " = null");
         try w.writeAll(",\n");
     }
     try w.writeByte('}');
@@ -342,7 +352,8 @@ fn typeName(
     }
 }
 
-/// Both files of a model, for a test: they are Zig, formatted, and hold nothing but ASCII.
+/// Both files of a model, for a test: they are Zig, formatted, of ASCII,
+/// and without the errors that show before types do.
 pub fn checked(arena: Allocator, m: *const Model) ![2][]const u8 {
     var out: [2][]const u8 = undefined;
     for (&out, 0..) |*text, i| {
@@ -351,10 +362,14 @@ pub fn checked(arena: Allocator, m: *const Model) ![2][]const u8 {
         text.* = w.written();
         for (text.*) |c| try std.testing.expect(c == '\n' or std.ascii.isPrint(c));
         const source = try arena.dupeSentinel(u8, text.*, 0);
-        const tree: std.zig.Ast = try .parse(arena, source, .{});
+        var tree: std.zig.Ast = try .parse(arena, source, .{});
         if (tree.errors.len > 0) std.debug.print("not Zig:\n{s}\n", .{source});
         try std.testing.expectEqual(0, tree.errors.len);
         try std.testing.expectEqualStrings(try tree.renderAlloc(arena), text.*);
+        // Two declarations, fields, or tags of one name, among others.
+        const zir = try std.zig.AstGen.generate(arena, tree);
+        if (zir.hasCompileErrors()) std.debug.print("does not compile:\n{s}\n", .{source});
+        try std.testing.expect(!zir.hasCompileErrors());
     }
     return out;
 }

@@ -1,0 +1,94 @@
+// The kinds of fields and methods that protobuf's JSON has rules for.
+syntax = "proto3";
+
+package depot.v1;
+
+import "common/money.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+// Keeps things. */ }; @compileError("no");
+service DepotService {
+  // Finds one.
+  rpc GetItem(GetItemRequest) returns (Item) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (google.api.http).get = "/v1/{name=shelves/*/items/*}";
+  }
+  // Lists them.
+  rpc ListItems(ListItemsRequest) returns (ListItemsResponse) {
+    option (google.api.http) = {
+      get: "/v1/{parent=shelves/*}/items"
+      additional_bindings { get: "/v1/items" }
+    };
+  }
+  rpc UpdateItem(UpdateItemRequest) returns (Item) {
+    option (google.api.http) = { patch: "/v1/{item.name=shelves/*/items/*}" body: "item" };
+  }
+  rpc MoveItem(MoveItemRequest) returns (Item) {
+    option (google.api.http) = { post: "/v1/{name=**}:move" body: "*" };
+  }
+  // Tells of what changes.
+  rpc WatchItems(ListItemsRequest) returns (stream Item);
+  rpc PutItems(stream Item) returns (Item);
+}
+
+message GetItemRequest { string name = 1 [(google.api.field_behavior) = REQUIRED]; }
+
+message ListItemsRequest {
+  string parent = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  Filter filter = 4;
+  repeated Item.State states = 5;
+  message Filter {
+    google.protobuf.Timestamp made_after = 1;
+    Filter not = 2;
+  }
+}
+
+message ListItemsResponse {
+  repeated Item items = 1;
+  string next_page_token = 2;
+}
+
+message UpdateItemRequest {
+  Item item = 1;
+  google.protobuf.FieldMask update_mask = 2;
+}
+
+message MoveItemRequest {
+  string name = 1;
+  string to_shelf = 2;
+}
+
+message Item {
+  string name = 1;
+  int64 stock = 2;
+  uint64 sold = 3;
+  bytes picture = 4;
+  State state = 5;
+  google.protobuf.Timestamp made_at = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  google.protobuf.Duration shelf_life = 7;
+  google.protobuf.Int64Value weight = 8;
+  google.protobuf.Struct extra = 9;
+  map<string, string> labels = 10;
+  map<int32, Item> parts_by_slot = 11;
+  depot.common.Money price = 12;
+  Item inside = 13;
+  oneof detail { string message = 14; double ratio = 15; }
+  optional bool help = 16;
+  repeated sint64 history = 17 [json_name = "past"];
+
+  enum State {
+    option allow_alias = true;
+    STATE_UNSPECIFIED = 0;
+    NEW = 1;
+    FRESH = 1;
+    error = -2;
+  }
+}

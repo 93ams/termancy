@@ -503,6 +503,21 @@ fn cliFuzz(
     });
 }
 
+/// The fuzz tests of `termancy cli generate`'s readers, which import nothing but `cfg`.
+fn generateFuzz(
+    b: *std.Build,
+    from: Modules,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/cmd/cli/gen/fuzz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "cfg", .module = from.libs[library("cfg")] }},
+    });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -548,8 +563,9 @@ pub fn build(b: *std.Build) void {
 
     // The fuzzer's coverage instrumentation needs LLVM; without --fuzz this replays the
     // corpora like `unit` does. The fuzz tests are in each library's `fuzz.zig`; `cli`'s, the
-    // tape parser's, and those of `termancy trace` are test roots of their own, which `unit`
-    // runs too. ReleaseSafe: many more runs a second than Debug, with the same safety checks.
+    // tape parser's, `termancy trace`'s, and `cli generate`'s are test roots of their own, which
+    // `unit` runs too. ReleaseSafe: many more runs a second than Debug, with the same safety
+    // checks.
     const fuzz = b.step("fuzz", "Fuzz the parsers of untrusted input (--fuzz, or --fuzz=100K)");
     var program_fuzz: [2]*std.Build.Module = undefined;
     const program_roots = [_][]const u8{ "src/cmd/record/fuzz.zig", "src/cmd/trace/fuzz.zig" };
@@ -567,6 +583,8 @@ pub fn build(b: *std.Build) void {
     const safe = modules(b, target, .ReleaseSafe, false, build_options);
     const mcp_tests = b.addTest(.{ .root_module = cliFuzz(b, host, target, optimize) });
     unit.dependOn(&b.addRunArtifact(mcp_tests).step);
+    const generate_tests = b.addTest(.{ .root_module = generateFuzz(b, host, target, optimize) });
+    unit.dependOn(&b.addRunArtifact(generate_tests).step);
     for ([_]*std.Build.Module{
         safe.libs[library("term")],
         safe.libs[library("cfg")],
@@ -574,6 +592,7 @@ pub fn build(b: *std.Build) void {
         program_fuzz[0],
         program_fuzz[1],
         cliFuzz(b, safe, target, .ReleaseSafe),
+        generateFuzz(b, safe, target, .ReleaseSafe),
     }) |module| {
         const fuzz_tests = b.addTest(.{ .root_module = module, .use_llvm = true });
         fuzz.dependOn(&b.addRunArtifact(fuzz_tests).step);

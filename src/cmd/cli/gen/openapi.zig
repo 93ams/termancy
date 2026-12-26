@@ -318,13 +318,7 @@ const Reader = struct {
                 }
             };
         }
-        if (list.items.len == 0) {
-            // Many say nothing of it, and want a token all the same.
-            try list.append(r.arena, .{
-                .name = "token",
-                .env = try std.mem.concat(r.arena, u8, &.{ m.api.env, "_TOKEN" }),
-            });
-        }
+        if (list.items.len == 0) return m.defaultScheme();
         m.api.schemes = list.items;
         m.api.security = try r.security(root) orelse either: {
             const each = try r.arena.alloc([]const []const u8, list.items.len);
@@ -1150,7 +1144,7 @@ const Memory = struct {
 };
 
 /// What is written for a document, or an error; both files parse as Zig.
-fn written(arena: Allocator, text: []const u8, others: []const u8) ![2][]const u8 {
+pub fn written(arena: Allocator, text: []const u8, others: []const u8) ![2][]const u8 {
     var memory: Memory = .{ .arena = arena, .texts = &.{
         .{ "api.yaml", text }, .{ "sub/other.yaml", others },
     } };

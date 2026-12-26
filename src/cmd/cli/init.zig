@@ -12,6 +12,8 @@ const templates = @import("templates.zig");
 const InitFlags = struct {
     dir: ?[]const u8 = null,
     from: ?[]const u8 = null,
+    proto_path: []const []const u8 = &.{},
+    protocol: @FieldType(generate.Source, "protocol") = null,
     module_path: ?[]const u8 = null,
     fetch: ?[]const u8 = null,
     force: bool = false,
@@ -19,6 +21,8 @@ const InitFlags = struct {
 const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fields = .{
     .dir = .{ .help = "Directory to create (default: the name)" },
     .from = .{ .help = generate.from_help ++ "; the commands are its operations" },
+    .proto_path = .{ .help = generate.proto_path_help },
+    .protocol = .{ .help = generate.protocol_help },
     .module_path = .{
         .help = "Depend on a termancy checkout at this path (for offline or local work)",
     },
@@ -27,6 +31,7 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
 } }}), .{ .fields = .{
     .dir = .{ .value_name = "path" },
     .from = .{ .value_name = "path" },
+    .proto_path = .{ .short = 'I', .value_name = "dir" },
     .module_path = .{ .value_name = "path" },
     .fetch = .{ .value_name = "url" },
 }, .exclusive = &.{&.{ .module_path, .fetch }} });
@@ -61,6 +66,8 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
     const name = ctx.args[0];
     const package = try packageName(ctx, name);
     const dir_path = flags.dir orelse name;
+    if (flags.from == null and (flags.proto_path.len > 0 or flags.protocol != null))
+        return ctx.usageError("--proto-path and --protocol are for --from", .{});
     try checkEmpty(ctx, dir_path, flags.force);
     // Checked before anything is created, so a bad path leaves nothing behind.
     const module_real = if (flags.module_path) |path| try checkModule(ctx, path) else null;
@@ -75,7 +82,12 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
 
     // Before anything is written, as the description may turn out not to be one.
     const api = if (flags.from) |from|
-        try generate.generate(ctx, dir, name, .{ .from = try generate.relativeTo(ctx, dir, from) })
+        try generate.generate(
+            ctx,
+            dir,
+            name,
+            try .of(ctx, dir, from, flags.proto_path, flags.protocol),
+        )
     else
         null;
     const dependency: templates.Dependency = if (module_real) |real|
