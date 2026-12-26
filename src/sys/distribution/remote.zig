@@ -306,3 +306,39 @@ test "HttpFetcher: the interface compiles without being called" {
     const f = http.fetcher();
     try testing.expect(f.context == @as(*anyopaque, &http));
 }
+
+/// Answers one request 304 without a `Content-Length`, as Go, Python, and GitHub do, and
+/// keeps the connection open for five seconds.
+fn answerNotModified(
+    io: std.Io,
+    listener: *std.Io.net.Server,
+    gave_up: *std.atomic.Value(bool),
+) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var in: [1024]u8 = undefined;
+    var reader = stream.reader(io, &in);
+    var writer = stream.writer(io, &.{});
+    while ((try reader.interface.takeDelimiterInclusive('\n')).len > 2) {}
+    try writer.interface.writeAll("HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n\r\n");
+    try io.sleep(.fromSeconds(5), .awake);
+    gave_up.store(true, .release);
+}
+
+test "a 304 without a length does not wait for the server to hang up" {
+    const io = testing.io;
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+    var gave_up: std.atomic.Value(bool) = .init(false);
+    var serving = try io.concurrent(answerNotModified, .{ io, &listener, &gave_up });
+    defer serving.cancel(io) catch {};
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var http: HttpFetcher = .{ .client = &client };
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://{f}/", .{listener.socket.address});
+    const response = try http.fetch(testing.allocator, url, "\"1\"", 100);
+    try testing.expectEqual(.not_modified, std.meta.activeTag(response));
+    try testing.expect(!gave_up.load(.acquire));
+}

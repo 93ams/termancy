@@ -104,6 +104,8 @@ pub fn receive(
         error.ReadFailed => readFailure(request),
         else => failure(err),
     };
+    // It has no body, which std would wait for (docs/zig-issues.md, issue 11).
+    if (response.head.status == .not_modified) request.reader.state = .ready;
     // std follows a redirect to plain http too: such a body is never read.
     if (how.https_only and !isHttps(request.uri)) return error.InvalidUrl;
     return response;

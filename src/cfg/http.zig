@@ -277,7 +277,11 @@ pub const Remote = struct {
             request = null;
         };
         const status = response.head.status;
-        if (status == .not_modified) return .not_modified;
+        if (status == .not_modified) {
+            // It has no body, which std would wait for (docs/zig-issues.md, issue 11).
+            request.?.reader.state = .ready;
+            return .not_modified;
+        }
         if (status.class() != .success) {
             h.setProblem("HTTP {d} {s}", .{ @backingInt(status), status.phrase() orelse "" });
             return error.HttpStatus;
@@ -746,4 +750,41 @@ test "headers go to the server they are for, and not to another a redirect leads
     try std.testing.expect(std.mem.startsWith(u8, &other.seen_buffer, "GET /c.toml "));
     const redirected = other.seen_buffer[0..other.seen];
     try std.testing.expectEqual(null, std.mem.indexOf(u8, redirected, "t0ken"));
+}
+
+/// Answers one request 304 without a `Content-Length`, as Go, Python, and GitHub do, and
+/// keeps the connection open for five seconds.
+fn answerNotModified(
+    io: Io,
+    listener: *Io.net.Server,
+    gave_up: *std.atomic.Value(bool),
+) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var in: [1024]u8 = undefined;
+    var reader = stream.reader(io, &in);
+    var writer = stream.writer(io, &.{});
+    while ((try reader.interface.takeDelimiterInclusive('\n')).len > 2) {}
+    try writer.interface.writeAll("HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n\r\n");
+    try io.sleep(.fromSeconds(5), .awake);
+    gave_up.store(true, .release);
+}
+
+test "a 304 without a length does not wait for the server to hang up" {
+    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var gave_up: std.atomic.Value(bool) = .init(false);
+    var serving = try io.concurrent(answerNotModified, .{ io, &listener, &gave_up });
+    defer serving.cancel(io) catch {};
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://{f}/", .{listener.socket.address});
+    var remote: Remote = .init(gpa, &client, url, .{});
+    defer remote.deinit();
+    try std.testing.expectEqual(.not_modified, std.meta.activeTag(try remote.fetch()));
+    try std.testing.expect(!gave_up.load(.acquire));
 }
