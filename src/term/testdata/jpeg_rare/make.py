@@ -68,3 +68,9 @@ make("deep_33x17_420", 33, 17, "-quality", "90", bits=12, reduce=nearest)
 make("deep_prog_33x17_444", 33, 17, "-quality", "95", "-progressive", "-sample", "1x1",
      bits=12, reduce=nearest)
 make("deep_gray_33x17", 33, 17, "-quality", "100", bits=12, gray=True, reduce=nearest)
+for predictor in "1234567":
+    make("lossless_9x7_" + predictor, 9, 7, "-lossless", predictor, gray=True)
+make("lossless_rst_33x17", 33, 17, "-lossless", "7", "-restart", "3")
+make("lossless_4bit_33x17", 33, 17, "-lossless", "4", bits=4, reduce=lambda v: v * 17)
+make("lossless_12bit_33x17", 33, 17, "-lossless", "6,1", bits=12, reduce=lambda v: v >> 4)
+make("lossless_16bit_33x17", 33, 17, "-lossless", "5", bits=16, reduce=lambda v: v >> 8)
