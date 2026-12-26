@@ -168,6 +168,44 @@ that are safe to repeat. Canceling the task ends the wait.
 Examples: [`ask`](../examples/ask/main.zig) (a streamed answer, as Markdown),
 [`oauth`](../examples/oauth/main.zig).
 
+## A client of an API you have the description of
+
+An OpenAPI document or `.proto` files are enough for a program with a command for each
+operation:
+
+```sh
+termancy cli init shop --from openapi.yaml --module-path /path/to/termancy
+cd shop
+zig build run -- items list --limit 5 -o json     # SHOP_TOKEN has the credentials, if any
+```
+
+What the description does not say goes into `src/client.zig`, which is yours and is called
+before each request. Here, a token under a name that users have already:
+
+```zig
+pub fn configure(ctx: *cli.Context, client: *sys.http.Client) !void {
+    client.timeout = .fromSeconds(10);
+    if (ctx.environ.get("ACME_TOKEN")) |token|
+        client.auth = try ctx.arena.dupe(sys.http.Client.Auth, &.{.{ .token = token }});
+}
+```
+
+A command of your own goes beside the API's, and may use its types from `src/api/types.zig`:
+
+```sh
+termancy cli add report --summary "What sold this week"
+```
+
+When the API changes, write its commands again; nothing of yours is touched, and a file in
+`src/api/` that was edited is not replaced unless you say `--force`:
+
+```sh
+termancy cli generate                             # or --from another-version.yaml
+git diff src/api
+```
+
+More: [a program from a web API](termancy.md#a-program-from-a-web-api).
+
 ## Telling users a new version is out
 
 An app on `cli` and `sys` prints "brew 1.3.0 is available (this is 1.2.0); run `brew

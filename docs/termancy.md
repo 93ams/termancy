@@ -226,7 +226,7 @@ standard error with why, and the rest is written.
 | in the project | |
 |---|---|
 | `src/api/` | written by `termancy cli generate`, again whenever the description changes. `api.zon` there has where that is, and a hash of each file: one that was edited is not replaced without `--force` |
-| `src/client.zig` | yours, written once: other credentials, such as a [login](sys.md), headers, the timeout |
+| `src/client.zig` | yours, written once: other credentials, such as a [login](cookbook.md#logging-users-in), headers, the timeout |
 | `src/cmd/`, `src/main.zig` | yours: `termancy cli add` puts commands beside the API's. `src/api/types.zig` has the API's types for them, to use with [`sys.http.Client`](sys.md#web-apis) |
 
 - **Where it goes:** the address in the description, or `--server`, or `SHOP_SERVER`.
