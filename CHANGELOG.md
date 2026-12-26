@@ -24,8 +24,9 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
 - **`cfg`:** layered configuration (defaults, files, profiles, environment, flags) decoded into
   structs, from TOML, YAML, JSON, ZON, dotenv, INI, KDL, HCL, CSV, and property lists. It says
   where a value came from and which line is wrong, edits files in place and keeps their
-  comments, reads secrets from the keychain or a password manager, encrypts files, reloads on
-  change, merges three ways, and checks against JSON Schemas; `cfg.lsp` is a language server.
+  comments, brings files from earlier versions up to date, reads secrets from the keychain or a
+  password manager, encrypts files, reloads on change, merges three ways, and checks against
+  JSON Schemas; `cfg.lsp` is a language server.
 - **`field`:** what a setting means (help, secret, bounds, checks), said once for flags and
   configuration.
 - **`term`:** styles, layout, Unicode widths and right-to-left text, a terminal emulator and
@@ -36,9 +37,9 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   press random keys. Over forty components, copied into your project with
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
 - **`sys`:** directories, processes stopped with what they started, retries, caches, rotating
-  logs, traces (OpenTelemetry), user services, and proxies; secure memory, sandboxed paths,
-  WebAuthn, USB security keys, and OAuth logins; an SSH server and client with SFTP and
-  forwarding, a browser terminal, and signed self-updates with patches.
+  logs, traces (OpenTelemetry), user services and schedules, and proxies; secure memory,
+  sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH server and client with
+  SFTP and forwarding, a browser terminal, and signed self-updates with patches.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cfg` to read, edit, check, and
   compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
   (scripted sessions as GIF, SVG, video, or `.cast`), and `explain`; `serve` and `ssh`;
