@@ -17,6 +17,8 @@ const ini = @import("ini.zig");
 const kdl = @import("kdl.zig");
 const hcl = @import("hcl.zig");
 const dotenv = @import("dotenv.zig");
+const csv = @import("csv.zig");
+const plist = @import("plist.zig");
 
 /// A place in the text.
 pub const Position = struct {
@@ -148,9 +150,23 @@ fn placesOf(arena: Allocator, format: Format, source: []const u8) ![]const Place
         .hcl => for (try hcl.spans(arena, source)) |s| {
             try out.append(arena, .{ .segments = s.path, .offset = s.offset });
         },
-        // shortcut: no spans for CSV and property lists, so their keys are not located and a
-        // problem in one names no line; add `spans` to them when that is wanted.
-        .csv, .tsv, .plist => {},
+        .plist => for (try plist.spans(arena, source)) |s| {
+            // The root has no key.
+            if (s.path.len == 0) continue;
+            try out.append(arena, .{ .segments = s.path, .offset = s.offset });
+        },
+        .csv, .tsv => {
+            const records = try csv.spans(arena, source, if (format == .csv) "," else "\t");
+            if (records.len > 0) for (records[1..], 0..) |record, i| {
+                const row = try std.fmt.allocPrint(arena, "{d}", .{i});
+                const segments = try arena.dupe([]const u8, &.{row});
+                try out.append(arena, .{ .segments = segments, .offset = record.start });
+                for (records[0].fields, record.places) |name, place| try out.append(arena, .{
+                    .segments = try arena.dupe([]const u8, &.{ row, name }),
+                    .offset = place[0],
+                });
+            };
+        },
     }
     return out.items;
 }
@@ -189,6 +205,16 @@ test "every format: a value, a nested value, and a missing key's table" {
     try expectAt(.kdl, "bind \"x\" { a 1; }\n", "bind.x.a", 1, 14);
     try expectAt(.hcl, "server \"a\" {\n  port = 70000\n}\n", "server.a.port", 2, 10);
     try expectAt(.dotenv, "A=1\nSERVER__PORT=70000\n", "server.port", 2, 14);
+    const list = "<plist>\n<dict>\n  <key>server</key>\n  <dict>\n    <key>port</key>\n" ++
+        "    <integer>70000</integer>\n  </dict>\n</dict>\n</plist>\n";
+    try expectAt(.plist, list, "server.port", 6, 5);
+    try expectAt(.plist, list, "server.host", 4, 3);
+    try expectAt(.csv, "\xEF\xBB\xBFhost,port\na,1\n\n\"b\nc\",x\n", "1.port", 5, 4);
+    try expectAt(.csv, "host,port\na,1\n", "0.user", 2, 1);
+    try expectAt(.tsv, "host\tport\na\t1\n", "0.port", 2, 3);
+    // The second of two nodes, and an item of a list.
+    try expectAt(.kdl, "hook { run 1; }\nhook { run 2; }\n", "hook.1.run", 2, 12);
+    try expectAt(.hcl, "a {\n  b = [1,\n    2]\n}\n", "a.b.1", 3, 5);
 }
 
 test "keys match as decoding matches them" {

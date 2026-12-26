@@ -736,17 +736,10 @@ test "mutated documents parse or fail cleanly" {
     }
 }
 
-/// Applies a random change to `doc`: to an existing leaf or a new key, a set or an unset.
-/// Returns whether the edit was made in place; checks the result when it was.
-fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !bool {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tree = format.parse(arena, doc, null) catch return false;
+/// The paths of the leaves of `tree`, and of what is in its arrays.
+fn allLeaves(arena: Allocator, tree: Value) !std.ArrayList([]const u8) {
     var leaves: std.ArrayList([]const u8) = .empty;
-    try tree.leafPaths(arena, "", &leaves);
-    // What is in the arrays too, a level at a time.
-    if (tree == .array) try leaves.append(arena, "");
+    if (tree == .array) try leaves.append(arena, "") else try tree.leafPaths(arena, "", &leaves);
     var at: usize = 0;
     while (at < leaves.items.len) : (at += 1) {
         const parent = leaves.items[at];
@@ -758,6 +751,17 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
         };
     }
     if (tree == .array) _ = leaves.orderedRemove(0);
+    return leaves;
+}
+
+/// Applies a random change to `doc`: to an existing leaf or a new key, a set or an unset.
+/// Returns whether the edit was made in place; checks the result when it was.
+fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !bool {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tree = format.parse(arena, doc, null) catch return false;
+    const leaves = try allLeaves(arena, tree);
     var key = if (leaves.items.len > 0 and random.uintLessThan(u8, 4) != 0)
         leaves.items[random.uintLessThan(usize, leaves.items.len)]
     else
@@ -1553,8 +1557,13 @@ test "fuzz: decode toml" {
 /// every format), and then at the start of that list or table.
 fn expectLocated(arena: Allocator, format: Format, doc: []const u8, seed: u64) !usize {
     const tree = format.parse(arena, doc, null) catch return 0;
+    // The items of a list have places of their own in these.
+    const items = switch (format) {
+        .kdl, .hcl, .csv, .tsv, .plist => true,
+        else => false,
+    };
     var leaves: std.ArrayList([]const u8) = .empty;
-    try tree.leafPaths(arena, "", &leaves);
+    if (items) leaves = try allLeaves(arena, tree) else try tree.leafPaths(arena, "", &leaves);
     for (leaves.items) |key| {
         const at = try locate.locate(arena, format, doc, key) orelse {
             report(format, seed, key, doc);
@@ -1567,6 +1576,10 @@ fn expectLocated(arena: Allocator, format: Format, doc: []const u8, seed: u64) !
             }
         } else false;
         if (at.exact) continue;
+        if (items) {
+            report(format, seed, key, doc);
+            return error.TestKeyNotLocatedExactly;
+        }
         const inline_start = at.offset < doc.len and
             std.mem.indexOfScalar(u8, ".{[", doc[at.offset]) != null;
         if (!in_list and !inline_start) {
@@ -1579,7 +1592,6 @@ fn expectLocated(arena: Allocator, format: Format, doc: []const u8, seed: u64) !
 
 test "every key of a document is located" {
     for (formats) |format| {
-        if (format == .csv or format == .tsv or format == .plist) continue; // No spans yet.
         const base: u64 = 0x10c4_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         var located: usize = 0;
         for (0..600) |i| {
