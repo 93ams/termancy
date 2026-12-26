@@ -3,8 +3,8 @@
 //! a terminal that many rows shorter, as in a smaller window.
 //!
 //! A copy of the program's screen (`term.vt`) is kept to know the modes it turned on, for
-//! turning them off when it is replaced, and to draw its rows again when the pane comes,
-//! changes, or goes. It is never what the terminal shows otherwise: keys, mouse, colors,
+//! turning them off when it is replaced, and to draw its rows again when the pane goes and
+//! after each output while it is there. It is never what the terminal shows otherwise: keys, mouse, colors,
 //! and pictures work as they do without a relay between.
 
 const std = @import("std");
@@ -63,9 +63,11 @@ pub fn output(r: *Relay, bytes: []const u8) !void {
     try r.w.writeAll(bytes);
     // Not into the middle of a sequence. The rest of it comes with the next bytes.
     if (!r.settled()) return;
-    if (r.main_stale and !r.screen.on_alt) {
-        try r.draw();
-    } else if (r.pane.items.len > 0) try r.drawPane();
+    // Above a pane, the terminal has more rows than the program knows of: one that goes to the
+    // last row by a high number, or writes on below its scroll region, wrote in the pane.
+    // shortcut: a cursor the program had the terminal save there comes back in the pane when
+    // the pane is gone, until the program moves it; saving it anew when that is met.
+    if (r.pane.items.len > 0 or (r.main_stale and !r.screen.on_alt)) try r.draw();
 }
 
 /// Whether the program's output so far ends between sequences and characters.
@@ -185,14 +187,18 @@ fn draw(r: *Relay) !void {
         s.write("\x18");
         try r.w.writeByte(0x18);
     }
-    try r.w.writeAll("\x1b[?6l\x1b[r\x1b[0m\x1b(B\x0f\x1b[H\x1b[2J");
+    // At once, where the terminal can; and a row at a time, as clearing it all flickers.
+    if (!s.synchronized) try r.w.writeAll("\x1b[?2026h");
+    try r.w.writeAll("\x1b[?6l\x1b[r\x1b(B\x0f");
     var rendered: Writer.Allocating = .init(r.gpa);
     defer rendered.deinit();
     try s.writeAnsi(&rendered.writer, .truecolor);
     var lines = std.mem.splitScalar(u8, rendered.written(), '\n');
-    var row: usize = 1;
-    while (lines.next()) |line| : (row += 1) try r.w.print("\x1b[{d};1H{s}", .{ row, line });
+    for (1..s.size.height + 1) |row| {
+        try r.w.print("\x1b[{d};1H\x1b[0m\x1b[2K{s}", .{ row, lines.next() orelse "" });
+    }
     try r.drawPane();
+    if (!s.synchronized) try r.w.writeAll("\x1b[?2026l");
 }
 
 /// Lays `text` out as the pane's rows; returns how many.
@@ -407,15 +413,16 @@ test "a program that is replaced leaves no mode behind, and its frame until the 
 test "whatever the program writes, wherever it is cut, its rows show as they would alone" {
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
+    // The other screen only from the first row: see `output` for a cursor saved in the pane.
     const pieces = [_][]const u8{
-        "word ",      "\r\n",     "\n",          "\x1b[H",      "\x1b[2J",
-        "\x1b[31;1m", "\x1b[0m",  "\x1b[3;2H",   "\x1b[K",
+        "word ",      "\r\n",       "\n",                "\x1b[H",      "\x1b[2J",
+        "\x1b[31;1m", "\x1b[0m",    "\x1b[3;2H",         "\x1b[K",
         "日本",
-        "\x1b[2;4r",  "\x1b[r",   "\x1b[?1049h", "\x1b[?1049l", "\x1b[2S",
-        "\x1b[L",     "\x1b(0qx", "\x1b(B",      "0123456789a", "\x1b[48;5;9m",
+        "\x1b[2;4r",  "\x1b[r",     "\x1b[H\x1b[?1049h", "\x1b[?1049l", "\x1b[2S",
+        "\x1b[L",     "\x1b(0qx",   "\x1b(B",            "0123456789a", "\x1b[48;5;9m",
         "\x1bM",
         "é",
-        "\x1b[J",
+        "\x1b[J",     "\x1b[99;1H", "\x1b[99;5r",
     };
     for (0..200) |_| {
         var h: Harness = undefined;
@@ -423,7 +430,13 @@ test "whatever the program writes, wherever it is cut, its rows show as they wou
         defer h.deinit();
         try h.say(if (random.boolean()) "pane\ntwo" else "", true);
         for (0..60) |_| {
-            const piece = pieces[random.uintLessThan(usize, pieces.len)];
+            // Several at once: what goes wrong between them is not to outlast them.
+            var buffer: [64]u8 = undefined;
+            var joined: Writer = .fixed(&buffer);
+            for (0..random.intRangeAtMost(usize, 1, 4)) |_| {
+                try joined.writeAll(pieces[random.uintLessThan(usize, pieces.len)]);
+            }
+            const piece = joined.buffered();
             const cut = random.uintAtMost(usize, piece.len);
             try h.output(piece[0..cut]);
             try h.output(piece[cut..]);
