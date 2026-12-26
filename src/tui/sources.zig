@@ -601,26 +601,27 @@ test "a followed symbolic link is polled, so its target's lines arrive" {
     defer tmp.cleanup();
     const io = testing.io;
     try tmp.dir.createDir(io, "real", .default_dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "real/app.log", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/app.log", .data = "there\n" });
     try tmp.dir.symLink(io, "real/app.log", "log", .{});
     var c: Collector([]u8) = .{};
     defer c.deinit();
     const Run = struct {
         fn run(dir: Io.Dir, sink: Sink([]u8)) !void {
-            const options: Follow = .{ .poll = .fromMilliseconds(2) };
+            // From the start: a line says when the follower is there, however slow the machine.
+            const options: Follow = .{ .poll = .fromMilliseconds(2), .existing = true };
             const gpa = testing.allocator;
             return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
         }
     };
     var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });
     defer _ = future.cancel(io) catch {};
-    try io.sleep(.fromMilliseconds(20), .awake);
+    try c.wait(1);
     const start = Io.Clock.awake.now(io);
     try append(tmp.dir, "via link\n");
-    try c.wait(1);
+    try c.wait(2);
     try testing.expect(start.durationTo(Io.Clock.awake.now(io)).toMilliseconds() < 2000);
     try testing.expectError(error.Canceled, future.cancel(io));
-    try expectLine("via link", c.items.items[0]);
+    try expectLine("via link", c.items.items[1]);
 }
 
 fn append(dir: Io.Dir, bytes: []const u8) !void {

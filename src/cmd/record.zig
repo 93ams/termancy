@@ -13,6 +13,8 @@ const session = @import("record/session.zig");
 const output = @import("record/output.zig");
 const themes = @import("record/theme.zig");
 const capture_zig = @import("record/capture.zig");
+const Player = @import("record/play.zig");
+const terminal = @import("ui/term.zig");
 const Io = std.Io;
 
 const RunFlags = struct {
@@ -27,6 +29,11 @@ const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields 
     .output = .{ .short = 'o' },
     .set = .{ .value_name = "setting" },
 } });
+
+const PlayFlags = struct { speed: f64 = 1 };
+const play_flags = cli.flags(PlayFlags, field.Set(.{field.Spec(PlayFlags){ .fields = .{
+    .speed = .{ .help = "Play this many times as fast", .checks = &.{ .min(0.1), .max(100) } },
+} }}), .{ .fields = .{ .speed = .{ .short = 's' } } });
 
 pub const command = cli.command(.{
     .name = "record",
@@ -53,6 +60,7 @@ pub const command = cli.command(.{
     \\termancy record demo.tape -o demo.svg -o golden.txt
     \\termancy record validate demo.tape
     \\termancy record session.cast -o session.gif --set "Theme Dracula"
+    \\termancy record play session.cast
     ,
     .subcommands = .{
         cli.command(.{
@@ -78,6 +86,17 @@ pub const command = cli.command(.{
             .args = .{ .min = 1, .max = 1, .usage = "<file.tape>" },
             .flags = capture_flags,
             .run = captureTape,
+        }),
+        cli.command(.{
+            .name = "play",
+            .summary = "Play an asciinema recording in this terminal",
+            .description =
+            \\Space pauses, left and right go back and on by 5 seconds, home starts over, and q
+            \\quits. A recording larger than the terminal is cut to it.
+            ,
+            .args = .{ .min = 1, .max = 1, .usage = "<file.cast>" },
+            .flags = play_flags,
+            .run = play,
         }),
         cli.command(.{
             .name = "themes",
@@ -134,6 +153,15 @@ fn readCast(ctx: *cli.Context, path: []const u8) !cast_zig.Cast {
         error.OutOfMemory => error.OutOfMemory,
         error.ParseFailed => ctx.fail("{s}:{d}: {s}", .{ path, diag.line, diag.message }),
     };
+}
+
+fn play(ctx: *cli.Context, flags: PlayFlags) !void {
+    var player: Player = try .init(ctx.gpa, try readCast(ctx, ctx.args[0]), flags.speed);
+    defer player.deinit();
+    if (try terminal.run(ctx, Player, &player, .{ .alt_screen = true })) {
+        return terminal.exitInterrupted(ctx);
+    }
+    if (player.out_of_memory) return error.OutOfMemory;
 }
 
 fn record(ctx: *cli.Context, flags: RunFlags) !void {
