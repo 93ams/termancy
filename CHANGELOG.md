@@ -37,7 +37,7 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
 - **`sys`:** directories, processes stopped with what they started, retries, caches, rotating
   logs, traces (OpenTelemetry), user services, and proxies; secure memory, sandboxed paths,
-  WebAuthn, and OAuth logins; an SSH server and client with SFTP and forwarding, a browser
+  WebAuthn, USB security keys, and OAuth logins; an SSH server and client with SFTP and forwarding, a browser
   terminal, and signed self-updates with patches.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cfg` to read, edit, check, and
   compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
