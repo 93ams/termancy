@@ -374,7 +374,7 @@ and no value of a file is shown.
   created when missing), with `edit.apply`, and reads the file again. It refuses a value
   the settings type would (`error.InvalidValue`: out of range, not a choice, a key the type
   does not have), and a change the format cannot make in place (`error.NotEditable`, naming
-  the format) unless `.rewrite` allows writing the whole file. `unsetInFile` removes one,
+  the format) unless `.rewrite` allows writing the whole file, which HCL cannot be. `unsetInFile` removes one,
   so the default applies again.
 - `cfg.edit.reformat` formats a file canonically while keeping its comments (TOML, ZON,
   dotenv, YAML).

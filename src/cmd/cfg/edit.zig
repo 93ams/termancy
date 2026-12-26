@@ -2,8 +2,8 @@
 //!
 //! The file is changed in place where `cfg.edit` can do it (any format, though not every
 //! change), keeping its comments and layout. Otherwise it is parsed, changed, and written back
-//! whole in its own format, with a warning when that loses comments. Either way the write is
-//! atomic.
+//! whole in its own format, with a warning when that loses comments; HCL, which cannot be, is
+//! left as it is, with an error. Either way the write is atomic.
 
 const std = @import("std");
 const cli = @import("cli");

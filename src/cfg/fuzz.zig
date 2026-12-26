@@ -736,6 +736,44 @@ test "mutated documents parse or fail cleanly" {
     }
 }
 
+/// Fails when setting a value took more of `doc` than `old`, the value that was there: a
+/// comment, or, for a new key, anything.
+fn expectSpliced(
+    arena: Allocator,
+    format: Format,
+    doc: []const u8,
+    edited: []const u8,
+    old: ?Value,
+    seed: u64,
+) !void {
+    const markers: []const []const u8 = switch (format) {
+        .kdl => &.{ "//", "/*", "/-" },
+        .hcl => &.{ "#", "//", "/*" },
+        .plist => &.{"<!--"},
+        .csv, .tsv => &.{},
+        // Adding to these can move a comma, or lay a table out again.
+        else => return,
+    };
+    const shorter = @min(doc.len, edited.len);
+    const start = std.mem.indexOfDiff(u8, doc, edited) orelse return;
+    var end: usize = 0;
+    while (end < shorter - start and
+        doc[doc.len - 1 - end] == edited[edited.len - 1 - end]) end += 1;
+    const gone = doc[start .. doc.len - end];
+    const lost = if (old) |value| blk: {
+        const text = try std.fmt.allocPrint(arena, "{f}", .{value});
+        break :blk for (markers) |marker| {
+            if (std.mem.indexOf(u8, gone, marker) != null and
+                std.mem.indexOf(u8, text, marker) == null) break true;
+        } else false;
+        // `<dict/>` and `{ }` open for their first entry.
+    } else std.mem.trim(u8, gone, " \t\r\n/").len > 0;
+    if (lost) {
+        report(format, seed, "the edit took more than the value", edited);
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// The paths of the leaves of `tree`, and of what is in its arrays.
 fn allLeaves(arena: Allocator, tree: Value) !std.ArrayList([]const u8) {
     var leaves: std.ArrayList([]const u8) = .empty;
@@ -780,6 +818,7 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
     if (trace) std.debug.print("{t} {d}: {s}\n", .{ format, seed, key });
     const edited = try edit.apply(arena, format, doc, change) orelse return false;
     // `apply` checks this itself; the test holds it to the contract independently.
+    if (change == .set) try expectSpliced(arena, format, doc, edited, tree.lookup(key), seed);
     const written_whole = switch (format) {
         .kdl, .hcl, .csv, .tsv, .plist => false,
         else => true,

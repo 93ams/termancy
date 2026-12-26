@@ -1157,7 +1157,8 @@ pub const FileEditOptions = struct {
     /// else the file loaded last.
     file: ?[]const u8 = null,
     /// Where the change cannot be made in place, write the whole file in its format,
-    /// losing its comments and layout, instead of failing with `error.NotEditable`.
+    /// losing its comments and layout, instead of failing with `error.NotEditable`. HCL
+    /// cannot be written so, and fails all the same.
     rewrite: bool = false,
 };
 
