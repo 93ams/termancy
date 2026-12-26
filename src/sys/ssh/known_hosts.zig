@@ -1,13 +1,14 @@
 //! OpenSSH's `known_hosts`: which host keys belong to which hosts. Lines are
-//! `[@revoked] patterns keytype base64 [comment]`; patterns are host names, `[host]:port`
+//! `[@revoked|@cert-authority] patterns keytype base64 [comment]`; patterns are host names, `[host]:port`
 //! for ports other than 22, wildcards (`*`, `?`), negations (`!pattern`), or one hashed
-//! name (`|1|salt|hmac`, as `HashKnownHosts` writes). `@cert-authority` lines are skipped
-//! (certificates are not supported).
+//! name (`|1|salt|hmac`, as `HashKnownHosts` writes). The key of a `@cert-authority` line
+//! signs the certificates of its hosts (`checkCertificate`), and is never a host's own.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const keys = @import("keys.zig");
+const certificate = @import("certificate.zig");
 const known_hosts = @This();
 const base64 = std.base64.standard;
 const HmacSha1 = std.crypto.auth.hmac.HmacSha1;
@@ -31,10 +32,10 @@ pub fn check(text: []const u8, host: []const u8, port: u16, key: keys.PublicKey)
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         const entry = parse(line) orelse continue;
-        if (!hostsMatch(entry.patterns, name)) continue;
+        if (entry.marker == .cert_authority or !hostsMatch(entry.patterns, name)) continue;
         const same = std.mem.eql(u8, entry.kind, key.algorithm()) and
             blobIs(entry.data, key.blob);
-        if (entry.revoked) {
+        if (entry.marker == .revoked) {
             if (same) return .revoked;
         } else if (same) {
             result = .known;
@@ -43,9 +44,52 @@ pub fn check(text: []const u8, host: []const u8, port: u16, key: keys.PublicKey)
     return result;
 }
 
+pub const CertificateError = certificate.CheckError || error{Revoked};
+
+/// Whether `cert` is good for `host` on `port` at `now` (seconds since the epoch): a
+/// `@cert-authority` line names the host and the key that signed it, `Certificate.checkHost`
+/// passes it, and neither that key nor the host's is `@revoked`. As ssh does, a line for the
+/// name alone counts on any port.
+pub fn checkCertificate(
+    text: []const u8,
+    host: []const u8,
+    port: u16,
+    cert: *const certificate.Certificate,
+    now: i64,
+) CertificateError!void {
+    const key = cert.key();
+    var trusted = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const entry = parse(line) orelse continue;
+        if (entry.marker == .none or !hostOrPortMatch(entry.patterns, host, port)) continue;
+        const signer = blobIs(entry.data, cert.signature_key);
+        switch (entry.marker) {
+            .none => unreachable,
+            .cert_authority => if (signer) {
+                trusted = true;
+            },
+            .revoked => if (signer or blobIs(entry.data, key.blob)) return error.Revoked,
+        }
+    }
+    if (!trusted) return error.UntrustedAuthority;
+    return cert.checkHost(host, now);
+}
+
+/// Whether `patterns` take `host` on `port`, or `host` alone.
+fn hostOrPortMatch(patterns: []const u8, host: []const u8, port: u16) bool {
+    for ([_]u16{ port, 22 }) |p| {
+        var buffer: [300]u8 = undefined;
+        if (hostsMatch(patterns, hostName(&buffer, host, p) orelse return false)) return true;
+    }
+    return false;
+}
+
 /// The key types `text` holds for `host` on `port` (as host key algorithms, the
 /// preferred first), then the rest of `all`, in `out`: offering the known kinds first keeps
-/// a server with several keys from showing one not on file.
+/// a server with several keys from showing one not on file. A host with a `@cert-authority`
+/// line gets the certificate algorithms before all, if `out` has room for
+/// `certificate.host_key_algorithms` beside `all`.
 pub fn algorithms(
     text: []const u8,
     host: []const u8,
@@ -55,12 +99,23 @@ pub fn algorithms(
 ) [][]const u8 {
     var name_buffer: [300]u8 = undefined;
     var n: usize = 0;
+    if (out.len >= all.len + certificate.host_key_algorithms.len) {
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            const entry = parse(line) orelse continue;
+            if (entry.marker != .cert_authority) continue;
+            if (!hostOrPortMatch(entry.patterns, host, port)) continue;
+            n = certificate.host_key_algorithms.len;
+            @memcpy(out[0..n], &certificate.host_key_algorithms);
+            break;
+        }
+    }
     if (hostName(&name_buffer, host, port)) |name| {
         for (all) |algorithm| {
             var lines = std.mem.splitScalar(u8, text, '\n');
             while (lines.next()) |line| {
                 const entry = parse(line) orelse continue;
-                if (entry.revoked or !hostsMatch(entry.patterns, name)) continue;
+                if (entry.marker != .none or !hostsMatch(entry.patterns, name)) continue;
                 if (!std.mem.eql(u8, entry.kind, keyType(algorithm))) continue;
                 out[n] = algorithm;
                 n += 1;
@@ -94,10 +149,12 @@ pub fn writeLine(w: *Io.Writer, host: []const u8, port: u16, key: keys.PublicKey
 }
 
 const Entry = struct {
-    revoked: bool,
+    marker: Marker,
     patterns: []const u8,
     kind: []const u8,
     data: []const u8,
+
+    const Marker = enum { none, revoked, cert_authority };
 };
 
 fn parse(raw: []const u8) ?Entry {
@@ -105,14 +162,18 @@ fn parse(raw: []const u8) ?Entry {
     if (line.len == 0 or line[0] == '#') return null;
     var fields = std.mem.tokenizeAny(u8, line, " \t");
     var first = fields.next() orelse return null;
-    var revoked = false;
+    var marker: Entry.Marker = .none;
     if (first[0] == '@') {
-        if (!std.mem.eql(u8, first, "@revoked")) return null;
-        revoked = true;
+        marker = if (std.mem.eql(u8, first, "@revoked"))
+            .revoked
+        else if (std.mem.eql(u8, first, "@cert-authority"))
+            .cert_authority
+        else
+            return null;
         first = fields.next() orelse return null;
     }
     return .{
-        .revoked = revoked,
+        .marker = marker,
         .patterns = first,
         .kind = fields.next() orelse return null,
         .data = fields.next() orelse return null,
@@ -219,6 +280,8 @@ pub const Verifier = struct {
     policy: Policy = .strict,
     /// What the file said, once checked (for messages).
     found: Match = .unknown,
+    /// Why the certificate the host showed was not taken, if it was not (for messages).
+    certificate_problem: ?CertificateError = null,
     /// Set when a new key was recorded.
     added: bool = false,
     /// The fingerprint of the key checked (for messages).
@@ -247,6 +310,32 @@ pub const Verifier = struct {
                 v.added = true;
                 return true;
             },
+        }
+    }
+
+    /// For `Client.Config.verify_host_certificate`: `known_hosts.checkCertificate`. A
+    /// certificate that is no good leaves the key in it, which passes only if the file has it
+    /// for the host (as ssh does too), and is never recorded.
+    pub fn checkCertificate(
+        context: ?*anyopaque,
+        cert: *const certificate.Certificate,
+    ) bool {
+        const v: *Verifier = @ptrCast(@alignCast(context.?));
+        const key = cert.key();
+        v.fingerprint = key.fingerprint(&v.fingerprint_buffer);
+        const text = v.read() catch return false;
+        defer v.gpa.free(text);
+        const now = Io.Timestamp.now(v.io, .real).toSeconds();
+        if (known_hosts.checkCertificate(text, v.host, v.port, cert, now)) |_| {
+            v.found = .known;
+            return true;
+        } else |err| {
+            v.certificate_problem = err;
+            v.found = if (err == error.Revoked)
+                .revoked
+            else
+                known_hosts.check(text, v.host, v.port, key);
+            return v.found == .known;
         }
     }
 

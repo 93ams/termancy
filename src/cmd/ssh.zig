@@ -780,8 +780,9 @@ const Remote = struct {
         };
         const known = try verifier.read();
         defer ctx.gpa.free(known);
+        const all = sys.ssh.transport.host_key_algorithms;
         // The client reads it again whenever it changes keys.
-        const preference = try ctx.arena.alloc([]const u8, 8);
+        const preference = try ctx.arena.alloc([]const u8, 2 * all.len);
         var asker: Asker = .{ .ctx = ctx, .user = hop.user, .host = host };
         const config: sys.ssh.Client.Config = .{
             .user = hop.user,
@@ -794,12 +795,13 @@ const Remote = struct {
             else
                 null,
             .verify_host_key = sys.ssh.known_hosts.Verifier.check,
+            .verify_host_certificate = sys.ssh.known_hosts.Verifier.checkCertificate,
             .context = &verifier,
             .host_key_algorithms = sys.ssh.known_hosts.algorithms(
                 known,
                 host,
                 hop.port,
-                &sys.ssh.transport.host_key_algorithms,
+                &all,
                 preference,
             ),
         };
@@ -812,7 +814,11 @@ const Remote = struct {
         };
         const new = connected catch |err| return switch (err) {
             error.HostKeyRejected => switch (verifier.found) {
-                .unknown => ctx.fail(
+                .unknown => if (verifier.certificate_problem) |problem| ctx.fail(
+                    "{s}: the host's certificate is not accepted ({t}), and its key {s} is " ++
+                        "not in {s}",
+                    .{ host, problem, verifier.fingerprint, known_path },
+                ) else ctx.fail(
                     "{s}: unknown host key {s}; check it, then run again with --accept-new " ++
                         "to record it in {s}",
                     .{ host, verifier.fingerprint, known_path },

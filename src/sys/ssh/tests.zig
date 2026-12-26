@@ -938,6 +938,7 @@ test "user certificates log in: for the keys of files and of the agent, and the 
 const Scripted = struct {
     listener: Io.net.Server,
     script: *const fn (t: *transport.Transport) anyerror!void,
+    host_certificate: ?[]const u8 = null,
     future: Io.Future(anyerror!void) = undefined,
 
     fn start(s: *Scripted) !void {
@@ -957,6 +958,7 @@ const Scripted = struct {
         var t: transport.Transport =
             .init(gpa, testing.io, &r.interface, &w.interface, hostKey(), "SSH-2.0-script");
         defer t.deinit();
+        t.host_certificate = s.host_certificate;
         try t.handshake();
         _ = try t.read();
         try say(&t, .{ transport.msg.service_accept, "ssh-userauth" });
@@ -1080,6 +1082,145 @@ test "a key, then the server's questions: several rounds, a wrong code tried aga
     _ = try client;
     try testing.expectEqual(3, answering.seen);
     try testing.expectEqual("hello".len * 2 + "welcome".len, answering.said);
+}
+
+test "host certificates: from an authority on file for the host, across a re-key" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = path_buffer[0..try tmp.dir.realPath(testing.io, &path_buffer)];
+    const path = try std.fs.path.join(arena, &.{ dir, "known_hosts" });
+
+    const ca = agentKey(3);
+    const ca_line = try keyLine(arena, ca);
+    const host_line = try keyLine(arena, hostKey());
+    const good: certificate.TestFields =
+        .{ .type = certificate.host_type, .principals = &.{ "gate.lan", "A.db.lan", "*" } };
+    var user_type = good;
+    user_type.type = certificate.user_type;
+    var expired = good;
+    expired.valid_before = 5;
+    var critical = good;
+    critical.critical = &.{.{ "force-command", "x" }};
+    var nobody = good;
+    nobody.principals = &.{};
+    const trusted = "@cert-authority *.db.lan,db.lan ";
+
+    const Want = union(enum) { in, out: known_hosts.CertificateError };
+    for ([_]struct { []const u8, []const []const u8, certificate.TestFields, Want }{
+        .{ "a.db.lan", &.{ trusted, ca_line }, good, .in },
+        // The authority is trusted for the host, but did not name it.
+        .{ "db.lan", &.{ trusted, ca_line }, good, .{ .out = error.PrincipalMismatch } },
+        // And the other way round.
+        .{ "gate.lan", &.{ trusted, ca_line }, good, .{ .out = error.UntrustedAuthority } },
+        .{ "a.db.lan", &.{ trusted, host_line }, good, .{ .out = error.UntrustedAuthority } },
+        .{ "a.db.lan", &.{ "* ", ca_line }, good, .{ .out = error.UntrustedAuthority } },
+        .{ "a.db.lan", &.{ trusted, ca_line }, user_type, .{ .out = error.NotHostCertificate } },
+        .{ "a.db.lan", &.{ trusted, ca_line }, expired, .{ .out = error.Expired } },
+        .{ "a.db.lan", &.{ trusted, ca_line }, critical, .{ .out = error.UnknownCriticalOption } },
+        .{ "a.db.lan", &.{ trusted, ca_line }, nobody, .{ .out = error.NoPrincipals } },
+        .{
+            "a.db.lan",
+            &.{ trusted, ca_line, "@revoked * ", ca_line },
+            good,
+            .{ .out = error.Revoked },
+        },
+        .{
+            "a.db.lan",
+            &.{ trusted, ca_line, "@revoked * ", host_line, "a.db.lan ", host_line },
+            good,
+            .{ .out = error.Revoked },
+        },
+        // No good as a certificate; the key itself is on file.
+        .{ "a.db.lan", &.{ trusted, ca_line, "a.db.lan ", host_line }, expired, .in },
+    }) |case| {
+        const host, const lines, const fields, const want = case;
+        const text = try std.mem.concat(arena, u8, lines);
+        errdefer std.debug.print("{s} with:\n{s}", .{ host, text });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "known_hosts", .data = text });
+        const shown = try certificate.buildForTest(arena, hostKey(), ca, fields);
+        const parsed = try certificate.parse(shown);
+        const checked = known_hosts.checkCertificate(text, host, 22, &parsed, 10);
+        if (want == .out) try testing.expectError(want.out, checked);
+
+        var verifier: known_hosts.Verifier = .{
+            .gpa = testing.allocator,
+            .io = testing.io,
+            .path = path,
+            .host = host,
+            .policy = .accept_new,
+        };
+        var config: Client.Config = .{
+            .user = "ivy",
+            .verify_host_key = known_hosts.Verifier.check,
+            .verify_host_certificate = known_hosts.Verifier.checkCertificate,
+            .context = &verifier,
+            // Asked for whatever the file says, as a client with other hosts' might.
+            .host_key_algorithms = &certificate.host_key_algorithms,
+        };
+        try testing.expectEqual(want == .in, try meetCertified(config, shown));
+        const kept = try tmp.dir.readFileAlloc(testing.io, "known_hosts", arena, .unlimited);
+        try testing.expectEqualStrings(text, kept);
+        // Nobody to check it: refused.
+        config.verify_host_certificate = null;
+        try testing.expect(!try meetCertified(config, shown));
+    }
+
+    // Only a host with an authority on file is asked for a certificate.
+    var out: [2 * transport.host_key_algorithms.len][]const u8 = undefined;
+    const text = try std.mem.concat(arena, u8, &.{ trusted, ca_line });
+    const all = &transport.host_key_algorithms;
+    const first = known_hosts.algorithms(text, "a.db.lan", 2222, all, &out)[0];
+    try testing.expectEqualStrings(certificate.host_key_algorithms[0], first);
+    try testing.expectEqual(all.len, known_hosts.algorithms(text, "x.lan", 22, all, &out).len);
+    // As ssh does, a line for the name counts on another port.
+    const parsed = try certificate.parse(try certificate.buildForTest(arena, hostKey(), ca, good));
+    try known_hosts.checkCertificate(text, "a.db.lan", 2222, &parsed, 10);
+}
+
+/// `type base64\n`
+fn keyLine(arena: std.mem.Allocator, key: keys.KeyPair) ![]const u8 {
+    var line: Io.Writer.Allocating = .init(arena);
+    try (try keys.PublicKey.parse(&key.publicBlob())).writeLine(&line.writer, "");
+    try line.writer.writeByte('\n');
+    return line.written();
+}
+
+/// Whether a client with `config` stays with a server that shows `shown` and lets anyone in,
+/// once the keys have been changed.
+fn meetCertified(config: Client.Config, shown: []const u8) !bool {
+    var s: Scripted = .{
+        .listener = undefined,
+        .script = struct {
+            fn script(t: *transport.Transport) anyerror!void {
+                _ = try Scripted.expectRequest(t, "none");
+                t.rekey = .{ .bytes = 1 };
+                try t.send(&.{transport.msg.ignore});
+                t.rekey = .{};
+                try Scripted.say(t, .{transport.msg.userauth_success});
+                _ = t.read() catch {};
+                try testing.expect(t.exchanges > 1);
+            }
+        }.script,
+        .host_certificate = shown,
+    };
+    try s.start();
+    defer s.listener.deinit(testing.io);
+    const connected = s.connect(config);
+    if (connected) |client| {
+        const same = std.mem.eql(u8, client.hostKey().blob, &hostKey().publicBlob());
+        client.close();
+        try s.future.await(testing.io);
+        try testing.expect(same);
+        return true;
+    } else |err| {
+        s.future.await(testing.io) catch {};
+        try testing.expectEqual(error.HostKeyRejected, err);
+        return false;
+    }
 }
 
 test "questions: nobody to answer, a server that asks without end, and too many prompts" {

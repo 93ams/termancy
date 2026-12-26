@@ -22,6 +22,7 @@ const cbor = @import("security/cbor.zig");
 const webauthn = @import("security/webauthn.zig");
 const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
+const known_hosts = @import("ssh/known_hosts.zig");
 const config = @import("ssh/config.zig");
 const Client = @import("ssh/Client.zig");
 const SftpClient = @import("ssh/SftpClient.zig");
@@ -285,6 +286,33 @@ test "fuzz: ssh ext-info" {
     try b.string("server-sig-algs");
     try b.names(&.{ "ssh-ed25519", "rsa-sha2-512" });
     try fuzzWith(fuzzExtInfo, &.{b.bytes()});
+}
+
+/// A `known_hosts` file of any bytes, by which no key becomes known that is not in it.
+fn fuzzKnownHosts(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    const blob = hostKey().publicBlob();
+    const key = keys.PublicKey.parse(&blob) catch unreachable;
+    if (known_hosts.check(text, "a.lan", 2222, key) == .known) {
+        var encoded: [68]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&encoded, &blob);
+        try testing.expect(std.mem.indexOf(u8, text, &encoded) != null);
+    }
+    const all = &transport.host_key_algorithms;
+    var out: [2 * all.len][]const u8 = undefined;
+    const offered = known_hosts.algorithms(text, "a.lan", 2222, all, &out).len;
+    try testing.expect(offered == all.len or offered == out.len);
+}
+
+test "fuzz: known_hosts" {
+    const line = "[a.lan]:2222 ssh-ed25519 " ++
+        "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n";
+    try fuzzWith(fuzzKnownHosts, &.{
+        line ++ "@revoked *,!b " ++ line,
+        "@cert-authority " ++ line,
+        "|1|lo5QFFugFU1HuklJ758Gj+QhPiQ=|ajbkt5dgCaUf5qpL5B/8HOuVlgE= ssh-rsa AAAA\n",
+    });
 }
 
 /// What a server asks lies inside its message, however many prompts it claims.

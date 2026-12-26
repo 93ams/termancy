@@ -69,6 +69,13 @@ pub const Config = struct {
     /// Whether `key` is the server's (as `KnownHosts.Verifier.check` decides); required,
     /// so that no host key is trusted without a decision.
     verify_host_key: *const fn (context: ?*anyopaque, key: keys.PublicKey) bool,
+    /// Whether the host certificate a server showed is good for it (as
+    /// `KnownHosts.Verifier.checkCertificate` decides), asked instead of `verify_host_key`
+    /// when `host_key_algorithms` offers those of certificates; null refuses them all.
+    verify_host_certificate: ?*const fn (
+        context: ?*anyopaque,
+        cert: *const certificate.Certificate,
+    ) bool = null,
     context: ?*anyopaque = null,
     /// The key to log in with (as `ssh -i`).
     identity: ?keys.PrivateKey = null,
@@ -222,8 +229,13 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.agent_socket = config.agent_socket;
     errdefer c.close();
     try c.transport.handshake();
-    const host_key = keys.PublicKey.parse(c.transport.peer_host_key.items) catch unreachable;
-    if (!config.verify_host_key(config.context, host_key)) {
+    const cert_blob = c.transport.peer_certificate.items;
+    const trusted = if (cert_blob.len > 0) trusted: {
+        const cert = certificate.parse(cert_blob) catch unreachable;
+        const verify = config.verify_host_certificate orelse break :trusted false;
+        break :trusted verify(config.context, &cert);
+    } else config.verify_host_key(config.context, c.hostKey());
+    if (!trusted) {
         c.transport.disconnect(.by_application, "host key rejected");
         return error.HostKeyRejected;
     }
@@ -250,7 +262,7 @@ pub fn close(c: *Client) void {
     c.gpa.destroy(c);
 }
 
-/// The server's host key, as checked.
+/// The server's host key, as checked (the one certified, if it showed a certificate).
 pub fn hostKey(c: *const Client) keys.PublicKey {
     return keys.PublicKey.parse(c.transport.peer_host_key.items) catch unreachable;
 }

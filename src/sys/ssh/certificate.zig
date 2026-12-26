@@ -1,4 +1,4 @@
-//! OpenSSH user certificates (PROTOCOL.certkeys): a key signed by a certificate authority,
+//! OpenSSH certificates (PROTOCOL.certkeys), first those of users: a key signed by a certificate authority,
 //! for some principals (user names), for a time, under some options, as `ssh-keygen -s ca
 //! -I id -n alice -V +1h key.pub` makes them. A server that trusts the CA (sshd's
 //! `TrustedUserCAKeys`) lets the key in as any of its principals.
@@ -12,6 +12,10 @@
 //! `source-address` (checked); any other critical option refuses the certificate. Its
 //! `permit-agent-forwarding`, `permit-port-forwarding`, and `permit-pty` extensions are
 //! returned as `Permits`, which `Server` holds the login to; other extensions are ignored.
+//!
+//! A host certificate (`ssh-keygen -h -s ca -I id -n db.lan key.pub`) is a server's key
+//! signed the same way, for host names. `known_hosts` decides which authorities are trusted
+//! for a host (`@cert-authority` lines), and `Certificate.checkHost` checks the rest.
 
 const std = @import("std");
 const Io = std.Io;
@@ -20,6 +24,15 @@ const keys = @import("keys.zig");
 
 /// What a certificate's type (and algorithm) adds to its key's.
 pub const suffix = "-cert-v01@openssh.com";
+
+/// The host key algorithms a client may offer to be shown a host certificate, best first.
+pub const host_key_algorithms = [_][]const u8{
+    "ssh-ed25519" ++ suffix,
+    "ecdsa-sha2-nistp256" ++ suffix,
+    "ecdsa-sha2-nistp384" ++ suffix,
+    "rsa-sha2-512" ++ suffix,
+    "rsa-sha2-256" ++ suffix,
+};
 
 pub const user_type = 1;
 pub const host_type = 2;
@@ -72,9 +85,7 @@ pub const Certificate = struct {
             any = true;
             if (std.mem.eql(u8, name, options.user)) break;
         } else return if (any) error.PrincipalMismatch else error.NoPrincipals;
-        if (options.now < 0 or @as(u64, @intCast(options.now)) < c.valid_after)
-            return error.NotYetValid;
-        if (@as(u64, @intCast(options.now)) >= c.valid_before) return error.Expired;
+        try c.checkTime(options.now);
         var checked: Checked = .{};
         var r: wire.Reader = .init(c.critical_options);
         while (!r.done()) {
@@ -98,6 +109,31 @@ pub const Certificate = struct {
             if (std.mem.eql(u8, name, "permit-pty")) p.pty = true;
         }
         return checked;
+    }
+
+    /// Checks everything of a host certificate but whether its authority, `signature_key`, is
+    /// trusted for the host: its type, the authority's signature, the validity window, and
+    /// `host` (without its port) among its principals, whole: a wildcard there is no match, as
+    /// under OpenSSH 10.0. No principals (which that ssh takes for any host) refuses it, and
+    /// so does any critical option, as there are none for hosts.
+    pub fn checkHost(c: *const Certificate, host: []const u8, now: i64) CheckError!void {
+        if (c.type != host_type) return error.NotHostCertificate;
+        const ca = keys.PublicKey.parse(c.signature_key) catch return error.UntrustedAuthority;
+        ca.verify(c.signature, c.signed) catch return error.BadSignature;
+        try c.checkTime(now);
+        if (c.critical_options.len > 0) return error.UnknownCriticalOption;
+        var it = c.principals();
+        var any = false;
+        while (it.next() catch return error.Malformed) |name| {
+            any = true;
+            if (std.ascii.eqlIgnoreCase(name, host)) return;
+        }
+        return if (any) error.PrincipalMismatch else error.NoPrincipals;
+    }
+
+    fn checkTime(c: *const Certificate, now: i64) CheckError!void {
+        if (now < 0 or @as(u64, @intCast(now)) < c.valid_after) return error.NotYetValid;
+        if (@as(u64, @intCast(now)) >= c.valid_before) return error.Expired;
     }
 };
 
@@ -143,6 +179,7 @@ pub const Permits = struct {
 
 pub const CheckError = error{
     NotUserCertificate,
+    NotHostCertificate,
     UntrustedAuthority,
     BadSignature,
     NoPrincipals,
@@ -262,19 +299,22 @@ fn unmapped(address: Io.net.IpAddress) Io.net.IpAddress {
 
 const testing = std.testing;
 
+/// What `buildForTest` puts in a certificate.
+pub const TestFields = struct {
+    type: u32 = user_type,
+    principals: []const []const u8 = &.{"alice"},
+    valid_after: u64 = 0,
+    valid_before: u64 = std.math.maxInt(u64),
+    critical: []const [2][]const u8 = &.{},
+    extensions: []const []const u8 = &.{},
+};
+
 /// Builds a certificate for `subject`, signed by `ca`; for tests.
 pub fn buildForTest(
     gpa: std.mem.Allocator,
     subject: keys.KeyPair,
     ca: keys.KeyPair,
-    fields: struct {
-        type: u32 = user_type,
-        principals: []const []const u8 = &.{"alice"},
-        valid_after: u64 = 0,
-        valid_before: u64 = std.math.maxInt(u64),
-        critical: []const [2][]const u8 = &.{},
-        extensions: []const []const u8 = &.{},
-    },
+    fields: TestFields,
 ) ![]u8 {
     var b: wire.Builder = .init(gpa);
     errdefer b.deinit();

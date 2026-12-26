@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
+const certificate = @import("certificate.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const X25519 = std.crypto.dh.X25519;
 const MlKem768 = std.crypto.kem.ml_kem.MLKem768;
@@ -131,6 +132,8 @@ pub const Transport = struct {
     role: Role = .server,
     /// A server's own key (unused by a client).
     host_key: keys.KeyPair,
+    /// A host certificate for it, shown to clients that ask for one.
+    host_certificate: ?[]const u8 = null,
     /// The version line this side sends.
     version: []const u8,
     peer_version_buffer: [255]u8 = undefined,
@@ -138,6 +141,9 @@ pub const Transport = struct {
     /// A client's view of the server's host key (its blob), set by the first exchange
     /// and held to by every later one; check it before trusting the connection.
     peer_host_key: std.ArrayList(u8) = .empty,
+    /// The host certificate it came in, when the algorithm agreed on is a certificate's;
+    /// `peer_host_key` is then the key it certifies. Not checked here either.
+    peer_certificate: std.ArrayList(u8) = .empty,
     /// The host key algorithms a client offers, best first.
     host_key_preference: []const []const u8 = &host_key_algorithms,
     send_seq: u32 = 0,
@@ -220,6 +226,7 @@ pub const Transport = struct {
         t.held.deinit(t.gpa);
         t.our_kexinit.deinit(t.gpa);
         t.peer_host_key.deinit(t.gpa);
+        t.peer_certificate.deinit(t.gpa);
         if (t.server_sig_algs) |list| t.gpa.free(list);
         std.crypto.secureZero(u8, std.mem.asBytes(&t.send_cipher));
         std.crypto.secureZero(u8, std.mem.asBytes(&t.recv_cipher));
@@ -526,7 +533,9 @@ pub const Transport = struct {
     }
 
     fn hostAlgorithms(t: *const Transport) []const []const u8 {
-        return if (t.role == .server) &.{"ssh-ed25519"} else t.host_key_preference;
+        if (t.role == .client) return t.host_key_preference;
+        const names = [_][]const u8{ "ssh-ed25519" ++ certificate.suffix, "ssh-ed25519" };
+        return if (t.host_certificate != null) &names else names[1..];
     }
 
     /// A key exchange: the first, or a re-key once the other side's KEXINIT came
@@ -589,7 +598,7 @@ pub const Transport = struct {
         }
         const hybrid = std.mem.eql(u8, kex, "mlkem768x25519-sha256");
         const h = if (server)
-            try t.serverExchange(kex_init, hybrid, &shared)
+            try t.serverExchange(kex_init, hybrid, host_algorithm, &shared)
         else
             try t.clientExchange(kex_init, hybrid, host_algorithm, &shared);
         if (first) t.session_id = h;
@@ -683,7 +692,13 @@ pub const Transport = struct {
     }
 
     /// The server's half: answers the client's key with ours, signed by the host key.
-    fn serverExchange(t: *Transport, k: Kex, hybrid: bool, shared: *wire.Builder) Error![32]u8 {
+    fn serverExchange(
+        t: *Transport,
+        k: Kex,
+        hybrid: bool,
+        host_algorithm: []const u8,
+        shared: *wire.Builder,
+    ) Error![32]u8 {
         const init_packet = try t.expect(msg.kex_init, k.first);
         var ir: wire.Reader = .init(init_packet[1..]);
         const q_c = try t.gpa.dupe(u8, ir.string() catch return error.ProtocolError);
@@ -713,12 +728,14 @@ pub const Transport = struct {
             try shared.mpint(&x);
             try q_s.appendSlice(t.gpa, &ephemeral.public_key);
         }
-        const host_blob = t.host_key.publicBlob();
-        const h = try t.exchangeHash(k, &host_blob, q_c, q_s.items, shared.bytes());
+        const plain_blob = t.host_key.publicBlob();
+        const certified = std.mem.endsWith(u8, host_algorithm, certificate.suffix);
+        const host_blob: []const u8 = if (certified) t.host_certificate.? else &plain_blob;
+        const h = try t.exchangeHash(k, host_blob, q_c, q_s.items, shared.bytes());
         var reply: wire.Builder = .init(t.gpa);
         defer reply.deinit();
         try reply.byte(msg.kex_reply);
-        try reply.string(&host_blob);
+        try reply.string(host_blob);
         try reply.string(q_s.items);
         try reply.string(&t.host_key.sign(&h));
         try t.sendDuringKex(reply.bytes());
@@ -759,8 +776,19 @@ pub const Transport = struct {
         const host_blob = r.string() catch return error.ProtocolError;
         const q_s = r.string() catch return error.ProtocolError;
         const signature = r.string() catch return error.ProtocolError;
-        const host = keys.PublicKey.parse(host_blob) catch return error.KeyExchangeFailed;
-        if (!host.signsAs(host_algorithm)) return error.KeyExchangeFailed;
+        // A certificate only where one was agreed on, so none comes unasked.
+        const certified = std.mem.endsWith(u8, host_algorithm, certificate.suffix);
+        const cert = if (certified)
+            certificate.parse(host_blob) catch return error.KeyExchangeFailed
+        else
+            undefined;
+        const host = if (certified)
+            cert.key()
+        else
+            keys.PublicKey.parse(host_blob) catch return error.KeyExchangeFailed;
+        const suffix_len = if (certified) certificate.suffix.len else 0;
+        if (!host.signsAs(host_algorithm[0 .. host_algorithm.len - suffix_len]))
+            return error.KeyExchangeFailed;
         const ct_len = MlKem768.ciphertext_length;
         if (q_s.len != @as(usize, if (hybrid) ct_len + 32 else 32)) return error.KeyExchangeFailed;
         const x = X25519.scalarmult(ephemeral.secret_key, q_s[q_s.len - 32 ..][0..32].*) catch
@@ -776,9 +804,10 @@ pub const Transport = struct {
         } else try shared.mpint(&x);
         const h = try t.exchangeHash(k, host_blob, q_c.items, q_s, shared.bytes());
         host.verify(signature, &h) catch return error.KeyExchangeFailed;
-        if (k.first)
-            try t.peer_host_key.appendSlice(t.gpa, host_blob)
-        else if (!std.mem.eql(u8, t.peer_host_key.items, host_blob))
+        if (k.first) {
+            try t.peer_host_key.appendSlice(t.gpa, host.blob);
+            if (certified) try t.peer_certificate.appendSlice(t.gpa, host_blob);
+        } else if (!std.mem.eql(u8, t.peer_host_key.items, host.blob))
             return error.KeyExchangeFailed;
         return h;
     }
