@@ -32,7 +32,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 | 1 | the command failed (message on stderr). `cfg validate`, `cfg fmt --check`, `cfg diff`, `cli compat`, `cli test`, and `ui confirm` also use 1 for "no" |
 | 2 | usage error: unknown command or flag, invalid value, missing argument, a flag a non-interactive run must pass (message and `Run '... --help'` on stderr) |
 | 124 | `ui`: `--timeout` passed (`timed out` on stderr), as timeout(1) |
-| 126, 127 | `ui spin`, `trace`: the command could not be run (126) or was not found (127), as in sh(1) |
+| 126, 127 | `ui spin`, `trace`, `mcp` (127): the command could not be run (126) or was not found (127), as in sh(1) |
 | 130 | interrupted (Ctrl-C) |
 | the command's | `ui spin -- command`, `trace -- command`: the status of the command they ran |
 | 141 | standard output was closed early (`termancy ... \| head`); nothing more is printed |
@@ -47,7 +47,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 - Progress (`update`, and `tui add` with several components) goes to stderr: a
   line per finished step when stderr is not a terminal (`✓ <step>`, `✗ <step>` for the
   one that failed), nothing with `-q`. It is for people, not part of this contract.
-- `dirs`, `info`, `tui list`, and `trace` take `-o text|json|yaml|jsonl`: the
+- `dirs`, `info`, `tui list`, `trace`, and `mcp` take `-o text|json|yaml|jsonl`: the
   objects below as JSON, the same as YAML, or on one line (`jsonl`). Under `-o json` and
   `-o jsonl` their errors are one JSON object on stderr, `{"error": string, "hint":
   string}`, with `hint` only for usage errors. That holds for usage errors found while
@@ -138,6 +138,17 @@ Then standard output has this alone: what the command after `--` prints on its s
 goes to standard error (unless standard output is a terminal). The exit status is that of the
 command, or for a file 1 when it has no spans. Text output is for people, not part of this
 contract.
+
+## `termancy mcp`
+
+`mcp tools -o json` is the array of tools and `mcp call -o json` the result, with the names MCP
+gives their fields: `name`, `title`, `description`, `inputSchema`, `outputSchema`, `annotations`;
+and `content`, `structuredContent`, `isError`. A field the server left out is left out, except
+that `annotations`, `content`, and `isError` are always there. Text other than ASCII is escaped,
+and `-o yaml` prints the same as `json`. A call whose tool failed prints its result all the same
+and exits with 1, as does everything else that goes wrong with the server. Text output is
+*script-stable* for `call`: the text the tool returned, a line for each block that is not text,
+and without escape sequences.
 
 ## `termancy tui`
 

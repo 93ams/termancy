@@ -167,6 +167,7 @@ What it serves starts processes. What each part of a request lets a caller do:
 | `Mcp-Session-Id` | for clients of older revisions: a random name, and only that; it is no credential. It keeps one client's `notifications/cancelled` from another's calls |
 | the message | what [`cli.mcp`](cli.md#mcp) takes: the arguments of the commands with `.mcp`, checked by the command's own parser, each passed as one argument of a process, never through a shell |
 | hanging up | cancels the call, for every revision |
+| anything else | nothing: `Mcp-Param-*` (no command's schema asks for one), `Last-Event-ID`, cookies, and what proxies say of the client (`X-Forwarded-For`) are not read |
 
 There is no TLS: anywhere but on the loopback the token would cross the network as it is. Put a
 reverse proxy that adds TLS in front, leave the server on the loopback, and name the public host
@@ -201,7 +202,11 @@ const log = try result.as(Log, arena); // or result.content, result.structured, 
   `.progress` hears how far it is. `resources` and `read` do the same for resources.
 - A tool that fails is a result with `is_error`. A server that answers with an error is
   `error.Refused`, with its code and message in `client.failure`.
+- When `start` or `connect` fails there is no client to ask: `.why`, a writer, is told what the
+  server said.
 - One request at a time: a client belongs to one task.
+- A server from before 2026-07-28 is first asked something it does not know. Those made with the
+  official SDKs take that well; one that ends over it cannot be used (`error.Closed`).
 - **A server is not trusted.** A message, and a list with all its pages, is at most 16 MiB
   (`.max_message`); JSON is at most 128 deep; what is not an answer to the question is skipped.
   Texts are as the server sent them, so print them with `{f}` of a `Result`, a `Failure`, or
