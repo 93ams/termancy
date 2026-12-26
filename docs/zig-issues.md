@@ -681,7 +681,8 @@ Such an answer ends with its headers, whatever they say (RFC 9112, section 6.3),
 send it without a `Content-Length`. std takes that to mean a body up to the end of the
 connection: reading it, or `Request.deinit`, which reads what is left of one, waits until the
 server closes the connection. Python's `http.server` with `protocol_version = "HTTP/1.1"`,
-asked with `If-None-Match`, held `deinit` for 24 seconds; the answer itself had come at once.
+asked with `If-None-Match`, held `deinit` for 24 seconds; the answer itself had come at once. A 204 from
+Go held it until the server's idle timeout.
 
 termancy sets `request.reader.state = .ready` after the head of such an answer
 (`src/sys/http/Client.zig`, `src/sys/distribution/download.zig`, `src/cfg/http.zig`).

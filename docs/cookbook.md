@@ -151,7 +151,8 @@ else
   behind a cursor in the body, a loop of your own (see `Client.pages`);
 - `.cache = .in(cache)`, with a `sys.Cache`, asks whether an answer is still right rather than
   for all of it. It keeps answers in files: say so in your docs, if they are private;
-- without a proxy, a self-signed certificate is trusted by adding it to `http.ca_bundle`.
+- `timeout` is for one attempt, and for a stream only up to its first byte: canceling the task
+  ends any call.
 
 An answer that is written as you wait comes as server-sent events:
 
