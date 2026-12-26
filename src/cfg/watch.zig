@@ -207,6 +207,36 @@ test "a watch reports the first value, a change, a failure once, and the fix" {
     try testing.expectEqual(4, (try watch.poll(io)).?.value.value.port);
 }
 
+test "a cancel that comes while a file is checked for changes is not lost" {
+    const Canceling = struct {
+        var asked_again: usize = 0;
+
+        fn statFile(
+            _: ?*anyopaque,
+            _: Io.Dir,
+            _: []const u8,
+            _: Io.Dir.StatFileOptions,
+        ) Io.Dir.StatFileError!Io.File.Stat {
+            return error.Canceled;
+        }
+
+        fn recancel(_: ?*anyopaque) void {
+            asked_again += 1;
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.toml", .data = "port = 1\n" });
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(testing.io, tmp.dir, "app.toml", null, null);
+    var vtable = testing.io.vtable.*;
+    vtable.dirStatFile = Canceling.statFile;
+    vtable.recancel = Canceling.recancel;
+    _ = config.changed(.{ .userdata = testing.io.userdata, .vtable = &vtable });
+    try testing.expectEqual(1, Canceling.asked_again);
+}
+
 test "run hands updates to the sink and stops when it fails" {
     const io = testing.io;
     var config: Config = .init(testing.allocator);

@@ -268,6 +268,9 @@ git history.
 
 ### Added
 
+- `termancy record play <file.cast>` plays an asciinema recording in this terminal
+  (`--speed`; space pauses, left and right jump 5 seconds). What is drawn is the emulated
+  screen, so a recording cannot write your clipboard.
 - **`termancy cfg lsp` and `cfg.lsp`:** a language server for configuration files: problems,
   completion, and hover from a JSON Schema on this machine; values are never shown.
 - **Starter files name their schema,** so that editors check them: `cfg init --schema` and
@@ -1096,6 +1099,8 @@ From a review before the repository went public:
 
 ### Fixed
 
+- Canceling a watcher that polls (a symbolic link's target, a network drive), or `cfg.watch`,
+  just as it looked at a file could be lost, and the wait for it to end never returned.
 - **SSH: nothing is sent on a channel after its close,** which could end or hang the next one.
 - **`cfg.http.Remote` sends its `headers`,** `Authorization` included, which it never did, and
   drops them when a redirect leaves the server.

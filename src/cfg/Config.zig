@@ -624,7 +624,10 @@ pub fn loadVariants(
     for (variants) |variant| {
         if (variant.len == 0) continue;
         const other = try variantPath(config.arena.allocator(), file_path, variant);
-        dir.access(io, other, .{}) catch continue;
+        dir.access(io, other, .{}) catch |err| {
+            keepCancel(io, err);
+            continue;
+        };
         try config.loadFile(io, dir, other, named, diag);
         found += 1;
     }
@@ -785,8 +788,17 @@ fn readFile(
     };
 }
 
+/// For a failure not passed on: a cancel comes only once, so one among them is asked for
+/// again, and the next call that can be canceled is.
+fn keepCancel(io: Io, err: anyerror) void {
+    if (err == error.Canceled) io.recancel();
+}
+
 fn stampOf(io: Io, dir: Io.Dir, file_path: []const u8) ?FileSource.Stamp {
-    const stat = dir.statFile(io, file_path, .{}) catch return null;
+    const stat = dir.statFile(io, file_path, .{}) catch |err| {
+        keepCancel(io, err);
+        return null;
+    };
     return .{ .size = stat.size, .mtime = stat.mtime.nanoseconds, .inode = stat.inode };
 }
 
@@ -840,7 +852,10 @@ fn filesChanged(config: *Config, io: Io) bool {
 
 /// Whether the file holds bytes of `digest`; unreadable counts as not.
 fn sameBytes(io: Io, dir: Io.Dir, file_path: []const u8, digest: [32]u8) bool {
-    var file = dir.openFile(io, file_path, .{}) catch return false;
+    var file = dir.openFile(io, file_path, .{}) catch |err| {
+        keepCancel(io, err);
+        return false;
+    };
     defer file.close(io);
     var reader_buf: [4096]u8 = undefined;
     var reader = file.reader(io, &reader_buf);
@@ -848,7 +863,10 @@ fn sameBytes(io: Io, dir: Io.Dir, file_path: []const u8, digest: [32]u8) bool {
     var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
     var total: u64 = 0;
     while (true) {
-        const n = reader.interface.readSliceShort(&buf) catch return false;
+        const n = reader.interface.readSliceShort(&buf) catch {
+            if (reader.err) |err| keepCancel(io, err);
+            return false;
+        };
         if (n == 0) break;
         total += n;
         if (total > max_file_size) return false;
@@ -1468,7 +1486,10 @@ fn findIn(
         for (format.extensions()) |ext| {
             const name = try std.mem.concat(a, u8, &.{ options.name, ext });
             const candidate = try joinPath(a, dir, name);
-            Io.Dir.cwd().access(io, candidate, .{}) catch continue;
+            Io.Dir.cwd().access(io, candidate, .{}) catch |err| {
+                keepCancel(io, err);
+                continue;
+            };
             return candidate;
         }
     }

@@ -49,13 +49,22 @@ const Entry = struct {
     stamp: ?Stamp = null,
 };
 
+/// For a failure not passed on: a cancel comes only once, so one among them is asked for
+/// again, and the next call that can be canceled is.
+fn keepCancel(io: Io, err: anyerror) void {
+    if (err == error.Canceled) io.recancel();
+}
+
 const Stamp = struct {
     size: u64,
     mtime: i96,
     inode: Io.File.INode,
 
-    fn of(io: Io, dir: Io.Dir, sub_path: []const u8) ?Stamp {
-        const stat = dir.statFile(io, sub_path, .{}) catch return null;
+    fn of(io: Io, dir: Io.Dir, sub_path: []const u8) Io.Cancelable!?Stamp {
+        const stat = dir.statFile(io, sub_path, .{}) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => return null,
+        };
         return .{ .size = stat.size, .mtime = stat.mtime.nanoseconds, .inode = stat.inode };
     }
 
@@ -111,7 +120,7 @@ pub const Watcher = struct {
                 else => null,
             };
         }
-        if (w.native == null) _ = w.restamp(io);
+        if (w.native == null) _ = w.restamp(io) catch |err| keepCancel(io, err);
         return w;
     }
 
@@ -139,13 +148,13 @@ pub const Watcher = struct {
                     error.Unwatched => {
                         n.deinit(io, w.gpa);
                         w.native = null;
-                        _ = w.restamp(io);
+                        _ = try w.restamp(io);
                         return true;
                     },
                 };
                 return changed;
             }
-            if (w.restamp(io)) return true;
+            if (try w.restamp(io)) return true;
             const left = deadline.durationFromNow(io).raw;
             if (left.nanoseconds <= 0) return false;
             try io.sleep(shorter(left, w.options.poll), .awake);
@@ -153,10 +162,10 @@ pub const Watcher = struct {
     }
 
     /// Stats every path again; true when any differs from the last look.
-    fn restamp(w: *Watcher, io: Io) bool {
+    fn restamp(w: *Watcher, io: Io) Io.Cancelable!bool {
         var changed = false;
         for (w.entries) |*e| {
-            const now = Stamp.of(io, e.dir, e.sub_path);
+            const now = try Stamp.of(io, e.dir, e.sub_path);
             if (!Stamp.eql(now, e.stamp)) changed = true;
             e.stamp = now;
         }
@@ -205,8 +214,10 @@ const Inotify = struct {
         const wds = try gpa.alloc(i32, entries.len);
         errdefer gpa.free(wds);
         for (entries, wds) |e, *wd| {
-            const dir = e.dir.realPathFileAlloc(io, parentOf(e.sub_path), gpa) catch |err|
+            const dir = e.dir.realPathFileAlloc(io, parentOf(e.sub_path), gpa) catch |err| {
+                keepCancel(io, err);
                 return if (err == error.OutOfMemory) error.OutOfMemory else error.Unsupported;
+            };
             defer gpa.free(dir);
             if (isNetwork(dir)) return error.Unsupported;
             const added = linux.inotify_add_watch(fd, dir, mask);
@@ -348,7 +359,10 @@ const Kqueue = struct {
         var opened: usize = 0;
         errdefer for (dirs[0..opened]) |d| d.close(io);
         for (entries, dirs) |e, *d| {
-            d.* = e.dir.openDir(io, parentOf(e.sub_path), .{}) catch return error.Unsupported;
+            d.* = e.dir.openDir(io, parentOf(e.sub_path), .{}) catch |err| {
+                keepCancel(io, err);
+                return error.Unsupported;
+            };
             opened += 1;
             if (!register(kq, d.handle)) return error.Unsupported;
         }
@@ -383,7 +397,10 @@ const Kqueue = struct {
     fn reopen(n: *Kqueue, io: Io, entries: []Entry) void {
         for (entries, n.files) |e, *f| {
             if (f.*) |file| file.close(io);
-            f.* = e.dir.openFile(io, e.sub_path, .{}) catch null;
+            f.* = e.dir.openFile(io, e.sub_path, .{}) catch |err| none: {
+                keepCancel(io, err);
+                break :none null;
+            };
             if (f.*) |file| if (!register(n.kq, file.handle)) {
                 file.close(io);
                 f.* = null;
@@ -439,8 +456,10 @@ const Windows = struct {
         for (entries, handles) |e, *h| {
             // shortcut: network shares are watched like local folders; poll them if their
             // notifications prove unreliable.
-            const dir = e.dir.realPathFileAlloc(io, parentOf(e.sub_path), gpa) catch |err|
+            const dir = e.dir.realPathFileAlloc(io, parentOf(e.sub_path), gpa) catch |err| {
+                keepCancel(io, err);
                 return if (err == error.OutOfMemory) error.OutOfMemory else error.Unsupported;
+            };
             defer gpa.free(dir);
             const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, dir) catch |err|
                 return if (err == error.OutOfMemory) error.OutOfMemory else error.Unsupported;
@@ -585,6 +604,37 @@ test "canceling a wait" {
     var future = try testing.io.concurrent(Wait.run, .{&f.watcher});
     try testing.io.sleep(.fromMilliseconds(20), .awake);
     try testing.expectError(error.Canceled, future.cancel(testing.io));
+}
+
+test "a cancel that comes while a path is looked at is not lost" {
+    const Canceling = struct {
+        var asked_again: usize = 0;
+
+        fn statFile(
+            _: ?*anyopaque,
+            _: Io.Dir,
+            _: []const u8,
+            _: Io.Dir.StatFileOptions,
+        ) Io.Dir.StatFileError!Io.File.Stat {
+            return error.Canceled;
+        }
+
+        fn recancel(_: ?*anyopaque) void {
+            asked_again += 1;
+        }
+    };
+    var vtable = testing.io.vtable.*;
+    vtable.dirStatFile = Canceling.statFile;
+    vtable.recancel = Canceling.recancel;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "f" }};
+    var w: Watcher = try .init(io, testing.allocator, &paths, .{ .native = false });
+    defer w.deinit(io);
+    // `init` has no way to say so: the next call is canceled instead.
+    try testing.expectEqual(1, Canceling.asked_again);
+    try testing.expectError(error.Canceled, w.wait(io, .fromMilliseconds(1)));
 }
 
 test "a path that does not exist yet is seen when it is made" {
