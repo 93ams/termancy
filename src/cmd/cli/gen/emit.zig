@@ -225,7 +225,8 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
         \\//! The types of the API, for commands of your own: `sys.http.Client.json` reads an answer
         \\//! into one, and `std.json.Stringify` with `.emit_null_optional_fields = false` writes a
         \\//! body. Bytes stay in base64, as JSON has them. Read them with
-        \\//! `.ignore_unknown_fields = true`: an API may add some at any time.
+        \\//! `.ignore_unknown_fields = true`: an API may add some at any time. A name that an enum
+        \\//! here does not have is an error.
         \\//!
         \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited.
         \\
