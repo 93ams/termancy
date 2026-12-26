@@ -92,8 +92,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `.watch` and `Command.Watch`: new, they stay outside until they have been used for a release.
 - `.from_file` and `.reads_stdin` (`Flag.from_file`, `Flag.file_of`, `Command.reads_stdin`,
   `App.Environment.stdin`): new, they stay outside until they have been used for a release.
-- `cli.mcp`, `.mcp`, `Command.Mcp`, and `Context.progress`: new, they stay outside until
-  they have been used for a release. The protocol's own revisions may be added and dropped in any release.
+- `cli.mcp`, `.mcp`, `Command.Mcp`, `Context.progress`, and `sys.mcp`: new, they stay outside
+  until they have been used for a release. The protocol's own revisions may be added and dropped
+  in any release.
 - `cli.compat`, `cli.transcript`, and `cli.testing.checkTranscript` (`TranscriptOptions`): new,
   they stay outside until they have been used for a release. What counts as breaking may be
   refined in any release.

@@ -142,6 +142,77 @@ network.
 | `http.Trace` | `.trace = .to(ctx.err)`: requests and answers as they go, for a `--debug-http`, with credentials and what is named like one redacted |
 | `http.sse` | the parser of server-sent events alone, as the WHATWG has it: pieces of any size in, events out |
 
+## MCP
+
+The Model Context Protocol, from both sides. The tools of a `cli` app are served over standard
+input and output by [`cli.mcp`](cli.md#mcp), without `sys`.
+
+### Serving over HTTP
+
+`mcp.Server` is the Streamable HTTP transport for `cli.mcp.serveOver` ([how to put them
+together](cli.md#over-http)): one path, a message per POST, the answer as JSON or, with
+progress or when it takes a while, as server-sent events. Revisions 2026-07-28, 2025-11-25,
+and 2025-06-18. By default it listens on `127.0.0.1` and wants a token made at the start.
+
+What it serves starts processes. What each part of a request lets a caller do:
+
+| | |
+|---|---|
+| the connection | nothing before its head is complete, within 30 seconds; the 65th at once gets 503. One request per connection |
+| `Host` | must be an IP address, `localhost`, or one of `.hosts`, or 421: a name that a web page had point at this machine does not get in |
+| `Origin` | absent, or the same host and port as `Host`, or 403. There is no CORS: no other site's page can call |
+| `Authorization` | `Bearer` and the token, compared in constant time, or 401. It is in no URL and no log. `.auth = .{ .custom = ... }` asks your own function, which sees the whole head, instead: to check an authorization server's tokens, say, their audience included; it answers `.allow`, `.unauthorized` with a challenge, or `.forbidden`. It says who may call, not what: every caller has every tool |
+| the path, method, `Content-Type`, `Accept`, `Content-Length` | `.path`, POST, JSON, both forms of answer, and at most 4 MiB, or 404, 405, 415, 406, 413. A length beside `Transfer-Encoding`, or two lengths, is refused, as a proxy may read it another way |
+| `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` | since 2026-07-28 they repeat what the message says, and must say the same: a proxy may have decided by them |
+| `Mcp-Session-Id` | for clients of older revisions: a random name, and only that; it is no credential. It keeps one client's `notifications/cancelled` from another's calls |
+| the message | what [`cli.mcp`](cli.md#mcp) takes: the arguments of the commands with `.mcp`, checked by the command's own parser, each passed as one argument of a process, never through a shell |
+| hanging up | cancels the call, for every revision |
+
+There is no TLS: anywhere but on the loopback the token would cross the network as it is. Put a
+reverse proxy that adds TLS in front, leave the server on the loopback, and name the public host
+in `.hosts` when the proxy passes it on. The proxy must not buffer answers, or progress comes
+late.
+
+Not there: the GET stream and resuming one (405, as the protocol allows), subscriptions, and
+OAuth's discovery documents, for which the proxy or `.custom` with its `WWW-Authenticate` is the
+place.
+
+### Calling a server
+
+```zig
+var environ = try sys.mcp.Client.environment(gpa, init.environ_map);
+defer environ.deinit();
+const argv = &.{ "mcp-server-git", "-r", "." };
+const client = try sys.mcp.Client.start(gpa, io, argv, &environ, .{ .name = "app" });
+defer client.close();
+for (try client.tools(arena)) |tool| ...
+const result = try client.call(arena, "git_log", .{ .max_count = 3 }, .{});
+const log = try result.as(Log, arena); // or result.content, result.structured, "{f}"
+```
+
+- `start` runs a server and speaks to it over its standard input and output; `close` stops it
+  with everything it started. `connect(gpa, .{ .client = &http, .base_url = url, .auth = ... },
+  .{})` reaches one over HTTP by a [`sys.http.Client`](#web-apis), so with its rules: credentials
+  stay with the scheme, host, and port of the URL whatever it redirects to, and never go over
+  plain http except to this machine. The revision is agreed on: 2026-07-28, or back to 2024-11-05
+  over standard input and output and 2025-03-26 over HTTP.
+- `tools` lists all pages. `call` takes a struct or a `std.json.Value`; `callText`, JSON.
+  `.timeout` (one minute unless you say) and canceling the task end a call and tell the server;
+  `.progress` hears how far it is. `resources` and `read` do the same for resources.
+- A tool that fails is a result with `is_error`. A server that answers with an error is
+  `error.Refused`, with its code and message in `client.failure`.
+- One request at a time: a client belongs to one task.
+- **A server is not trusted.** A message, and a list with all its pages, is at most 16 MiB
+  (`.max_message`); JSON is at most 128 deep; what is not an answer to the question is skipped.
+  Texts are as the server sent them, so print them with `{f}` of a `Result`, a `Failure`, or
+  `Client.shown(text)`, which leave out what a terminal would obey. A tool's description and its
+  hints (`read_only`) are claims: ask before you run one. Give a server you start
+  `Client.environment`, which has `PATH`, `HOME`, and the like, and the secrets it needs, not
+  your whole environment: it is a program that runs as you.
+- Not there: what a server can ask of a client (sampling, roots, and elicitation: such a call is
+  `error.InputRequired`, or the server hears that there is no such method), prompts,
+  subscriptions, resuming a stream that broke (`error.Closed`), and signing in with OAuth.
+
 ## Distribution
 
 | | |

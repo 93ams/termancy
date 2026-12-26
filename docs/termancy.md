@@ -29,6 +29,7 @@ termancy md README.md                          # read Markdown in a reader (glow
 termancy record demo.tape                      # a terminal session as a GIF (vhs)
 termancy freeze main.zig --window -o main.png  # an image of code (freeze)
 termancy trace -- ./app build                  # where a run spent its time (OpenTelemetry)
+termancy mcp tools -- npx some-mcp-server      # what an MCP server offers
 termancy serve -- termancy ui demo             # a TUI for everyone who connects with ssh (wish)
 termancy dirs                                  # where config, cache, and state live
 ```
@@ -362,6 +363,21 @@ termancy trace run.jsonl
 ```
 
 At most 100000 spans are kept, in at most 256 MiB; a warning counts what was left out.
+
+## `mcp`: the tools of an MCP server
+
+```sh
+termancy mcp tools -- uvx mcp-server-git -r .          # names and descriptions; -o json for all
+termancy mcp call git_log '{"max_count": 3}' -- uvx mcp-server-git -r .
+termancy mcp call search - --url https://mcp.example.com/mcp < query.json
+```
+
+The server is the command after `--`, which gets this environment and is stopped after, or the
+one at `--url`, whose bearer token comes from `$TERMANCY_MCP_TOKEN` or `--token-file` and goes
+over https, or to this machine, only. `call` prints the text a tool returns, without escape
+sequences, or with `-o json` the whole result; a tool that fails prints on standard error, with
+status 1. `--timeout` is a minute unless you say. `sys.mcp.Client` is
+[the same for programs](sys.md#calling-a-server).
 
 ## Serving, SSH, and releases
 

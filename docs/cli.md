@@ -290,7 +290,7 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
   such as `cfg.Config.writeExplained` (each key, its value, and where it came from, secrets
   redacted). A copy of the command can be renamed or hidden.
 - **Tools for language models:** `cli.mcp.command` mounts `mcp`, a Model Context Protocol
-  server on standard input and output. See [MCP](#mcp).
+  server on standard input and output, or over HTTP with `sys`. See [MCP](#mcp).
 - **Installing:** `cli.install.command` and `cli.install.uninstall_command` mount `install`
   and `uninstall`. `install` copies the running executable into the user's own directory
   for programs (`$XDG_BIN_HOME` or `~/.local/bin`; `~/.local/bin` on macOS;
@@ -414,6 +414,38 @@ left out is not sent, and clients then assume the worst.
 
 `.mcp` cannot be given to a command with `.reads_stdin` or `.passthrough`. The server refuses to
 start when two commands would have the same tool name (`a b_c` and `a_b c`).
+
+#### Over HTTP
+
+The same tools, for an app that is hosted, over MCP's Streamable HTTP. `cli` stays off the
+network: the transport is `sys.mcp.Server`, and a command of your own puts the two together.
+
+```zig
+const Flags = struct { port: u16 = 8080, serve_token: ?[]const u8 = null };
+
+fn serve(ctx: *cli.Context, flags: Flags) !void {
+    var server: sys.mcp.Server = try .listen(ctx.io, .{
+        .address = .{ .ip4 = .loopback(flags.port) },
+        .auth = if (flags.serve_token) |token| .{ .token = token } else .new_token,
+    });
+    defer server.deinit(ctx.io);
+    try ctx.err.print("{f}\n", .{server}); // the URL and, when it was made here, the token
+    try ctx.err.flush();
+    try cli.mcp.serveOver(ctx, .{}, &server);
+}
+```
+
+`cli.mcp.serveOver` takes the options of `commandWith`, and what is said above holds: a call is a
+process, with the same limits, stopped with what it started when it is canceled, when its
+client hangs up, and on a signal to the server. All callers share the 8 calls at once, and the
+server's own environment and user. A secret flag of the serving command (declare the token as
+`.secret = true`, with a variable) is taken for the transport's: it and its variable are kept
+from the tools. `transport` can be anything with
+`serve(gpa, io, host: *cli.mcp.Host) !void`, which calls `host.handle` for each message.
+
+Who may call, and what a request can do: [sys.md](sys.md#mcp). Read
+[SECURITY.md](../SECURITY.md#before-you-rely-on-it) before you listen on anything but the
+loopback.
 
 ### Choosing columns
 

@@ -18,6 +18,7 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
 |---|---|
 | The SSH server and client | `sys.ssh`, `termancy serve`, `termancy ssh run` |
 | The browser terminal | `sys.web`, `termancy serve --web` |
+| MCP over HTTP, and what an MCP server says | `sys.mcp`, `cli.mcp`, `termancy mcp` |
 | Self-update and release signatures | `sys.update`, `termancy update`, `termancy release` |
 | Parsers of untrusted input | `cfg`'s formats, SSH keys and packets, CBOR, escape sequences, Markdown, PNG, GIF, JPEG, TrueType, tapes |
 | Secrets | `cfg` secret references and redaction, `sys.secure`, `cli`'s `.secret` flags |
@@ -37,5 +38,18 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   loopback, a web page that someone on that network visits can also reach it.
 - **`--web` has no TLS.** It listens on loopback by default; anywhere else, put it behind a
   reverse proxy that adds TLS.
+- **An MCP server runs commands for whoever calls.** With `sys.mcp.Server` that is whoever has
+  the token, and they have every command with `.mcp`, as the user the server runs as, with its
+  environment and files. It listens on the loopback unless you say otherwise, and refuses
+  requests whose `Host` or `Origin` is not its own, before it looks at the token. On a machine
+  you share, the loopback is everyone's: the token is what keeps them out. It has no TLS and no
+  rate limit beyond its number of connections and calls: off the loopback, put a reverse proxy
+  in front, and name its host in `.hosts`. [What each part of a request can
+  do](docs/sys.md#serving-over-http).
+- **An MCP server you call is somebody else's program or site.** `sys.mcp.Client` and
+  `termancy mcp` bound what it sends, keep its escape sequences off your terminal, and send
+  credentials nowhere but to it. They cannot tell whether what it says is true, or safe to give
+  to a language model. One started as a command runs as you do, and `termancy mcp` gives it your
+  environment.
 - **Updates are signed.** `termancy update` installs only archives whose Ed25519
   signature matches the key compiled into termancy.
