@@ -65,6 +65,14 @@ pub const Cell = struct {
     pub fn isBlank(cell: *const Cell) bool {
         return cell.len == 0 or (cell.len == 1 and cell.text[0] == ' ');
     }
+
+    /// Whether it looks like the rest of an unwritten line: blank, in the default
+    /// background, and without what shows on a space (a line through it, colors reversed).
+    fn isUnseen(cell: *const Cell) bool {
+        const pen = &cell.pen;
+        return cell.isBlank() and !cell.tail and pen.bg == .default and !pen.reverse and
+            pen.underline == .none and !pen.strikethrough and !pen.overline;
+    }
 };
 
 /// The shape of the cursor, as `DECSCUSR` sets it.
@@ -1167,7 +1175,9 @@ pub const Screen = struct {
     ) Io.Writer.Error!void {
         var last: usize = 0;
         for (0..s.size.height) |r| {
-            if (!s.rowIsBlank(r)) last = r + 1;
+            for (s.rowCells(r)) |*c| {
+                if (!c.isUnseen()) last = r + 1;
+            }
         }
         var pen: Pen = .{};
         var link: u16 = 0;
@@ -1181,9 +1191,7 @@ pub const Screen = struct {
             }
             const cells = s.rowCells(r);
             var end = cells.len;
-            while (end > 0 and cells[end - 1].isBlank() and cells[end - 1].pen.bg == .default) {
-                end -= 1;
-            }
+            while (end > 0 and cells[end - 1].isUnseen()) end -= 1;
             for (cells[0..end]) |*c| {
                 if (c.tail) continue;
                 try c.pen.writeFrom(pen, w, level);
@@ -1579,6 +1587,19 @@ test "writeAnsi reproduces the screen" {
         try testing.expect(s.cell(r, c).pen.eql(again.cell(r, c).pen));
         try testing.expectEqualStrings(s.cell(r, c).bytes(), again.cell(r, c).bytes());
     };
+}
+
+test "writeAnsi keeps blanks that show: a bar's reversed or underlined end, a colored row" {
+    var s: Screen = try .init(testing.allocator, .{ .width = 6, .height = 5 });
+    defer s.deinit();
+    s.write("\x1b[7ma \x1b[0m \r\n\x1b[4m  \x1b[0m\r\n\r\n\x1b[41m\x1b[K");
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try s.writeAnsi(&out.writer, .truecolor);
+    try testing.expectEqualStrings(
+        "\x1b[7ma \x1b[0m\n\x1b[4m  \x1b[0m\n\n\x1b[41m      \x1b[0m",
+        out.written(),
+    );
 }
 
 test "resize keeps the top left and clamps the cursor" {
