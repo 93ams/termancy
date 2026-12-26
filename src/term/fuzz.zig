@@ -372,6 +372,7 @@ test "fuzz: png, gif, and jpeg" {
         @embedFile("testdata/jpeg/rgb_33x17_420.jpg"),
         @embedFile("testdata/jpeg/prog_rst_33x17_444.jpg"),
         @embedFile("testdata/jpeg/cmyk_16x16.jpg"),
+        @embedFile("testdata/jpeg_rare/deep_gray_33x17.jpg"),
     };
     try fuzzWith(fuzzImage, &(seeds ++ image_regressions));
 }

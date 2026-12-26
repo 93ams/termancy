@@ -1123,10 +1123,11 @@ pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
 /// canvas. The pixels are those libwebp gives.
 pub const readWebp = webp.read;
 
-/// Reads a JPEG: baseline, extended (8-bit), and progressive Huffman-coded DCT; grayscale,
-/// YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors; restart intervals; turned as
-/// its EXIF orientation says. Not read (`error.UnsupportedImage`): arithmetic coding,
-/// lossless and hierarchical JPEG, 12-bit samples, and a height left to a DNL marker.
+/// Reads a JPEG: baseline, extended, and progressive Huffman-coded DCT; 8 bits a sample, or
+/// 12 (rounded to 8); grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors;
+/// restart intervals; turned as its EXIF orientation says. Not read
+/// (`error.UnsupportedImage`): arithmetic coding, lossless and hierarchical JPEG, and a
+/// height left to a DNL marker.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1298,6 +1299,8 @@ const Jpeg = struct {
     mcus_x: usize = 0,
     mcus_y: usize = 0,
     progressive: bool = false,
+    /// Bits a sample.
+    precision: u8 = 8,
     restart_interval: usize = 0,
     eobrun: u32 = 0,
     scans: usize = 0,
@@ -1349,7 +1352,8 @@ const Jpeg = struct {
 
     fn frame(j: *Jpeg, body: []const u8, progressive: bool) DecodeError!void {
         if (j.count != 0 or body.len < 6) return error.InvalidImage;
-        if (body[0] != 8) return error.UnsupportedImage;
+        if (body[0] != 8 and body[0] != 12) return error.UnsupportedImage;
+        j.precision = body[0];
         j.height = std.mem.readInt(u16, body[1..3], .big);
         j.width = std.mem.readInt(u16, body[3..5], .big);
         if (j.height == 0) return error.UnsupportedImage; // set by a DNL marker
@@ -1622,6 +1626,7 @@ const Jpeg = struct {
         var planes: [4][]u8 = undefined;
         var made: usize = 0;
         defer for (planes[0..made]) |p| j.gpa.free(p);
+        const scale: f32 = if (j.precision == 12) 1.0 / 16.0 else 1;
         for (j.components[0..j.count], 0..) |*c, i| {
             if (!j.quant_set[c.quant]) return error.InvalidImage;
             const stride = c.blocks_w * 8;
@@ -1629,7 +1634,7 @@ const Jpeg = struct {
             made += 1;
             for (0..c.blocks_h) |by| for (0..c.blocks_w) |bx| {
                 const out = planes[i][(by * stride + bx) * 8 ..];
-                idct(c.block(bx, by), &j.quant[c.quant], out, stride);
+                idct(c.block(bx, by), &j.quant[c.quant], scale, out, stride);
             };
         }
         const turned = j.orientation >= 5;
@@ -1721,14 +1726,15 @@ const idct_table: [8]@Vector(8, f32) = table: {
     break :table t;
 };
 
-/// Dequantizes block `b` and transforms it back into 8 by 8 samples at `out`.
-fn idct(b: *const [64]i16, quant: *const [64]u16, out: []u8, stride: usize) void {
+/// Dequantizes block `b` and transforms it back into 8 by 8 samples at `out`, brought to 8
+/// bits by `scale`.
+fn idct(b: *const [64]i16, quant: *const [64]u16, scale: f32, out: []u8, stride: usize) void {
     // Rows first, each a vector over x; then the columns, a vector over x for each y.
     var rows: [8]@Vector(8, f32) = @splat(@splat(0));
     for (0..8) |v| for (0..8) |u| {
         const k = v * 8 + u;
         if (b[k] == 0) continue;
-        const value = @as(f32, @floatFromInt(b[k])) * @as(f32, @floatFromInt(quant[k]));
+        const value = @as(f32, @floatFromInt(b[k])) * @as(f32, @floatFromInt(quant[k])) * scale;
         rows[v] += @as(@Vector(8, f32), @splat(value)) * idct_table[u];
     };
     inline for (0..8) |y| {
@@ -1954,9 +1960,20 @@ test "decode reads a GIF's first frame only" {
 /// Decodes testdata/jpeg/`name`.jpg and compares it with the pixels libjpeg-turbo decodes
 /// (make.py there): within 3 of each channel, and 0.25 on average.
 fn expectJpeg(comptime name: []const u8, width: usize, height: usize) !void {
+    return expectJpegIn("jpeg", name, width, height, 25);
+}
+
+fn expectJpegIn(
+    comptime dir: []const u8,
+    comptime name: []const u8,
+    width: usize,
+    height: usize,
+    /// The most hundredths a channel may differ on average; 0 for not at all.
+    average: usize,
+) !void {
     const gpa = testing.allocator;
-    const reference = @embedFile("testdata/jpeg/" ++ name ++ ".rgb");
-    var img = try decode(gpa, @embedFile("testdata/jpeg/" ++ name ++ ".jpg"));
+    const reference = @embedFile("testdata/" ++ dir ++ "/" ++ name ++ ".rgb");
+    var img = try decode(gpa, @embedFile("testdata/" ++ dir ++ "/" ++ name ++ ".jpg"));
     defer img.deinit(gpa);
     try testing.expectEqual(width, img.width);
     try testing.expectEqual(height, img.height);
@@ -1966,7 +1983,7 @@ fn expectJpeg(comptime name: []const u8, width: usize, height: usize) !void {
         try testing.expect(d <= 3);
         sum += d;
     };
-    try testing.expect(sum * 4 <= 3 * img.pixels.len);
+    try testing.expect(sum * 100 <= average * 3 * img.pixels.len);
 }
 
 test "JPEG matches libjpeg-turbo's pixels" {
@@ -1984,7 +2001,14 @@ test "JPEG matches libjpeg-turbo's pixels" {
     try expectJpeg("exif6_16x8", 8, 16); // turned a quarter clockwise
 }
 
-test "JPEG: extended is baseline's; lossless, 12-bit, and garbage are refused" {
+test "JPEG: 12 bits a sample match libjpeg-turbo's pixels, rounded to 8" {
+    // djpeg converts colors in 12 bits, and this rounds before.
+    try expectJpegIn("jpeg_rare", "deep_33x17_420", 33, 17, 50);
+    try expectJpegIn("jpeg_rare", "deep_prog_33x17_444", 33, 17, 50);
+    try expectJpegIn("jpeg_rare", "deep_gray_33x17", 33, 17, 25);
+}
+
+test "JPEG: extended is baseline's; lossless, 10-bit, and garbage are refused" {
     const gpa = testing.allocator;
     const original = @embedFile("testdata/jpeg/rgb_33x17_444.jpg");
     var data = original.*;
@@ -1998,7 +2022,7 @@ test "JPEG: extended is baseline's; lossless, 12-bit, and garbage are refused" {
     data[sof + 1] = 0xc3;
     try testing.expectError(error.UnsupportedImage, readJpeg(gpa, &data));
     data[sof + 1] = 0xc0;
-    data[sof + 4] = 12;
+    data[sof + 4] = 10;
     try testing.expectError(error.UnsupportedImage, readJpeg(gpa, &data));
     try testing.expectError(error.InvalidImage, readJpeg(gpa, "\xff\xd8\xff\xd9"));
     // 32768 by 32768 in a few bytes: refused before anything that size is allocated.
