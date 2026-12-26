@@ -149,15 +149,7 @@ pub const command = commandWith(.{});
 
 /// `mcp`, with `options`.
 pub fn commandWith(comptime options: Options) Command {
-    comptime for (options.resources, 0..) |resource, i| {
-        @setEvalBranchQuota(1_000_000);
-        if (std.Uri.parse(resource.uri)) |_| {} else |_| @compileError(
-            "cli.mcp: the resource \"" ++ resource.uri ++ "\" needs a URI with a scheme",
-        );
-        for (options.resources[0..i]) |other| if (std.mem.eql(u8, other.uri, resource.uri)) {
-            @compileError("cli.mcp: two resources are \"" ++ resource.uri ++ "\"");
-        };
-    };
+    comptime check(options);
     return spec.command(.{
         .name = "mcp",
         .summary = "Serve commands to a language model as MCP tools",
@@ -178,13 +170,75 @@ pub fn commandWith(comptime options: Options) Command {
     });
 }
 
+fn check(comptime options: Options) void {
+    for (options.resources, 0..) |resource, i| {
+        @setEvalBranchQuota(1_000_000);
+        if (std.Uri.parse(resource.uri)) |_| {} else |_| @compileError(
+            "cli.mcp: the resource \"" ++ resource.uri ++ "\" needs a URI with a scheme",
+        );
+        for (options.resources[0..i]) |other| if (std.mem.eql(u8, other.uri, resource.uri)) {
+            @compileError("cli.mcp: two resources are \"" ++ resource.uri ++ "\"");
+        };
+    }
+}
+
 /// Serves until standard input ends.
 fn serve(ctx: *Context, options: Options, support: ?*const ResourceSupport) !void {
     const in = ctx.in orelse return ctx.fail("mcp needs standard input", .{});
-    for (ctx.occurrences) |occurrence| {
+    var environ = try ctx.environ.clone(ctx.gpa);
+    defer environ.deinit();
+    var active: std.atomic.Value(usize) = .init(0);
+    var server = try prepare(false, ctx, options, support, &environ, &active);
+    const Session = struct { server: *Server, in: *Io.Reader };
+    const session: Session = .{ .server = &server, .in = in };
+    return untilSignal(ctx, &session, struct {
+        fn run(s: *const Session) anyerror!void {
+            return s.server.run(s.in);
+        }
+    }.run);
+}
+
+/// Runs `function(context)`, which a signal that asks the program to end cancels. It then
+/// exits with that signal's status.
+fn untilSignal(
+    ctx: *Context,
+    context: anytype,
+    comptime function: fn (@TypeOf(context)) anyerror!void,
+) !void {
+    const signals: interrupt.Termination = .install();
+    defer signals.uninstall();
+    if (comptime !interrupt.Termination.catches) return function(context);
+    // The signal ends the reading, as the end of standard input does, but at once.
+    interrupt.runUntil(
+        ctx.io,
+        context,
+        function,
+        interrupt.Termination.received,
+    ) catch |err| {
+        if (err == error.Canceled and interrupt.Termination.received()) {
+            return ctx.exit(interrupt.Termination.status());
+        }
+        return err;
+    };
+}
+
+/// What serves the app of `ctx`. `environ`, a copy of its environment, becomes the commands'.
+fn prepare(
+    /// For `serveOver`, whose command has flags that are not for the commands.
+    comptime over_transport: bool,
+    ctx: *Context,
+    options: Options,
+    support: ?*const ResourceSupport,
+    environ: *std.process.Environ.Map,
+    active: *std.atomic.Value(usize),
+) !Server {
+    occurrences: for (ctx.occurrences) |occurrence| {
         // The commands would get it on their command lines, where every process can read it.
         // Typed or read from `--<name>-file`, it is the same by now.
         const flag = occurrence.flag;
+        if (over_transport) for (ctx.path[ctx.path.len - 1].flags) |*own| {
+            if (own == flag) continue :occurrences;
+        };
         if (flag.secret and occurrence.source == .argv) return ctx.fail(
             "mcp does not pass --{s} on, since it is a secret: set {s} instead",
             .{ flag.name, flag.env orelse "it in the environment or the configuration" },
@@ -204,11 +258,9 @@ fn serve(ctx: *Context, options: Options, support: ?*const ResourceSupport) !voi
             }
     else
         &.{};
-    var environ = try ctx.environ.clone(ctx.gpa);
-    defer environ.deinit();
     try environ.put("NO_COLOR", "1");
     for ([_][]const u8{ "FORCE_COLOR", "CLICOLOR_FORCE" }) |name| _ = environ.swapRemove(name);
-    var server: Server = .{
+    return .{
         .io = ctx.io,
         .gpa = ctx.gpa,
         .out = ctx.out,
@@ -218,26 +270,125 @@ fn serve(ctx: *Context, options: Options, support: ?*const ResourceSupport) !voi
         .tools = tools,
         .support = support,
         .reads = reads,
-        .environ = &environ,
+        .environ = environ,
+        .active = active,
         .executable = try std.process.executablePathAlloc(ctx.io, ctx.arena),
         .runner = runProcess,
     };
-    const Session = struct { server: *Server, in: *Io.Reader };
-    const session: Session = .{ .server = &server, .in = in };
-    const signals: interrupt.Termination = .install();
-    defer signals.uninstall();
-    if (comptime !interrupt.Termination.catches) return server.run(in);
-    // The signal ends the reading, as the end of standard input does, but at once.
-    interrupt.runUntil(ctx.io, &session, struct {
-        fn run(s: *const Session) anyerror!void {
-            return s.server.run(s.in);
-        }
-    }.run, interrupt.Termination.received) catch |err| {
-        if (err == error.Canceled and interrupt.Termination.received()) {
-            return ctx.exit(interrupt.Termination.status());
-        }
-        return err;
+}
+
+/// The app's tools without a transport, for one that is a program's own: `sys.mcp.Server`
+/// offers them over HTTP. `serveOver` makes one. Messages may be handled at the same time.
+pub const Host = struct {
+    /// Copied for each message.
+    server: Server,
+
+    pub const Answer = struct {
+        /// One JSON-RPC message and a line feed, or null when the message asks for none.
+        message: ?[]const u8,
+        /// The JSON-RPC error code in it, if it is an error.
+        code: ?i32 = null,
     };
+
+    /// Handles one message, parsed with `.parse_numbers = false`, and waits for the command it
+    /// calls. Canceled, it stops that with what it started, and there is no answer.
+    ///
+    /// Nothing is kept from one message to the next, so `version`, the protocol revision the
+    /// transport was told (HTTP's `MCP-Protocol-Version`), says what an `initialize` of
+    /// before agreed on. `notices` gets each notification for a call as a line and a flush.
+    pub fn handle(
+        host: *Host,
+        arena: Allocator,
+        message: Value,
+        version: ?[]const u8,
+        notices: *Io.Writer,
+    ) (Allocator.Error || Io.Cancelable)!Answer {
+        var out: Io.Writer.Allocating = .init(arena);
+        var server = host.server;
+        server.out = &out.writer;
+        server.notices = notices;
+        server.attached = Server.perform;
+        const id = requestId(message);
+        if (version) |asked| {
+            for (legacy_versions) |known| {
+                if (std.mem.eql(u8, known, asked)) server.legacy = true;
+            }
+            const known = server.legacy or std.mem.eql(u8, modern_version, asked);
+            if (id != null and !known and !namesVersion(message)) {
+                try server.unsupported(id.?, asked);
+                return .{ .message = out.written(), .code = @backingInt(server.code.?) };
+            }
+        }
+        var call_arena: std.heap.ArenaAllocator = .init(server.gpa);
+        defer call_arena.deinit();
+        // An attached call leaves the arena here.
+        const kept = try server.receiveValue(&call_arena, message);
+        assert(!kept);
+        // Every request is answered, but for a canceled one.
+        if (out.written().len == 0 and id != null) return error.Canceled;
+        const bytes = out.written();
+        return .{
+            .message = if (bytes.len > 0) bytes else null,
+            .code = if (server.code) |code| @backingInt(code) else null,
+        };
+    }
+
+    /// The id of `message` when it is a request that is under the rules of a revision.
+    fn requestId(message: Value) ?Value {
+        if (message != .object) return null;
+        const method = message.object.get("method") orelse return null;
+        const id = message.object.get("id") orelse return null;
+        if (method != .string or !isId(id)) return null;
+        return id;
+    }
+
+    /// Whether `_meta` names a revision, or `message` is there to agree on one.
+    fn namesVersion(message: Value) bool {
+        if (std.mem.eql(u8, message.object.get("method").?.string, "initialize")) return true;
+        const params = message.object.get("params") orelse return false;
+        if (params != .object) return true; // refused as such
+        const meta = params.object.get("_meta") orelse return false;
+        return meta == .object and meta.object.contains(meta_version);
+    }
+};
+
+/// Serves the commands with `.mcp` as `mcp` does, over `transport` instead of standard input
+/// and output, for a command of the app's own:
+///
+/// ```zig
+/// fn serve(ctx: *cli.Context, flags: Flags) !void {
+///     var server: sys.mcp.Server = try .listen(ctx.io, .{ .address = flags.listen });
+///     defer server.deinit(ctx.io);
+///     try ctx.err.print("{f}\n", .{server});
+///     try cli.mcp.serveOver(ctx, .{}, &server);
+/// }
+/// ```
+///
+/// `transport` has `serve(gpa, io, host: *Host) !void`, which calls `Host.handle` for each
+/// message, and by canceling that stops a call. SIGTERM, SIGHUP, and SIGINT cancel `serve`; the
+/// program then exits with 128 and the signal's number. A secret flag that is this command's
+/// own is its transport's: neither it nor its variable reaches the tools.
+pub fn serveOver(ctx: *Context, comptime options: Options, transport: anytype) !void {
+    comptime check(options);
+    var environ = try ctx.environ.clone(ctx.gpa);
+    defer environ.deinit();
+    var active: std.atomic.Value(usize) = .init(0);
+    var host: Host = .{ .server = try prepare(true, ctx, options, if (options.resources.len > 0)
+        &resource_support
+    else
+        null, &environ, &active) };
+    for (ctx.path[ctx.path.len - 1].flags) |flag| {
+        if (flag.secret) if (flag.env) |name| {
+            _ = environ.swapRemove(name);
+        };
+    }
+    const Session = struct { ctx: *Context, transport: @TypeOf(transport), host: *Host };
+    const session: Session = .{ .ctx = ctx, .transport = transport, .host = &host };
+    return untilSignal(ctx, &session, struct {
+        fn run(s: *const Session) anyerror!void {
+            return s.transport.serve(s.ctx.gpa, s.ctx.io, s.host);
+        }
+    }.run);
 }
 
 /// A command offered to the client.
@@ -797,10 +948,18 @@ const Server = struct {
     broken: bool = false,
     /// A client opened with `initialize`: requests without `_meta` are served.
     legacy: bool = false,
+    /// The next three are `Host.handle`'s, which has a server for each message. This is
+    /// `perform`, for a call to run in the task that received it; a pointer, so that an app
+    /// without a `Host` does not have it twice.
+    attached: ?*const fn (*Server, *Call) void = null,
+    /// Where progress goes, if not to `out`.
+    notices: ?*Io.Writer = null,
+    /// The last error answered with.
+    code: ?Code = null,
     /// The reading task's own.
     calls: std.ArrayList(*Call) = .empty,
     /// Calls whose commands have not ended, canceled ones included.
-    active: std.atomic.Value(usize) = .init(0),
+    active: *std.atomic.Value(usize),
     /// Canceled calls being stopped, which can take two seconds; the reader does not wait.
     stopping: Io.Group = .init,
 
@@ -902,44 +1061,63 @@ const Server = struct {
             error.OutOfMemory => |e| return e,
             else => return server.fail(null, .parse_error, "Parse error", .{}),
         };
+        kept = try server.receiveValue(&arena_state, message);
+    }
+
+    /// Handles one message, parsed with its numbers as they were written. Returns whether the
+    /// arena now belongs to a call.
+    fn receiveValue(
+        server: *Server,
+        arena_state: *std.heap.ArenaAllocator,
+        message: Value,
+    ) !bool {
         // An array was a batch until revision 2025-06-18.
         if (message != .object) {
-            return server.fail(null, .invalid_request, "A message must be an object", .{});
+            return server.refuseMessage(null, .invalid_request, "A message must be an object");
         }
         const id = message.object.get("id");
-        if (id) |value| if (!isId(value)) return server.fail(
+        if (id) |value| if (!isId(value)) return server.refuseMessage(
             null,
             .invalid_request,
             "A request's id must be a string or an integer",
-            .{},
         );
         const method = message.object.get("method") orelse {
             // An answer, to a request this server never sent.
-            if (message.object.contains("result") or message.object.contains("error")) return;
-            return server.fail(id, .invalid_request, "A request needs a method", .{});
+            if (message.object.contains("result") or message.object.contains("error"))
+                return false;
+            return server.refuseMessage(id, .invalid_request, "A request needs a method");
         };
         const version = message.object.get("jsonrpc") orelse .null;
         if (method != .string or version != .string or !std.mem.eql(u8, version.string, "2.0")) {
-            return server.fail(id, .invalid_request, "Not a JSON-RPC 2.0 message", .{});
+            return server.refuseMessage(id, .invalid_request, "Not a JSON-RPC 2.0 message");
         }
         const params: std.json.ObjectMap = switch (message.object.get("params") orelse
             Value{ .object = .empty }) {
             .object => |object| object,
             else => {
-                if (id == null) return;
-                return server.fail(id, .invalid_params, "params must be an object", .{});
+                if (id == null) return false;
+                return server.refuseMessage(id, .invalid_params, "params must be an object");
             },
         };
         if (id) |value| {
-            kept = try server.request(&arena_state, value, method.string, params);
-        } else if (std.mem.eql(u8, method.string, "notifications/cancelled")) {
-            const target = params.get("requestId") orelse return;
+            return server.request(arena_state, value, method.string, params);
+        }
+        if (std.mem.eql(u8, method.string, "notifications/cancelled")) {
+            const target = params.get("requestId") orelse return false;
             for (server.calls.items, 0..) |call, i| {
                 if (!sameId(call.id, target)) continue;
                 _ = server.calls.swapRemove(i);
-                return server.stop(call);
+                server.stop(call);
+                break;
             }
         }
+        return false;
+    }
+
+    /// `fail`, for what never came as far as a call.
+    fn refuseMessage(server: *Server, id: ?Value, code: Code, message: []const u8) !bool {
+        try server.fail(id, code, "{s}", .{message});
+        return false;
     }
 
     /// Answers a request, now or, for a call, when it ends. Returns whether the arena now
@@ -1078,19 +1256,26 @@ const Server = struct {
             return false;
         };
         const busy = "too many calls are running; try again when one has ended";
-        if (server.active.load(.acquire) >= server.options.max_calls) {
+        if (server.active.fetchAdd(1, .acq_rel) >= server.options.max_calls) {
+            _ = server.active.fetchSub(1, .acq_rel);
             server.sendNow(try server.refusal(arena, &call, busy));
             return false;
         }
-        try server.calls.ensureUnusedCapacity(server.gpa, 1);
+        errdefer _ = server.active.fetchSub(1, .acq_rel);
         const started = try arena.create(Call);
         started.* = call;
         // Taken last: the arena must not grow behind the copy.
         started.arena = arena_state.*;
-        _ = server.active.fetchAdd(1, .acq_rel);
+        if (server.attached) |performHere| {
+            performHere(server, started);
+            arena_state.* = started.arena;
+            return false;
+        }
+        try server.calls.ensureUnusedCapacity(server.gpa, 1);
         started.future = server.io.concurrent(perform, .{ server, started }) catch {
+            const line = try server.refusal(arena, &call, busy);
             _ = server.active.fetchSub(1, .acq_rel);
-            server.sendNow(try server.refusal(arena, &call, busy));
+            server.sendNow(line);
             return false;
         };
         server.calls.appendAssumeCapacity(started);
@@ -1172,18 +1357,22 @@ const Server = struct {
         defer _ = server.io.swapCancelProtection(protection);
         server.mutex.lockUncancelable(server.io);
         defer server.mutex.unlock(server.io);
-        if (!call.canceled) server.send(line.written());
+        if (!call.canceled) server.sendTo(server.notices orelse server.out, line.written());
     }
 
     /// Writes one whole message; the caller holds `mutex`.
     fn send(server: *Server, line: []const u8) void {
+        server.sendTo(server.out, line);
+    }
+
+    fn sendTo(server: *Server, out: *Io.Writer, line: []const u8) void {
         assert(std.mem.indexOfScalar(u8, line, '\n') == line.len - 1);
         if (server.broken) return;
-        server.out.writeAll(line) catch {
+        out.writeAll(line) catch {
             server.broken = true;
             return;
         };
-        server.out.flush() catch {
+        out.flush() catch {
             server.broken = true;
         };
     }
@@ -1223,6 +1412,7 @@ const Server = struct {
         args: anytype,
         data: ErrorData,
     ) !void {
+        server.code = code;
         const message = try std.fmt.allocPrint(server.gpa, fmt, args);
         defer server.gpa.free(message);
         const line = try errorLine(server.gpa, id, code, message, data);
@@ -1888,6 +2078,7 @@ const test_support = struct {
         var environ: std.process.Environ.Map = .init(arena);
         try environ.put("APP_OWNER", "ann");
         var problem: []const u8 = "";
+        var active: std.atomic.Value(usize) = .init(0);
         var server: Server = .{
             .io = testing.io,
             .gpa = testing.allocator,
@@ -1899,6 +2090,7 @@ const test_support = struct {
             .support = if (offered_resources.len > 0) &resource_support else null,
             .reads = try readsOf(arena, &root, &.{}, offered_resources, &problem),
             .environ = &environ,
+            .active = &active,
             .executable = "app",
             .runner = echo,
         };
@@ -2230,6 +2422,79 @@ fn expectPart(arena: Allocator, part: []const u8, value: Value) !void {
     return error.TestUnexpectedResult;
 }
 
+test "Host: each message alone, by the revision the transport names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var environ: std.process.Environ.Map = .init(arena);
+    var active: std.atomic.Value(usize) = .init(0);
+    var out: Io.Writer.Allocating = .init(arena);
+    var host: Host = .{ .server = .{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .out = &out.writer,
+        .name = "app",
+        .version = "1",
+        .options = .{ .max_calls = 1 },
+        .tools = try test_support.tools(arena, &.{}),
+        .environ = &environ,
+        .active = &active,
+        .executable = "app",
+        .runner = test_support.echo,
+    } };
+    const ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+    const call = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{" ++
+        "\"_meta\":{\"progressToken\":\"p\"},\"name\":\"app_db_list\"}}";
+    const modern = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{" ++
+        test_support.meta ++ "}}";
+    for ([_]struct { []const u8, ?[]const u8, ?i32, []const u8 }{
+        .{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{" ++
+            "\"protocolVersion\":\"2025-06-18\"}}", null, null, "2025-06-18" },
+        .{ ping, "2025-11-25", null, "\"result\":{}" },
+        // The one before is forgotten.
+        .{ ping, null, -32602, "start with initialize" },
+        .{ ping, modern_version, -32602, "start with initialize" },
+        .{ ping, "2024-11-05", -32022, "\"requested\":\"2024-11-05\"" },
+        .{ modern, modern_version, -32601, "ping" },
+        .{ call, "2025-11-25", null, "\"rows\"" },
+        .{ "[]", null, -32600, "object" },
+        .{ "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", null, null, "" },
+    }) |case| {
+        var notices: Io.Writer.Allocating = .init(arena);
+        const message = try std.json.parseFromSliceLeaky(Value, arena, case[0], .{
+            .parse_numbers = false,
+        });
+        const answer = try host.handle(arena, message, case[1], &notices.writer);
+        try testing.expectEqual(case[2], answer.code);
+        const text = answer.message orelse "";
+        try testing.expect(std.mem.indexOf(u8, text, case[3]) != null);
+        try testing.expect((case[3].len == 0) == (answer.message == null));
+        try testing.expectEqual(@as(usize, if (case[0].ptr == call.ptr) 3 else 0), std.mem.count(
+            u8,
+            notices.written(),
+            "\n",
+        ));
+        try testing.expectEqual(0, active.load(.acquire));
+    }
+    try testing.expectEqualStrings("", out.written());
+
+    // Canceled, there is no answer.
+    host.server.runner = struct {
+        fn run(server: *Server, _: *Call) anyerror!Outcome {
+            try server.io.sleep(.fromSeconds(60), .awake);
+            unreachable;
+        }
+    }.run;
+    const message = try std.json.parseFromSliceLeaky(Value, arena, call, .{
+        .parse_numbers = false,
+    });
+    var handling = try testing.io.concurrent(Host.handle, .{
+        &host, arena, message, @as(?[]const u8, "2025-11-25"), &out.writer,
+    });
+    while (active.load(.acquire) == 0) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    try testing.expectError(error.Canceled, handling.cancel(testing.io));
+}
+
 test "resources: the server's flags reach their commands; one that would ask is refused" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -2424,6 +2689,7 @@ pub fn fuzzStream(bytes: []const u8) !void {
     const arena = arena_state.allocator();
     var out: Io.Writer.Allocating = .init(arena);
     const environ: std.process.Environ.Map = .init(arena);
+    var active: std.atomic.Value(usize) = .init(0);
     var server: Server = .{
         .io = testing.io,
         .gpa = testing.allocator,
@@ -2434,6 +2700,7 @@ pub fn fuzzStream(bytes: []const u8) !void {
         .options = .{ .max_calls = 0 },
         .tools = try test_support.tools(arena, &.{}),
         .environ = &environ,
+        .active = &active,
         .executable = "",
         .runner = test_support.echo,
     };
