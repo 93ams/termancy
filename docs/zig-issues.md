@@ -703,4 +703,4 @@ Found by `zig build fuzz` (`requests to an MCP server`). To reproduce, send
 
 termancy refuses a head that does not end in `\r\n\r\n` before it iterates (`receiveHead` in
 `src/sys/web/Server.zig`; `src/sys/http/Client.zig`, `src/sys/distribution/download.zig`,
-`src/cfg/http.zig`).
+`src/sys/observability/otlp.zig`, `src/cfg/http.zig`).

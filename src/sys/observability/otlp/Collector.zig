@@ -17,7 +17,12 @@ authorized: bool = false,
 target_buffer: [64]u8 = undefined,
 target_len: usize = 0,
 
-const Answer = struct { status: std.http.Status, retry_after: []const u8 = "" };
+const Answer = struct {
+    status: std.http.Status = .ok,
+    retry_after: []const u8 = "",
+    /// Sent as it is, instead of an answer.
+    raw: []const u8 = "",
+};
 
 pub fn listen(io: Io, answers: []const Answer) !Collector {
     const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
@@ -90,6 +95,10 @@ fn answer(c: *Collector, io: Io, server: *std.http.Server) !void {
     c.body_len = w.end;
     if (c.requests > c.answers.len) return io.sleep(.fromSeconds(60), .awake);
     const now = c.answers[c.requests - 1];
+    if (now.raw.len > 0) {
+        try server.out.writeAll(now.raw);
+        return server.out.flush();
+    }
     const headers = [_]std.http.Header{
         .{ .name = "location", .value = "/v1/traces" },
         .{ .name = "retry-after", .value = now.retry_after },

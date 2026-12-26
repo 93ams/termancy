@@ -489,6 +489,8 @@ fn post(
     try out.end();
     try request.connection.?.flush();
     const response = try request.receiveHead(&.{});
+    // `iterateHeaders` would run past its end (docs/zig-issues.md, issue 12).
+    if (!std.mem.endsWith(u8, response.head.bytes, "\r\n\r\n")) return error.HttpHeadersInvalid;
     switch (response.head.status) {
         .too_many_requests, .bad_gateway, .service_unavailable, .gateway_timeout => {
             if (download.header(response.head, "retry-after")) |value|
@@ -833,6 +835,23 @@ test "a busy collector is tried again, no sooner than it asks, until it takes th
     try testing.expectEqual(6, collector.requests);
     try collector.expectNames(&.{ "a2", "a3" });
     try testing.expectEqual(0, exporter.dropped.load(.monotonic));
+}
+
+test "a head that ends in no empty line is no answer" {
+    const io = testing.io;
+    var collector: Collector = try .listen(io, &.{.{
+        .raw = "HTTP/1.1 503 No\r\ncontent-length: 0\r\n\n\r\n",
+    }});
+    defer collector.listener.deinit(io);
+    var url: [64]u8 = undefined;
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url, .traces));
+    defer exporter.deinit();
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var serving = try io.concurrent(Collector.serve, .{ &collector, io });
+    defer serving.cancel(io);
+    exporter.end(io, .begin(io, "a", null));
+    try testing.expectError(error.HttpHeadersInvalid, exporter.flush(&client, .fromSeconds(5)));
 }
 
 test "a collector that stays down costs no more than the timeout, and keeps the newest spans" {

@@ -760,6 +760,5 @@ test "a cancel during a trace is not lost" {
     try testing.io.sleep(.fromMilliseconds(50), .awake);
     try testing.expectError(error.Canceled, call.cancel(testing.io));
     const took = start.durationTo(.now(testing.io, .awake));
-    std.debug.print("took {f}\n", .{took});
     try testing.expect(took.toMilliseconds() < 3000);
 }
