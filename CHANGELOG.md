@@ -37,13 +37,16 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   press random keys. Over forty components, copied into your project with
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
 - **`sys`:** directories, processes stopped with what they started, retries, caches, rotating
-  logs, traces (OpenTelemetry), user services and schedules, and proxies; secure memory,
-  sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH server and client with
-  SFTP and forwarding, a browser terminal, and signed self-updates with patches.
-- **`termancy`:** `cli init` and `tui add` to start a project; `cfg` to read, edit, check, and
-  compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
-  (scripted sessions as GIF, SVG, video, or `.cast`), and `explain`; `serve` and `ssh`;
-  `release` to sign and publish.
+  logs, traces (OpenTelemetry), user services and schedules, and proxies; a client for web APIs
+  (retries, paging, caching, server-sent events); secure memory, sandboxed paths, WebAuthn, USB
+  security keys, and OAuth logins; an SSH server and client with SFTP and forwarding, a browser
+  terminal, and signed self-updates with patches.
+- **`termancy`:** `cli init` and `tui add` to start a project; `cli compat` to say what a new
+  version of a command line breaks, and `cli test` to run a document's examples as tests; `cfg`
+  to read, edit, check, and compare configuration; `ui` for prompts in shell scripts; `md`,
+  `image`, `freeze`, `record` (scripted sessions as GIF, SVG, video, or `.cast`), and
+  `explain`; `serve` and `ssh`; `release` to sign, make `.deb` and `.rpm` packages and a bill
+  of materials, and publish.
 
 ### Known limits
 
