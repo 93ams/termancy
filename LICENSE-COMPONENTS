@@ -1,0 +1,22 @@
+Components are yours to change
+
+The components that `termancy tui add` copies into a project (src/cmd/tui/registry, but for
+root.zig), and the starter code that `termancy cli init`, `termancy cli add`, and
+`termancy tui init` write there, may be used under the license below in place of the Apache
+License 2.0: change them freely, with nothing to mark, name, or keep. Everything else in
+termancy, the libraries they import included, is under the Apache License 2.0 alone (LICENSE).
+
+BSD Zero Clause License (SPDX: 0BSD)
+
+Copyright 2026 André Stielau
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.

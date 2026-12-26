@@ -44,4 +44,5 @@ Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says, never in a
 ## License
 
 What you contribute is under the [Apache License 2.0](LICENSE), as section 5 of it says,
-with no further agreement to sign.
+with no further agreement to sign. Components and starter code are also offered under
+[0BSD](LICENSE-COMPONENTS), and so is what you contribute to them.

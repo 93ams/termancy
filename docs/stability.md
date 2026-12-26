@@ -112,7 +112,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig
   can need a new termancy. See [upgrading-zig.md](upgrading-zig.md).
 - Output meant for people (help text, error messages, `-o text`).
-- Components copied by `termancy tui add`, which are the project's own source once copied.
+- Components copied by `termancy tui add`, which are the project's own source once copied
+  ([0BSD](../LICENSE-COMPONENTS)).
 
 ## Deprecation
 

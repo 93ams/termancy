@@ -64,7 +64,7 @@ jobs:
         run: |
           date=$(git log -1 --format=%cs)
           mkdir dist
-          notices="LICENSE NOTICE third-party"
+          notices="LICENSE LICENSE-COMPONENTS NOTICE third-party"
           for target in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos \
                         x86_64-windows aarch64-windows; do
             zig build -Dtarget=$target -Doptimize=ReleaseSafe \

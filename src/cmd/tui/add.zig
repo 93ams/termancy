@@ -50,6 +50,8 @@ pub const command = cli.command(.{
     \\
     \\Exits 1 when a file was skipped. --force replaces edited files too.
     \\
+    \\The copies are yours to change, with no conditions (0BSD).
+    \\
     \\With no components named, at a terminal, choose them from a list: space chooses,
     \\enter adds, esc cancels. Elsewhere, name at least one.
     ,

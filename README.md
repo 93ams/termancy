@@ -194,3 +194,6 @@ The generated project builds and its tests pass with no edits. For a walkthrough
 [Apache 2.0](LICENSE): use it for anything, commercial work included. If you distribute a
 changed version, say in the files you changed that you changed them, and keep the
 [NOTICE](NOTICE), which also names the data that comes from others.
+
+The components `termancy tui add` copies into your project, and the starter code `init` and
+`add` write there, are yours to change with no conditions ([0BSD](LICENSE-COMPONENTS)).

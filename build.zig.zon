@@ -13,6 +13,7 @@
         "test",
         "README.md",
         "LICENSE",
+        "LICENSE-COMPONENTS",
         "NOTICE",
         "third-party",
     },
