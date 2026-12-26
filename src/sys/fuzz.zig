@@ -5,8 +5,8 @@
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
 //! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
 //! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
-//! cache entries; OTLP's headers variable; the text of schedules, and what
-//! service managers say of a job.
+//! cache entries; OTLP's headers variable; the text of schedules, and what service managers
+//! say of a job; and what goes into a package and a bill of materials.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -29,6 +29,8 @@ const Client = @import("ssh/Client.zig");
 const SftpClient = @import("ssh/SftpClient.zig");
 const sftp = @import("ssh/sftp.zig");
 const delta = @import("distribution/delta.zig");
+const packages = @import("distribution/packages.zig");
+const sbom = @import("distribution/sbom.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
 const Cache = @import("system/Cache.zig");
@@ -1105,4 +1107,67 @@ test "fuzz: schedules' runs" {
 
 test "fuzz: schedules" {
     try fuzzWith(fuzzSchedule, &schedule_seeds);
+}
+
+// Packages.
+
+/// A line each for a dependency, a unit's name, and a package's hash, then an executable: a
+/// package either refuses them or keeps its control file's ten fields, and a bill of
+/// materials stays JSON.
+fn fuzzPackage(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const input = try take(smith);
+    defer testing.allocator.free(input);
+    var lines = std.mem.splitScalar(u8, input, '\n');
+    const dependency = lines.first();
+    const unit = lines.next() orelse "";
+    const hash = lines.next() orelse "";
+    const executable = lines.rest();
+
+    const build: packages.Build = .{
+        .arch = packages.archOf(executable) orelse .x86_64,
+        .depends = &.{dependency},
+        .files = &.{
+            .{ .kind = .executable, .data = executable },
+            .{ .kind = .unit, .name = unit, .data = "" },
+        },
+    };
+    const package: @import("distribution/manifests.zig").Package = .{
+        .name = "app",
+        .version = "1.0.0",
+        .description = "d",
+        .homepage = "h",
+        .license = "l",
+        .maintainer = "m",
+    };
+    if (packages.deb(arena, package, build)) |deb| {
+        // The control archive follows two member headers and "2.0\n".
+        var compressed: std.Io.Reader = .fixed(deb[8 + 60 + 4 + 60 ..]);
+        const window = try arena.alloc(u8, std.compress.flate.max_window_len);
+        var gzip: std.compress.flate.Decompress = .init(&compressed, .gzip, window);
+        const tar = try gzip.reader.allocRemaining(arena, .unlimited);
+        const control = std.mem.sliceTo(tar[1024..], 0); // After the entry for "./".
+        try testing.expectEqual(10, std.mem.countScalar(u8, control, '\n'));
+    } else |err| if (err == error.OutOfMemory) return err;
+    if (packages.rpm(arena, package, build)) |rpm| {
+        try testing.expect(std.mem.startsWith(u8, rpm, "\xed\xab\xee\xdb"));
+    } else |err| if (err == error.OutOfMemory) return err;
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const dependencies = [_]sbom.Dependency{.{ .name = unit, .url = dependency, .hash = hash }};
+    if (sbom.write(&out.writer, .{ .name = "a", .version = "1", .dependencies = &dependencies })) {
+        try testing.expect(try std.json.validate(arena, out.written()));
+    } else |err| try testing.expectEqual(error.InvalidText, err);
+}
+
+test "fuzz: what goes into a package and a bill of materials" {
+    try fuzzWith(fuzzPackage, &.{
+        "libc6 >= 2.36\napp.service\nzap-1.2.3-" ++
+            "AAAAAG_-bcdefghijklmnopqrstuvwxyz0123456789-\n\x7fELF\x02\x01" ++
+            "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00",
+        "git\napp@.timer\n1220ab\n",
+        "a, b\n../x.service\nN-V-__8AAA\n",
+    });
 }

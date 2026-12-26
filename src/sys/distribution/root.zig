@@ -1,6 +1,7 @@
 //! `sys/distribution` - getting a program to its users and keeping it current:
 //! semantic versions, self-update from GitHub releases, package-manager manifests, .deb and
-//! .rpm packages, and files fetched from a URL with a cache (remote configuration).
+//! .rpm packages, a bill of materials, and files fetched from a URL with a cache (remote
+//! configuration).
 //!
 //! Nothing here touches the network or the filesystem unless the caller calls a function
 //! that says it does (`update.apply`, `update.install`, `update.HttpTransport.fetch`,
@@ -18,6 +19,8 @@ pub const delta = @import("delta.zig");
 pub const manifests = @import("manifests.zig");
 /// `.deb` and `.rpm` packages from an executable already built.
 pub const packages = @import("packages.zig");
+/// A software bill of materials (CycloneDX) for a Zig project's release.
+pub const sbom = @import("sbom.zig");
 /// A URL's body, revalidated with its ETag, and read from a cache when offline.
 pub const remote = @import("remote.zig");
 /// A URL to a file: resumed, retried, checked, renamed into place.
@@ -36,6 +39,7 @@ test {
     std.testing.refAllDecls(delta);
     std.testing.refAllDecls(manifests);
     std.testing.refAllDecls(packages);
+    std.testing.refAllDecls(sbom);
     std.testing.refAllDecls(remote);
     std.testing.refAllDecls(download);
     std.testing.refAllDecls(update_notice);

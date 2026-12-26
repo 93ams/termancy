@@ -1,8 +1,9 @@
 //! `termancy release`: the publishing side of `sys.update`. Signing keys and
 //! signatures in the form `update.verifySignature` checks, package-manager manifests from a
-//! release's checksum file, and `.deb` and `.rpm` packages.
+//! release's checksum file, `.deb` and `.rpm` packages, and a bill of materials.
 
 const std = @import("std");
+const cfg = @import("cfg");
 const cli = @import("cli");
 const field = @import("field");
 const sys = @import("sys");
@@ -24,9 +25,9 @@ pub const command = cli.command(.{
     \\Tools for publishing releases that sys.update installs: an Ed25519 signing key,
     \\a signature beside each asset (<asset>.sig, base64), patches from earlier versions,
     \\Homebrew, Scoop, winget, and Arch Linux manifests generated from the release's
-    \\SHA256SUMS, and .deb and .rpm packages.
+    \\SHA256SUMS, .deb and .rpm packages, and a software bill of materials.
     ,
-    .subcommands = .{ keygen, sign, verify, diff, package_command, manifest },
+    .subcommands = .{ keygen, sign, verify, diff, package_command, manifest, sbom },
 });
 
 const keygen = cli.command(.{
@@ -463,6 +464,93 @@ fn addManPages(ctx: *cli.Context, files: *std.ArrayList(packages.File), path: []
     if (files.items.len == before) return ctx.fail("{s}: holds no man pages (name.1)", .{path});
 }
 
+const SbomFlags = struct {
+    zon: []const u8 = "build.zig.zon",
+    sums: []const u8 = "SHA256SUMS",
+    license: []const u8 = "",
+    homepage: []const u8 = "",
+};
+const sbom_flags = cli.flags(SbomFlags, field.Set(.{field.Spec(SbomFlags){ .fields = .{
+    .zon = .{ .help = "The project's build.zig.zon" },
+    .sums = .{ .help = "The checksum file listing the assets" },
+    .license = .{ .help = "The project's license, an SPDX expression" },
+    .homepage = .{ .help = "The project's home page" },
+} }}), .{ .fields = .{
+    .zon = .{ .value_name = "file" },
+    .sums = .{ .value_name = "file" },
+} });
+
+const sbom = cli.command(.{
+    .name = "sbom",
+    .summary = "Write a software bill of materials",
+    .description =
+    \\Print a CycloneDX 1.6 JSON document for the release: the project's name and version,
+    \\the dependencies build.zig.zon names, with their URLs and hashes, and the assets
+    \\listed in --sums with their SHA-256. Dependencies of dependencies are not looked up,
+    \\and the document says that they are unknown. Nothing is fetched.
+    ,
+    .flags = sbom_flags,
+    .examples =
+    \\termancy release sbom --sums dist/SHA256SUMS --license MIT > dist/app.cdx.json
+    ,
+    .run = runSbom,
+});
+
+fn runSbom(ctx: *cli.Context, flags: SbomFlags) !void {
+    const source = try readFile(ctx, flags.zon, .limited(1 << 20));
+    var diagnostic: cfg.Diagnostic = .{};
+    const zon = cfg.zon.parse(ctx.arena, source, &diagnostic) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return ctx.fail("{s}:{f}", .{ flags.zon, diagnostic }),
+    };
+    const sums = try readFile(ctx, flags.sums, .limited(1 << 20));
+    var files: std.ArrayList(sys.sbom.File) = .empty;
+    var lines: SumLines = .init(sums);
+    while (lines.next()) |line| {
+        // What an archive holds is no file of the release.
+        if (std.mem.endsWith(u8, line.file, ".unpacked")) continue;
+        try files.append(ctx.arena, .{ .name = line.file, .sha256 = line.hex });
+    }
+    sys.sbom.write(ctx.out, .{
+        .name = textAt(zon, "name"),
+        .version = textAt(zon, "version"),
+        .license = flags.license,
+        .homepage = flags.homepage,
+        .dependencies = try dependenciesOf(ctx.arena, zon),
+        .files = files.items,
+    }) catch |err| switch (err) {
+        error.WriteFailed => return error.WriteFailed,
+        error.MissingName => return ctx.fail("{s} has no .name and .version", .{flags.zon}),
+        error.InvalidChecksum => {
+            return ctx.fail("{s}: not a list of SHA-256 checksums", .{flags.sums});
+        },
+        error.InvalidText => {
+            return ctx.fail("{s}, {s}: a name is not UTF-8", .{ flags.zon, flags.sums });
+        },
+    };
+}
+
+/// The string at `key` of a table, or nothing.
+fn textAt(value: cfg.Value, key: []const u8) []const u8 {
+    if (value != .table) return "";
+    const found = value.table.get(key) orelse return "";
+    return if (found == .string) found.string else "";
+}
+
+fn dependenciesOf(arena: std.mem.Allocator, zon: cfg.Value) ![]const sys.sbom.Dependency {
+    var list: std.ArrayList(sys.sbom.Dependency) = .empty;
+    if (zon != .table) return &.{};
+    const found = zon.table.get("dependencies") orelse return &.{};
+    if (found != .table) return &.{};
+    for (found.table.keys(), found.table.values()) |name, value| try list.append(arena, .{
+        .name = name,
+        .url = textAt(value, "url"),
+        .hash = textAt(value, "hash"),
+        .path = textAt(value, "path"),
+    });
+    return list.items;
+}
+
 /// The lines of a checksum file, as `sha256sum` writes it.
 const SumLines = struct {
     lines: std.mem.TokenIterator(u8, .any),
@@ -645,6 +733,7 @@ test "assetsFrom reads OS, CPU, and the executable's path from names" {
         \\abcd  termancy-linux-x86_64.tar.gz.from-0.1.0.patch
         \\abce  termancy-amd64.deb
         \\abcf  termancy-linux-aarch64.rpm
+        \\abd0  termancy.cdx.json
         \\
     ;
     const assets = try assetsFrom(arena.allocator(), sums, "https://dl/v1/", "termancy");
@@ -762,4 +851,42 @@ test "package: a .deb and an .rpm from files, the CPU from the executable" {
     const text = try termancy(&common ++ .{try path(arena, dir, "text")}, &.{});
     defer text.deinit();
     try testing.expectEqual(1, text.status);
+}
+
+test "sbom: what build.zig.zon and SHA256SUMS say" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "build.zig.zon", .data =
+        \\.{
+        \\    .name = .app,
+        \\    .version = "1.2.0",
+        \\    .fingerprint = 0xf524bbc7e6f3abf0,
+        \\    .dependencies = .{
+        \\        .zap = .{ .url = "git+https://x.test/zap#main", .hash = "1220ab", .lazy = true },
+        \\        .local = .{ .path = "../local" },
+        \\    },
+        \\    .paths = .{"src"},
+        \\}
+    });
+    const hex: []const u8 = &@as([64]u8, @splat('a'));
+    const sums = try std.mem.concat(arena, u8, &.{
+        hex, "  app.zip\n", hex, "  app.zip.unpacked\n",
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "SHA256SUMS", .data = sums });
+    const made = try termancy(&.{
+        "release", "sbom",
+        "--zon",   try std.fs.path.join(arena, &.{ dir, "build.zig.zon" }),
+        "--sums",  try std.fs.path.join(arena, &.{ dir, "SHA256SUMS" }),
+    }, &.{});
+    defer made.deinit();
+    try testing.expectEqualStrings("", made.err);
+    for ([_][]const u8{
+        "\"name\": \"app\"", "\"1.2.0\"", "git+https://x.test/zap#main", "1220ab",
+        "\"../local\"",      hex,         "\"name\": \"app.zip\"",
+    }) |text| try testing.expect(std.mem.indexOf(u8, made.out, text) != null);
+    try testing.expect(std.mem.indexOf(u8, made.out, "unpacked") == null);
 }
