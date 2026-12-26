@@ -28,6 +28,7 @@ termancy ui spin --title "Building" -- zig build
 termancy md README.md                          # read Markdown in a reader (glow)
 termancy record demo.tape                      # a terminal session as a GIF (vhs)
 termancy freeze main.zig --window -o main.png  # an image of code (freeze)
+termancy trace -- ./app build                  # where a run spent its time (OpenTelemetry)
 termancy serve -- termancy ui demo             # a TUI for everyone who connects with ssh (wish)
 termancy dirs                                  # where config, cache, and state live
 ```
@@ -323,6 +324,44 @@ the path can come from `TERMANCY_FILE_PATH`.
 | `freeze [file]` (`-x command`, `--window`, `--shadow`, `-n`, `--lines`) | images of code or of a command's output, PNG or SVG, as [freeze](https://github.com/charmbracelet/freeze) |
 | `image <file>` | a PNG, JPEG, WebP, or GIF in the terminal (kitty, iTerm2, sixel, or half blocks) |
 | `explain [file...] [-- command]` | what each escape sequence in some output does, as [sequin](https://github.com/charmbracelet/sequin) |
+
+## `trace`: where a run spent its time
+
+`termancy trace -- <command>` runs a program that sends OpenTelemetry traces and shows its spans
+as a tree, with no collector:
+
+```
+trace 6709c612639d00e15ff6ed9f974757fa: 3 spans, 1 failed, 35.4ms
+   TOTAL     SELF
+  35.4ms    293µs |████████████████████████| request [shop]
+  20.2ms   20.2ms |██████████████          |   query
+  14.8ms   14.8ms |             ███████████|   parse failed: ValueError: bad line
+```
+
+`SELF` is the time no span under it covers. At a terminal the tree opens once the command has
+ended, over the attributes, events, and links of the span under the cursor: arrows move, open,
+and fold, `/` shows only the spans that contain a text, `f` goes to the next one that failed,
+enter or tab to the attributes, and `q` quits. Not at a terminal, or with `ACCESSIBLE=1`, it is
+printed as above, and the command's standard output goes to standard error. Ctrl-C ends the
+command, and what it sent until then is shown. The exit status is the command's.
+
+The program needs nothing for it but an exporter that follows OpenTelemetry's variables, as
+`sys.otlp` and the SDKs do: termancy listens on `127.0.0.1` for as long as the program runs and
+sets `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf`), and
+`OTEL_TRACES_EXPORTER` for it. JSON and protobuf bodies are read, gzip or not. gRPC is not: a
+program whose exporter is made for gRPC and does not look at the protocol variable sends
+nothing termancy can read, and termancy says so. Metrics and logs are accepted and dropped.
+Only what is sent before the program ends is seen, so it must flush.
+
+`termancy trace <file|->` shows spans kept earlier: OTLP's JSON, a document a line, which is
+what the collector's file exporter and `-o jsonl` write.
+
+```sh
+termancy trace -o jsonl -- ./app build > run.jsonl
+termancy trace run.jsonl
+```
+
+At most 100000 spans are kept, in at most 256 MiB; a warning counts what was left out.
 
 ## Serving, SSH, and releases
 

@@ -266,10 +266,10 @@ A service set up with `sys.service` does the same with `sys.service.logPath`, an
 rotate it. What the program writes to its standard error, a panic say, then goes to the
 journal on Linux and nowhere on macOS and Windows.
 
-## Traces in an OpenTelemetry collector
+## Traces, metrics, and logs in an OpenTelemetry collector
 
 ```zig
-const config = try sys.otlp.Config.fromEnviron(arena, environ, "my-app");
+const config = try sys.otlp.Config.fromEnviron(arena, environ, .traces, "my-app");
 var exporter: sys.otlp.Exporter = .init(gpa, config);
 defer exporter.deinit();
 
@@ -296,6 +296,53 @@ the only call that sends. Within its timeout it tries again, with growing waits
 for the next `flush`, so a service that calls it now and then loses nothing to a short outage;
 in a long one the oldest spans make room for new ones. `exporter.dropped` counts those, and
 those of a batch the collector refused, which is not sent again.
+
+To see the spans without a collector, run the program under
+[`termancy trace`](termancy.md#trace-where-a-run-spent-its-time).
+
+Metrics are added up in the program, and `flush` sends what they have come to:
+
+```zig
+const files_read: sys.otlp.Metrics.Metric = .{ .name = "files.read", .kind = .counter };
+const compile_time: sys.otlp.Metrics.Metric = .{
+    .name = "compile.time",
+    .kind = .histogram,
+    .unit = "ms",
+    .bounds = &.{ 10, 100, 1000 }, // upper bounds; the default is the SDKs'
+};
+
+var metrics: sys.otlp.Metrics = .init(gpa, try .fromEnviron(arena, environ, .metrics, "my-app"));
+defer metrics.deinit();
+metrics.record(io, files_read, 1, &.{.{ .key = "kind", .value = .{ .string = "zig" } }});
+metrics.record(io, compile_time, 12.5, &.{});
+metrics.flush(&client, .fromSeconds(5)) catch {};
+```
+
+A `counter` only grows, an `up_down_counter` also takes negative numbers, and a `gauge` is the
+last value recorded. `record` may be called from several threads. Each metric keeps a series
+for each set of attributes, at most 2000 of them; what comes with others is added up in one that
+has the attribute `otel.metric.overflow`. The totals are since the program began (cumulative),
+so a `flush` that fails loses nothing: the next one sends the newer totals.
+
+Logs are the lines of a `sys.log.Logger` that writes `.json` to a `LogSink`:
+
+```zig
+var logs: sys.otlp.Exporter = .init(gpa, try .fromEnviron(arena, environ, .logs, "my-app"));
+defer logs.deinit();
+var sink: sys.otlp.LogSink = .init(&logs, io, span.context); // null: of no span
+defer sink.deinit();
+sink.next = &file.interface; // and in a file too, if wanted
+const logger: sys.log.Logger = .{ .writer = &sink.interface, .format = .json };
+logger.warn("slow", .{ .ms = 512 });
+logs.flush(&client, .fromSeconds(5)) catch {};
+```
+
+A record has what the line has, with secrets redacted as the logger redacts them, and the trace
+and span ids of `sink.context`. A program that uses one of the three has no code of the others.
+
+Of the variables OpenTelemetry defines, those for the protocol, compression, timeouts,
+certificates, sampling, and the temporality of metrics are not read: it is always JSON over
+HTTP, not compressed, and cumulative.
 
 ## A REPL with history and completion
 

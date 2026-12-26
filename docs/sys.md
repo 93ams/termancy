@@ -102,7 +102,7 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 | `crash` | panic banner, JSON report without argv or environment |
 | `profiler` | |
 | `trace` | W3C `traceparent` |
-| `otlp` | spans to an OpenTelemetry collector (OTLP/HTTP, JSON), from `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`; a bounded batch, sent only by `flush`, which tries a busy or unreachable collector again and keeps what it could not send ([cookbook](cookbook.md#traces-in-an-opentelemetry-collector)) |
+| `otlp` | spans, metrics (`Metrics`), and logs (`LogSink`) to an OpenTelemetry collector (OTLP/HTTP, JSON), from `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` (or those of one signal, such as `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`), `OTEL_SERVICE_NAME`, and `OTEL_RESOURCE_ATTRIBUTES`; a bounded batch, sent only by `flush`, which tries a busy or unreachable collector again and keeps what it could not send ([cookbook](cookbook.md#traces-metrics-and-logs-in-an-opentelemetry-collector)) |
 | `telemetry` | off unless the user consents; honors `DO_NOT_TRACK` and CI |
 
 ## SSH

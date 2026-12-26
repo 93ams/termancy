@@ -32,8 +32,9 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 | 1 | the command failed (message on stderr). `cfg validate`, `cfg fmt --check`, `cfg diff`, `cli compat`, `cli test`, and `ui confirm` also use 1 for "no" |
 | 2 | usage error: unknown command or flag, invalid value, missing argument, a flag a non-interactive run must pass (message and `Run '... --help'` on stderr) |
 | 124 | `ui`: `--timeout` passed (`timed out` on stderr), as timeout(1) |
-| 126, 127 | `ui spin`: the command could not be run (126) or was not found (127), as in sh(1) |
+| 126, 127 | `ui spin`, `trace`: the command could not be run (126) or was not found (127), as in sh(1) |
 | 130 | interrupted (Ctrl-C) |
+| the command's | `ui spin -- command`, `trace -- command`: the status of the command they ran |
 | 141 | standard output was closed early (`termancy ... \| head`); nothing more is printed |
 
 ## Global behavior
@@ -46,7 +47,7 @@ JSON is UTF-8, indented with two spaces, and ends with one newline.
 - Progress (`update`, and `tui add` with several components) goes to stderr: a
   line per finished step when stderr is not a terminal (`✓ <step>`, `✗ <step>` for the
   one that failed), nothing with `-q`. It is for people, not part of this contract.
-- `dirs`, `info`, and `tui list` take `-o text|json|yaml|jsonl`: the
+- `dirs`, `info`, `tui list`, and `trace` take `-o text|json|yaml|jsonl`: the
   objects below as JSON, the same as YAML, or on one line (`jsonl`). Under `-o json` and
   `-o jsonl` their errors are one JSON object on stderr, `{"error": string, "hint":
   string}`, with `hint` only for usage errors. That holds for usage errors found while
@@ -122,6 +123,21 @@ In text mode it prints one directory per line (*script-stable*), NUL-terminated 
 
 `ci` is a provider name (`github_actions`, `gitlab_ci`, ...) or `null`. `hostname` is
 `null` when it can't be read.
+
+## `termancy trace`
+
+`trace -o json` and `-o jsonl` print the spans as OTLP's JSON form has them, a `TracesData`
+document: `{"resourceSpans": [{"resource": ..., "scopeSpans": [{"scope": ..., "spans": [...]}]}]}`,
+indented or on one line. Fields are as the program sent them, spans in the order they arrived;
+from protobuf they are what [OTLP's JSON encoding](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding)
+makes of them (64-bit numbers are strings, ids hexadecimal, enums numbers). Text other than ASCII
+is escaped. `-o yaml` prints the same as `json`, which is YAML too. `termancy trace` reads
+either again. With no spans the list is empty.
+
+Then standard output has this alone: what the command after `--` prints on its standard output
+goes to standard error (unless standard output is a terminal). The exit status is that of the
+command, or for a file 1 when it has no spans. Text output is for people, not part of this
+contract.
 
 ## `termancy tui`
 
