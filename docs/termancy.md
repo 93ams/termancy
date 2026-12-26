@@ -201,7 +201,8 @@ An app offers the same for its own settings with a command of its own
 | `cli compat <old.json> (<new.json> \| -- command...)` | what a new version of a command line breaks, from its `docs --format json`; exit 1 if anything ([how](cli.md#breaking-changes)) |
 | `cli test <file>... --program <path>` (`--shell`, `--update`, `--timeout`) | run the commands a document shows, and compare what they print ([how](cli.md#documentation-that-is-tested)) |
 | `cli repl` | termancy's commands as an interactive shell, or a script on stdin |
-| `tui init`, `add <component>...`, `list`, `diff <component>`, `demo [component]` | copy components into a project (any subdirectory of it; `init` wires the nearest `build.zig`), keep them current, and try them first |
+| `tui init`, `add <component>...`, `list`, `diff <component>` | copy components into a project (any subdirectory of it; `init` wires the nearest `build.zig`), and keep them current; `ui demo [component]` tries them first |
+| `tui dev [component]` | run the project's program, or one component, rebuilt and restarted in place as its source is edited, build errors in a pane under it ([tui.md](tui.md#components)) |
 
 ## `ui`: shell-script widgets
 

@@ -140,7 +140,8 @@ against these libraries. Shipped from that list:
 - **`tui`:** background work (`Cmd.work`); lines above an inline program; constraint
   layout (`layout.split`); focus rings and grids; desktop notifications and taskbar
   progress; SVG screenshots; the `multiprogress`, `chart`, and `markdown` components;
-  `termancy ui demo`; plain prompts for screen readers (`ACCESSIBLE=1`).
+  `termancy ui demo`; `termancy tui dev`, a program running while it is edited; plain
+  prompts for screen readers (`ACCESSIBLE=1`).
 
 Then Charm's open-source libraries and tools, which [docs/coming-from-charm.md](docs/coming-from-charm.md) maps one by one: the `term`
 module (lipgloss, ultraviolet, x/ansi, x/vt, colorprofile, glamour, sequin, mosaic and the

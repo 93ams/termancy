@@ -281,6 +281,30 @@ Components are not part of the module. `termancy tui add select` copies `select.
 touch with upstream. `termancy ui demo <component>` runs one on sample data, and `--svg` draws
 it.
 
+`termancy tui dev` runs your program while you edit it. Saving a source file builds it (with
+`zig build --watch`: about a second) and puts the new program in the old one's place, on the
+same terminal. When the build fails, the errors show in a pane under the program, which goes
+on running. `termancy tui dev select` does the same for a component `termancy tui add` copied in,
+by itself, on the sample data of `termancy ui demo`.
+
+A program is stopped as when its terminal closes, so `tui.run` returns, and has a second to
+save what the next one should start with. It is the state it keeps between runs anyway:
+
+```zig
+const saved = tui.state.load(Saved, init.io, arena, path) orelse Saved{};
+var model: Model = .{ .tab = saved.tab };
+const status = try tui.run(init.gpa, init.io, &model, options);
+try tui.state.save(init.io, path, Saved{ .tab = model.tab }); // before acting on `status`
+```
+
+Everything the program and the terminal say to each other goes through as it is: keys, the
+mouse, colors, pictures. `ctrl+\` ends both. The build looks for changes where the system
+reports them, which a Windows drive under WSL (`/mnt/c`) does not; a change to `build.zig` starts
+it again. `termancy tui dev -- -Doptimize=Debug -- --port 1` passes words to `zig build` and to
+the program, `--exe` chooses one of several, and `-- -fincremental` can make builds faster (in
+Zig 0.17 it did not always recover from an error). On Windows it compiles, but has not been
+run yet; there the program gets ctrl+c instead of a closing terminal.
+
 Components keep to the terminal, whose size they take from `.resize`: forward it to the ones
 in a model, less what the rest of the view takes of it. A `width` you set is bounded by it.
 Text wraps or is cut with `…`, text inputs scroll sideways to the cursor, bars shrink, and a
