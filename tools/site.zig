@@ -50,6 +50,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try out.writeFile(io, .{ .sub_path = "style.css", .data = stylesheet });
+    try out.writeFile(io, .{ .sub_path = "copy.js", .data = copy_js });
     try out.createDirPath(io, "lib");
     try out.createDirPath(io, "components");
     try out.createDirPath(io, "gifs");
@@ -124,16 +125,19 @@ pub fn main(init: std.process.Init) !void {
         try recording(w, c.name, gifs.items, "../");
         try w.writeAll("<p>");
         try inline_(w, c.summary);
-        try w.print("</p>\n<pre><code>termancy tui add {s}</code></pre>\n</article>\n", .{c.name});
+        try w.writeAll("</p>\n");
+        try addCommand(w, c.name);
+        try w.writeAll("</article>\n");
     }
-    try w.writeAll("</div>\n");
+    try w.writeAll("</div>\n" ++ copy_script);
     try footer(w);
     try flush(io, out, "components/index.html", &page);
     for (listing.components) |c| {
         try header(w, c.name, "../");
         try w.print("<h1>{s}</h1>\n<p>", .{c.name});
         try inline_(w, c.summary);
-        try w.print("</p>\n<pre><code>termancy tui add {s}</code></pre>\n", .{c.name});
+        try w.writeAll("</p>\n");
+        try addCommand(w, c.name);
         if (c.requires.len > 0) {
             try w.writeAll("<p>Also copies what it requires:");
             for (c.requires) |r| try w.print(" <a href=\"{s}.html\">{s}</a>", .{ r, r });
@@ -149,6 +153,7 @@ pub fn main(init: std.process.Init) !void {
             try escape(w, text);
             try w.writeAll("</code></pre>\n");
         }
+        try w.writeAll(copy_script);
         try footer(w);
         try flush(io, out, try std.fmt.allocPrint(arena, "components/{s}.html", .{c.name}), &page);
     }
@@ -217,15 +222,29 @@ fn footer(w: *Writer) Writer.Error!void {
         " &middot; <a href=\"" ++ repository ++ "\">source</a></footer>\n</body>\n</html>\n");
 }
 
-/// The component's GIF, or how to record one.
+/// The command that copies the component in; `copy.js` puts a copy button beside it.
+fn addCommand(w: *Writer, name: []const u8) Writer.Error!void {
+    try w.print("<pre class=\"copy\"><code>termancy tui add {s}</code></pre>\n", .{name});
+}
+
+/// Components that have no tape in `docs/tapes`, and why. A test holds every other component
+/// to having one.
+const unrecorded: []const struct { name: []const u8, reason: []const u8 } = &.{};
+
+/// The component's GIF, why it has none, or how to record it.
 fn recording(w: *Writer, name: []const u8, gifs: []const Gif, root: []const u8) !void {
     for (gifs) |gif| if (std.mem.eql(u8, gif.name, name)) {
         return w.print("<img src=\"{s}gifs/{s}.gif\" alt=\"termancy ui demo {s}, recorded\" " ++
             "loading=\"lazy\">\n", .{ root, name, name });
     };
-    try w.print("<p class=\"note\">No recording here. <code>zig build site-gifs</code> " ++
-        "records one from <code>docs/tapes/{s}.tape</code> when there is one; " ++
-        "<code>termancy ui demo {s}</code> runs it, if it has a demo.</p>\n", .{ name, name });
+    try w.writeAll("<p class=\"note\">No recording here");
+    for (unrecorded) |u| if (std.mem.eql(u8, u.name, name)) {
+        try w.writeAll(": ");
+        try inline_(w, u.reason);
+        return w.writeAll(".</p>\n");
+    };
+    try w.print(". <code>zig build site-gifs</code> records one from " ++
+        "<code>docs/tapes/{s}.tape</code>.</p>\n", .{name});
 }
 
 /// The `//!` lines at the top of a Zig file, without the `//!`.
@@ -540,6 +559,35 @@ fn slug(w: *Writer, text: []const u8) Writer.Error!void {
     }
 }
 
+const copy_script = "<script src=\"../copy.js\"></script>\n";
+
+/// Without JavaScript, or where the browser lends pages no clipboard, there is no button and
+/// the command stays text to select.
+const copy_js =
+    \\if (navigator.clipboard) for (const pre of document.querySelectorAll("pre.copy")) {
+    \\  const code = pre.querySelector("code");
+    \\  const button = document.createElement("button");
+    \\  const label = (text) => {
+    \\    button.textContent = text;
+    \\    button.setAttribute("aria-label", text + ": " + code.textContent);
+    \\  };
+    \\  button.type = "button";
+    \\  label("Copy");
+    \\  button.addEventListener("click", async () => {
+    \\    try {
+    \\      await navigator.clipboard.writeText(code.textContent);
+    \\      label("Copied");
+    \\    } catch {
+    \\      getSelection().selectAllChildren(code);
+    \\      label("Selected");
+    \\    }
+    \\    setTimeout(label, 2000, "Copy");
+    \\  });
+    \\  pre.append(button);
+    \\}
+    \\
+;
+
 const stylesheet =
     \\:root {
     \\  --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e2e2e5; --code: #f5f5f7;
@@ -573,6 +621,12 @@ const stylesheet =
     \\pre {
     \\  background: var(--code); border: 1px solid var(--line); border-radius: 6px;
     \\  padding: .75rem; overflow-x: auto; line-height: 1.4;
+    \\}
+    \\.copy { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+    \\.copy code { overflow-x: auto; }
+    \\.copy button {
+    \\  font: inherit; font-size: .8rem; color: var(--fg); background: var(--bg);
+    \\  border: 1px solid var(--line); border-radius: 4px; padding: .15rem .5rem; cursor: pointer;
     \\}
     \\table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
     \\td, th {
@@ -704,4 +758,35 @@ test declarations {
         \\</table>
         \\
     , out.written());
+}
+
+test "every component has a tape to record, or a stated reason for none" {
+    const lists = @import("lists");
+    next: for (lists.components) |name| {
+        const taped = for (lists.tapes) |tape| {
+            if (std.mem.eql(u8, tape, name)) break true;
+        } else false;
+        for (unrecorded) |u| if (std.mem.eql(u8, u.name, name)) {
+            try testing.expect(!taped); // a reason that no longer holds
+            continue :next;
+        };
+        if (taped) continue;
+        std.debug.print("{s}: no docs/tapes/{s}.tape, nor a reason in tools/site.zig\n", .{
+            name, name,
+        });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test recording {
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try addCommand(&out.writer, "select");
+    try recording(&out.writer, "select", &.{.{ .name = "select", .path = "x" }}, "../");
+    try recording(&out.writer, "select", &.{}, "../");
+    try testing.expectEqualStrings(
+        \\<pre class="copy"><code>termancy tui add select</code></pre>
+        \\<img src="../gifs/select.gif" alt="termancy ui demo select, recorded" loading="lazy">
+        \\<p class="note">No recording here. <code>zig build site-gifs</code> records one from 
+    ++ "<code>docs/tapes/select.tape</code>.</p>\n", out.written());
 }

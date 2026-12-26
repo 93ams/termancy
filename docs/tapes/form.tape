@@ -1,7 +1,7 @@
 # The form component, for the site's gallery: zig build site-gifs records it.
 Set FontSize 16
 Set Width 760
-Set Height 360
+Set Height 420
 Type "termancy ui demo form"
 Enter
 Sleep 1s

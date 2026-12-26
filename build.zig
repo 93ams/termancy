@@ -711,6 +711,12 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     }) });
+    const lists = b.addOptions();
+    lists.addOption([]const []const u8, "tapes", tapes(b));
+    lists.addOption([]const []const u8, "components", std.meta.fieldNames(
+        @TypeOf(@import("src/cmd/tui/registry/registry.zon").components),
+    ));
+    site_tool.root_module.addOptions("lists", lists);
     unit.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = site_tool.root_module })).step);
     addSite(b, b.step("site", "Generate the documentation site into zig-out/site"), .{
         .termancy = exe,
