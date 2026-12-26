@@ -241,7 +241,9 @@ pub const Pages = struct {
         var following = request;
         following.path = link;
         following.query = "";
-        if (!url.sameOrigin(link, page.url)) {
+        // The first may have led to another server already, without them.
+        const from = if (isWhole(request.path)) request.path else p.client.base_url;
+        if (!url.sameOrigin(link, from)) {
             following.headers = &.{};
             following.auth = &.{};
         }
@@ -260,7 +262,7 @@ pub const Pages = struct {
 };
 
 /// The answer with its body unread, which is error.HttpStatus unless its status is 2xx.
-/// `close` it. The stream is in `arena`.
+/// `close` it. The stream is in `arena`. Reading it has no time limit; cancel the task.
 pub fn open(c: *Client, arena: Allocator, request: Request) anyerror!*Stream {
     return c.openAs(arena, request, .stream);
 }
@@ -388,7 +390,7 @@ pub const Events = struct {
             const wait: Io.Duration = .{
                 .nanoseconds = @max(100 * std.time.ns_per_ms, @min(asked, most)),
             };
-            if (e.client.trace) |t| t.report(t, e.arena, .{ .retry = wait }, &.{});
+            e.client.report(e.arena, .{ .retry = wait }, &.{});
             try io.sleep(wait, .awake);
             e.parser.reconnected();
             try e.connect();
@@ -479,8 +481,7 @@ const AttemptError = Error;
 
 fn prepare(c: *Client, arena: Allocator, request: Request, kind: Kind) anyerror!Call {
     c.failure = null;
-    const is_whole = std.ascii.startsWithIgnoreCase(request.path, "http://") or
-        std.ascii.startsWithIgnoreCase(request.path, "https://");
+    const is_whole = isWhole(request.path);
     const target = if (is_whole) request.path else target: {
         if (std.mem.findAny(u8, c.base_url, "?#") != null)
             return c.refuse(request, error.InvalidRequest, "a base URL has no query");
@@ -553,6 +554,11 @@ fn prepare(c: *Client, arena: Allocator, request: Request, kind: Kind) anyerror!
     return call;
 }
 
+fn isWhole(path: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(path, "http://") or
+        std.ascii.startsWithIgnoreCase(path, "https://");
+}
+
 /// Makes the credentials of `call.auth`, with a new token in place of `rejected`.
 fn authenticate(c: *Client, call: *Call, rejected: ?[]const u8) anyerror!void {
     const arena = call.arena;
@@ -606,9 +612,11 @@ fn authenticate(c: *Client, call: *Call, rejected: ?[]const u8) anyerror!void {
 }
 
 fn refuse(c: *Client, request: Request, err: Error, message: []const u8) Error {
+    const shown = Response.withoutQuery(request.path);
     c.failure = .{
         .method = request.method,
-        .url = Response.withoutQuery(request.path),
+        // Not what may be a password: `https://user:password@host/`.
+        .url = if (std.mem.findScalarLast(u8, shown, '@')) |at| shown[at + 1 ..] else shown,
         .message = message,
     };
     return err;
@@ -707,8 +715,16 @@ fn perform(c: *Client, call: *Call) anyerror!*Stream {
     }
 }
 
+fn report(c: *Client, arena: Allocator, event: Trace.Event, secrets: []const []const u8) void {
+    const trace = c.trace orelse return;
+    // A writer does not say that it was canceled, and a task is told only once.
+    const protection = c.client.io.swapCancelProtection(.blocked);
+    defer _ = c.client.io.swapCancelProtection(protection);
+    trace.report(trace, arena, event, secrets);
+}
+
 fn pause(c: *Client, call: *Call, wait: Io.Duration) Io.Cancelable!void {
-    if (c.trace) |t| t.report(t, call.arena, .{ .retry = wait }, call.secrets.items);
+    c.report(call.arena, .{ .retry = wait }, call.secrets.items);
     return c.client.io.sleep(wait, .awake);
 }
 
@@ -759,7 +775,7 @@ fn attemptWithin(c: *Client, call: *Call) AttemptError!*Stream {
     return withTimeout(io, limit, attempt, .{ c, call }, {}, discard) catch |err| switch (err) {
         error.ConcurrencyUnavailable => c.attempt(call),
         error.Timeout => {
-            if (c.trace) |t| t.report(t, call.arena, .{ .failure = err }, call.secrets.items);
+            c.report(call.arena, .{ .failure = err }, call.secrets.items);
             return call.refused(
                 error.Timeout,
                 try std.fmt.allocPrint(call.arena, "no answer within {f}", .{limit}),
@@ -793,8 +809,8 @@ fn attempt(c: *Client, call: *Call) AttemptError!*Stream {
         call.at = hop.url;
         const started: Io.Timestamp = .now(c.client.io, .awake);
         const s = c.exchange(call, hop) catch |err| {
-            if (err == error.RequestFailed) if (c.trace) |t|
-                t.report(t, call.arena, .{ .failure = call.cause }, call.secrets.items);
+            if (err == error.RequestFailed)
+                c.report(call.arena, .{ .failure = call.cause }, call.secrets.items);
             return err;
         };
         errdefer s.close();
@@ -811,7 +827,7 @@ fn attempt(c: *Client, call: *Call) AttemptError!*Stream {
         const whole = location == null and (call.kind == .whole or !s.head.isSuccess());
         if (whole) try c.readWhole(call, s);
         const now: Io.Timestamp = .now(c.client.io, .awake);
-        if (c.trace) |t| t.report(t, call.arena, .{ .response = .{
+        c.report(call.arena, .{ .response = .{
             .head = s.head,
             .body = if (whole) s.head.body else null,
             .elapsed = started.durationTo(now),
@@ -873,7 +889,7 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
         try headers.appendSlice(arena, call.credentials);
         target = try withParams(arena, target, call.params);
     }
-    if (c.trace) |t| t.report(t, arena, .{ .request = .{
+    c.report(arena, .{ .request = .{
         .method = hop.method,
         .url = target,
         .headers = headers.items,
@@ -972,8 +988,10 @@ fn readWhole(c: *Client, call: *Call, s: *Stream) AttemptError!void {
     s.close();
 }
 
-/// Connections idle for longer than this are not used again: a server that has closed one
-/// is noticed only when the request fails, and one that must not be repeated is then lost.
+/// Connections idle for longer than this are not used again: that a server has closed one is
+/// noticed only when the request fails, and one that must not be repeated is then lost.
+// shortcut: a server that closes sooner still loses it a POST; ask the socket whether it is at
+// its end before each, if one does.
 const reuse_for: Io.Duration = .fromSeconds(2);
 
 fn dropStale(c: *Client, uri: std.Uri) Io.Cancelable!void {

@@ -429,7 +429,8 @@ test "what cannot be sent safely is refused before anything is" {
             .path = case[1],
             .headers = case[2],
         }));
-        try testing.expect(api.failure != null);
+        const said = try std.fmt.allocPrint(state.allocator(), "{f}", .{api.failure.?});
+        try testing.expectEqual(null, std.mem.indexOf(u8, said, "u:p"));
     }
     api.base_url = "https://api.test";
     api.auth = &.{.{ .token = "t\n" }};
@@ -692,4 +693,60 @@ test "a call can be canceled, between attempts too" {
         try testing.io.sleep(.fromMilliseconds(20), .awake);
         try testing.expectError(error.Canceled, call.cancel(testing.io));
     }
+}
+
+test "a page of another server gets none of the request's credentials" {
+    var other: Server = undefined;
+    try other.start(struct {
+        fn answer(g: *Server.Got, n: usize) !void {
+            const last: []const http.Header = &.{};
+            try g.answer(.ok, "", if (n == 0) &.{
+                .{ .name = "link", .value = "<?page=3>; rel=next" },
+            } else last);
+        }
+    }.answer);
+    defer other.stop();
+    var f: Fixture = undefined;
+    const arena = try f.init(struct {
+        fn answer(g: *Server.Got, _: usize) !void {
+            try g.answer(.found, "", &.{.{ .name = "location", .value = g.server.other }});
+        }
+    }.answer);
+    defer f.deinit();
+    f.server.other = other.base();
+    var pages = f.api.pages(arena, .{
+        .path = "/",
+        .auth = &.{.{ .token = "s3cret" }},
+        .headers = &.{.{ .name = "x-key", .value = "k3y" }},
+    });
+    while (try pages.next()) |_| {}
+    try testing.expectEqual(2, other.seen.items.len);
+    try testing.expect(Server.headerIn(f.server.seen.items[0].head, "x-key") != null);
+    for (other.seen.items) |seen| for ([_][]const u8{ "authorization", "x-key" }) |name|
+        try testing.expectEqual(null, Server.headerIn(seen.head, name));
+}
+
+/// Takes its time, and keeps to itself that it was canceled, as a file's writer does.
+fn slowDrain(_: *Io.Writer, _: []const []const u8, _: usize) Io.Writer.Error!usize {
+    testing.io.sleep(.fromMilliseconds(200), .awake) catch return error.WriteFailed;
+    return error.WriteFailed;
+}
+
+test "a cancel during a trace is not lost" {
+    var f: Fixture = undefined;
+    const arena = try f.init(struct {
+        fn answer(_: *Server.Got, _: usize) !void {
+            try testing.io.sleep(.fromSeconds(5), .awake);
+        }
+    }.answer);
+    defer f.deinit();
+    var slow: Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = slowDrain } };
+    f.api.trace = .to(&slow);
+    const start: Io.Timestamp = .now(testing.io, .awake);
+    var call = try testing.io.concurrent(Client.send, .{ &f.api, arena, .{ .path = "/" } });
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
+    try testing.expectError(error.Canceled, call.cancel(testing.io));
+    const took = start.durationTo(.now(testing.io, .awake));
+    std.debug.print("took {f}\n", .{took});
+    try testing.expect(took.toMilliseconds() < 3000);
 }
