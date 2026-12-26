@@ -104,11 +104,8 @@ const auth = cli.auth.commands(struct {
 // Mount auth.login, auth.logout, and auth.whoami.
 ```
 
-Any other command starts its requests with the token, renewed when it is due:
-
-```zig
-const token = s.login.accessToken(ctx.arena) catch |err| return cli.auth.explain(ctx, err);
-```
+Any other command makes its requests with the token, renewed when it is due or refused, by
+giving [the client of the API](#calling-a-web-api) `.auth = &.{.{ .bearer = .from(&s.login) }}`.
 
 - register `http://127.0.0.1/callback` with the provider as the redirect URI, for any port, and
   the app as a public client: there is no client secret, as an installed program cannot keep one;
@@ -118,10 +115,57 @@ const token = s.login.accessToken(ctx.arena) catch |err| return cli.auth.explain
   keeps the tokens in a file of `dir` only the user can read instead: say so in your docs;
 - processes that find the token expired at the same time renew it once: they take turns with a
   lock in `dir`;
-- when the service answers 401 all the same, ask `accessTokenAfter(arena, token)` for another,
-  once.
+- for requests made another way, `accessToken(arena)` is the token to send, and after a 401
+  `accessTokenAfter(arena, token)` another, once.
 
 Example: [`oauth`](../examples/oauth/main.zig) (`zig-out/bin/oauth demo --dir <directory>`).
+
+## Calling a web API
+
+`sys.http.Client` joins what a front end to a JSON API needs:
+
+```zig
+var http: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io }; // or a `sys.Proxy`'s io
+defer http.deinit();
+var api: sys.http.Client = .{
+    .client = &http,
+    .base_url = "https://api.example.com/v1",
+    .user_agent = "brew/1.2.0",
+    .auth = &.{.{ .token = flags.token }}, // or .bearer = .from(&login), .basic, .header, .query
+    .trace = if (flags.debug_http) .to(ctx.err) else null,
+};
+const order = api.json(Order, ctx.arena, .{
+    .method = .POST,
+    .path = try sys.http.path(ctx.arena, "/shops/{shop}/orders", .{ .shop = args.shop }),
+    .query = try sys.http.query(ctx.arena, .{ .dry_run = flags.dry_run }),
+    .body = try .json(ctx.arena, .{ .drink = args.drink, .cups = flags.cups }),
+}) catch |err| return if (api.failure) |f|
+    ctx.fail("{f}", .{f}) // POST https://.../orders: 422 Unprocessable Entity: no oat milk
+else
+    cli.auth.explain(ctx, err);
+```
+
+- a POST is sent once, unless it has an `idempotency_key` or is said to be `repeatable`; GET,
+  PUT, DELETE, and the like are tried up to `retry.attempts` times;
+- pages behind `Link` headers: `while (try pages.next()) |page|` of `api.pages(arena, request)`;
+  behind a cursor in the body, a loop of your own (see `Client.pages`);
+- `.cache = .in(cache)`, with a `sys.Cache`, asks whether an answer is still right rather than
+  for all of it. It keeps answers in files: say so in your docs, if they are private;
+- without a proxy, a self-signed certificate is trusted by adding it to `http.ca_bundle`.
+
+An answer that is written as you wait comes as server-sent events:
+
+```zig
+var events = try api.events(ctx.arena, .{ .method = .POST, .path = "/chat", .body = question }, .{});
+defer events.deinit();
+while (try events.next()) |event| try show(event.data);
+```
+
+`.{ .reconnect = true }` goes on after the last event when the connection breaks, for requests
+that are safe to repeat. Canceling the task ends the wait.
+
+Examples: [`ask`](../examples/ask/main.zig) (a streamed answer, as Markdown),
+[`oauth`](../examples/oauth/main.zig).
 
 ## Telling users a new version is out
 

@@ -44,6 +44,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`,
+  `sys.http`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
   `connectCommand`, `forwardRemote`, `Interactive`, and the fields of `Config` for keys and
   certificates, `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`,

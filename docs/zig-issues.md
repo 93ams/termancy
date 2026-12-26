@@ -1,7 +1,7 @@
 # Zig issues found while building termancy
 
-Ten problems in Zig 0.17.0's standard library: six met while making termancy run on
-Windows, one (issue 7) found by fuzzing, and three (issues 8 to 10) in `std.http.Client`, on
+Eleven problems in Zig 0.17.0's standard library: six met while making termancy run on
+Windows, one (issue 7) found by fuzzing, and four (issues 8 to 11) in `std.http.Client`, on
 every platform. They are kept to say why termancy works around them, and when a workaround can go.
 
 **Do not file these with Zig, as they are or reworded.** They were found and written with an AI
@@ -10,7 +10,7 @@ assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither
 part of issue 8.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
-10 on 2026-12-25 on Linux) with:
+10 on 2026-12-25 and issue 11 on 2026-12-26, on Linux) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -31,6 +31,7 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 8 | `std.http.Client` sends https requests to a proxy unencrypted | related: [#35294](https://codeberg.org/ziglang/zig/issues/35294) | requests and credentials in the clear |
 | 9 | `std.http.Client` panics when redirected from http to https | not reported | panic in safe modes; illegal behaviour in `ReleaseFast` |
 | 10 | `std.http.Client` never sends `privileged_headers` | already open: [#37024](https://codeberg.org/ziglang/zig/issues/37024) | requests without their credentials |
+| 11 | `std.http.Client` waits for the body of a 204 or 304, which has none | not searched for | hang until the server closes the connection |
 
 Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -671,3 +672,16 @@ either. Reported as [#37024](https://codeberg.org/ziglang/zig/issues/37024), ope
 
 termancy sends such headers as `extra_headers` and follows redirects itself
 (`src/cfg/http.zig`).
+
+## 11. `std.http.Client` waits for the body of a 204 or 304, which has none
+
+**Labels:** bug, lib/std, http
+
+Such an answer ends with its headers, whatever they say (RFC 9112, section 6.3), and servers
+send it without a `Content-Length`. std takes that to mean a body up to the end of the
+connection: reading it, or `Request.deinit`, which reads what is left of one, waits until the
+server closes the connection. Python's `http.server` with `protocol_version = "HTTP/1.1"`,
+asked with `If-None-Match`, held `deinit` for 24 seconds; the answer itself had come at once.
+
+termancy sets `request.reader.state = .ready` after the head of such an answer
+(`src/sys/http/Client.zig`, `src/sys/distribution/download.zig`, `src/cfg/http.zig`).
