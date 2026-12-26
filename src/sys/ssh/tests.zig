@@ -373,6 +373,22 @@ fn forward(client: *Client, listener: *Io.net.Server, port: u16) void {
     client.forwardLocal(listener, "127.0.0.1", port) catch {};
 }
 
+/// Keeps the last forwarded connection that failed.
+const Failures = struct {
+    port: std.atomic.Value(u16) = .init(0),
+    err: anyerror = error.None,
+
+    fn to(f: *Failures) Client.ForwardFailure {
+        return .{ .context = f, .report = report };
+    }
+
+    fn report(context: ?*anyopaque, _: []const u8, port: u16, err: anyerror) void {
+        const f: *Failures = @ptrCast(@alignCast(context));
+        f.err = err;
+        f.port.store(port, .release);
+    }
+};
+
 test "local forwarding (ssh -L): off by default, through when allowed" {
     var f: Fixture = .{
         .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
@@ -391,8 +407,13 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
     const local_address = try Io.net.IpAddress.parse("127.0.0.1", local.socket.address.getPort());
 
     {
-        // Refused: the server's policy is unset. The local connection is just closed.
-        const client = try f.connect(.{ .user = "erin", .verify_host_key = trust });
+        // Refused: the server's policy is unset. The local connection is closed.
+        var failures: Failures = .{};
+        const client = try f.connect(.{
+            .user = "erin",
+            .verify_host_key = trust,
+            .forward_failure = failures.to(),
+        });
         defer client.close();
         var forwarding = try testing.io.concurrent(forward, .{ client, &local, target_port });
         defer forwarding.cancel(testing.io);
@@ -401,6 +422,8 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
         var buffer: [16]u8 = undefined;
         var r = stream.reader(testing.io, &buffer);
         try testing.expectError(error.EndOfStream, r.interface.takeByte());
+        try testing.expectEqual(target_port, failures.port.load(.acquire));
+        try testing.expectEqual(error.ChannelRefused, failures.err);
     }
 
     f.stop();
@@ -559,7 +582,12 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     f.stop();
     f.config.tcpip_forward = allowListen;
     try f.start();
-    const client = try f.connect(.{ .user = "lou", .verify_host_key = trust });
+    var failures: Failures = .{};
+    const client = try f.connect(.{
+        .user = "lou",
+        .verify_host_key = trust,
+        .forward_failure = failures.to(),
+    });
     defer client.close();
     try testing.expectError(error.Refused, client.forwardRemote("", 0, "127.0.0.1", target_port));
 
@@ -576,6 +604,8 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     const nowhere = try client.forwardRemote("localhost", 0, "127.0.0.1", gone_port);
     try testing.expect(nowhere.port != forwarded.port);
     try expectClosed(nowhere.port);
+    try testing.expectEqual(gone_port, failures.port.load(.acquire));
+    try testing.expectEqual(error.ConnectionRefused, failures.err);
     nowhere.cancel();
 
     // More connections than there are channels: the server cannot open them all.
@@ -595,6 +625,71 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     } else |_| {}
     // Left for the client to free.
     _ = try client.forwardRemote("localhost", 0, "127.0.0.1", target_port);
+}
+
+test "waiting for the end, and hanging up on a server that stopped answering" {
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
+        .listener = undefined,
+    };
+    try f.start();
+    const client = try f.connect(.{ .user = "lou", .verify_host_key = trust });
+    defer client.close();
+    var waiting = try testing.io.concurrent(Client.wait, .{client});
+    try testing.expectError(error.Canceled, waiting.cancel(testing.io));
+    waiting = try testing.io.concurrent(Client.wait, .{client});
+    f.stop();
+    try waiting.await(testing.io);
+
+    // One that lets us in and then does nothing: an open channel is never confirmed.
+    const mute = struct {
+        fn mute(t: *transport.Transport) anyerror!void {
+            _ = try Scripted.expectRequest(t, "none");
+            try Scripted.say(t, .{transport.msg.userauth_success});
+            try testing.io.sleep(.fromSeconds(60), .awake);
+        }
+    }.mute;
+    var s: Scripted = .{ .listener = undefined, .script = mute };
+    try s.start();
+    defer s.listener.deinit(testing.io);
+    defer s.future.cancel(testing.io) catch {};
+    const other = try s.connect(.{ .user = "lou", .verify_host_key = trust });
+    defer other.close();
+    const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var local = try loopback.listen(testing.io, .{});
+    defer local.deinit(testing.io);
+    var forwarding = try testing.io.concurrent(forward, .{ other, &local, 1 });
+    const held = try local.socket.address.connect(testing.io, .{ .mode = .stream });
+    defer held.close(testing.io);
+    // Until its channel is asked for.
+    while (other.mux.get(0) == null) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    other.hangUp();
+    forwarding.cancel(testing.io);
+}
+
+test "a send cut off by a cancelation says so" {
+    const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try loopback.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    // Nobody reads from it.
+    const stream = try listener.socket.address.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    var out_buffer: [4096]u8 = undefined;
+    var out = stream.writer(testing.io, &out_buffer);
+    var in: Io.Reader = .fixed("");
+    var t: transport.Transport =
+        .initClient(testing.allocator, testing.io, &in, &out.interface, "SSH-2.0-x");
+    defer t.deinit();
+    t.socket_write_err = &out.err;
+    const flood = struct {
+        fn flood(to: *transport.Transport) !void {
+            const payload: [30_000]u8 = @splat(transport.msg.ignore);
+            while (true) try to.send(&payload);
+        }
+    }.flood;
+    var flooding = try testing.io.concurrent(flood, .{&t});
+    try testing.io.sleep(.fromMilliseconds(20), .awake);
+    try testing.expectError(error.Canceled, flooding.cancel(testing.io));
 }
 
 /// A connection to `port` is made, and ended by the other side.

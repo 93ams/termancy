@@ -46,9 +46,12 @@ out_buffer: [64 * 1024]u8,
 transport: Transport,
 mux: connection.Mux,
 reading: ?Io.Future(void) = null,
+/// Set before `reading` is canceled: a cancelation that reached a write is only a failed write.
+hung_up: std.atomic.Value(bool) = .init(false),
 /// The connections the server makes to here: to `Config.agent_socket` or of `forwards`.
 carried: Io.Group = .init,
 agent_socket: ?[]const u8 = null,
+forward_failure: ?ForwardFailure = null,
 /// Held from a global request to its answer.
 asking: Io.Mutex = .init,
 /// These three under `mux.lock`: the answer (`awaited` by a forward that takes a port), the
@@ -124,6 +127,25 @@ pub const Config = struct {
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
     /// When to exchange new keys.
     rekey: transport_layer.Rekey = .{},
+    /// Told of the connections `forwardLocal` and `forwardRemote` took and could not carry
+    /// on, which are only closed otherwise.
+    forward_failure: ?ForwardFailure = null,
+};
+
+/// Who is told of a forwarded connection that came to nothing.
+pub const ForwardFailure = struct {
+    context: ?*anyopaque = null,
+    /// `host` and `port` could not be connected to: by the server for `forwardLocal`
+    /// (error.ChannelRefused), from here for `forwardRemote`. Or there were
+    /// `connection.max_channels` already (error.TooManyChannels). Called from the tasks that
+    /// carry the connections, several at once.
+    report: *const fn (context: ?*anyopaque, host: []const u8, port: u16, err: anyerror) void,
+
+    fn tell(to: ?ForwardFailure, host: []const u8, port: u16, err: anyerror) void {
+        // The client is closing, or the connection gone, which is known otherwise.
+        if (err == error.Canceled or err == error.Disconnected) return;
+        if (to) |f| f.report(f.context, host, port, err);
+    }
 };
 
 /// Who answers a server's questions (RFC 4256).
@@ -272,12 +294,14 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.transport.rekey = config.rekey;
     c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
     c.reading = null;
+    c.hung_up = .init(false);
     c.carried = .init;
     c.asking = .init;
     c.answer = .none;
     c.forwards = null;
     c.ended = false;
     c.agent_socket = config.agent_socket;
+    c.forward_failure = config.forward_failure;
     errdefer c.close();
     try c.transport.handshake();
     const cert_blob = c.transport.peer_certificate.items;
@@ -295,11 +319,26 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     return c;
 }
 
+/// Waits until the connection ends: the server closed it, or it broke.
+pub fn wait(c: *Client) Io.Cancelable!void {
+    try c.mux.lock.lock(c.io);
+    defer c.mux.lock.unlock(c.io);
+    while (!c.ended) try c.mux.changed.wait(c.io, &c.mux.lock);
+}
+
+/// Ends the connection without waiting for the server: every channel is closed, and whatever
+/// waits on one returns, so that `forwardLocal` can be canceled and sessions closed though the
+/// server says nothing. `close` is still to be called.
+pub fn hangUp(c: *Client) void {
+    c.hung_up.store(true, .release);
+    if (c.reading) |*f| f.cancel(c.io);
+}
+
 /// Hangs up and frees the client; close sessions first.
 pub fn close(c: *Client) void {
     // The reader stops first: a read cut off by `shutdown` fails on Windows with
     // `error.Unexpected` (and a stack trace in Debug) where POSIX ends the stream.
-    if (c.reading) |*f| f.cancel(c.io);
+    c.hangUp();
     c.carried.cancel(c.io);
     while (c.forwards) |f| {
         c.forwards = f.next;
@@ -606,7 +645,7 @@ fn readLoop(c: *Client) void {
         var left: [connection.max_channels]*Channel = undefined;
         _ = c.mux.closeAll(&left);
     }
-    while (true) {
+    while (!c.hung_up.load(.acquire)) {
         const payload = c.transport.read() catch return;
         const handled = c.mux.dispatch(payload) catch return;
         if (handled == .unhandled) c.handle(payload) catch return;
@@ -709,9 +748,14 @@ fn carry(c: *Client, ch: *Channel, target: Target) void {
         ch.deinit();
         c.gpa.destroy(ch);
     }
-    const connected = c.dialTarget(target);
-    target.free(c.gpa);
-    const stream = connected catch {
+    defer target.free(c.gpa);
+    const stream = c.dialTarget(target) catch |err| {
+        if (target == .port) ForwardFailure.tell(
+            c.forward_failure,
+            target.port.host,
+            target.port.port,
+            err,
+        );
         c.mux.drop(ch);
         return c.refuseOpen(ch.remote_id, .connect_failed) catch {};
     };
@@ -1098,7 +1142,10 @@ fn openForward(c: *Client, host: []const u8, port: u16) !*Channel {
 }
 
 fn forwardOne(c: *Client, stream: Io.net.Stream, host: []const u8, port: u16) void {
-    const ch = c.openForward(host, port) catch return stream.close(c.io);
+    const ch = c.openForward(host, port) catch |err| {
+        ForwardFailure.tell(c.forward_failure, host, port, err);
+        return stream.close(c.io);
+    };
     connection.pump(ch, stream);
     c.finishChannel(ch);
 }

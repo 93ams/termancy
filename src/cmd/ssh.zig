@@ -1,6 +1,7 @@
 //! `termancy ssh`: Ed25519 keys made, shown, kept as words and restored from them (as
 //! Charm's keygen and melt), files signed and checked as `ssh-keygen -Y` does, and
-//! commands run on other machines, as `ssh host command`, and files copied there and back.
+//! commands run on other machines, as `ssh host command`, ports forwarded to and from them
+//! (`ssh -L`, `-R`), and files copied there and back.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -94,7 +95,8 @@ const verify_flags = cli.flags(VerifyFlags, field.Set(.{field.Spec(VerifyFlags){
     .namespace = .{ .short = 'n' },
 } });
 
-const RunFlags = struct {
+/// How to reach and log in to a host.
+const RemoteFlags = struct {
     identity: ?[]const u8 = null,
     port: u16 = 22,
     known_hosts: ?[]const u8 = null,
@@ -102,7 +104,8 @@ const RunFlags = struct {
     config: ?[]const u8 = null,
     passphrase: []const u8 = "",
 };
-const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields = .{
+const RemoteSpec = field.Spec(RemoteFlags);
+const remote_spec: RemoteSpec = .{ .fields = .{
     .identity = .{ .help = "The private key to log in with, tried before the agent's " ++
         "(default: ~/.ssh/id_rsa, id_ecdsa, and id_ed25519, after them)" },
     .port = .{ .help = "The server's port" },
@@ -112,11 +115,33 @@ const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields 
     .config = .{ .help = "Read what this OpenSSH configuration (~/.ssh/config) says of the " ++
         "host: its address, user, keys, jump hosts, and ProxyCommand (which is run)" },
     .passphrase = passphrase_spec,
-} }}), .{ .fields = .{
+} };
+const remote_flags = cli.flags(RemoteFlags, field.Set(.{remote_spec}), .{ .fields = .{
     .identity = .{ .short = 'i' },
     .port = .{ .short = 'p' },
     .config = .{ .short = 'F' },
     .passphrase = .{ .env = "TERMANCY_PASSPHRASE" },
+} });
+
+const RunFlags = struct {
+    remote: RemoteFlags,
+    local_forward: []const Forward = &.{},
+    remote_forward: []const Forward = &.{},
+};
+const run_flags = cli.flags(RunFlags, field.Set(.{ remote_spec, field.Spec(RunFlags){ .fields = .{
+    .local_forward = .{ .help = "Listen here on port, and connect from the server to " ++
+        "host:hostport (as ssh -L); repeatable" },
+    .remote_forward = .{ .help = "Have the server listen on port, 0 for one it chooses, and " ++
+        "connect from here to host:hostport (as ssh -R); repeatable" },
+} } }), .{ .fields = .{
+    .remote = .{ .name = "", .fields = .{
+        .identity = .{ .short = 'i' },
+        .port = .{ .short = 'p' },
+        .config = .{ .short = 'F' },
+        .passphrase = .{ .env = "TERMANCY_PASSPHRASE" },
+    } },
+    .local_forward = .{ .short = 'L', .value_name = "[bind:]port:host:hostport" },
+    .remote_forward = .{ .short = 'R', .value_name = "[bind:]port:host:hostport" },
 } });
 
 pub const command = cli.command(.{
@@ -125,7 +150,7 @@ pub const command = cli.command(.{
     .subcommands = .{
         cli.command(.{
             .name = "run",
-            .summary = "Run a command on another machine, as ssh host command",
+            .summary = "Run a command on another machine, or forward ports, as ssh does",
             .description =
             \\Connect to the host, check its key against known_hosts, log in (with -i's key,
             \\then the keys of the ssh-agent at $SSH_AUTH_SOCK, or on Windows of OpenSSH's
@@ -142,11 +167,19 @@ pub const command = cli.command(.{
             \\
             \\No OpenSSH configuration is read unless -F names it. Its ProxyCommand is run, as ssh
             \\runs it, and nothing else in it; options not followed are warned of.
+            \\
+            \\-L and -R forward ports while the command runs, or without one (as ssh -N) until
+            \\Ctrl-C (status 130), saying what listens where. They listen on the loopback unless a
+            \\bind address is given (* for every address; what a server allows for -R is its
+            \\GatewayPorts). Other than ssh: a port that cannot be had is an error, not a warning;
+            \\-L takes port 0 too, and listens on 127.0.0.1 only, not on ::1 as well; connections
+            \\still open are cut when the command ends; at most 8 are open at a time; there are no
+            \\Unix sockets, and no SOCKS proxy (-D, or -R with a port alone).
             ,
             .args = .{
                 .min = 1,
                 .max = 1,
-                .usage = "[user@]host -- command...",
+                .usage = "[user@]host [-- command...]",
                 .passthrough = true,
             },
             .flags = run_flags,
@@ -154,6 +187,8 @@ pub const command = cli.command(.{
             \\termancy ssh run alice@example.com -- uname -a
             \\termancy ssh run -p 2222 -i deploy_key --accept-new localhost -- uptime
             \\termancy ssh run -F ~/.ssh/config db -- uptime
+            \\termancy ssh run -L 5432:localhost:5432 alice@db.example.com
+            \\termancy ssh run -R 0:localhost:8080 alice@example.com
             ,
             .run = runRemote,
         }),
@@ -165,7 +200,7 @@ pub const command = cli.command(.{
             \\is here. It goes to the path given, into it if it is a directory, or here.
             ,
             .args = .{ .min = 1, .max = 2, .usage = "[user@]host:<path> [<path>]" },
-            .flags = run_flags,
+            .flags = remote_flags,
             .examples =
             \\termancy ssh get alice@example.com:logs/app.log
             ,
@@ -179,7 +214,7 @@ pub const command = cli.command(.{
             \\is there. Without a path, or with one that ends in /, it keeps its name.
             ,
             .args = .{ .min = 2, .max = 2, .usage = "<file> [user@]host:[<path>]" },
-            .flags = run_flags,
+            .flags = remote_flags,
             .examples =
             \\termancy ssh put app.tar.gz alice@example.com:releases/
             ,
@@ -645,8 +680,19 @@ const Remote = struct {
     agent: ?*sys.ssh.Agent = null,
     /// In the order they were connected; the last is the host.
     hops: std.ArrayList(*sys.ssh.Client) = .empty,
+    forward_failure: ?sys.ssh.Client.ForwardFailure = null,
 
-    fn open(ctx: *cli.Context, target: []const u8, flags: RunFlags) !Remote {
+    fn open(ctx: *cli.Context, target: []const u8, flags: RemoteFlags) !Remote {
+        return openWith(ctx, target, flags, null);
+    }
+
+    /// `open`, with who is told of forwarded connections that fail.
+    fn openWith(
+        ctx: *cli.Context,
+        target: []const u8,
+        flags: RemoteFlags,
+        forward_failure: ?sys.ssh.Client.ForwardFailure,
+    ) !Remote {
         const at = std.mem.lastIndexOfScalar(u8, target, '@');
         const host = if (at) |i| target[i + 1 ..] else target;
         const given_user = if (at) |i| target[0..i] else null;
@@ -686,7 +732,7 @@ const Remote = struct {
                 else => ctx.fail("{s}: {t}", .{ path, err }),
             };
         }
-        var remote: Remote = .{ .host = host };
+        var remote: Remote = .{ .host = host, .forward_failure = forward_failure };
         errdefer remote.close();
         // An agent that cannot be reached is passed over, as ssh does.
         const agent_path = ctx.environ.get("SSH_AUTH_SOCK") orelse sys.ssh.Agent.default_path;
@@ -714,7 +760,7 @@ const Remote = struct {
         remote: *Remote,
         ctx: *cli.Context,
         hop: sys.ssh.config.Host,
-        flags: RunFlags,
+        flags: RemoteFlags,
         home: []const u8,
     ) !*sys.ssh.Client {
         const agent = if (hop.identities_only) null else remote.agent;
@@ -806,6 +852,7 @@ const Remote = struct {
             .verify_host_key = sys.ssh.known_hosts.Verifier.check,
             .verify_host_certificate = sys.ssh.known_hosts.Verifier.checkCertificate,
             .context = &verifier,
+            .forward_failure = remote.forward_failure,
             .host_key_algorithms = sys.ssh.known_hosts.algorithms(
                 known,
                 host,
@@ -997,7 +1044,7 @@ fn splitRemote(ctx: *cli.Context, text: []const u8) !struct { []const u8, []cons
     return ctx.usageError("{s}: not [user@]host:path", .{text});
 }
 
-fn getFile(ctx: *cli.Context, flags: RunFlags) !void {
+fn getFile(ctx: *cli.Context, flags: RemoteFlags) !void {
     const target, const path = try splitRemote(ctx, ctx.args[0]);
     const name = std.fs.path.basenamePosix(path);
     if (name.len == 0) return ctx.usageError("{s}: give the file's path", .{ctx.args[0]});
@@ -1014,7 +1061,7 @@ fn getFile(ctx: *cli.Context, flags: RunFlags) !void {
         return ctx.fail("{s}: {t}", .{ ctx.args[0], err });
 }
 
-fn putFile(ctx: *cli.Context, flags: RunFlags) !void {
+fn putFile(ctx: *cli.Context, flags: RemoteFlags) !void {
     const from = ctx.args[0];
     const target, const path = try splitRemote(ctx, ctx.args[1]);
     const named = path.len > 0 and path[path.len - 1] != '/';
@@ -1041,11 +1088,252 @@ fn progressTo(ctx: *cli.Context) sys.ssh.SftpClient.Progress {
     }.report };
 }
 
+/// What `-L` and `-R` take, as OpenSSH writes it: `[bind:]port:host:hostport`, IPv6 addresses
+/// in brackets.
+const Forward = struct {
+    /// Null when not given; `*` and nothing before the `:` are every address.
+    bind: ?[]const u8,
+    port: u16,
+    host: []const u8,
+    host_port: u16,
+
+    pub fn parse(text: []const u8) error{InvalidForward}!Forward {
+        var parts: [4][]const u8 = undefined;
+        var n: usize = 0;
+        var rest: ?[]const u8 = text;
+        while (rest) |from| {
+            if (n == parts.len) return error.InvalidForward;
+            var end = std.mem.indexOfScalar(u8, from, ':') orelse from.len;
+            parts[n] = from[0..end];
+            if (std.mem.startsWith(u8, from, "[")) {
+                end = std.mem.indexOfScalar(u8, from, ']') orelse return error.InvalidForward;
+                parts[n] = from[1..end];
+                end += 1;
+                if (end < from.len and from[end] != ':') return error.InvalidForward;
+            }
+            n += 1;
+            rest = if (end < from.len) from[end + 1 ..] else null;
+        }
+        // Fewer would be a SOCKS proxy, and a path a Unix socket.
+        if (n < 3 or std.mem.indexOfScalar(u8, text, '/') != null) return error.InvalidForward;
+        const f: Forward = .{
+            .bind = if (n == 4) parts[0] else null,
+            .port = std.fmt.parseInt(u16, parts[n - 3], 10) catch return error.InvalidForward,
+            .host = parts[n - 2],
+            .host_port = std.fmt.parseInt(u16, parts[n - 1], 10) catch return error.InvalidForward,
+        };
+        if (f.host.len == 0 or f.host_port == 0) return error.InvalidForward;
+        return f;
+    }
+
+    fn everywhere(f: Forward) bool {
+        const bind = f.bind orelse return false;
+        return bind.len == 0 or std.mem.eql(u8, bind, "*");
+    }
+
+    /// Where `-L` listens; null if it is no address.
+    // shortcut: every address is every IPv4 one; a second listener on `::` if IPv6 is wanted.
+    fn address(f: Forward) ?Io.net.IpAddress {
+        if (f.everywhere()) return .{ .ip4 = .unspecified(f.port) };
+        const bind = f.bind orelse "localhost";
+        if (std.mem.eql(u8, bind, "localhost")) return .{ .ip4 = .loopback(f.port) };
+        return Io.net.IpAddress.parse(bind, f.port) catch null;
+    }
+
+    /// The address to ask a server for with `-R` (RFC 4254 7.1).
+    fn remoteAddress(f: Forward) []const u8 {
+        if (f.everywhere()) return "";
+        return f.bind orelse "localhost";
+    }
+
+    /// `host:hostport`.
+    pub fn format(f: Forward, w: *Io.Writer) Io.Writer.Error!void {
+        try writeEndpoint(w, f.host, f.host_port);
+    }
+
+    fn writeEndpoint(w: *Io.Writer, host: []const u8, port: u16) Io.Writer.Error!void {
+        const bracket = std.mem.indexOfScalar(u8, host, ':') != null;
+        if (bracket) try w.print("[{s}]:{d}", .{ host, port }) else try w.print("{s}:{d}", .{ host, port });
+    }
+};
+
+test Forward {
+    const t = std.testing;
+    const plain: Forward = try .parse("5432:db.internal:5433");
+    try t.expect(plain.bind == null and plain.port == 5432 and plain.host_port == 5433);
+    try t.expectEqualStrings("db.internal", plain.host);
+    try t.expectEqual(5432, plain.address().?.getPort());
+    try t.expectEqualStrings("localhost", plain.remoteAddress());
+    const six: Forward = try .parse("[::1]:0:[fe80::1]:22");
+    try t.expectEqualStrings("::1", six.bind.?);
+    try t.expect(six.address().? == .ip6);
+    var buffer: [32]u8 = undefined;
+    try t.expectEqualStrings("[fe80::1]:22", try std.fmt.bufPrint(&buffer, "{f}", .{six}));
+    for ([_][]const u8{ "*:1:h:2", ":1:h:2", "[]:1:h:2" }) |text| {
+        const all: Forward = try .parse(text);
+        try t.expectEqualStrings("", all.remoteAddress());
+        try t.expectEqualDeep(Io.net.IpAddress{ .ip4 = .unspecified(1) }, all.address().?);
+    }
+    try t.expectEqual(null, (try Forward.parse("example.com:1:h:2")).address());
+    for ([_][]const u8{
+        "",           "x:h:1",      "1:h:x",   "1:h:0",  "1::2",   "70000:h:1", "a:1:h:2:3",
+        "[::1:h:1",   "[::1]1:h:1", "::1:h:1", "1:h:2:", "1:2:h:", "1080",      "/tmp/s:h:1",
+        "1:/tmp/s:1",
+    }) |text| try t.expectError(error.InvalidForward, Forward.parse(text));
+}
+
+/// The ports forwarded while a command runs, or for their own sake.
+const Tunnel = struct {
+    ctx: *cli.Context,
+    remote: *Remote,
+    /// The command to run, if any.
+    command: []const u8,
+    locals: []const Local,
+    /// Held to write to the context: connections that fail are told of by other tasks.
+    writing: Io.Mutex = .init,
+
+    const Local = struct { forward: Forward, listener: Io.net.Server };
+
+    fn run(t: *Tunnel) anyerror!void {
+        const io = t.ctx.io;
+        const client = t.remote.last();
+        var group: Io.Group = .init;
+        defer group.cancel(io);
+        // First: a server that does not answer cannot hold up the end of the others.
+        defer client.hangUp();
+        for (t.locals) |*local| try group.concurrent(io, listen, .{ client, local });
+        if (t.command.len > 0) return runCommand(t.ctx, t.remote, t.command, &t.writing);
+        try client.wait();
+        t.writing.lockUncancelable(io);
+        defer t.writing.unlock(io);
+        t.ctx.fail("{s}: the connection ended", .{t.remote.host}) catch {};
+        return t.ctx.exit(255);
+    }
+
+    fn listen(client: *sys.ssh.Client, local: *const Local) Io.Cancelable!void {
+        var listener = local.listener;
+        client.forwardLocal(&listener, local.forward.host, local.forward.host_port) catch |err|
+            if (err == error.Canceled) return error.Canceled;
+    }
+
+    fn failed(context: ?*anyopaque, host: []const u8, port: u16, err: anyerror) void {
+        const t: *Tunnel = @ptrCast(@alignCast(context));
+        t.writing.lockUncancelable(t.ctx.io);
+        defer t.writing.unlock(t.ctx.io);
+        const to: Forward = .{ .bind = null, .port = 0, .host = host, .host_port = port };
+        switch (err) {
+            error.ChannelRefused => t.ctx.warn(
+                "{f}: the server did not connect to it, or does not allow it",
+                .{to},
+            ),
+            error.TooManyChannels => t.ctx.warn("{f}: too many connections at once", .{to}),
+            else => t.ctx.warn("{f}: {t}", .{ to, err }),
+        }
+        t.ctx.err.flush() catch {};
+    }
+};
+
 fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
-    if (ctx.passthrough.len == 0) return ctx.fail("give the command after --", .{});
+    const forwards = flags.local_forward.len + flags.remote_forward.len;
+    if (ctx.passthrough.len == 0 and forwards == 0)
+        return ctx.usageError("give a command after --, or a port to forward with -L or -R", .{});
     const remote_command = try std.mem.join(ctx.arena, " ", ctx.passthrough);
-    var remote: Remote = try .open(ctx, ctx.args[0], flags);
+    // Before connecting: a port in use is known at once.
+    var locals: std.ArrayList(Tunnel.Local) = .empty;
+    defer for (locals.items) |*local| local.listener.deinit(ctx.io);
+    try locals.ensureTotalCapacity(ctx.arena, flags.local_forward.len);
+    for (flags.local_forward) |forward| {
+        const address = forward.address() orelse
+            return ctx.usageError("-L {s}: not an address to listen on", .{forward.bind.?});
+        const listener = listenAlone(ctx.io, address) catch |err|
+            return switch (err) {
+                error.Canceled => |e| e,
+                error.AddressInUse => ctx.fail("{f}: the port is in use", .{address}),
+                error.AccessDenied => ctx.fail(
+                    "{f}: not allowed to listen there (ports below 1024 may need root)",
+                    .{address},
+                ),
+                error.AddressUnavailable => ctx.fail("{f}: not an address of this machine", .{address}),
+                else => ctx.fail("{f}: cannot listen: {t}", .{ address, err }),
+            };
+        locals.appendAssumeCapacity(.{ .forward = forward, .listener = listener });
+    }
+    var tunnel: Tunnel = .{
+        .ctx = ctx,
+        .remote = undefined,
+        .command = remote_command,
+        .locals = locals.items,
+    };
+    var remote: Remote = try .openWith(ctx, ctx.args[0], flags.remote, .{
+        .context = &tunnel,
+        .report = Tunnel.failed,
+    });
+    tunnel.remote = &remote;
     defer remote.close();
+    if (forwards == 0) {
+        return runCommand(ctx, &remote, remote_command, &tunnel.writing);
+    }
+    const alone = ctx.passthrough.len == 0;
+    for (locals.items) |local| if (alone or local.forward.port == 0) try ctx.err.print(
+        "listening on {f} for {f} from {s}\n",
+        .{ local.listener.socket.address, local.forward, remote.host },
+    );
+    for (flags.remote_forward) |forward| {
+        const made = remote.last().forwardRemote(
+            forward.remoteAddress(),
+            forward.port,
+            forward.host,
+            forward.host_port,
+        ) catch |err| return switch (err) {
+            error.Canceled => |e| e,
+            error.Refused => ctx.fail(
+                "{s}: the server refused to listen on port {d}: it is in use there, or " ++
+                    "forwarding is not allowed",
+                .{ remote.host, forward.port },
+            ),
+            else => ctx.fail("{s}: cannot forward port {d}: {t}", .{ remote.host, forward.port, err }),
+        };
+        if (alone or forward.port == 0) try ctx.err.print(
+            "{s} listens on port {d} for {f} from here\n",
+            .{ remote.host, made.port, forward },
+        );
+    }
+    try ctx.err.flush();
+    // Ctrl-C from here on closes what is open; before, there is nothing to put right.
+    cli.interrupt.install();
+    defer cli.interrupt.uninstall();
+    return cli.interrupt.runUntil(ctx.io, &tunnel, Tunnel.run, cli.interrupt.interrupted);
+}
+
+/// Listens on `address`, if no other program does.
+fn listenAlone(io: Io, address: Io.net.IpAddress) !Io.net.Server {
+    if (@import("builtin").os.tag == .windows) return address.listen(io, .{});
+    // A port whose last connections were closed a moment ago, as when a tunnel is started
+    // again, takes `reuse_address`, then and now. But with the SO_REUSEPORT std.Io sets for it,
+    // it would share a port that is in use too: so whether one is, is found out first.
+    if (address.listen(io, .{})) |free| {
+        if (address.getPort() == 0) return free;
+        var probe = free;
+        probe.deinit(io);
+    } else |err| {
+        if (err != error.AddressInUse) return err;
+        const all = std.meta.eql(address, .{ .ip4 = .unspecified(address.getPort()) });
+        const asked: Io.net.IpAddress = if (all) .{ .ip4 = .loopback(address.getPort()) } else address;
+        if (asked.connect(io, .{ .mode = .stream })) |stream| {
+            stream.close(io);
+            return err;
+        } else |refused| if (refused != error.ConnectionRefused) return err;
+    }
+    return address.listen(io, .{ .reuse_address = true });
+}
+
+/// Runs `command`, shows its output, and exits with its status; `writing` is held for that.
+fn runCommand(
+    ctx: *cli.Context,
+    remote: *Remote,
+    remote_command: []const u8,
+    writing: *Io.Mutex,
+) !void {
     const host = remote.host;
     const client = remote.last();
     const session = client.session() catch |err|
@@ -1054,18 +1342,23 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
     session.exec(remote_command) catch |err|
         return ctx.fail("{s}: cannot run the command: {s}", .{ host, @errorName(err) });
     session.closeInput();
-    while (true) switch (try session.read(.none)) {
-        .data => |d| {
-            try ctx.out.writeAll(d);
-            try ctx.out.flush();
-        },
-        .stderr => |d| {
-            try ctx.err.writeAll(d);
-            try ctx.err.flush();
-        },
-        .closed => break,
-        else => {},
-    };
+    while (true) {
+        const event = session.read(.none) catch |err| {
+            // Interrupted: closing the session must not wait for the server.
+            client.hangUp();
+            return err;
+        };
+        const out, const bytes = switch (event) {
+            .data => |d| .{ ctx.out, d },
+            .stderr => |d| .{ ctx.err, d },
+            .closed => break,
+            else => continue,
+        };
+        writing.lockUncancelable(ctx.io);
+        defer writing.unlock(ctx.io);
+        try out.writeAll(bytes);
+        try out.flush();
+    }
     const status = session.exitStatus() orelse 255;
     if (status != 0) return ctx.exit(@truncate(@min(status, 255)));
 }
@@ -1152,4 +1445,199 @@ test splitRemote {
         try testing.expectEqualStrings(case[1], target);
         try testing.expectEqualStrings(case[2], path);
     }
+}
+
+/// A server on the loopback for `ssh run` to log in to.
+const TunnelFixture = struct {
+    const Server = sys.ssh.Server;
+    const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    const io = std.testing.io;
+
+    tmp: std.testing.TmpDir,
+    config: Server.Config,
+    listener: Io.net.Server = undefined,
+    serving: Io.Future(anyerror!void) = undefined,
+
+    fn init(config: struct { local: bool = true, remote: bool = true }) TunnelFixture {
+        return .{ .tmp = std.testing.tmpDir(.{}), .config = .{
+            .host_key = .fromSeed(@splat(7)),
+            .handler = handler,
+            .anyone = true,
+            .direct_tcpip = if (config.local) allow else null,
+            .tcpip_forward = if (config.remote) allow else null,
+        } };
+    }
+
+    fn start(f: *TunnelFixture) !void {
+        f.listener = try loopback.listen(io, .{});
+        f.serving = try io.concurrent(serve, .{f});
+    }
+
+    fn serve(f: *TunnelFixture) anyerror!void {
+        return Server.serve(std.testing.allocator, io, &f.listener, &f.config);
+    }
+
+    fn stop(f: *TunnelFixture) void {
+        f.serving.cancel(io) catch {};
+        f.listener.deinit(io);
+        f.tmp.cleanup();
+    }
+
+    fn allow(_: ?*anyopaque, _: []const u8, _: []const u8, _: u16) bool {
+        return true;
+    }
+
+    /// `dial <port>`: connects there and prints the greeting it is sent, or `closed`.
+    fn handler(_: ?*anyopaque, s: *Server.Session) anyerror!void {
+        const line = s.command orelse return;
+        const port = try std.fmt.parseInt(u16, line["dial ".len..], 10);
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+        const stream = try address.connect(io, .{ .mode = .stream });
+        defer stream.close(io);
+        var buffer: [64]u8 = undefined;
+        var reader = stream.reader(io, &buffer);
+        const greeting = reader.interface.takeDelimiterInclusive('\n') catch "closed\n";
+        try s.write(greeting);
+        s.exit(4);
+    }
+
+    /// Greets one connection.
+    fn greet(l: *Io.net.Server) void {
+        const stream = l.accept(io) catch return;
+        defer stream.close(io);
+        var w = stream.writer(io, &.{});
+        w.interface.writeAll("hello\n") catch {};
+    }
+
+    fn run(f: *TunnelFixture, args: []const []const u8) !cli.testing.Run {
+        var buffer: [8]u8 = undefined;
+        const port = try std.fmt.bufPrint(&buffer, "{d}", .{f.listener.socket.address.getPort()});
+        const all = try std.mem.concat(std.testing.allocator, []const u8, &.{
+            &.{ "ssh", "run", "--accept-new", "--known-hosts", "known", "-p", port, "ann@127.0.0.1" },
+            args,
+        });
+        defer std.testing.allocator.free(all);
+        const app: cli.App = .{ .root = &@import("../main.zig").root, .completion_command = false };
+        return cli.testing.run(app, all, .{ .cwd = f.tmp.dir, .env = &.{.{ "HOME", "/nonexistent" }} });
+    }
+};
+
+/// A port nothing listens on, which another program could take meanwhile.
+fn freePort() !u16 {
+    var listener = try TunnelFixture.loopback.listen(std.testing.io, .{});
+    defer listener.deinit(std.testing.io);
+    return listener.socket.address.getPort();
+}
+
+test "ssh run: a command with ports forwarded, both ways" {
+    const t = std.testing;
+    var f: TunnelFixture = .init(.{});
+    try f.start();
+    defer f.stop();
+    var target = try TunnelFixture.loopback.listen(t.io, .{});
+    defer target.deinit(t.io);
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "-L", null },
+        .{ "-R", null },
+        // A target that is not there: the connection ends, and why is said.
+        .{ "-L", "the server did not connect to it, or does not allow it" },
+        .{ "-R", "ConnectionRefused" },
+    }) |case| {
+        var greeting = try t.io.concurrent(TunnelFixture.greet, .{&target});
+        defer greeting.cancel(t.io);
+        const port = try freePort();
+        const to = if (case[1] == null) target.socket.address.getPort() else try freePort();
+        var buffers: [2][64]u8 = undefined;
+        const spec = try std.fmt.bufPrint(&buffers[0], "{d}:localhost:{d}", .{ port, to });
+        const dial = try std.fmt.bufPrint(&buffers[1], "{d}", .{port});
+        const r = try f.run(&.{ case[0], spec, "--", "dial", dial });
+        defer r.deinit();
+        errdefer std.debug.print("{s} {s}: {s}", .{ case[0], spec, r.err });
+        try t.expectEqualStrings(if (case[1] == null) "hello\n" else "closed\n", r.out);
+        try t.expectEqual(4, r.status);
+        if (case[1]) |why| try t.expect(std.mem.indexOf(u8, r.err, why) != null);
+    }
+}
+
+fn greeted(address: Io.net.IpAddress) !void {
+    const io = std.testing.io;
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var buffer: [16]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    const line = try reader.interface.takeDelimiterInclusive('\n');
+    try std.testing.expectEqualStrings("hello\n", line);
+}
+
+/// Connects to `port` until it is answered with a greeting, then stops `server`, or without
+/// one interrupts the program.
+fn endAfterGreeting(port: u16, server: ?*TunnelFixture) anyerror!void {
+    const io = std.testing.io;
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    defer if (server) |f| f.serving.cancel(io) catch {} else cli.interrupt.request();
+    for (0..1000) |_| {
+        // Tried again while nobody listens, or only to see whether the port is free.
+        if (greeted(address)) return else |err| if (err == error.Canceled) return err;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.NoTunnel;
+}
+
+test "ssh run without a command forwards until it is interrupted, or the server goes" {
+    const t = std.testing;
+    var f: TunnelFixture = .init(.{});
+    try f.start();
+    defer f.stop();
+    var target = try TunnelFixture.loopback.listen(t.io, .{});
+    defer target.deinit(t.io);
+    const target_port = target.socket.address.getPort();
+    for ([_]?*TunnelFixture{ null, &f }, [_]u8{ 130, 255 }) |server, status| {
+        var greeting = try t.io.concurrent(TunnelFixture.greet, .{&target});
+        defer greeting.cancel(t.io);
+        const port = try freePort();
+        var buffers: [3][128]u8 = undefined;
+        const local = try std.fmt.bufPrint(&buffers[0], "{d}:localhost:{d}", .{ port, target_port });
+        const remote = try std.fmt.bufPrint(&buffers[1], "0:localhost:{d}", .{target_port});
+        var ending = try t.io.concurrent(endAfterGreeting, .{ port, server });
+        const r = try f.run(&.{ "-L", local, "-R", remote });
+        defer r.deinit();
+        errdefer std.debug.print("{s}", .{r.err});
+        try ending.await(t.io);
+        try t.expectEqual(status, r.status);
+        try t.expectEqualStrings("", r.out);
+        const listening = try std.fmt.bufPrint(
+            &buffers[2],
+            "listening on 127.0.0.1:{d} for localhost:{d} from 127.0.0.1\n127.0.0.1 listens on port ",
+            .{ port, target_port },
+        );
+        try t.expect(std.mem.indexOf(u8, r.err, listening) != null);
+        try t.expect(std.mem.indexOf(u8, r.err, "port 0 ") == null);
+    }
+}
+
+test "ssh run: ports that cannot be forwarded" {
+    const t = std.testing;
+    var f: TunnelFixture = .init(.{ .remote = false });
+    try f.start();
+    defer f.stop();
+    var taken = try TunnelFixture.loopback.listen(t.io, .{});
+    defer taken.deinit(t.io);
+    var buffer: [64]u8 = undefined;
+    const port = taken.socket.address.getPort();
+    const used = try std.fmt.bufPrint(&buffer, "{d}:h:1", .{port});
+    for ([_]struct { []const u8, []const u8, u8, []const u8 }{
+        .{ "-L", used, 1, "the port is in use" },
+        .{ "-R", "0:h:1", 1, "the server refused to listen on port 0" },
+        .{ "-L", "example.com:1:h:1", 2, "example.com: not an address to listen on" },
+        .{ "-R", "1080", 2, "expected [bind:]port:host:hostport" },
+    }) |case| {
+        const r = try f.run(&.{ case[0], case[1] });
+        defer r.deinit();
+        errdefer std.debug.print("{s}", .{r.err});
+        try t.expectEqual(case[2], r.status);
+        try t.expect(std.mem.indexOf(u8, r.err, case[3]) != null);
+    }
+    const nothing = try f.run(&.{});
+    defer nothing.deinit();
+    try t.expectEqual(2, nothing.status);
 }
