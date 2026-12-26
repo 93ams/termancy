@@ -5,9 +5,10 @@
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
 //! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
 //! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
-//! cache entries; OTLP's headers variable; the text of schedules, and what service managers
-//! say of a job; what goes into a package and a bill of materials; server-sent events; and
-//! what `sys.http` reads in an answer: links, rate limits, and errors.
+//! cache entries; OTLP's variables, and the lines of a log sent with it; the text of
+//! schedules, and what service managers say of a job; what goes into a package and a bill of
+//! materials; server-sent events; and what `sys.http` reads in an answer: links, rate limits,
+//! and errors.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -912,6 +913,63 @@ fn fuzzOtlpHeaders(_: void, smith: *testing.Smith) anyerror!void {
 
 test "fuzz: OTLP headers" {
     try fuzzWith(fuzzOtlpHeaders, &.{ "authorization=Basic%20YTpi, x-tenant = 7", "a=%0d%0ab" });
+}
+
+/// `OTEL_RESOURCE_ATTRIBUTES`: each key once, and `service.name` not among them.
+fn fuzzOtlpResource(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var app: []const u8 = "app";
+    const read = otlp.parseResource(arena.allocator(), text, &app);
+    const fields = read catch |err| switch (err) {
+        error.InvalidResource => return testing.expectEqualStrings("app", app),
+        error.OutOfMemory => return err,
+    };
+    try testing.expect(app.len > 0);
+    for (fields, 0..) |field, i| {
+        try testing.expect(!std.mem.eql(u8, field.key, "service.name"));
+        for (fields[0..i]) |other| try testing.expect(!std.mem.eql(u8, field.key, other.key));
+    }
+}
+
+test "fuzz: OTLP resource attributes" {
+    try fuzzWith(fuzzOtlpResource, &.{ "a=1,service.name=x%20y, b%3D=2,a=3", "service.name=" });
+}
+
+/// Whatever is written to a `LogSink`, in whatever pieces, each record kept is an object of
+/// valid JSON.
+fn fuzzOtlpLog(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    var exporter: otlp.Exporter = .init(testing.allocator, .{
+        .signal = .logs,
+        .url = "",
+        .service = "app",
+    });
+    defer exporter.deinit();
+    var sink: otlp.LogSink = .init(&exporter, testing.io, null);
+    defer sink.deinit();
+    const cut = if (text.len > 0) text[0] % text.len else 0;
+    try sink.interface.writeAll(text[0..cut]);
+    try sink.interface.writeAll(text[cut..]);
+    try sink.interface.writeByte('\n');
+    const records = exporter.records.written();
+    if (records.len == 0) return;
+    var it = std.mem.splitSequence(u8, records, otlp.Exporter.separator);
+    while (it.next()) |record| {
+        try testing.expect(record[0] == '{');
+        try testing.expect(try std.json.validate(testing.allocator, record));
+    }
+}
+
+test "fuzz: OTLP log lines" {
+    try fuzzWith(fuzzOtlpLog, &.{
+        \\{"time":"x","level":"info","msg":"hi","a":[1,{"b":null}],"c":-1.5e9,"d":true}
+        \\{"level":7,"msg":{},"a":99999999999999999999,"a":"\ud800"}
+        \\plain
+    });
 }
 
 // OpenSSH's client configuration.

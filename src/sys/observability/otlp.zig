@@ -1,8 +1,8 @@
-//! Spans sent to an OpenTelemetry collector: OTLP over HTTP, as JSON
-//! (https://opentelemetry.io/docs/specs/otlp/), on top of `trace`.
+//! Traces, metrics, and logs sent to an OpenTelemetry collector: OTLP over HTTP, as JSON
+//! (https://opentelemetry.io/docs/specs/otlp/), on top of `trace` and `log`.
 //!
 //! ```zig
-//! const config = try otlp.Config.fromEnviron(arena, environ, "my-app");
+//! const config = try otlp.Config.fromEnviron(arena, environ, .traces, "my-app");
 //! var exporter: otlp.Exporter = .init(gpa, config);
 //! defer exporter.deinit();
 //!
@@ -14,15 +14,20 @@
 //! exporter.flush(&client, .fromSeconds(5)) catch {}; // before the program exits
 //! ```
 //!
+//! Each signal has an `Exporter` of its own, for each may go somewhere else: spans as above,
+//! log records through a `LogSink` that a `log.Logger` writes to, and `Metrics`, which holds
+//! one. A program carries the code of those it uses.
+//!
 //! Nothing is sent but by `flush`, no task runs behind the program's back, and without
 //! `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment there is no `Config`: every call does
-//! nothing then, so a program need not ask. Ending a span cannot fail.
+//! nothing then, so a program need not ask. Ending a span cannot fail, nor can logging or
+//! measuring.
 //!
 //! What a collector that is down or busy did not take is kept for the next `flush`, up to
-//! `Exporter.max_bytes`: past that the oldest spans go, counted in `dropped`.
+//! `Exporter.max_bytes`: past that the oldest records go, counted in `dropped`.
 //!
-//! A span carries what the program puts in it, unlike `telemetry`'s events: the user names the
-//! collector, so it is the user's own. Keep secrets out of names and attributes.
+//! A record carries what the program puts in it, unlike `telemetry`'s events: the user names
+//! the collector, so it is the user's own. Keep secrets out of names and attributes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,14 +37,59 @@ const log = @import("log.zig");
 const download = @import("../distribution/download.zig");
 const retry = @import("../system/retry.zig");
 
-/// Where spans go, and whose they are. Strings are borrowed.
+/// Many numbers of the program, kept as sums, last values, and histograms.
+pub const Metrics = @import("otlp/Metrics.zig");
+/// The writer of a `log.Logger` whose records go to an `Exporter`.
+pub const LogSink = @import("otlp/LogSink.zig");
+
+/// A kind of telemetry, and what the protocol calls its parts: `.traces`, `.metrics`,
+/// `.logs`.
+pub const Signal = struct {
+    /// As its variables spell it: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
+    variable: []const u8,
+    /// Added to the endpoint all signals share.
+    path: []const u8,
+    /// The lists of a request, from the outside in.
+    resources: []const u8,
+    scopes: []const u8,
+    records: []const u8,
+
+    // Constants rather than an enum, so that a program holds the names of its own signals only.
+    pub const traces: *const Signal = &.{
+        .variable = "TRACES",
+        .path = "/v1/traces",
+        .resources = "resourceSpans",
+        .scopes = "scopeSpans",
+        .records = "spans",
+    };
+    pub const metrics: *const Signal = &.{
+        .variable = "METRICS",
+        .path = "/v1/metrics",
+        .resources = "resourceMetrics",
+        .scopes = "scopeMetrics",
+        .records = "metrics",
+    };
+    pub const logs: *const Signal = &.{
+        .variable = "LOGS",
+        .path = "/v1/logs",
+        .resources = "resourceLogs",
+        .scopes = "scopeLogs",
+        .records = "logRecords",
+    };
+};
+
+/// Where the records of a signal go, and whose they are. Strings are borrowed.
 pub const Config = struct {
-    /// The whole URL spans are posted to: `http://localhost:4318/v1/traces`.
+    signal: *const Signal = Signal.traces,
+    /// The whole URL records are posted to: `http://localhost:4318/v1/traces`.
     url: []const u8,
     /// Sent with each request, such as `authorization`.
     headers: []const std.http.Header = &.{},
     /// The program, as the attribute `service.name`.
     service: []const u8,
+    /// What else describes the program and where it runs, such as `deployment.environment`;
+    /// not `service.name`.
+    resource: []const log.Field = &.{},
 
     pub const Error = error{
         /// Not an http or https URL.
@@ -48,37 +98,62 @@ pub const Config = struct {
         InvalidHeaders,
     } || Allocator.Error;
 
-    /// Reads the variables OpenTelemetry names: `OTEL_EXPORTER_OTLP_ENDPOINT` (`/v1/traces`
-    /// is added to it), `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_SERVICE_NAME`, for which
-    /// `service` stands in. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as it is) and
-    /// `OTEL_EXPORTER_OTLP_TRACES_HEADERS` come before the general ones.
+    /// Reads the variables OpenTelemetry names: `OTEL_EXPORTER_OTLP_ENDPOINT` (the signal's
+    /// path, such as `/v1/traces`, is added to it) and `OTEL_EXPORTER_OTLP_HEADERS`, before
+    /// which the signal's own come: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as it is) and
+    /// `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, or the same with `METRICS` or `LOGS`. The program is
+    /// `OTEL_SERVICE_NAME`, else the `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, else
+    /// `service`. An `OTEL_RESOURCE_ATTRIBUTES` that is not `key=value,key=value` is ignored
+    /// whole, as the specification asks.
     ///
     /// Null when no endpoint is set, or `OTEL_SDK_DISABLED` is `true`. An empty variable is
     /// an unset one. Allocations stay in `arena`; the rest is borrowed from `environ`.
     pub fn fromEnviron(
         arena: Allocator,
         environ: *const std.process.Environ.Map,
+        signal: *const Signal,
         service: []const u8,
     ) Error!?Config {
         if (std.ascii.eqlIgnoreCase(environ.get("OTEL_SDK_DISABLED") orelse "", "true"))
             return null;
-        const url = nonEmpty(environ, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") orelse url: {
+        const url = own(environ, signal, "ENDPOINT") orelse url: {
             const base = nonEmpty(environ, "OTEL_EXPORTER_OTLP_ENDPOINT") orelse return null;
             const root = std.mem.trimEnd(u8, base, "/");
-            break :url try std.fmt.allocPrint(arena, "{s}/v1/traces", .{root});
+            break :url try std.mem.concat(arena, u8, &.{ root, signal.path });
         };
         const uri = std.Uri.parse(url) catch return error.InvalidEndpoint;
         if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and
             !std.ascii.eqlIgnoreCase(uri.scheme, "https")) return error.InvalidEndpoint;
         const host = uri.host orelse return error.InvalidEndpoint;
         if (host.isEmpty()) return error.InvalidEndpoint;
-        const headers = nonEmpty(environ, "OTEL_EXPORTER_OTLP_TRACES_HEADERS") orelse
+        const headers = own(environ, signal, "HEADERS") orelse
             nonEmpty(environ, "OTEL_EXPORTER_OTLP_HEADERS") orelse "";
-        return .{
+        var config: Config = .{
+            .signal = signal,
             .url = url,
             .headers = try parseHeaders(arena, headers),
-            .service = nonEmpty(environ, "OTEL_SERVICE_NAME") orelse service,
+            .service = service,
         };
+        const described = nonEmpty(environ, "OTEL_RESOURCE_ATTRIBUTES") orelse "";
+        const parsed = parseResource(arena, described, &config.service);
+        config.resource = parsed catch |err| switch (err) {
+            error.InvalidResource => &.{},
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (nonEmpty(environ, "OTEL_SERVICE_NAME")) |name| config.service = name;
+        return config;
+    }
+
+    /// The signal's own variable.
+    fn own(
+        environ: *const std.process.Environ.Map,
+        signal: *const Signal,
+        what: []const u8,
+    ) ?[]const u8 {
+        var buffer: [64]u8 = undefined;
+        const name = "OTEL_EXPORTER_OTLP_{s}_{s}";
+        return nonEmpty(environ, std.fmt.bufPrint(&buffer, name, .{ signal.variable, what }) catch
+            return null);
     }
 };
 
@@ -87,6 +162,23 @@ fn nonEmpty(environ: *const std.process.Environ.Map, name: []const u8) ?[]const 
     return if (value.len == 0) null else value;
 }
 
+/// `name=value` pairs between commas, spaces around each ignored.
+const Pairs = struct {
+    it: std.mem.SplitIterator(u8, .scalar),
+
+    fn next(pairs: *Pairs) error{Invalid}!?[2][]const u8 {
+        while (pairs.it.next()) |raw| {
+            const pair = std.mem.trim(u8, raw, " \t");
+            if (pair.len == 0) continue;
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.Invalid;
+            const name = std.mem.trimEnd(u8, pair[0..eq], " \t");
+            if (name.len == 0) return error.Invalid;
+            return .{ name, std.mem.trimStart(u8, pair[eq + 1 ..], " \t") };
+        }
+        return null;
+    }
+};
+
 /// Reads `OTEL_EXPORTER_OTLP_HEADERS`: `name=value` pairs between commas, the values
 /// percent-encoded, spaces around each ignored.
 pub fn parseHeaders(
@@ -94,22 +186,44 @@ pub fn parseHeaders(
     text: []const u8,
 ) (error{InvalidHeaders} || Allocator.Error)![]const std.http.Header {
     var headers: std.ArrayList(std.http.Header) = .empty;
-    var it = std.mem.splitScalar(u8, text, ',');
-    while (it.next()) |raw| {
-        const pair = std.mem.trim(u8, raw, " \t");
-        if (pair.len == 0) continue;
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.InvalidHeaders;
-        const name = std.mem.trimEnd(u8, pair[0..eq], " \t");
-        if (name.len == 0) return error.InvalidHeaders;
+    var pairs: Pairs = .{ .it = std.mem.splitScalar(u8, text, ',') };
+    while (pairs.next() catch return error.InvalidHeaders) |pair| {
+        const name, const encoded = pair;
         for (name) |c| if (!std.ascii.isAlphanumeric(c) and
             std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) return error.InvalidHeaders;
-        const encoded = std.mem.trimStart(u8, pair[eq + 1 ..], " \t");
         const value = std.Uri.percentDecodeInPlace(try arena.dupe(u8, encoded));
         // A decoded line break would start a header of its own.
         for (value) |c| if (std.ascii.isControl(c)) return error.InvalidHeaders;
         try headers.append(arena, .{ .name = name, .value = value });
     }
     return headers.items;
+}
+
+/// Reads `OTEL_RESOURCE_ATTRIBUTES`: `key=value` pairs between commas, both percent-encoded.
+/// `service.name` goes to `service` instead; of a key given twice the last counts.
+pub fn parseResource(
+    arena: Allocator,
+    text: []const u8,
+    service: *[]const u8,
+) (error{InvalidResource} || Allocator.Error)![]const log.Field {
+    var fields: std.ArrayList(log.Field) = .empty;
+    var named: ?[]const u8 = null;
+    var pairs: Pairs = .{ .it = std.mem.splitScalar(u8, text, ',') };
+    while (pairs.next() catch return error.InvalidResource) |pair| {
+        const key = std.Uri.percentDecodeInPlace(try arena.dupe(u8, pair[0]));
+        const value = std.Uri.percentDecodeInPlace(try arena.dupe(u8, pair[1]));
+        if (std.mem.eql(u8, key, "service.name")) {
+            if (value.len > 0) named = value;
+            continue;
+        }
+        for (fields.items) |*field| {
+            if (!std.mem.eql(u8, field.key, key)) continue;
+            field.value = .{ .string = value };
+            break;
+        } else try fields.append(arena, .{ .key = key, .value = .{ .string = value } });
+    }
+    if (named) |name| service.* = name;
+    return fields.items;
 }
 
 /// What the program did, from one time to another. Strings are borrowed until
@@ -139,7 +253,8 @@ pub const Span = struct {
     }
 };
 
-/// Collects ended spans until `flush`. Its calls may come from several tasks.
+/// Collects the records of one signal until `flush`: ended spans (`end`), log records (a
+/// `LogSink`), or metrics (`Metrics` does it). Its calls may come from several tasks.
 pub const Exporter = struct {
     /// Null: nothing is collected, and nothing sent.
     config: ?Config,
@@ -148,36 +263,43 @@ pub const Exporter = struct {
     /// How `flush` tries again within its timeout, which bounds `deadline`. `retryable` is
     /// not asked: OTLP says what is worth another try.
     retry: retry.Options = .{},
-    /// How many spans were lost: for lack of room or memory, or refused by the collector.
+    /// How many records were lost: for lack of room or memory, or refused by the collector.
     dropped: std.atomic.Value(u64) = .init(0),
-    /// Ended spans, oldest first, as a JSON array without its brackets, a line each.
-    spans: Io.Writer.Allocating,
+    /// The records, oldest first, as a JSON array without its brackets, a line each.
+    records: Io.Writer.Allocating,
     /// Not to be sent before, on the `awake` clock: what the collector asked for last.
     not_before: ?Io.Timestamp = null,
     mutex: Io.Mutex = .init,
 
     pub fn init(gpa: Allocator, config: ?Config) Exporter {
-        return .{ .config = config, .spans = .init(gpa) };
+        return .{ .config = config, .records = .init(gpa) };
     }
 
     /// Forgets what was not sent.
     pub fn deinit(exporter: *Exporter) void {
-        exporter.spans.deinit();
+        exporter.records.deinit();
         exporter.* = undefined;
     }
 
     /// Ends `span` now, and keeps it for the next `flush`; one of a trace that is not sampled
     /// is not kept.
     pub fn end(exporter: *Exporter, io: Io, span: Span) void {
-        if (exporter.config == null or !span.context.parent.sampled()) return;
-        const now = Io.Clock.real.now(io);
+        if (exporter.config) |config| std.debug.assert(config.signal == Signal.traces);
+        if (!span.context.parent.sampled()) return;
+        exporter.append(io, writeSpan, .{ span, Io.Clock.real.now(io) });
+    }
+
+    /// Keeps the record that `writeRecord` writes, given a writer and `args`, for the next
+    /// `flush`.
+    pub fn append(exporter: *Exporter, io: Io, writeRecord: anytype, args: anytype) void {
+        if (exporter.config == null) return;
         exporter.mutex.lockUncancelable(io);
         defer exporter.mutex.unlock(io);
-        const w = &exporter.spans.writer;
+        const w = &exporter.records.writer;
         const before = w.end;
         const written = if (before > 0) w.writeAll(separator) else {};
         const start = w.end;
-        if (written) |_| if (writeSpan(w, span, now)) |_| {
+        if (written) |_| if (@call(.auto, writeRecord, .{w} ++ args)) |_| {
             // One too large by itself makes no room by pushing the others out.
             if (w.end - start <= exporter.max_bytes) return exporter.trim();
         } else |_| {} else |_| {}
@@ -185,17 +307,17 @@ pub const Exporter = struct {
         _ = exporter.dropped.fetchAdd(1, .monotonic);
     }
 
-    /// Between spans; JSON has no line break inside one.
-    const separator = ",\n";
+    /// Between records; JSON has no line break inside one.
+    pub const separator = ",\n";
 
-    /// Drops the oldest spans until the rest fit.
-    // shortcut: moves up to `max_bytes` per span ended while full; make it a ring if a
-    // service that traces heavily has to outlast its collector.
+    /// Drops the oldest records until the rest fit.
+    // shortcut: moves up to `max_bytes` per record while full; make it a ring if a
+    // service that records heavily has to outlast its collector.
     fn trim(exporter: *Exporter) void {
-        const w = &exporter.spans.writer;
+        const w = &exporter.records.writer;
         if (w.end <= exporter.max_bytes) return;
         const text = w.buffered();
-        // The first span to start within the last `max_bytes`; there is none only when the
+        // The first record to start within the last `max_bytes`; there is none only when the
         // last is larger than that.
         const from = w.end - exporter.max_bytes -| separator.len;
         const at = if (std.mem.indexOfPos(u8, text, from, separator)) |i|
@@ -207,31 +329,31 @@ pub const Exporter = struct {
         w.end -= at;
     }
 
-    /// Counts `spans`, with or without a separator after them, as lost.
-    fn drop(exporter: *Exporter, spans: []const u8) void {
-        const list = std.mem.trimEnd(u8, spans, separator);
+    /// Counts `records`, with or without a separator after them, as lost.
+    fn drop(exporter: *Exporter, records: []const u8) void {
+        const list = std.mem.trimEnd(u8, records, separator);
         if (list.len == 0) return;
         const count = std.mem.countScalar(u8, list, '\n') + 1;
         _ = exporter.dropped.fetchAdd(count, .monotonic);
     }
 
     pub const FlushError = error{
-        /// The collector refused the spans, or answered with a redirect: they are dropped.
+        /// The collector refused the records, or answered with a redirect: they are dropped.
         UnexpectedStatus,
         /// The collector is busy (429, 502, 503, or 504), or asked not to be sent anything yet.
         Unavailable,
     } || download.TimeoutError || std.http.Client.RequestError ||
         std.http.Client.Request.ReceiveHeadError || std.Uri.ParseError;
 
-    /// Sends the spans that have ended, if any, and returns once the collector took them,
+    /// Sends the records there are, if any, and returns once the collector took them,
     /// or after `timeout`. Within it, a collector that cannot be reached or is busy is tried
     /// again as `retry` says, and no sooner than its `Retry-After`; so before a program exits
     /// this costs `timeout` at most.
     ///
-    /// Spans that were not sent, `error.Canceled` included, are kept for the next `flush`,
+    /// Records that were not sent, `error.Canceled` included, are kept for the next `flush`,
     /// but for those the collector refused (`error.UnexpectedStatus`), which it would refuse
     /// again. A program can ignore the other errors, and go on. An answer that is lost on the
-    /// way has the same spans sent twice, as OTLP allows. Needs an `Io` with concurrency.
+    /// way has the same records sent twice, as OTLP allows. Needs an `Io` with concurrency.
     pub fn flush(
         exporter: *Exporter,
         client: *std.http.Client,
@@ -240,38 +362,38 @@ pub const Exporter = struct {
         const io = client.io;
         const config = exporter.config orelse return;
         const started: Io.Timestamp = .now(io, .awake);
-        var spans: Io.Writer.Allocating = .init(exporter.spans.allocator);
-        defer spans.deinit();
+        var records: Io.Writer.Allocating = .init(exporter.records.allocator);
+        defer records.deinit();
         var hold: Io.Duration = .zero;
         {
             try exporter.mutex.lock(io);
             defer exporter.mutex.unlock(io);
-            if (exporter.spans.written().len == 0) return;
+            if (exporter.records.written().len == 0) return;
             if (exporter.not_before) |t|
                 hold.nanoseconds = @max(0, started.durationTo(t).nanoseconds);
             if (hold.nanoseconds > timeout.nanoseconds) return error.Unavailable;
-            std.mem.swap(Io.Writer.Allocating, &spans, &exporter.spans);
+            std.mem.swap(Io.Writer.Allocating, &records, &exporter.records);
         }
-        exporter.send(client, config, spans.written(), hold, timeout) catch |err| {
+        exporter.send(client, config, records.written(), hold, timeout) catch |err| {
             if (err == error.UnexpectedStatus)
-                exporter.drop(spans.written())
+                exporter.drop(records.written())
             else
-                exporter.keep(io, &spans);
+                exporter.keep(io, &records);
             return err;
         };
     }
 
-    /// Puts back spans that were not sent, before those that ended since.
+    /// Puts back records that were not sent, before those that came since.
     fn keep(exporter: *Exporter, io: Io, unsent: *Io.Writer.Allocating) void {
         exporter.mutex.lockUncancelable(io);
         defer exporter.mutex.unlock(io);
-        const since = exporter.spans.written();
+        const since = exporter.records.written();
         const end_ = unsent.writer.end;
         const joined = if (since.len > 0)
             unsent.writer.print("{s}{s}", .{ separator, since })
         else {};
         if (joined) |_| {
-            std.mem.swap(Io.Writer.Allocating, unsent, &exporter.spans);
+            std.mem.swap(Io.Writer.Allocating, unsent, &exporter.records);
             exporter.trim();
         } else |_| {
             // No memory for both: the older go.
@@ -279,19 +401,19 @@ pub const Exporter = struct {
         }
     }
 
-    /// Tries until the collector takes `spans`, refuses them, or `timeout` is over.
+    /// Tries until the collector takes `records`, refuses them, or `timeout` is over.
     fn send(
         exporter: *Exporter,
         client: *std.http.Client,
         config: Config,
-        spans: []const u8,
+        records: []const u8,
         hold: Io.Duration,
         timeout: Io.Duration,
     ) FlushError!void {
         const io = client.io;
-        var body: Io.Writer.Allocating = .init(exporter.spans.allocator);
+        var body: Io.Writer.Allocating = .init(exporter.records.allocator);
         defer body.deinit();
-        writeRequest(&body.writer, config.service, spans) catch return error.OutOfMemory;
+        writeRequest(&body.writer, config, records) catch return error.OutOfMemory;
         var options = exporter.retry;
         options.deadline = if (options.deadline) |d|
             .{ .nanoseconds = @min(d.nanoseconds, timeout.nanoseconds) }
@@ -377,12 +499,21 @@ fn post(
     }
 }
 
-/// An `ExportTraceServiceRequest`; `spans` is JSON already.
-fn writeRequest(w: *Io.Writer, service: []const u8, spans: []const u8) Io.Writer.Error!void {
-    try w.writeAll("{\"resourceSpans\":[{\"resource\":{\"attributes\":[");
-    try writeAttribute(w, .{ .key = "service.name", .value = .{ .string = service } });
-    try w.writeAll("]},\"scopeSpans\":[{\"scope\":{\"name\":\"termancy\"},\"spans\":[");
-    try w.writeAll(spans);
+/// An `ExportTraceServiceRequest` or its sibling for another signal; `records` is JSON
+/// already.
+fn writeRequest(w: *Io.Writer, config: Config, records: []const u8) Io.Writer.Error!void {
+    const signal = config.signal;
+    try w.print("{{\"{s}\":[{{\"resource\":{{", .{signal.resources});
+    try w.writeAll("\"attributes\":[");
+    try writeAttribute(w, .{ .key = "service.name", .value = .{ .string = config.service } });
+    for (config.resource) |attribute| {
+        try w.writeByte(',');
+        try writeAttribute(w, attribute);
+    }
+    try w.print("]}},\"{s}\":[{{\"scope\":{{\"name\":\"termancy\"}},\"{s}\":[", .{
+        signal.scopes, signal.records,
+    });
+    try w.writeAll(records);
     try w.writeAll("]}]}]}");
 }
 
@@ -418,7 +549,8 @@ fn writeSpan(w: *Io.Writer, span: Span, now: Io.Timestamp) Io.Writer.Error!void 
     try w.writeByte('}');
 }
 
-fn writeAttribute(w: *Io.Writer, attribute: log.Field) Io.Writer.Error!void {
+/// Writes `attribute` as one of the protocol's, a `KeyValue`.
+pub fn writeAttribute(w: *Io.Writer, attribute: log.Field) Io.Writer.Error!void {
     try w.writeAll("{\"key\":");
     try writeString(w, attribute.key);
     try w.writeAll(",\"value\":{");
@@ -428,20 +560,26 @@ fn writeAttribute(w: *Io.Writer, attribute: log.Field) Io.Writer.Error!void {
             try writeString(w, text);
         },
         .int => |n| try w.print("\"intValue\":\"{d}\"", .{n}),
-        .float => |x| if (std.math.isFinite(x))
-            try w.print("\"doubleValue\":{e}", .{x})
-        else // as protobuf's JSON spells them
-            try w.print("\"doubleValue\":\"{s}\"", .{
-                if (std.math.isNan(x)) "NaN" else if (x > 0) "Infinity" else "-Infinity",
-            }),
+        .float => |x| {
+            try w.writeAll("\"doubleValue\":");
+            try writeDouble(w, x);
+        },
         .boolean => |b| try w.print("\"boolValue\":{}", .{b}),
     }
     try w.writeAll("}}");
 }
 
-/// A JSON string; what is not UTF-8 in it becomes U+FFFD, for one bad name would have the
+/// Writes a JSON number, or what protobuf's JSON has for one that is not finite.
+pub fn writeDouble(w: *Io.Writer, x: f64) Io.Writer.Error!void {
+    if (std.math.isFinite(x)) return w.print("{e}", .{x});
+    try w.writeAll(if (std.math.isNan(x))
+        "\"NaN\""
+    else if (x > 0) "\"Infinity\"" else "\"-Infinity\"");
+}
+
+/// Writes a JSON string; what is not UTF-8 in it becomes U+FFFD, for one bad name would have the
 /// collector refuse the whole batch.
-fn writeString(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
+pub fn writeString(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
     try w.writeByte('"');
     var rest = text;
     while (rest.len > 0) {
@@ -455,11 +593,52 @@ fn writeString(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
 }
 
 const testing = std.testing;
+const Collector = @import("otlp/Collector.zig");
 
 fn testConfig(arena: Allocator, pairs: []const [2][]const u8) Config.Error!?Config {
+    return testSignal(arena, pairs, .traces);
+}
+
+fn testSignal(
+    arena: Allocator,
+    pairs: []const [2][]const u8,
+    signal: *const Signal,
+) Config.Error!?Config {
     var environ: std.process.Environ.Map = .init(arena);
     for (pairs) |pair| try environ.put(pair[0], pair[1]);
-    return .fromEnviron(arena, &environ, "app");
+    return .fromEnviron(arena, &environ, signal, "app");
+}
+
+test "the resource's attributes, and which name of the service counts" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here: [2][]const u8 = .{ "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318" };
+    const variable = "OTEL_RESOURCE_ATTRIBUTES";
+    const text = " env = a%2Cb ,service.name=other,empty=,env%3D=2,env=last";
+    const config = (try testConfig(arena, &.{ here, .{ variable, text } })).?;
+    try testing.expectEqualStrings("other", config.service);
+    var body: Io.Writer.Allocating = .init(arena);
+    try writeRequest(&body.writer, config, "");
+    try testing.expectEqualStrings(
+        \\{"resourceSpans":[{"resource":{"attributes":[
+    ++
+        \\{"key":"service.name","value":{"stringValue":"other"}},
+    ++
+        \\{"key":"env","value":{"stringValue":"last"}},{"key":"empty","value":{"stringValue":""}},
+    ++
+        \\{"key":"env=","value":{"stringValue":"2"}}]},
+    ++
+        \\"scopeSpans":[{"scope":{"name":"termancy"},"spans":[]}]}]}
+    , body.written());
+
+    const name: [2][]const u8 = .{ "OTEL_SERVICE_NAME", "named" };
+    const named = (try testConfig(arena, &.{ here, .{ variable, text }, name })).?;
+    try testing.expectEqualStrings("named", named.service);
+    // One mistake, and none of it counts.
+    const bad = (try testConfig(arena, &.{ here, .{ variable, "service.name=other,oops" } })).?;
+    try testing.expectEqualStrings("app", bad.service);
+    try testing.expectEqual(0, bad.resource.len);
 }
 
 test "the environment names the collector, its headers, and the service" {
@@ -492,6 +671,18 @@ test "the environment names the collector, its headers, and the service" {
         here, .{ "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.test/in" },
     })).?;
     try testing.expectEqualStrings("http://traces.test/in", own.url);
+    const environ = [_][2][]const u8{
+        here,
+        .{ "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://logs.test" },
+        .{ headers, "a=1" },
+        .{ "OTEL_EXPORTER_OTLP_METRICS_HEADERS", "b=2" },
+    };
+    const logs = (try testSignal(arena, &environ, .logs)).?;
+    try testing.expectEqualStrings("http://logs.test", logs.url);
+    try testing.expectEqualStrings("a", logs.headers[0].name);
+    const metrics = (try testSignal(arena, &environ, .metrics)).?;
+    try testing.expectEqualStrings("http://localhost:4318/v1/metrics", metrics.url);
+    try testing.expectEqualStrings("b", metrics.headers[0].name);
     for ([_][]const u8{ "localhost:4318", "grpc://x", "http://", "/v1", "http:" }) |bad|
         try testing.expectError(error.InvalidEndpoint, testConfig(arena, &.{.{ endpoint, bad }}));
     for ([_][]const u8{ "a", "=b", "a b=c", "a=x%0d%0aHost: evil", "a:b=c" }) |bad| {
@@ -537,93 +728,6 @@ test "the request, as the protocol spells it" {
     , body.written());
 }
 
-/// A collector on the loopback that answers each request with the next of `answers`, and
-/// never answers one when there is none left.
-const Collector = struct {
-    listener: Io.net.Server,
-    answers: []const Answer,
-    requests: u32 = 0,
-    body: [4096]u8 = undefined,
-    body_len: usize = 0,
-    authorized: bool = false,
-
-    const Answer = struct { status: std.http.Status, retry_after: []const u8 = "" };
-
-    fn listen(io: Io, answers: []const Answer) !Collector {
-        const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
-        return .{ .listener = try address.listen(io, .{}), .answers = answers };
-    }
-
-    fn config(c: *const Collector, buffer: []u8) !Config {
-        const url = "http://{f}/v1/traces";
-        return .{
-            .url = try std.fmt.bufPrint(buffer, url, .{c.listener.socket.address}),
-            .headers = &.{.{ .name = "authorization", .value = "Basic YTpi" }},
-            .service = "app",
-        };
-    }
-
-    /// The names of the spans of the last request, in order.
-    fn expectNames(c: *const Collector, names: []const []const u8) !void {
-        var rest: []const u8 = c.body[0..c.body_len];
-        for (names) |name| {
-            const at = std.mem.indexOf(u8, rest, "\"name\":\"a") orelse return error.Missing;
-            rest = rest[at + "\"name\":\"".len ..];
-            try testing.expectStringStartsWith(rest, name);
-        }
-        try testing.expectEqual(null, std.mem.indexOf(u8, rest, "\"name\":\"a"));
-    }
-
-    fn serve(c: *Collector, io: Io) void {
-        while (true) {
-            const stream = c.listener.accept(io) catch return;
-            defer stream.close(io);
-            var in: [4096]u8 = undefined;
-            var out: [512]u8 = undefined;
-            var reader = stream.reader(io, &in);
-            var writer = stream.writer(io, &out);
-            var server: std.http.Server = .init(&reader.interface, &writer.interface);
-            while (true) {
-                c.answer(io, &server) catch |err| {
-                    // A task sees its cancel once: `accept` would then block for good.
-                    if (err == error.Canceled) return;
-                    if (reader.err) |e| if (e == error.Canceled) return;
-                    break;
-                };
-            }
-        }
-    }
-
-    fn answer(c: *Collector, io: Io, server: *std.http.Server) !void {
-        var request = try server.receiveHead();
-        c.requests += 1;
-        var it = request.iterateHeaders();
-        while (it.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "authorization")) {
-            c.authorized = std.mem.eql(u8, h.value, "Basic YTpi");
-        };
-        try testing.expectEqualStrings("/v1/traces", request.head.target);
-        try testing.expectEqualStrings("application/json", request.head.content_type.?);
-        var w: Io.Writer = .fixed(&c.body);
-        const reader = request.server.reader.bodyReader(
-            &.{},
-            request.head.transfer_encoding,
-            request.head.content_length,
-        );
-        _ = try reader.streamRemaining(&w);
-        c.body_len = w.end;
-        if (c.requests > c.answers.len) return io.sleep(.fromSeconds(60), .awake);
-        const now = c.answers[c.requests - 1];
-        const headers = [_]std.http.Header{
-            .{ .name = "location", .value = "/v1/traces" },
-            .{ .name = "retry-after", .value = now.retry_after },
-        };
-        try request.respond("{}", .{
-            .status = now.status,
-            .extra_headers = headers[0..if (now.retry_after.len > 0) 2 else 1],
-        });
-    }
-};
-
 test "a batch is sent once, only when asked, and dropped when refused" {
     const io = testing.io;
     var collector: Collector = try .listen(io, &.{
@@ -634,7 +738,7 @@ test "a batch is sent once, only when asked, and dropped when refused" {
     });
     defer collector.listener.deinit(io);
     var url: [64]u8 = undefined;
-    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url, .traces));
     defer exporter.deinit();
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
     defer client.deinit();
@@ -650,6 +754,7 @@ test "a batch is sent once, only when asked, and dropped when refused" {
     try exporter.flush(&client, .fromSeconds(10));
     try exporter.flush(&client, .fromSeconds(10));
     try testing.expectEqual(1, collector.requests);
+    try testing.expectEqualStrings("/v1/traces", collector.target());
     try testing.expect(collector.authorized);
 
     const Request = struct { resourceSpans: []struct {
@@ -703,7 +808,7 @@ test "a busy collector is tried again, no sooner than it asks, until it takes th
     });
     defer collector.listener.deinit(io);
     var url: [64]u8 = undefined;
-    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url, .traces));
     defer exporter.deinit();
     exporter.retry = .{ .delay = .fromMilliseconds(5) };
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
@@ -734,13 +839,13 @@ test "a collector that stays down costs no more than the timeout, and keeps the 
     const io = testing.io;
     var collector: Collector = try .listen(io, &.{});
     var url: [64]u8 = undefined;
-    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url, .traces));
     defer exporter.deinit();
     exporter.retry = .{ .attempts = 1000, .delay = .fromMilliseconds(20) };
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
     defer client.deinit();
     exporter.end(io, .begin(io, "a1", null));
-    const one = exporter.spans.written().len;
+    const one = exporter.records.written().len;
     const timeout: Io.Duration = .fromMilliseconds(100);
 
     {
@@ -752,7 +857,7 @@ test "a collector that stays down costs no more than the timeout, and keeps the 
         var flushing = try io.concurrent(Exporter.flush, .{ &exporter, &client, long });
         try io.sleep(.fromMilliseconds(50), .awake);
         try testing.expectError(error.Canceled, flushing.cancel(io));
-        try testing.expectEqual(one, exporter.spans.written().len);
+        try testing.expectEqual(one, exporter.records.written().len);
     }
     collector.listener.deinit(io);
 
@@ -762,10 +867,10 @@ test "a collector that stays down costs no more than the timeout, and keeps the 
         if (exporter.flush(&client, timeout)) |_| return error.Sent else |_| {}
         try testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() < 10_000);
         exporter.end(io, .begin(io, name, null));
-        try testing.expect(exporter.spans.written().len <= exporter.max_bytes);
+        try testing.expect(exporter.records.written().len <= exporter.max_bytes);
     }
     try testing.expectEqual(2, exporter.dropped.load(.monotonic));
-    const kept = exporter.spans.written();
+    const kept = exporter.records.written();
     try testing.expectEqual(exporter.max_bytes, kept.len);
     const third = std.mem.indexOf(u8, kept, "\"name\":\"a3\"").?;
     try testing.expect(third < std.mem.indexOf(u8, kept, "\"name\":\"a5\"").?);
@@ -777,14 +882,14 @@ test "a full batch drops spans, and without a collector none is kept" {
     defer exporter.deinit();
     const span: Span = .begin(io, "a span", null);
     exporter.end(io, span);
-    const one = exporter.spans.written().len;
+    const one = exporter.records.written().len;
     exporter.max_bytes = one * 2;
     exporter.end(io, span);
-    try testing.expectEqual(one, exporter.spans.written().len);
+    try testing.expectEqual(one, exporter.records.written().len);
     try testing.expectEqual(1, exporter.dropped.load(.monotonic));
     // One that never fits leaves the others.
     exporter.end(io, .begin(io, &@as([1000]u8, @splat('x')), null));
-    try testing.expectEqual(one, exporter.spans.written().len);
+    try testing.expectEqual(one, exporter.records.written().len);
     try testing.expectEqual(2, exporter.dropped.load(.monotonic));
 
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
@@ -796,8 +901,26 @@ test "a full batch drops spans, and without a collector none is kept" {
     var off: Exporter = .init(testing.allocator, null);
     defer off.deinit();
     off.end(io, span);
-    try testing.expectEqual(0, off.spans.written().len);
+    try testing.expectEqual(0, off.records.written().len);
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
     defer client.deinit();
     try off.flush(&client, .fromSeconds(1));
+}
+
+test "an endpoint without a path is asked for its root" {
+    const io = testing.io;
+    var collector: Collector = try .listen(io, &.{.{ .status = .ok }});
+    defer collector.listener.deinit(io);
+    var url: [64]u8 = undefined;
+    var config = try collector.config(&url, .logs);
+    config.url = config.url[0 .. config.url.len - "/v1/logs".len];
+    var exporter: Exporter = .init(testing.allocator, config);
+    defer exporter.deinit();
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var serving = try io.concurrent(Collector.serve, .{ &collector, io });
+    defer serving.cancel(io);
+    exporter.append(io, Io.Writer.writeAll, .{"{}"});
+    try exporter.flush(&client, .fromSeconds(10));
+    try testing.expectEqualStrings("/", collector.target());
 }

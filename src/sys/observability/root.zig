@@ -12,7 +12,7 @@ pub const RotatingFile = @import("RotatingFile.zig");
 pub const crash = @import("crash.zig");
 pub const profiler = @import("profiler.zig");
 pub const trace = @import("trace.zig");
-/// Spans sent to an OpenTelemetry collector.
+/// Traces, metrics, and logs sent to an OpenTelemetry collector.
 pub const otlp = @import("otlp.zig");
 pub const telemetry = @import("telemetry.zig");
 
@@ -26,5 +26,7 @@ test {
     std.testing.refAllDecls(profiler);
     std.testing.refAllDecls(trace);
     std.testing.refAllDecls(otlp);
+    std.testing.refAllDecls(otlp.Metrics);
+    std.testing.refAllDecls(otlp.LogSink);
     std.testing.refAllDecls(telemetry);
 }
