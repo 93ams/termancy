@@ -16,8 +16,10 @@
 //!
 //! Nothing is sent but by `flush`, no task runs behind the program's back, and without
 //! `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment there is no `Config`: every call does
-//! nothing then, so a program need not ask. Ending a span cannot fail; one that does not fit
-//! in the batch is counted in `dropped`.
+//! nothing then, so a program need not ask. Ending a span cannot fail.
+//!
+//! What a collector that is down or busy did not take is kept for the next `flush`, up to
+//! `Exporter.max_bytes`: past that the oldest spans go, counted in `dropped`.
 //!
 //! A span carries what the program puts in it, unlike `telemetry`'s events: the user names the
 //! collector, so it is the user's own. Keep secrets out of names and attributes.
@@ -28,6 +30,7 @@ const Io = std.Io;
 const trace = @import("trace.zig");
 const log = @import("log.zig");
 const download = @import("../distribution/download.zig");
+const retry = @import("../system/retry.zig");
 
 /// Where spans go, and whose they are. Strings are borrowed.
 pub const Config = struct {
@@ -140,19 +143,24 @@ pub const Span = struct {
 pub const Exporter = struct {
     /// Null: nothing is collected, and nothing sent.
     config: ?Config,
-    /// How many bytes of JSON to keep between flushes.
+    /// How many bytes of JSON to keep between flushes. While one sends, as much again.
     max_bytes: usize = 1 << 20,
-    /// How many spans were left out for lack of room or memory.
+    /// How `flush` tries again within its timeout, which bounds `deadline`. `retryable` is
+    /// not asked: OTLP says what is worth another try.
+    retry: retry.Options = .{},
+    /// How many spans were lost: for lack of room or memory, or refused by the collector.
     dropped: std.atomic.Value(u64) = .init(0),
-    /// Ended spans, as a JSON array without its brackets.
+    /// Ended spans, oldest first, as a JSON array without its brackets, a line each.
     spans: Io.Writer.Allocating,
+    /// Not to be sent before, on the `awake` clock: what the collector asked for last.
+    not_before: ?Io.Timestamp = null,
     mutex: Io.Mutex = .init,
 
     pub fn init(gpa: Allocator, config: ?Config) Exporter {
         return .{ .config = config, .spans = .init(gpa) };
     }
 
-    /// Forgets what was not flushed.
+    /// Forgets what was not sent.
     pub fn deinit(exporter: *Exporter) void {
         exporter.spans.deinit();
         exporter.* = undefined;
@@ -167,23 +175,63 @@ pub const Exporter = struct {
         defer exporter.mutex.unlock(io);
         const w = &exporter.spans.writer;
         const before = w.end;
-        const written = if (before > 0) w.writeByte(',') else {};
+        const written = if (before > 0) w.writeAll(separator) else {};
+        const start = w.end;
         if (written) |_| if (writeSpan(w, span, now)) |_| {
-            if (w.end <= exporter.max_bytes) return;
+            // One too large by itself makes no room by pushing the others out.
+            if (w.end - start <= exporter.max_bytes) return exporter.trim();
         } else |_| {} else |_| {}
         w.end = before;
         _ = exporter.dropped.fetchAdd(1, .monotonic);
     }
 
-    pub const FlushError = error{
-        /// The collector refused the spans, or answered with a redirect.
-        UnexpectedStatus,
-    } || download.TimeoutError || std.http.Client.FetchError;
+    /// Between spans; JSON has no line break inside one.
+    const separator = ",\n";
 
-    /// Sends the spans that have ended, if any, and waits up to `timeout` for the answer.
-    /// They are forgotten either way: a program can ignore the error, and go on. Needs an
-    /// `Io` with concurrency.
-    // shortcut: a batch that fails is lost; keep it for one more try if services need that.
+    /// Drops the oldest spans until the rest fit.
+    // shortcut: moves up to `max_bytes` per span ended while full; make it a ring if a
+    // service that traces heavily has to outlast its collector.
+    fn trim(exporter: *Exporter) void {
+        const w = &exporter.spans.writer;
+        if (w.end <= exporter.max_bytes) return;
+        const text = w.buffered();
+        // The first span to start within the last `max_bytes`; there is none only when the
+        // last is larger than that.
+        const from = w.end - exporter.max_bytes -| separator.len;
+        const at = if (std.mem.indexOfPos(u8, text, from, separator)) |i|
+            i + separator.len
+        else
+            w.end;
+        exporter.drop(text[0..at]);
+        @memmove(text[0 .. w.end - at], text[at..]);
+        w.end -= at;
+    }
+
+    /// Counts `spans`, with or without a separator after them, as lost.
+    fn drop(exporter: *Exporter, spans: []const u8) void {
+        const list = std.mem.trimEnd(u8, spans, separator);
+        if (list.len == 0) return;
+        const count = std.mem.countScalar(u8, list, '\n') + 1;
+        _ = exporter.dropped.fetchAdd(count, .monotonic);
+    }
+
+    pub const FlushError = error{
+        /// The collector refused the spans, or answered with a redirect: they are dropped.
+        UnexpectedStatus,
+        /// The collector is busy (429, 502, 503, or 504), or asked not to be sent anything yet.
+        Unavailable,
+    } || download.TimeoutError || std.http.Client.RequestError ||
+        std.http.Client.Request.ReceiveHeadError || std.Uri.ParseError;
+
+    /// Sends the spans that have ended, if any, and returns once the collector took them,
+    /// or after `timeout`. Within it, a collector that cannot be reached or is busy is tried
+    /// again as `retry` says, and no sooner than its `Retry-After`; so before a program exits
+    /// this costs `timeout` at most.
+    ///
+    /// Spans that were not sent, `error.Canceled` included, are kept for the next `flush`,
+    /// but for those the collector refused (`error.UnexpectedStatus`), which it would refuse
+    /// again. A program can ignore the other errors, and go on. An answer that is lost on the
+    /// way has the same spans sent twice, as OTLP allows. Needs an `Io` with concurrency.
     pub fn flush(
         exporter: *Exporter,
         client: *std.http.Client,
@@ -191,36 +239,142 @@ pub const Exporter = struct {
     ) FlushError!void {
         const io = client.io;
         const config = exporter.config orelse return;
-        const gpa = exporter.spans.allocator;
-        var spans: Io.Writer.Allocating = .init(gpa);
+        const started: Io.Timestamp = .now(io, .awake);
+        var spans: Io.Writer.Allocating = .init(exporter.spans.allocator);
         defer spans.deinit();
+        var hold: Io.Duration = .zero;
         {
             try exporter.mutex.lock(io);
             defer exporter.mutex.unlock(io);
+            if (exporter.spans.written().len == 0) return;
+            if (exporter.not_before) |t|
+                hold.nanoseconds = @max(0, started.durationTo(t).nanoseconds);
+            if (hold.nanoseconds > timeout.nanoseconds) return error.Unavailable;
             std.mem.swap(Io.Writer.Allocating, &spans, &exporter.spans);
         }
-        if (spans.written().len == 0) return;
-        var body: Io.Writer.Allocating = .init(gpa);
+        exporter.send(client, config, spans.written(), hold, timeout) catch |err| {
+            if (err == error.UnexpectedStatus)
+                exporter.drop(spans.written())
+            else
+                exporter.keep(io, &spans);
+            return err;
+        };
+    }
+
+    /// Puts back spans that were not sent, before those that ended since.
+    fn keep(exporter: *Exporter, io: Io, unsent: *Io.Writer.Allocating) void {
+        exporter.mutex.lockUncancelable(io);
+        defer exporter.mutex.unlock(io);
+        const since = exporter.spans.written();
+        const end_ = unsent.writer.end;
+        const joined = if (since.len > 0)
+            unsent.writer.print("{s}{s}", .{ separator, since })
+        else {};
+        if (joined) |_| {
+            std.mem.swap(Io.Writer.Allocating, unsent, &exporter.spans);
+            exporter.trim();
+        } else |_| {
+            // No memory for both: the older go.
+            exporter.drop(unsent.written()[0..end_]);
+        }
+    }
+
+    /// Tries until the collector takes `spans`, refuses them, or `timeout` is over.
+    fn send(
+        exporter: *Exporter,
+        client: *std.http.Client,
+        config: Config,
+        spans: []const u8,
+        hold: Io.Duration,
+        timeout: Io.Duration,
+    ) FlushError!void {
+        const io = client.io;
+        var body: Io.Writer.Allocating = .init(exporter.spans.allocator);
         defer body.deinit();
-        writeRequest(&body.writer, config.service, spans.written()) catch return error.OutOfMemory;
-        const args = .{ client, config, body.written() };
-        try download.withTimeout(io, timeout, post, args, {}, ignore);
+        writeRequest(&body.writer, config.service, spans) catch return error.OutOfMemory;
+        var options = exporter.retry;
+        options.deadline = if (options.deadline) |d|
+            .{ .nanoseconds = @min(d.nanoseconds, timeout.nanoseconds) }
+        else
+            timeout;
+        options.retryable = isTransient;
+        var backoff: retry.Backoff = .init(io, options);
+        try io.sleep(hold, .awake);
+        while (true) {
+            const spent = backoff.started.durationTo(.now(io, .awake)).nanoseconds;
+            const left: Io.Duration = .{ .nanoseconds = @max(0, timeout.nanoseconds - spent) };
+            var asked: ?Io.Duration = null;
+            const args = .{ client, config, body.written(), &asked };
+            download.withTimeout(io, left, post, args, {}, ignore) catch |err| {
+                if (asked) |delay| {
+                    const most = options.max_server_delay.nanoseconds;
+                    const wait: Io.Duration = .{ .nanoseconds = @min(delay.nanoseconds, most) };
+                    exporter.mutex.lockUncancelable(io);
+                    defer exporter.mutex.unlock(io);
+                    exporter.not_before = Io.Timestamp.now(io, .awake).addDuration(wait);
+                }
+                if (try backoff.again(io, err, asked)) continue;
+                return err;
+            };
+            return;
+        }
+    }
+
+    /// What OTLP has a client try again: a busy collector, and a connection that failed.
+    fn isTransient(err: anyerror) bool {
+        return switch (err) {
+            error.UnexpectedStatus,
+            error.ConcurrencyUnavailable,
+            error.OutOfMemory,
+            error.CertificateBundleLoadFailure,
+            // Not a URL, or not an HTTP server.
+            error.InvalidFormat,
+            error.InvalidPort,
+            error.UnexpectedCharacter,
+            error.InvalidHostName,
+            error.UnsupportedUriScheme,
+            error.UriMissingHost,
+            error.HttpHeadersInvalid,
+            error.HttpHeadersOversize,
+            error.HttpContentEncodingUnsupported,
+            => false,
+            else => true,
+        };
     }
 
     fn ignore(_: void, _: void) void {}
 };
 
-fn post(client: *std.http.Client, config: Config, body: []const u8) Exporter.FlushError!void {
-    const result = try client.fetch(.{
-        .location = .{ .url = config.url },
-        .method = .POST,
-        .payload = body,
+/// Posts `body` once. `asked` is set to what a busy collector's `Retry-After` asks for.
+fn post(
+    client: *std.http.Client,
+    config: Config,
+    body: []const u8,
+    asked: *?Io.Duration,
+) Exporter.FlushError!void {
+    var request = try client.request(.POST, try .parse(config.url), .{
+        // Batches are far apart; and the status is all that is read of the answer.
+        .keep_alive = false,
         // The headers may hold credentials, which are for this server alone.
         .redirect_behavior = .unhandled,
         .headers = .{ .content_type = .{ .override = "application/json" } },
         .extra_headers = config.headers,
     });
-    if (result.status.class() != .success) return error.UnexpectedStatus;
+    defer request.deinit();
+    request.transfer_encoding = .{ .content_length = body.len };
+    var out = try request.sendBodyUnflushed(&.{});
+    try out.writer.writeAll(body);
+    try out.end();
+    try request.connection.?.flush();
+    const response = try request.receiveHead(&.{});
+    switch (response.head.status) {
+        .too_many_requests, .bad_gateway, .service_unavailable, .gateway_timeout => {
+            if (download.header(response.head, "retry-after")) |value|
+                asked.* = retry.retryAfter(value, .now(client.io, .real));
+            return error.Unavailable;
+        },
+        else => |status| if (status.class() != .success) return error.UnexpectedStatus,
+    }
 }
 
 /// An `ExportTraceServiceRequest`; `spans` is JSON already.
@@ -383,15 +537,42 @@ test "the request, as the protocol spells it" {
     , body.written());
 }
 
-/// A collector on the loopback that answers each request with the next status of `answers`,
-/// and never answers one when there is none left.
+/// A collector on the loopback that answers each request with the next of `answers`, and
+/// never answers one when there is none left.
 const Collector = struct {
     listener: Io.net.Server,
-    answers: []const std.http.Status,
+    answers: []const Answer,
     requests: u32 = 0,
     body: [4096]u8 = undefined,
     body_len: usize = 0,
     authorized: bool = false,
+
+    const Answer = struct { status: std.http.Status, retry_after: []const u8 = "" };
+
+    fn listen(io: Io, answers: []const Answer) !Collector {
+        const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+        return .{ .listener = try address.listen(io, .{}), .answers = answers };
+    }
+
+    fn config(c: *const Collector, buffer: []u8) !Config {
+        const url = "http://{f}/v1/traces";
+        return .{
+            .url = try std.fmt.bufPrint(buffer, url, .{c.listener.socket.address}),
+            .headers = &.{.{ .name = "authorization", .value = "Basic YTpi" }},
+            .service = "app",
+        };
+    }
+
+    /// The names of the spans of the last request, in order.
+    fn expectNames(c: *const Collector, names: []const []const u8) !void {
+        var rest: []const u8 = c.body[0..c.body_len];
+        for (names) |name| {
+            const at = std.mem.indexOf(u8, rest, "\"name\":\"a") orelse return error.Missing;
+            rest = rest[at + "\"name\":\"".len ..];
+            try testing.expectStringStartsWith(rest, name);
+        }
+        try testing.expectEqual(null, std.mem.indexOf(u8, rest, "\"name\":\"a"));
+    }
 
     fn serve(c: *Collector, io: Io) void {
         while (true) {
@@ -431,30 +612,29 @@ const Collector = struct {
         _ = try reader.streamRemaining(&w);
         c.body_len = w.end;
         if (c.requests > c.answers.len) return io.sleep(.fromSeconds(60), .awake);
-        const elsewhere: std.http.Header = .{ .name = "location", .value = "/v1/traces" };
+        const now = c.answers[c.requests - 1];
+        const headers = [_]std.http.Header{
+            .{ .name = "location", .value = "/v1/traces" },
+            .{ .name = "retry-after", .value = now.retry_after },
+        };
         try request.respond("{}", .{
-            .status = c.answers[c.requests - 1],
-            .extra_headers = &.{elsewhere},
+            .status = now.status,
+            .extra_headers = headers[0..if (now.retry_after.len > 0) 2 else 1],
         });
     }
 };
 
-test "a batch is sent once, only when asked, and a failure costs no more than the batch" {
+test "a batch is sent once, only when asked, and dropped when refused" {
     const io = testing.io;
-    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
-    var collector: Collector = .{
-        .listener = try address.listen(io, .{}),
-        .answers = &.{ .ok, .service_unavailable, .temporary_redirect },
-    };
+    var collector: Collector = try .listen(io, &.{
+        .{ .status = .ok },
+        .{ .status = .bad_request, .retry_after = "0" },
+        .{ .status = .internal_server_error },
+        .{ .status = .temporary_redirect },
+    });
     defer collector.listener.deinit(io);
     var url: [64]u8 = undefined;
-    var exporter: Exporter = .init(testing.allocator, .{
-        .url = try std.fmt.bufPrint(&url, "http://{f}/v1/traces", .{
-            collector.listener.socket.address,
-        }),
-        .headers = &.{.{ .name = "authorization", .value = "Basic YTpi" }},
-        .service = "app",
-    });
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
     defer exporter.deinit();
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
     defer client.deinit();
@@ -501,15 +681,94 @@ test "a batch is sent once, only when asked, and a failure costs no more than th
     try testing.expectEqualStrings(spans[1].traceId, spans[0].traceId);
     try testing.expectEqualStrings("", spans[1].parentSpanId);
 
-    for (0..2) |_| {
+    for (1..4) |refusals| {
         exporter.end(io, outer);
         const refused = exporter.flush(&client, .fromSeconds(10));
         try testing.expectError(error.UnexpectedStatus, refused);
+        try exporter.flush(&client, .fromSeconds(10)); // nothing is left of it
+        try testing.expectEqual(refusals, exporter.dropped.load(.monotonic));
+        try testing.expectEqual(1 + refusals, collector.requests);
     }
-    exporter.end(io, outer);
-    const silent = exporter.flush(&client, .fromMilliseconds(50));
-    try testing.expectError(error.Timeout, silent);
+}
+
+test "a busy collector is tried again, no sooner than it asks, until it takes the batch" {
+    const io = testing.io;
+    var collector: Collector = try .listen(io, &.{
+        .{ .status = .service_unavailable, .retry_after = "1" },
+        .{ .status = .too_many_requests },
+        .{ .status = .bad_gateway },
+        .{ .status = .ok },
+        .{ .status = .gateway_timeout, .retry_after = "1" },
+        .{ .status = .ok },
+    });
+    defer collector.listener.deinit(io);
+    var url: [64]u8 = undefined;
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
+    defer exporter.deinit();
+    exporter.retry = .{ .delay = .fromMilliseconds(5) };
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var serving = try io.concurrent(Collector.serve, .{ &collector, io });
+    defer serving.cancel(io);
+
+    const started: Io.Timestamp = .now(io, .awake);
+    exporter.end(io, .begin(io, "a1", null));
+    try exporter.flush(&client, .fromSeconds(30));
     try testing.expectEqual(4, collector.requests);
+    try testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() >= 1000);
+
+    // It asks for longer than there is: the batch waits, and so does the next flush.
+    exporter.end(io, .begin(io, "a2", null));
+    const short: Io.Duration = .fromMilliseconds(900);
+    try testing.expectError(error.Unavailable, exporter.flush(&client, short));
+    exporter.end(io, .begin(io, "a3", null));
+    try testing.expectError(error.Unavailable, exporter.flush(&client, .fromMilliseconds(1)));
+    try testing.expectEqual(5, collector.requests);
+    try exporter.flush(&client, .fromSeconds(30));
+    try testing.expectEqual(6, collector.requests);
+    try collector.expectNames(&.{ "a2", "a3" });
+    try testing.expectEqual(0, exporter.dropped.load(.monotonic));
+}
+
+test "a collector that stays down costs no more than the timeout, and keeps the newest spans" {
+    const io = testing.io;
+    var collector: Collector = try .listen(io, &.{});
+    var url: [64]u8 = undefined;
+    var exporter: Exporter = .init(testing.allocator, try collector.config(&url));
+    defer exporter.deinit();
+    exporter.retry = .{ .attempts = 1000, .delay = .fromMilliseconds(20) };
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    exporter.end(io, .begin(io, "a1", null));
+    const one = exporter.spans.written().len;
+    const timeout: Io.Duration = .fromMilliseconds(100);
+
+    {
+        // It accepts, and never answers; then the program is asked to stop meanwhile.
+        var serving = try io.concurrent(Collector.serve, .{ &collector, io });
+        defer serving.cancel(io);
+        try testing.expectError(error.Timeout, exporter.flush(&client, timeout));
+        const long: Io.Duration = .fromSeconds(60);
+        var flushing = try io.concurrent(Exporter.flush, .{ &exporter, &client, long });
+        try io.sleep(.fromMilliseconds(50), .awake);
+        try testing.expectError(error.Canceled, flushing.cancel(io));
+        try testing.expectEqual(one, exporter.spans.written().len);
+    }
+    collector.listener.deinit(io);
+
+    exporter.max_bytes = 3 * one + 2 * Exporter.separator.len;
+    for ([_][]const u8{ "a2", "a3", "a4", "a5" }) |name| {
+        const started: Io.Timestamp = .now(io, .awake);
+        if (exporter.flush(&client, timeout)) |_| return error.Sent else |_| {}
+        try testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() < 10_000);
+        exporter.end(io, .begin(io, name, null));
+        try testing.expect(exporter.spans.written().len <= exporter.max_bytes);
+    }
+    try testing.expectEqual(2, exporter.dropped.load(.monotonic));
+    const kept = exporter.spans.written();
+    try testing.expectEqual(exporter.max_bytes, kept.len);
+    const third = std.mem.indexOf(u8, kept, "\"name\":\"a3\"").?;
+    try testing.expect(third < std.mem.indexOf(u8, kept, "\"name\":\"a5\"").?);
 }
 
 test "a full batch drops spans, and without a collector none is kept" {
@@ -523,6 +782,10 @@ test "a full batch drops spans, and without a collector none is kept" {
     exporter.end(io, span);
     try testing.expectEqual(one, exporter.spans.written().len);
     try testing.expectEqual(1, exporter.dropped.load(.monotonic));
+    // One that never fits leaves the others.
+    exporter.end(io, .begin(io, &@as([1000]u8, @splat('x')), null));
+    try testing.expectEqual(one, exporter.spans.written().len);
+    try testing.expectEqual(2, exporter.dropped.load(.monotonic));
 
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
     var starved: Exporter = .init(failing.allocator(), exporter.config);

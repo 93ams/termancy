@@ -441,7 +441,7 @@ fn attemptOnce(
 }
 
 /// The value of the response's header `name`, the last when it is repeated.
-fn header(head: http.Client.Response.Head, name: []const u8) ?[]const u8 {
+pub fn header(head: http.Client.Response.Head, name: []const u8) ?[]const u8 {
     var value: ?[]const u8 = null;
     var headers = head.iterateHeaders();
     while (headers.next()) |h| {

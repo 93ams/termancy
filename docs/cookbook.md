@@ -245,8 +245,12 @@ exporter.flush(&client, .fromSeconds(5)) catch {}; // a dead collector costs 5 s
 
 Without `OTEL_EXPORTER_OTLP_ENDPOINT` (such as `http://localhost:4318`) `config` is null, and
 all of this does nothing. With it, spans are kept in memory (up to `max_bytes`) until `flush`,
-the only call that sends. A service calls it now and then; `exporter.dropped` counts what did
-not fit. A batch that could not be sent is lost, not tried again.
+the only call that sends. Within its timeout it tries again, with growing waits
+(`exporter.retry`, as `sys.retry` takes), when the collector cannot be reached or is busy (429,
+502, 503, and 504), and no sooner than its `Retry-After` says. What was not sent by then is kept
+for the next `flush`, so a service that calls it now and then loses nothing to a short outage;
+in a long one the oldest spans make room for new ones. `exporter.dropped` counts those, and
+those of a batch the collector refused, which is not sent again.
 
 ## A REPL with history and completion
 
