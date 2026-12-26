@@ -77,9 +77,40 @@ fn runTools(ctx: *cli.Context, flags: Flags) !void {
     return with(ctx, flags, {}, listTools);
 }
 
+/// As MCP writes it, which is what a script knows.
+const WireTool = struct {
+    name: []const u8,
+    title: ?[]const u8,
+    description: ?[]const u8,
+    inputSchema: std.json.Value,
+    outputSchema: ?std.json.Value,
+    annotations: struct {
+        readOnlyHint: ?bool,
+        destructiveHint: ?bool,
+        idempotentHint: ?bool,
+        openWorldHint: ?bool,
+    },
+};
+
 fn listTools(ctx: *cli.Context, client: *Client, _: void) !void {
     const tools = client.tools(ctx.arena) catch |err| return failed(ctx, client, err);
-    if (ctx.output != .text) return writeJson(ctx, tools);
+    if (ctx.output != .text) {
+        const list = try ctx.arena.alloc(WireTool, tools.len);
+        for (tools, list) |tool, *one| one.* = .{
+            .name = tool.name,
+            .title = if (tool.title.len > 0) tool.title else null,
+            .description = if (tool.description.len > 0) tool.description else null,
+            .inputSchema = tool.input_schema,
+            .outputSchema = tool.output_schema,
+            .annotations = .{
+                .readOnlyHint = tool.read_only,
+                .destructiveHint = tool.destructive,
+                .idempotentHint = tool.idempotent,
+                .openWorldHint = tool.open_world,
+            },
+        };
+        return writeJson(ctx, list);
+    }
     for (tools) |tool| {
         try ctx.out.print("{f}\n", .{Client.shown(tool.name)});
         var lines = std.mem.tokenizeScalar(u8, tool.description, '\n');
@@ -110,7 +141,11 @@ fn callTool(ctx: *cli.Context, client: *Client, call: Call) !void {
         else
             failed(ctx, client, err);
     if (ctx.output != .text) {
-        try writeJson(ctx, result);
+        try writeJson(ctx, .{
+            .content = result.content,
+            .structuredContent = result.structured,
+            .isError = result.is_error,
+        });
     } else try (if (result.is_error) ctx.err else ctx.out).print("{f}", .{result});
     if (result.is_error) return ctx.exit(1);
 }
@@ -135,10 +170,12 @@ fn with(
     if ((flags.url == null) == (ctx.passthrough.len == 0))
         return ctx.usageError("give a --url, or a server to start after --, and not both", .{});
     const limit: std.Io.Duration = .fromNanoseconds(flags.timeout.ns);
+    var why: std.Io.Writer.Allocating = .init(ctx.arena);
     const options: Client.Options = .{
         .version = "1",
         .timeout = if (limit.nanoseconds > 0) limit else null,
         .stderr = .inherit,
+        .why = &why.writer,
     };
     if (flags.url == null) {
         const argv = ctx.passthrough;
@@ -146,7 +183,7 @@ fn with(
             return switch (err) {
                 error.FileNotFound => spin.spawnFailed(ctx, argv[0], error.FileNotFound),
                 error.OutOfMemory, error.Canceled => err,
-                else => ctx.fail("{s}: {t}", .{ argv[0], err }),
+                else => refused(ctx, argv[0], why.written(), err),
             };
         defer client.close();
         return run(ctx, client, what);
@@ -164,10 +201,15 @@ fn with(
     }, options) catch |err| return switch (err) {
         error.InsecureUrl => ctx.fail("a token is not sent over plain http", .{}),
         error.OutOfMemory, error.Canceled => err,
-        else => ctx.fail("{s}: {t}", .{ flags.url.?, err }),
+        else => refused(ctx, flags.url.?, why.written(), err),
     };
     defer client.close();
     return run(ctx, client, what);
+}
+
+fn refused(ctx: *cli.Context, server: []const u8, why: []const u8, err: anyerror) anyerror {
+    if (why.len > 0) return ctx.fail("{s}: {s}", .{ server, why });
+    return ctx.fail("{s}: {t}", .{ server, err });
 }
 
 fn failed(ctx: *cli.Context, client: *const Client, err: anyerror) anyerror {

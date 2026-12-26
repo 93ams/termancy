@@ -184,7 +184,7 @@ fn overHttp(
     const url = try std.Uri.parse(line);
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(url.port.?) };
     try environ.put("TERMANCY_MCP_TOKEN", http_token);
-    try expectClient(arena, io, termancy, &environ, &.{ "--url", line });
+    try expectClient(arena, io, dir, termancy, &environ, &.{ "--url", line });
 
     try expectContains(
         try posted(arena, io, address, "echo", "{\"name\":\"x\",\"count\":2}"),
@@ -221,20 +221,29 @@ fn overHttp(
     }
 }
 
-/// `termancy mcp` with the server that `server` names: a tool that answers, one that fails, and
-/// one that is not there.
+/// `termancy mcp` with the server that `server` names: a tool that answers, one that fails, one
+/// that is not there, and one that takes too long, of which nothing is left.
 fn expectClient(
     arena: std.mem.Allocator,
     io: Io,
+    dir: []const u8,
     termancy: []const u8,
     environ: *const std.process.Environ.Map,
     server: []const []const u8,
 ) !void {
+    const file = try std.fs.path.join(arena, &.{ dir, "client" });
+    Io.Dir.cwd().deleteFile(io, file) catch {};
+    const long = try std.fmt.allocPrint(
+        arena,
+        "{{\"file\":{f},\"wait\":true}}",
+        .{std.json.fmt(file, .{})},
+    );
     const cases = [_]struct { []const []const u8, u8, []const u8, []const u8 }{
         .{ &.{"tools"}, 0, "mcp-app_echo\n    Say what was given\n", "" },
         .{ &.{ "call", "mcp-app_echo", "{\"name\":\"\u{e4}\"}" }, 0, "\"name\": \"\u{e4}\"", "" },
         .{ &.{ "call", "mcp-app_boom" }, 1, "", "boom" },
         .{ &.{ "call", "none" }, 1, "", "none" },
+        .{ &.{ "call", "mcp-app_detach", long, "--timeout", "3s" }, 1, "", "in time" },
     };
     for (cases) |case| {
         const args, const status, const out, const err = case;
@@ -249,6 +258,8 @@ fn expectClient(
         try expectContains(ran.stdout, out);
         try expectContains(ran.stderr, err);
     }
+    try waitForBeat(io, file);
+    try waitForSilence(io, file);
 }
 
 /// Waits until `path` has something in it: the command writing it runs.
@@ -548,7 +559,7 @@ pub fn main(init: std.process.Init) !void {
         try waitForSilence(io, stubborn_file);
     }
 
-    try expectClient(arena, io, args[3], &environ, &.{ "--", args[2], "mcp" });
+    try expectClient(arena, io, dir, args[3], &environ, &.{ "--", args[2], "mcp" });
     try overHttp(arena, io, dir, args[2], args[3], &environ);
 
     // A client of an earlier revision.
