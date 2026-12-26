@@ -97,12 +97,7 @@ pub const RequestOptions = struct {
     /// default when absent or 0. The range is 30 s to 3 min (default 2 min) when user
     /// verification is discouraged, else 5 to 10 min (default 5 min).
     pub fn ceremonyTimeoutMs(options: RequestOptions) u32 {
-        const min: u32, const max: u32, const default: u32 = switch (options.user_verification) {
-            .discouraged => .{ 30_000, 180_000, 120_000 },
-            .required, .preferred => .{ 300_000, 600_000, 300_000 },
-        };
-        const ms = options.timeout_ms orelse 0;
-        return if (ms == 0) default else std.math.clamp(ms, min, max);
+        return ceremonyTimeout(options.timeout_ms, options.user_verification);
     }
 
     /// Parses the JSON form into `arena`.
@@ -119,6 +114,15 @@ pub const RequestOptions = struct {
         };
     }
 };
+
+fn ceremonyTimeout(timeout_ms: ?u32, user_verification: UserVerification) u32 {
+    const min: u32, const max: u32, const default: u32 = switch (user_verification) {
+        .discouraged => .{ 30_000, 180_000, 120_000 },
+        .required, .preferred => .{ 300_000, 600_000, 300_000 },
+    };
+    const ms = timeout_ms orelse 0;
+    return if (ms == 0) default else std.math.clamp(ms, min, max);
+}
 
 fn writeDescriptor(jw: *std.json.Stringify, credential: CredentialDescriptor) Io.Writer.Error!void {
     try jw.beginObject();
@@ -676,6 +680,11 @@ pub const CreationOptions = struct {
     user_verification: UserVerification = .preferred,
     /// Whether the credential must be discoverable (a passkey found without its ID).
     resident_key: bool = false,
+
+    /// As `RequestOptions.ceremonyTimeoutMs`.
+    pub fn ceremonyTimeoutMs(options: CreationOptions) u32 {
+        return ceremonyTimeout(options.timeout_ms, options.user_verification);
+    }
 
     /// Parses the JSON form (`PublicKeyCredentialCreationOptionsJSON`) into `arena`.
     /// `attestation` and `extensions` are ignored: attestation is never asked for.

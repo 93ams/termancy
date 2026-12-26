@@ -528,7 +528,7 @@ fn fuzzCtap(_: void, smith: *testing.Smith) anyerror!void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const protocol: ctap.PinProtocol = if (bytes[0] & 0x80 == 0) .one else .two;
-    switch (bytes[0] % 5) {
+    switch ((bytes[0] & 0x7f) % 6) {
         0 => _ = ctap.getInfo(arena, &channel) catch |err| return expectJsonError(err),
         1 => _ = ctap.getAssertion(arena, &channel, .{
             .rp_id = "example.com",
@@ -538,6 +538,21 @@ fn fuzzCtap(_: void, smith: *testing.Smith) anyerror!void {
             return expectJsonError(err),
         2 => _ = ctap.getPinRetries(&channel, protocol) catch return,
         3 => _ = ctap.getPinToken(&channel, protocol, "1234") catch return,
+        5 => {
+            const made = ctap.makeCredential(arena, &channel, .{
+                .rp_id = "example.com",
+                .rp_name = "Example",
+                .user = .{ .id = "u", .name = "ana", .display_name = "Ana" },
+                .client_data_hash = @splat(1),
+                .algorithms = &.{webauthn.cose_eddsa},
+            }, null) catch |err| return expectJsonError(err);
+            // The statement is one whole map, whatever it holds.
+            var r: cbor.Reader = .{ .bytes = made.statement };
+            try testing.expectEqual(.map, try r.peek());
+            try r.skip();
+            try testing.expect(r.atEnd());
+            _ = webauthn.attestedCredential(made.authenticator_data) catch return;
+        },
         else => {
             var out: [ctap.Channel.max_payload]u8 = undefined;
             const reply = channel.transact(.ping, "", &out, null) catch return;
@@ -569,7 +584,7 @@ fn frame(b: *wire.Builder, command: ctap.Command, payload: []const u8) !void {
 
 test "fuzz: ctap reports and responses" {
     const gpa = testing.allocator;
-    var seeds: [5]wire.Builder = @splat(.init(gpa));
+    var seeds: [6]wire.Builder = @splat(.init(gpa));
     defer for (&seeds) |*seed| seed.deinit();
 
     // getInfo: {1: ["FIDO_2_1"], 3: aaguid, 4: {"clientPin": true}, 6: [2, 1]}
@@ -598,13 +613,20 @@ test "fuzz: ctap reports and responses" {
     try agreement.raw(&base.x.toBytes(.big));
     try agreement.raw("\x22\x58\x20");
     try agreement.raw(&base.y.toBytes(.big));
-    try seeds[3].byte(0x80);
+    try seeds[3].byte(0x83);
     try frame(&seeds[3], .cbor, agreement.bytes());
     try frame(&seeds[3], .cbor, "\x00\xa1\x02\x58\x30" ++ @as([48]u8, @splat(0x07)));
 
     // A ping's reply.
     try seeds[4].byte(4);
     try frame(&seeds[4], .ping, "pong");
+
+    // makeCredential: {1: "packed", 2: authData, 3: {"alg": -8, "sig": h'0505...'}}, the
+    // credential "id" with a key of kty OKP.
+    try seeds[5].byte(5);
+    try frame(&seeds[5], .cbor, "\x00\xa3\x01\x66packed\x02\x58\x3c" ++
+        @as([32]u8, @splat(0x01)) ++ "\x41\x00\x00\x00\x09" ++ @as([16]u8, @splat(0xaa)) ++
+        "\x00\x02id\xa1\x01\x01\x03\xa2\x63alg\x27\x63sig\x48" ++ @as([8]u8, @splat(0x05)));
 
     var docs: [seeds.len][]const u8 = undefined;
     for (&docs, &seeds) |*doc, *seed| doc.* = seed.bytes();

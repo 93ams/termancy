@@ -1,5 +1,6 @@
 //! Security keys over USB: CTAP2 (FIDO Client to Authenticator Protocol 2.1) on CTAPHID,
-//! for getting a WebAuthn assertion from a key plugged into the machine.
+//! for making a WebAuthn credential on a key plugged into the machine, and for getting an
+//! assertion from it.
 //!
 //! ```zig
 //! const paths = try ctap.Hidraw.list(arena, io);
@@ -18,10 +19,11 @@
 //!   `/dev/hidraw*` nodes whose report descriptor declares the FIDO usage page.
 //! - `Channel` is CTAPHID (CTAP 2.1 §11.2): a channel from INIT, messages split into
 //!   packets, and the keepalives a key sends while it waits for a touch.
-//! - `getInfo`, `getAssertion`, and `assert`, which builds the client data, asks the key,
-//!   and returns a `webauthn.Assertion`. With a PIN, `assert` first gets a PIN token from
-//!   the key (`getPinToken`, either PIN/UV auth protocol), which user verification needs
-//!   on a key that has a PIN set.
+//! - `getInfo`, `makeCredential`, `getAssertion`, and the whole ceremonies `register` and
+//!   `assert`, which build the client data, ask the key, and return a
+//!   `webauthn.Registration` or `webauthn.Assertion`. With a PIN, they first get a PIN
+//!   token from the key (`getPinToken`, either PIN/UV auth protocol), which user
+//!   verification needs on a key that has a PIN set.
 //!
 //! **Not implemented:** devices on macOS (IOKit) and Windows. On Windows an unelevated
 //! process cannot open a FIDO device; Windows Hello (`webauthn.dll`) owns them, and
@@ -250,7 +252,7 @@ pub const CommandError = ChannelError || Allocator.Error || error{
     OperationDenied,
     /// The user did not touch the key in time.
     UserActionTimeout,
-    /// User verification needs the key's PIN: pass one to `assert`.
+    /// User verification needs the key's PIN: pass one to `assert` or `register`.
     PinRequired,
     /// The PIN is wrong; `getPinRetries` says how many tries are left.
     PinInvalid,
@@ -259,18 +261,34 @@ pub const CommandError = ChannelError || Allocator.Error || error{
     PinBlocked,
     /// The key has no PIN set.
     PinNotSet,
+    /// The key did not recognize the user, by fingerprint for example.
+    UserVerificationFailed,
+    /// The key cannot do what an option asks: verify the user, having neither a PIN set nor
+    /// a fingerprint enrolled, or keep a discoverable credential.
+    UnsupportedOption,
+    /// `makeCredential`: the key already holds a credential of the exclude list.
+    CredentialExcluded,
+    /// `makeCredential`: the key has none of the algorithms.
+    UnsupportedAlgorithm,
+    /// `makeCredential`: the key has no room for another discoverable credential.
+    KeyStoreFull,
     /// The request was canceled.
     Canceled,
     /// Another CTAP2 status code.
     AuthenticatorError,
 };
 
+const ctap2_make_credential = 0x01;
 const ctap2_get_assertion = 0x02;
 const ctap2_get_info = 0x04;
 const ctap2_client_pin = 0x06;
 
 fn statusError(status: u8) CommandError {
     return switch (status) {
+        0x19 => error.CredentialExcluded,
+        0x26 => error.UnsupportedAlgorithm,
+        0x28 => error.KeyStoreFull,
+        0x2b, 0x2c => error.UnsupportedOption,
         0x2d => error.Canceled,
         0x2e => error.NoCredentials,
         0x27 => error.OperationDenied,
@@ -278,7 +296,10 @@ fn statusError(status: u8) CommandError {
         0x31 => error.PinInvalid,
         0x32, 0x34 => error.PinBlocked,
         0x35 => error.PinNotSet,
-        0x36 => error.PinRequired,
+        // Built-in verification blocked after too many tries: the PIN is the way left.
+        0x36, 0x3c => error.PinRequired,
+        0x39 => error.RequestTooLarge,
+        0x3f => error.UserVerificationFailed,
         else => error.AuthenticatorError,
     };
 }
@@ -438,13 +459,16 @@ fn writeGetAssertion(w: *Io.Writer, request: GetAssertion) Io.Writer.Error!void 
         try cbor.writeText(w, "uv");
         try cbor.writeBool(w, true);
     }
-    if (request.pin_token) |token| {
-        var param: [HmacSha256.mac_length]u8 = undefined;
-        try cbor.writeInt(w, 6);
-        try cbor.writeBytes(w, token.authenticate(&request.client_data_hash, &param));
-        try cbor.writeInt(w, 7);
-        try cbor.writeInt(w, @backingInt(token.protocol));
-    }
+    if (request.pin_token) |token| try writePinAuth(w, 6, token, &request.client_data_hash);
+}
+
+/// `pinUvAuthParam` at `key` and `pinUvAuthProtocol` at the next: the last of a request.
+fn writePinAuth(w: *Io.Writer, key: i64, token: PinToken, hash: []const u8) Io.Writer.Error!void {
+    var param: [HmacSha256.mac_length]u8 = undefined;
+    try cbor.writeInt(w, key);
+    try cbor.writeBytes(w, token.authenticate(hash, &param));
+    try cbor.writeInt(w, key + 1);
+    try cbor.writeInt(w, @backingInt(token.protocol));
 }
 
 /// A `PublicKeyCredentialDescriptor`: `{"id": id, "type": "public-key"}`.
@@ -505,18 +529,151 @@ fn readId(r: *cbor.Reader) cbor.Error![]const u8 {
     return id orelse error.InvalidCbor;
 }
 
+/// The parameters of authenticatorMakeCredential.
+pub const MakeCredential = struct {
+    rp_id: []const u8,
+    rp_name: []const u8,
+    user: webauthn.User,
+    client_data_hash: [Sha256.digest_length]u8,
+    /// COSE algorithm numbers, most preferred first.
+    algorithms: []const i32,
+    /// Raw credential IDs: a key that holds one of them refuses.
+    exclude_list: []const []const u8 = &.{},
+    /// Keep the credential on the key, to be found without its ID.
+    resident_key: bool = false,
+    /// Ask for built-in user verification.
+    user_verification: bool = false,
+    /// Verifies the user by PIN instead (`getPinToken`).
+    pin_token: ?PinToken = null,
+};
+
+/// What authenticatorMakeCredential returns.
+pub const CredentialResponse = struct {
+    /// The attestation statement format, such as `packed` or `none`.
+    format: []const u8,
+    /// Holds the credential: see `webauthn.attestedCredential`.
+    authenticator_data: []const u8,
+    /// The attestation statement: a CBOR map whose contents are not checked, its signature
+    /// and certificates included. It proves nothing until something verifies it.
+    statement: []const u8,
+};
+
+/// authenticatorMakeCredential: asks the key to make a credential, waiting for the user's
+/// touch. `keepalive` hears each keepalive while it waits. The result is copied into
+/// `arena`.
+pub fn makeCredential(
+    arena: Allocator,
+    channel: *Channel,
+    request: MakeCredential,
+    keepalive: ?Keepalive,
+) CommandError!CredentialResponse {
+    var parameters: [Channel.max_payload]u8 = undefined;
+    var w: Io.Writer = .fixed(&parameters);
+    writeMakeCredential(&w, request) catch return error.RequestTooLarge;
+    var out: [Channel.max_payload]u8 = undefined;
+    const response = try call(channel, ctap2_make_credential, w.buffered(), &out, keepalive);
+    return readCredential(arena, response) catch |err| switch (err) {
+        error.InvalidCbor => error.InvalidResponse,
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
+fn writeMakeCredential(w: *Io.Writer, request: MakeCredential) Io.Writer.Error!void {
+    const has_list = request.exclude_list.len > 0;
+    // A PIN token verifies the user; the `uv` option would ask the key to do it again.
+    const uv = request.user_verification and request.pin_token == null;
+    const options = @as(usize, @intFromBool(request.resident_key)) + @intFromBool(uv);
+    const pin: usize = if (request.pin_token != null) 2 else 0;
+    try cbor.writeMap(w, 4 + @as(usize, @intFromBool(has_list)) + @intFromBool(options > 0) + pin);
+    try cbor.writeInt(w, 1);
+    try cbor.writeBytes(w, &request.client_data_hash);
+    try cbor.writeInt(w, 2);
+    try cbor.writeMap(w, 2);
+    try cbor.writeText(w, "id");
+    try cbor.writeText(w, request.rp_id);
+    try cbor.writeText(w, "name");
+    try cbor.writeText(w, request.rp_name);
+    try cbor.writeInt(w, 3);
+    try cbor.writeMap(w, 3);
+    try cbor.writeText(w, "id");
+    try cbor.writeBytes(w, request.user.id);
+    try cbor.writeText(w, "name");
+    try cbor.writeText(w, request.user.name);
+    try cbor.writeText(w, "displayName");
+    try cbor.writeText(w, request.user.display_name);
+    try cbor.writeInt(w, 4);
+    try cbor.writeArray(w, request.algorithms.len);
+    for (request.algorithms) |algorithm| {
+        try cbor.writeMap(w, 2);
+        try cbor.writeText(w, "alg");
+        try cbor.writeInt(w, algorithm);
+        try cbor.writeText(w, "type");
+        try cbor.writeText(w, "public-key");
+    }
+    if (has_list) {
+        try cbor.writeInt(w, 5);
+        try cbor.writeArray(w, request.exclude_list.len);
+        for (request.exclude_list) |id| try writeCredential(w, id);
+    }
+    if (options > 0) {
+        try cbor.writeInt(w, 7);
+        try cbor.writeMap(w, options);
+        if (request.resident_key) {
+            try cbor.writeText(w, "rk");
+            try cbor.writeBool(w, true);
+        }
+        if (uv) {
+            try cbor.writeText(w, "uv");
+            try cbor.writeBool(w, true);
+        }
+    }
+    if (request.pin_token) |token| try writePinAuth(w, 8, token, &request.client_data_hash);
+}
+
+fn readCredential(arena: Allocator, response: []const u8) !CredentialResponse {
+    var r: cbor.Reader = .{ .bytes = response };
+    var format: ?[]const u8 = null;
+    var data: ?[]const u8 = null;
+    var statement: ?[]const u8 = null;
+    const entries = try r.map();
+    for (0..entries) |_| {
+        if (try r.peek() != .unsigned) {
+            try r.skip();
+            try r.skip();
+            continue;
+        }
+        switch (try r.int()) {
+            1 => format = try r.textString(),
+            2 => data = try r.byteString(),
+            3 => {
+                if (try r.peek() != .map) return error.InvalidCbor;
+                const start = r.pos;
+                try r.skip();
+                statement = response[start..r.pos];
+            },
+            else => try r.skip(),
+        }
+    }
+    if (format == null or data == null or statement == null) return error.InvalidCbor;
+    return .{
+        .format = try arena.dupe(u8, format.?),
+        .authenticator_data = try arena.dupe(u8, data.?),
+        .statement = try arena.dupe(u8, statement.?),
+    };
+}
+
 pub const AssertError = CommandError || error{
     /// `origin` has no host for the RP ID, or the request options name an RP ID it may not
     /// use (`webauthn.rpIdFor`).
     InvalidOrigin,
 };
 
-/// How `assert` talks to the key.
+/// How `assert` and `register` talk to the key.
 pub const AssertOptions = struct {
     /// Hears each keepalive while the key waits for a touch.
     keepalive: ?Keepalive = null,
     /// The key's PIN, which verifies the user: needed when the key has a PIN and the RP
-    /// requires user verification.
+    /// requires user verification, and by most keys that have one to make a credential.
     pin: ?[]const u8 = null,
 };
 
@@ -541,16 +698,13 @@ pub fn assert(
     var request: GetAssertion = .{
         .rp_id = rp_id,
         .client_data_hash = undefined,
-        .user_verification = options.user_verification == .required,
     };
     Sha256.hash(client.written(), &request.client_data_hash, .{});
     const ids = try arena.alloc([]const u8, options.allow_credentials.len);
     for (options.allow_credentials, ids) |credential, *id| id.* = credential.id;
     request.allow_list = ids;
-    if (how.pin) |pin| {
-        const info = try getInfo(arena, channel);
-        request.pin_token = try getPinToken(channel, preferredProtocol(info.pin_protocols), pin);
-    }
+    request.user_verification, request.pin_token =
+        try verification(arena, channel, options.user_verification, how.pin);
     const response = try getAssertion(arena, channel, request, how.keepalive);
     const raw_id = response.credential_id orelse
         if (ids.len == 1) ids[0] else return error.InvalidResponse;
@@ -562,6 +716,88 @@ pub fn assert(
         .user_handle = response.user_handle,
         .authenticator_attachment = "cross-platform",
     };
+}
+
+/// A whole `navigator.credentials.create()` against one key: builds clientDataJSON for
+/// `options` and `origin`, asks the key, and returns the new credential, in `arena`. The RP
+/// ID and the time each exchange takes are as in `assert`.
+///
+/// `options` never ask for attestation, so, as browsers and Windows then do, the
+/// attestation object says `none`: the statement the key made, which can tell its owner
+/// from others, is left out. `makeCredential` returns it.
+pub fn register(
+    arena: Allocator,
+    channel: *Channel,
+    options: webauthn.CreationOptions,
+    origin: []const u8,
+    how: AssertOptions,
+) AssertError!webauthn.Registration {
+    const rp_id = webauthn.rpIdFor(options.rp.id, origin) orelse return error.InvalidOrigin;
+    const deadline = channel.deadline_ms;
+    defer channel.deadline_ms = deadline;
+    channel.deadline_ms = options.ceremonyTimeoutMs();
+    var client: Io.Writer.Allocating = .init(arena);
+    const data: webauthn.ClientData = .{
+        .ceremony = .create,
+        .challenge = options.challenge,
+        .origin = origin,
+    };
+    data.writeJson(&client.writer) catch return error.OutOfMemory;
+    var request: MakeCredential = .{
+        .rp_id = rp_id,
+        .rp_name = options.rp.name,
+        .user = options.user,
+        .client_data_hash = undefined,
+        .algorithms = options.algorithms,
+        .resident_key = options.resident_key,
+    };
+    Sha256.hash(client.written(), &request.client_data_hash, .{});
+    const ids = try arena.alloc([]const u8, options.exclude_credentials.len);
+    for (options.exclude_credentials, ids) |credential, *id| id.* = credential.id;
+    request.exclude_list = ids;
+    request.user_verification, request.pin_token =
+        try verification(arena, channel, options.user_verification, how.pin);
+    const response = try makeCredential(arena, channel, request, how.keepalive);
+    const attested = webauthn.attestedCredential(response.authenticator_data) catch
+        return error.InvalidResponse;
+    var object: Io.Writer.Allocating = .init(arena);
+    writeNoneAttestation(&object.writer, response.authenticator_data) catch
+        return error.OutOfMemory;
+    return .{
+        .raw_id = attested.id,
+        .client_data_json = client.written(),
+        .authenticator_data = response.authenticator_data,
+        .attestation_object = object.written(),
+    };
+}
+
+/// WebAuthn's attestation object (§6.5.4) without attestation.
+fn writeNoneAttestation(w: *Io.Writer, authenticator_data: []const u8) Io.Writer.Error!void {
+    try cbor.writeMap(w, 3);
+    try cbor.writeText(w, "fmt");
+    try cbor.writeText(w, "none");
+    try cbor.writeText(w, "attStmt");
+    try cbor.writeMap(w, 0);
+    try cbor.writeText(w, "authData");
+    try cbor.writeBytes(w, authenticator_data);
+}
+
+/// How the key is to verify the user: by itself (the `uv` option), or with a token for
+/// `pin`. Preferred verification that would need a PIN nobody gave is left out.
+fn verification(
+    arena: Allocator,
+    channel: *Channel,
+    requirement: webauthn.UserVerification,
+    pin: ?[]const u8,
+) CommandError!struct { bool, ?PinToken } {
+    if (pin == null and requirement == .discouraged) return .{ false, null };
+    const info = try getInfo(arena, channel);
+    if (pin) |given| {
+        return .{ false, try getPinToken(channel, preferredProtocol(info.pin_protocols), given) };
+    }
+    if (info.uv == true) return .{ true, null };
+    if (requirement == .preferred) return .{ false, null };
+    return if (info.client_pin == true) error.PinRequired else error.UnsupportedOption;
 }
 
 // -- ClientPIN: PIN/UV auth protocols one and two (CTAP 2.1 §6.5) ------------------------
@@ -960,8 +1196,8 @@ pub const Hidraw = struct {
 const testing = std.testing;
 const Ed25519 = std.crypto.sign.Ed25519;
 
-/// A key that answers INIT, PING, getInfo, and getAssertion, signing with Ed25519. It
-/// sends a keepalive and a stray packet for another channel before each CBOR reply.
+/// A key that answers INIT, PING, getInfo, makeCredential, and getAssertion, signing with
+/// Ed25519. It sends a keepalive and a stray packet for another channel before each CBOR reply.
 const FakeKey = struct {
     pair: Ed25519.KeyPair,
     credential_id: []const u8 = "credential-one",
@@ -984,6 +1220,12 @@ const FakeKey = struct {
     /// This side of the last key agreement.
     agreement: [32]u8 = undefined,
     token: [32]u8 = @splat(0x5a),
+    /// Whether a fingerprint is enrolled, or null for a key without a reader.
+    uv: ?bool = null,
+    /// Whether it keeps discoverable credentials.
+    resident_keys: bool = true,
+    /// The attestation certificate (basic attestation); null for self attestation.
+    certificate: ?[]const u8 = null,
     /// Answers another program's INIT on the broadcast channel first.
     foreign_init: bool = false,
 
@@ -1057,9 +1299,13 @@ const FakeKey = struct {
                 try cbor.writeInt(w, 3);
                 try cbor.writeBytes(w, &@as([16]u8, @splat(0xaa)));
                 try cbor.writeInt(w, 4);
-                try cbor.writeMap(w, 2);
+                try cbor.writeMap(w, @as(usize, 2) + @intFromBool(key.uv != null));
                 try cbor.writeText(w, "rk");
-                try cbor.writeBool(w, true);
+                try cbor.writeBool(w, key.resident_keys);
+                if (key.uv) |enrolled| {
+                    try cbor.writeText(w, "uv");
+                    try cbor.writeBool(w, enrolled);
+                }
                 try cbor.writeText(w, "clientPin");
                 try cbor.writeBool(w, key.pin != null);
                 try cbor.writeInt(w, 6);
@@ -1067,11 +1313,13 @@ const FakeKey = struct {
                 for (key.protocols) |protocol| try cbor.writeInt(w, protocol);
             },
             ctap2_client_pin => try key.answerPin(payload[1..], w),
+            ctap2_make_credential => try key.answerCreate(payload[1..], w),
             ctap2_get_assertion => {
                 var r: cbor.Reader = .{ .bytes = payload[1..] };
                 var rp_id: []const u8 = "";
                 var hash: []const u8 = "";
                 var allowed = false;
+                var uv = false;
                 var param: ?[]const u8 = null;
                 var protocol: PinProtocol = .one;
                 for (0..try r.map()) |_| switch (try r.int()) {
@@ -1080,11 +1328,17 @@ const FakeKey = struct {
                     3 => for (0..try r.array()) |_| {
                         if (std.mem.eql(u8, try readId(&r), key.credential_id)) allowed = true;
                     },
+                    5 => for (0..try r.map()) |_| {
+                        const name = try r.textString();
+                        const value = try r.boolean();
+                        if (std.mem.eql(u8, name, "uv")) uv = value;
+                    },
                     6 => param = try r.byteString(),
                     7 => protocol = @fromBackingInt(@intCast(try r.int())),
                     else => try r.skip(),
                 };
-                if (key.pin != null and param == null) return w.writeByte(0x36);
+                if (uv and key.uv != true) return w.writeByte(0x2c);
+                if (key.pin != null and param == null and !uv) return w.writeByte(0x36);
                 if (param) |given| {
                     var expected: [HmacSha256.mac_length]u8 = undefined;
                     const want = pinAuthenticate(protocol, &key.token, hash, &expected);
@@ -1093,8 +1347,8 @@ const FakeKey = struct {
                 if (!allowed) return w.writeByte(0x2e);
                 var data: [37]u8 = undefined;
                 Sha256.hash(rp_id, data[0..32], .{});
-                // User present, and verified when a PIN token came.
-                data[32] = if (param != null) 0x05 else 0x01;
+                // User present, and verified by PIN or fingerprint.
+                data[32] = if (param != null or uv) 0x05 else 0x01;
                 std.mem.writeInt(u32, data[33..37], key.sign_count, .big);
                 var message: [37 + 32]u8 = undefined;
                 @memcpy(message[0..37], &data);
@@ -1110,6 +1364,94 @@ const FakeKey = struct {
                 try cbor.writeBytes(w, &signature.toBytes());
             },
             else => try w.writeByte(0x01),
+        }
+    }
+
+    /// authenticatorMakeCredential, answering with packed attestation: by the credential
+    /// itself, or claimed by `certificate`.
+    fn answerCreate(key: *FakeKey, parameters: []const u8, w: *Io.Writer) !void {
+        var r: cbor.Reader = .{ .bytes = parameters };
+        var rp_id: []const u8 = "";
+        var hash: []const u8 = "";
+        var param: ?[]const u8 = null;
+        var protocol: PinProtocol = .one;
+        var known_algorithm = false;
+        var uv = false;
+        for (0..try r.map()) |_| switch (try r.int()) {
+            1 => hash = try r.byteString(),
+            2 => {
+                try testing.expectEqual(2, try r.map());
+                try testing.expectEqualStrings("id", try r.textString());
+                rp_id = try r.textString();
+                try r.skip();
+                try r.skip();
+            },
+            4 => for (0..try r.array()) |_| {
+                try testing.expectEqual(2, try r.map());
+                try testing.expectEqualStrings("alg", try r.textString());
+                if (try r.int() == webauthn.cose_eddsa) known_algorithm = true;
+                try r.skip();
+                try r.skip();
+            },
+            5 => for (0..try r.array()) |_| {
+                if (std.mem.eql(u8, try readId(&r), key.credential_id)) return w.writeByte(0x19);
+            },
+            7 => for (0..try r.map()) |_| {
+                const name = try r.textString();
+                const value = try r.boolean();
+                if (std.mem.eql(u8, name, "rk") and value and !key.resident_keys) {
+                    return w.writeByte(0x2b);
+                }
+                if (std.mem.eql(u8, name, "uv")) uv = value;
+            },
+            8 => param = try r.byteString(),
+            9 => protocol = @fromBackingInt(@intCast(try r.int())),
+            else => try r.skip(),
+        };
+        if (!known_algorithm) return w.writeByte(0x26);
+        if (uv and key.uv != true) return w.writeByte(0x2c);
+        if (key.pin != null and param == null and !uv) return w.writeByte(0x36);
+        if (param) |given| {
+            var expected: [HmacSha256.mac_length]u8 = undefined;
+            const want = pinAuthenticate(protocol, &key.token, hash, &expected);
+            if (!std.mem.eql(u8, given, want)) return w.writeByte(0x33);
+        }
+        var message: [512]u8 = undefined;
+        var data: Io.Writer = .fixed(&message);
+        var digest: [Sha256.digest_length]u8 = undefined;
+        Sha256.hash(rp_id, &digest, .{});
+        try data.writeAll(&digest);
+        // User present, verified by PIN or fingerprint, and attested credential data.
+        try data.writeByte(if (param != null or uv) 0x45 else 0x41);
+        try data.writeInt(u32, key.sign_count, .big);
+        try data.writeAll(&@as([16]u8, @splat(0xaa)));
+        try data.writeInt(u16, @intCast(key.credential_id.len), .big);
+        try data.writeAll(key.credential_id);
+        try cbor.writeMap(&data, 4); // The COSE key: OKP, EdDSA, Ed25519, x.
+        for ([_]i64{ 1, 1, 3, webauthn.cose_eddsa, -1, 6, -2 }) |item| {
+            try cbor.writeInt(&data, item);
+        }
+        try cbor.writeBytes(&data, &key.pair.public_key.toBytes());
+        const authenticator_data = data.buffered();
+        try data.writeAll(hash);
+        const signature = try key.pair.sign(data.buffered(), null);
+        key.sign_count += 1;
+        try w.writeByte(0);
+        try cbor.writeMap(w, 3);
+        try cbor.writeInt(w, 1);
+        try cbor.writeText(w, "packed");
+        try cbor.writeInt(w, 2);
+        try cbor.writeBytes(w, authenticator_data);
+        try cbor.writeInt(w, 3);
+        try cbor.writeMap(w, if (key.certificate == null) 2 else 3);
+        try cbor.writeText(w, "alg");
+        try cbor.writeInt(w, webauthn.cose_eddsa);
+        try cbor.writeText(w, "sig");
+        try cbor.writeBytes(w, &signature.toBytes());
+        if (key.certificate) |certificate| {
+            try cbor.writeText(w, "x5c");
+            try cbor.writeArray(w, 1);
+            try cbor.writeBytes(w, certificate);
         }
     }
 
@@ -1414,6 +1756,177 @@ test "assert with a PIN, over either protocol" {
     }
 }
 
+const test_creation: webauthn.CreationOptions = .{
+    .challenge = "0123456789abcdef",
+    .rp = .{ .name = "Example" },
+    .user = .{ .id = "u1", .name = "ana", .display_name = "Ana" },
+};
+
+test "register, then assert: the key made verifies the signature, over either PIN protocol" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const origin = "https://login.example.com";
+    const Setup = struct { pin: ?[]const u8 = null, protocols: []const u8, uv: ?bool = null };
+    for ([_]Setup{
+        .{ .protocols = &.{ 2, 1 } },
+        .{ .protocols = &.{ 2, 1 }, .pin = "1234" },
+        .{ .protocols = &.{1}, .pin = "1234" },
+        .{ .protocols = &.{ 2, 1 }, .uv = true },
+    }) |setup| {
+        var key: FakeKey = .{
+            .pair = .generate(testing.io),
+            .pin = setup.pin,
+            .protocols = setup.protocols,
+            .uv = setup.uv,
+        };
+        const verified = setup.pin != null or setup.uv != null;
+        const requirement: webauthn.UserVerification = if (verified) .required else .preferred;
+        var channel: Channel = try .open(testing.io, key.device());
+        var prompts: Prompts = .{};
+        var creation = test_creation;
+        creation.rp.id = "example.com";
+        creation.user_verification = requirement;
+        creation.resident_key = true;
+        const registration = try register(a, &channel, creation, origin, .{
+            .pin = setup.pin,
+            .keepalive = prompts.keepalive(),
+        });
+        try testing.expectEqual(1, prompts.count);
+        try testing.expectEqualStrings(key.credential_id, registration.raw_id);
+        const expected: webauthn.Expected = .{
+            .challenge = creation.challenge,
+            .origin = origin,
+            .rp_id = "example.com",
+            .user_verification = requirement,
+        };
+        const credential = try registration.credential(a, expected);
+        try testing.expectEqual(9, credential.sign_count);
+        // {"fmt": "none", "attStmt": {}, "authData": ...}: the key's statement is left out.
+        const object = registration.attestation_object;
+        try testing.expect(std.mem.startsWith(u8, object, "\xa3\x63fmt\x64none\x67attStmt\xa0"));
+        try testing.expect(std.mem.endsWith(u8, object, registration.authenticator_data));
+
+        const assertion = try assert(a, &channel, .{
+            .challenge = creation.challenge,
+            .rp_id = "example.com",
+            .allow_credentials = &.{.{ .id = registration.raw_id }},
+            .user_verification = requirement,
+        }, origin, .{ .pin = setup.pin });
+        try testing.expectEqual(10, try webauthn.verify(a, assertion, expected, credential));
+    }
+}
+
+test "register: what a key refuses" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const e = testing.expectError;
+    const origin = "https://example.com";
+    var key: FakeKey = .{ .pair = .generate(testing.io), .resident_keys = false };
+    var channel: Channel = try .open(testing.io, key.device());
+
+    var options = test_creation;
+    options.exclude_credentials = &.{ .{ .id = "other" }, .{ .id = key.credential_id } };
+    try e(error.CredentialExcluded, register(a, &channel, options, origin, .{}));
+    options = test_creation;
+    options.algorithms = &.{webauthn.cose_es256};
+    try e(error.UnsupportedAlgorithm, register(a, &channel, options, origin, .{}));
+    options = test_creation;
+    options.resident_key = true;
+    try e(error.UnsupportedOption, register(a, &channel, options, origin, .{}));
+    options = test_creation;
+    options.user.name = &@as([Channel.max_payload]u8, @splat('a'));
+    try e(error.RequestTooLarge, register(a, &channel, options, origin, .{}));
+    options = test_creation;
+    options.rp.id = "bank.example";
+    try e(error.InvalidOrigin, register(a, &channel, options, origin, .{}));
+
+    // Required verification: no way to do it, a reader without a fingerprint, then a PIN
+    // that is set but was not given (which makes a credential impossible even unasked).
+    options = test_creation;
+    options.user_verification = .required;
+    try e(error.UnsupportedOption, register(a, &channel, options, origin, .{}));
+    key.uv = false;
+    try e(error.UnsupportedOption, register(a, &channel, options, origin, .{}));
+    try e(error.PinNotSet, register(a, &channel, options, origin, .{ .pin = "1234" }));
+    key.pin = "1234";
+    try e(error.PinRequired, register(a, &channel, options, origin, .{}));
+    try e(error.PinRequired, register(a, &channel, test_creation, origin, .{}));
+    try e(error.PinInvalid, register(a, &channel, options, origin, .{ .pin = "4321" }));
+}
+
+test "makeCredential returns packed attestation, self or basic, as the key made it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]?[]const u8{ null, "a certificate" }) |certificate| {
+        var key: FakeKey = .{ .pair = .generate(testing.io), .certificate = certificate };
+        var channel: Channel = try .open(testing.io, key.device());
+        const response = try makeCredential(arena.allocator(), &channel, .{
+            .rp_id = "example.com",
+            .rp_name = "",
+            .user = test_creation.user,
+            .client_data_hash = @splat(1),
+            .algorithms = test_creation.algorithms,
+        }, null);
+        try testing.expectEqualStrings("packed", response.format);
+        var r: cbor.Reader = .{ .bytes = response.statement };
+        const entries = try r.map();
+        try testing.expectEqual(@as(u64, if (certificate == null) 2 else 3), entries);
+        for (0..entries * 2) |_| try r.skip();
+        try testing.expect(r.atEnd());
+    }
+}
+
+test "makeCredential's request is CTAP2 canonical CBOR" {
+    var buffer: [512]u8 = undefined;
+    var w: Io.Writer = .fixed(&buffer);
+    try writeMakeCredential(&w, .{
+        .rp_id = "a.b",
+        .rp_name = "A",
+        .user = .{ .id = "u", .name = "n", .display_name = "d" },
+        .client_data_hash = @splat(7),
+        .algorithms = &.{ -7, -8 },
+        .exclude_list = &.{"x"},
+        .resident_key = true,
+        .user_verification = true,
+    });
+    const algorithm = "\xa2\x63alg";
+    const kind = "\x64type\x6apublic-key";
+    try testing.expectEqualStrings("\xa6\x01\x58\x20" ++ @as([32]u8, @splat(7)) ++
+        "\x02\xa2\x62id\x63a.b\x64name\x61A" ++
+        "\x03\xa3\x62id\x41u\x64name\x61n\x6bdisplayName\x61d" ++
+        "\x04\x82" ++ algorithm ++ "\x26" ++ kind ++ algorithm ++ "\x27" ++ kind ++
+        "\x05\x81\xa2\x62id\x41x" ++ kind ++
+        "\x07\xa2\x62rk\xf5\x62uv\xf5", w.buffered());
+    // With a PIN token, which verifies the user in place of `uv`: sixteen bytes and one.
+    w = .fixed(&buffer);
+    try writeMakeCredential(&w, .{
+        .rp_id = "a.b",
+        .rp_name = "A",
+        .user = .{ .id = "u", .name = "n", .display_name = "d" },
+        .client_data_hash = @splat(7),
+        .algorithms = &.{-7},
+        .user_verification = true,
+        .pin_token = .{ .protocol = .one, .bytes = @splat(3), .len = 32 },
+    });
+    const written = w.buffered();
+    try testing.expectEqual(0xa6, written[0]);
+    const tail = written[written.len - 20 ..];
+    try testing.expectEqualSlices(u8, &.{ 0x08, 0x50 }, tail[0..2]);
+    try testing.expectEqualSlices(u8, &.{ 0x09, 0x01 }, tail[18..]);
+}
+
+test "readCredential refuses a response without its parts" {
+    const a = testing.failing_allocator;
+    for ([_][]const u8{
+        "\xa0",
+        "\xa2\x01\x64none\x02\x41\x00", // no statement
+        "\xa3\x01\x64none\x02\x41\x00\x03\x40", // a statement that is not a map
+        "\xa3\x01\x64none\x02\x41\x00\x03\xa1\x01", // one cut short
+    }) |response| try testing.expectError(error.InvalidCbor, readCredential(a, response));
+}
+
 test "PIN protocol one encrypts with AES-256-CBC (NIST SP 800-38A, F.2.5)" {
     const hex = std.fmt.hexToBytes;
     var key: [32]u8 = undefined;
@@ -1446,6 +1959,9 @@ test statusError {
     try testing.expectEqual(error.PinRequired, statusError(0x36));
     try testing.expectEqual(error.PinInvalid, statusError(0x31));
     try testing.expectEqual(error.PinBlocked, statusError(0x32));
+    try testing.expectEqual(error.PinRequired, statusError(0x3c));
+    try testing.expectEqual(error.CredentialExcluded, statusError(0x19));
+    try testing.expectEqual(error.KeyStoreFull, statusError(0x28));
     try testing.expectEqual(error.AuthenticatorError, statusError(0x7f));
 }
 

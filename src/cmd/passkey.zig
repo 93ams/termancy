@@ -2,7 +2,7 @@
 //! options a relying party sends for `navigator.credentials.get()` and `create()`, in their
 //! JSON form, ask the authenticator, and print the response in its JSON form, ready to send
 //! back. On Windows, Windows Hello asks (a security key, or the PIN, face, or fingerprint);
-//! on Linux, `get` asks the first FIDO key under /dev/hidraw.
+//! on Linux, the first FIDO key under /dev/hidraw.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -24,6 +24,13 @@ const authenticator_spec: field.Field(Authenticator) = .{
     .help = "Windows: which authenticator may answer (platform: Windows Hello itself)",
 };
 
+const pin_spec: field.Field([]const u8) = .{
+    .help = "Linux: the security key's PIN, which most keys that have one need to make a " ++
+        "credential, or when the relying party requires user verification; better given " ++
+        "through $TERMANCY_FIDO_PIN",
+    .secret = true,
+};
+
 const GetFlags = struct {
     origin: []const u8,
     authenticator: Authenticator = .any,
@@ -32,8 +39,7 @@ const GetFlags = struct {
 const get_flags = cli.flags(GetFlags, field.Set(.{field.Spec(GetFlags){ .fields = .{
     .origin = origin_spec,
     .authenticator = authenticator_spec,
-    .pin = .{ .help = "Linux: the key's PIN, when the relying party requires user " ++
-        "verification; better given through $TERMANCY_FIDO_PIN", .secret = true },
+    .pin = pin_spec,
 } }}), .{ .fields = .{
     .pin = .{ .env = "TERMANCY_FIDO_PIN" },
 } });
@@ -41,11 +47,15 @@ const get_flags = cli.flags(GetFlags, field.Set(.{field.Spec(GetFlags){ .fields 
 const CreateFlags = struct {
     origin: []const u8,
     authenticator: Authenticator = .any,
+    pin: []const u8 = "",
 };
 const create_flags = cli.flags(CreateFlags, field.Set(.{field.Spec(CreateFlags){ .fields = .{
     .origin = origin_spec,
     .authenticator = authenticator_spec,
-} }}), .{});
+    .pin = pin_spec,
+} }}), .{ .fields = .{
+    .pin = .{ .env = "TERMANCY_FIDO_PIN" },
+} });
 
 pub const command = cli.command(.{
     .name = "passkey",
@@ -54,8 +64,9 @@ pub const command = cli.command(.{
     \\A WebAuthn client: get and create read the options a relying party sends (the JSON
     \\form of navigator.credentials.get() and create(), from the file or standard input),
     \\ask the authenticator, and print the response's JSON form. On Windows, Windows Hello
-    \\asks; on Linux, get asks the first FIDO security key under /dev/hidraw, with its PIN
-    \\when the relying party requires user verification. create needs Windows Hello.
+    \\asks; on Linux, the first FIDO security key plugged in, over USB. A key with a PIN
+    \\needs it to create a credential, and to sign when the relying party requires user
+    \\verification.
     ,
     .subcommands = .{
         cli.command(.{
@@ -90,7 +101,14 @@ fn runGet(ctx: *cli.Context, flags: GetFlags) !void {
         .windows => windows_hello.assert(ctx.arena, options, flags.origin, .{
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
-        .linux => try securityKeyAssert(ctx, options, flags),
+        .linux => get: {
+            var key: Key = undefined;
+            var channel = try openKey(ctx, &key, options.rp_id);
+            defer key.close();
+            break :get ctap.assert(ctx.arena, &channel, options, flags.origin, .{
+                .pin = pinOf(flags.pin),
+            }) catch |err| return keyFailed(ctx, err);
+        },
         else => return ctx.fail("passkey get is not supported on this system yet", .{}),
     };
     try assertion.writeJson(ctx.out);
@@ -101,15 +119,20 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
     const options = webauthn.CreationOptions.parseJson(ctx.arena, try readOptions(ctx)) catch |err|
         return badOptions(ctx, err);
     if (webauthn.rpIdFor(options.rp.id, flags.origin) == null) return ctx.fail(invalid_origin, .{});
-    if (builtin.os.tag != .windows) {
-        return ctx.fail(
-            "passkey create needs Windows Hello; not supported on this system yet",
-            .{},
-        );
-    }
-    const registration = windows_hello.register(ctx.arena, options, flags.origin, .{
-        .attachment = attachmentOf(flags.authenticator),
-    }) catch |err| return helloFailed(ctx, err);
+    const registration = switch (builtin.os.tag) {
+        .windows => windows_hello.register(ctx.arena, options, flags.origin, .{
+            .attachment = attachmentOf(flags.authenticator),
+        }) catch |err| return helloFailed(ctx, err),
+        .linux => create: {
+            var key: Key = undefined;
+            var channel = try openKey(ctx, &key, options.rp.id);
+            defer key.close();
+            break :create ctap.register(ctx.arena, &channel, options, flags.origin, .{
+                .pin = pinOf(flags.pin),
+            }) catch |err| return keyFailed(ctx, err);
+        },
+        else => return ctx.fail("passkey create is not supported on this system yet", .{}),
+    };
     try registration.writeJson(ctx.out);
     try ctx.out.writeByte('\n');
 }
@@ -148,42 +171,86 @@ fn attachmentOf(authenticator: Authenticator) windows_hello.Attachment {
 const invalid_origin = "--origin names no host, or the options name an RP ID that is not " ++
     "its host or a domain it is under";
 
+const excluded = "this authenticator already has a credential for the account";
+
 fn helloFailed(ctx: *cli.Context, err: windows_hello.Error) error{ CommandFailed, OutOfMemory } {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotAllowed => ctx.fail("not allowed: cancelled, timed out, or no authenticator " ++
             "has a credential for it", .{}),
-        error.Excluded => ctx.fail(
-            "this authenticator already has a credential for the account",
-            .{},
-        ),
+        error.Excluded => ctx.fail(excluded, .{}),
         error.InvalidOrigin => ctx.fail(invalid_origin, .{}),
         error.Unavailable => ctx.fail("Windows Hello is not available here (webauthn.dll)", .{}),
         error.Failed => ctx.fail("Windows Hello refused the request", .{}),
     };
 }
 
-/// `get` against the first FIDO key on Linux, saying on standard error when to touch it.
-fn securityKeyAssert(
-    ctx: *cli.Context,
-    options: webauthn.RequestOptions,
-    flags: GetFlags,
-) !webauthn.Assertion {
-    const paths = try ctap.Hidraw.list(ctx.arena, ctx.io);
+const Key = ctap.Hidraw;
+
+/// Opens the first security key into `key`, which the caller closes, and says on standard
+/// error when to touch it.
+fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
+    const paths = try Key.list(ctx.arena, ctx.io);
     if (paths.len == 0) return ctx.fail("no FIDO security key found (in /dev/hidraw*)", .{});
-    var hid = ctap.Hidraw.open(ctx.io, paths[0]) catch |err|
-        return ctx.fail("{s}: cannot open: {t}", .{ paths[0], err });
-    defer hid.close();
-    var channel = ctap.Channel.open(ctx.io, hid.device()) catch |err|
-        return ctx.fail("{s}: not answering as a FIDO key: {t}", .{ paths[0], err });
-    try webauthn.writePresencePrompt(ctx.err, options.rp_id);
+    key.* = Key.open(ctx.io, paths[0]) catch |err| return switch (err) {
+        error.Canceled => |e| e,
+        error.AccessDenied, error.PermissionDenied => ctx.fail(
+            "{s}: not allowed to open the security key: a udev rule must let you " ++
+                "(docs/sys.md has one)",
+            .{paths[0]},
+        ),
+        else => ctx.fail("{s}: cannot open: {t}", .{ paths[0], err }),
+    };
+    errdefer key.close();
+    const channel = ctap.Channel.open(ctx.io, key.device()) catch |err|
+        return ctx.fail("the security key does not answer as a FIDO key: {t}", .{err});
+    try webauthn.writePresencePrompt(ctx.err, rp_id);
     try ctx.err.flush();
-    const pin: ?[]const u8 = if (flags.pin.len > 0) flags.pin else null;
-    return ctap.assert(ctx.arena, &channel, options, flags.origin, .{ .pin = pin }) catch |err|
-        ctx.fail("the security key refused: {t}", .{err});
+    return channel;
+}
+
+fn pinOf(flag: []const u8) ?[]const u8 {
+    return if (flag.len > 0) flag else null;
+}
+
+fn keyFailed(ctx: *cli.Context, err: ctap.AssertError) error{ CommandFailed, OutOfMemory } {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    if (keyMessage(err)) |message| return ctx.fail("{s}", .{message});
+    return ctx.fail("the security key failed: {t}", .{err});
+}
+
+/// What went wrong, and what to do about it; null when the error's name says all there is.
+fn keyMessage(err: ctap.AssertError) ?[]const u8 {
+    return switch (err) {
+        error.InvalidOrigin => invalid_origin,
+        error.CredentialExcluded => excluded,
+        error.NoCredentials => "the security key has no credential the relying party accepts",
+        error.PinRequired => "the security key needs its PIN: set $TERMANCY_FIDO_PIN or pass --pin",
+        error.PinInvalid => "wrong PIN; too many wrong ones block the security key",
+        error.PinBlocked => "too many wrong PINs: unplug the security key and plug it in " ++
+            "again; if it still refuses, it must be reset, which erases its credentials",
+        error.PinNotSet => "the security key has no PIN set: unset $TERMANCY_FIDO_PIN and --pin",
+        error.UserVerificationFailed => "the security key did not recognize you",
+        error.UnsupportedOption => "the security key cannot do what the relying party " ++
+            "requires: verify the user, without a PIN set, or keep a discoverable credential",
+        error.UnsupportedAlgorithm => "the security key has none of the algorithms the " ++
+            "relying party accepts",
+        error.KeyStoreFull => "the security key has no room for another discoverable credential",
+        error.OperationDenied => "the security key refused",
+        error.UserActionTimeout, error.Timeout => "the security key was not touched in time",
+        error.ChannelBusy => "another program is using the security key",
+        error.DeviceFailed => "the security key was unplugged, or stopped answering",
+        else => null,
+    };
 }
 
 test "the authenticator names map to Windows' attachments" {
     try std.testing.expectEqual(.cross_platform, attachmentOf(.@"security-key"));
     try std.testing.expectEqual(.platform, attachmentOf(.platform));
+}
+
+test "a security key's refusals say what to do" {
+    try std.testing.expect(std.mem.indexOf(u8, keyMessage(error.PinRequired).?, "PIN") != null);
+    try std.testing.expectEqualStrings(excluded, keyMessage(error.CredentialExcluded).?);
+    try std.testing.expectEqual(null, keyMessage(error.InvalidResponse));
 }
