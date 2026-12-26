@@ -751,7 +751,7 @@ pub fn build(b: *std.Build) void {
     crash_check.addArtifactArg(crash_app);
     crash_check.expectExitCode(0);
     end_to_end.dependOn(&crash_check.step);
-    // `cli.mcp`: a client talking to an app over pipes.
+    // `cli.mcp`: a client talking to an app over pipes, and over HTTP to `sys.mcp`.
     const mcp_app = b.addExecutable(.{ .name = "mcp-app", .root_module = b.createModule(.{
         .root_source_file = b.path("test/mcp/app.zig"),
         .target = target,
@@ -759,6 +759,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "cli", .module = host.libs[library("cli")] },
             .{ .name = "field", .module = host.libs[library("field")] },
+            .{ .name = "sys", .module = host.libs[library("sys")] },
         },
     }) });
     const mcp_check = b.addRunArtifact(b.addExecutable(.{

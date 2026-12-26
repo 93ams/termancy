@@ -1,9 +1,11 @@
-//! A `cli` app served over MCP, for `test/mcp/check.zig`: `mcp-app mcp`.
+//! A `cli` app served over MCP, for `test/mcp/check.zig`: `mcp-app mcp`, and `mcp-app serve` over
+//! HTTP.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const cli = @import("cli");
 const field = @import("field");
+const sys = @import("sys");
 
 const Global = struct { token: ?[]const u8 = null };
 const global_flags = cli.flags(
@@ -131,6 +133,20 @@ fn wipe(ctx: *cli.Context) !void {
     try ctx.out.writeAll("wiped\n");
 }
 
+fn env(ctx: *cli.Context) !void {
+    try ctx.out.writeAll(if (ctx.environ.contains("MCP_APP_SERVE")) "leaked\n" else "clean\n");
+}
+
+const ServeFlags = struct { serve_token: []const u8 };
+
+fn serve(ctx: *cli.Context, flags: ServeFlags) !void {
+    var server: sys.mcp.Server = try .listen(ctx.io, .{ .auth = .{ .token = flags.serve_token } });
+    defer server.deinit(ctx.io);
+    try ctx.err.print("{f}\n", .{server});
+    try ctx.err.flush();
+    try cli.mcp.serveOver(ctx, .{}, &server);
+}
+
 const root = cli.command(.{
     .name = "mcp-app",
     .persistent_flags = global_flags,
@@ -178,6 +194,14 @@ const root = cli.command(.{
         cli.command(.{ .name = "work", .mcp = .{}, .run = work }),
         cli.command(.{ .name = "bytes", .run = bytes }),
         cli.command(.{ .name = "private", .run = wipe }),
+        cli.command(.{ .name = "env", .mcp = .{}, .run = env }),
+        cli.command(.{
+            .name = "serve",
+            .flags = cli.flags(ServeFlags, field.Set(.{field.Spec(ServeFlags){
+                .fields = .{ .serve_token = .{ .secret = true } },
+            }}), .{ .fields = .{ .serve_token = .{ .env = "MCP_APP_SERVE", .from_file = true } } }),
+            .run = serve,
+        }),
         cli.mcp.command,
         brief,
     },

@@ -7,8 +7,8 @@
 //! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
 //! cache entries; OTLP's variables, and the lines of a log sent with it; the text of
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
-//! materials; server-sent events; and what `sys.http` reads in an answer: links, rate limits,
-//! and errors.
+//! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
+//! and errors; and requests to an MCP server.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -40,6 +40,7 @@ const service = @import("system/service.zig");
 const otlp = @import("observability/otlp.zig");
 const sse = @import("http/sse.zig");
 const Answer = @import("http/Response.zig");
+const McpServer = @import("mcp/Server.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1337,5 +1338,50 @@ test "fuzz: what an answer says of links, limits, and errors" {
         "{\"errors\":[{\"message\":\"a\"},\"b\",{\"c\":[1]}],\"code\":5}",
         "{\"error\":{\"message\":\"a\",\"code\":\"b\",\"status\":\"c\"}}",
         "{\"error\":\"invalid\",\"error_description\":\"\"}",
+    });
+}
+
+const mcp_head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer s3cret\r\n" ++
+    "Content-Type: application/json\r\nAccept: */*\r\n";
+
+/// A request is refused with an answer that does not show the token, or let through without
+/// one, and then it had the token. The first byte says whether the head is all the fuzzer's.
+fn fuzzMcpRequest(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const start = if (bytes[0] & 1 == 0) "" else mcp_head;
+    const request = try std.mem.concat(arena, u8, &.{ start, bytes[1..] });
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const options: McpServer.Options = .{ .auth = .{ .token = "s3cret" }, .max_body = 512 };
+    const passed = McpServer.receiveFrom(arena, testing.io, &options, request, &out.writer) catch
+        return;
+    const text = out.written();
+    const continued = "HTTP/1.1 100 Continue\r\n\r\n";
+    if (passed) {
+        try testing.expect(std.mem.indexOf(u8, request, "s3cret") != null);
+        try testing.expect(text.len == 0 or std.mem.eql(u8, text, continued));
+    } else {
+        const answer = if (std.mem.startsWith(u8, text, continued)) text[continued.len..] else text;
+        try testing.expect(std.mem.startsWith(u8, answer, "HTTP/1.1 4"));
+        try testing.expectEqual(null, std.mem.indexOf(u8, text, "s3cret"));
+    }
+}
+
+test "fuzz: requests to an MCP server" {
+    try fuzzWith(fuzzMcpRequest, &.{
+        "\x00" ++ mcp_head ++ "Content-Length: 2\r\n\r\n{}",
+        "\x00GET / HTTP/1.0\r\n\r\n",
+        "\x01Content-Length: 30\r\n\r\n{\"id\":1,\"method\":\"initialize\"}",
+        "\x01Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n2\r\n[]\r\n0\r\n\r\n",
+        "\x01MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n" ++
+            "Mcp-Name: =?base64?w6Q=?=\r\nContent-Length: 172\r\n\r\n{\"id\":\"a\",\"method\":" ++
+            "\"tools/call\",\"params\":{\"name\":\"\u{e4}\",\"_meta\":{" ++
+            "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," ++
+            "\"io.modelcontextprotocol/clientCapabilities\":{}}}}  ",
+        "\x01Origin: null\r\nMcp-Session-Id: x\r\nMcp-Session-Id: x\r\n\r\n",
     });
 }

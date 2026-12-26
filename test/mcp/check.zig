@@ -117,6 +117,107 @@ fn expectContains(text: []const u8, part: []const u8) !void {
     return error.Unexpected;
 }
 
+const http_token = "s3cret";
+
+/// A `tools/call` posted to `mcp-app serve`; the answer is still to be read.
+fn post(
+    arena: std.mem.Allocator,
+    io: Io,
+    address: Io.net.IpAddress,
+    tool: []const u8,
+    arguments: []const u8,
+) !Io.net.Stream {
+    const body = try std.fmt.allocPrint(
+        arena,
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{" ++
+            "\"_meta\":{{\"progressToken\":5}},\"name\":\"mcp-app_{s}\",\"arguments\":{s}}}}}",
+        .{ tool, arguments },
+    );
+    const stream = try address.connect(io, .{ .mode = .stream });
+    errdefer stream.close(io);
+    var writer = stream.writer(io, &.{});
+    try writer.interface.print("POST /mcp HTTP/1.1\r\nHost: {f}\r\n" ++
+        "Authorization: Bearer " ++ http_token ++ "\r\nMCP-Protocol-Version: 2025-11-25\r\n" ++
+        "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n" ++
+        "Content-Length: {d}\r\n\r\n{s}", .{ address, body.len, body });
+    return stream;
+}
+
+fn posted(
+    arena: std.mem.Allocator,
+    io: Io,
+    address: Io.net.IpAddress,
+    tool: []const u8,
+    arguments: []const u8,
+) ![]const u8 {
+    const stream = try post(arena, io, address, tool, arguments);
+    defer stream.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    return reader.interface.allocRemaining(arena, .limited(1 << 20));
+}
+
+/// `cli.mcp.serveOver` with `sys.mcp.Server`: calls, progress, and that a client that hangs up
+/// and a signal stop a call with what it started.
+fn overHttp(
+    arena: std.mem.Allocator,
+    io: Io,
+    dir: []const u8,
+    exe: []const u8,
+    inherited: *const std.process.Environ.Map,
+) !void {
+    var environ = try inherited.clone(arena);
+    // The app's own secret, given to `serve`, would be refused as `mcp` refuses it.
+    try environ.put("MCP_APP_SERVE", http_token);
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ exe, "serve" },
+        .environ_map = &environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .pipe,
+    });
+    defer child.kill(io);
+    var buffer: [256]u8 = undefined;
+    var reader = child.stderr.?.readerStreaming(io, &buffer);
+    const line = try reader.interface.takeDelimiterExclusive('\n');
+    const url = try std.Uri.parse(line);
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(url.port.?) };
+
+    try expectContains(
+        try posted(arena, io, address, "echo", "{\"name\":\"x\",\"count\":2}"),
+        "\"stdin_empty\":true",
+    );
+    try expectContains(try posted(arena, io, address, "env", "{}"), "\"clean\\n\"");
+    const worked = try posted(arena, io, address, "work", "{}");
+    try expectContains(worked, "text/event-stream");
+    const told = std.mem.indexOf(u8, worked, "notifications/progress") orelse worked.len;
+    try expectContains(worked[told..], "\"heard\\n\"");
+
+    for ([_][]const u8{ "hung-up", "stopped" }) |name| {
+        const path = try std.fs.path.join(arena, &.{ dir, name });
+        Io.Dir.cwd().deleteFile(io, path) catch {};
+        const stream = try post(arena, io, address, "detach", try std.fmt.allocPrint(
+            arena,
+            "{{\"file\":{f},\"wait\":true}}",
+            .{std.json.fmt(path, .{})},
+        ));
+        var open = true;
+        defer if (open) stream.close(io);
+        try waitForBeat(io, path);
+        if (std.mem.eql(u8, name, "hung-up")) {
+            stream.close(io);
+            open = false;
+        } else if (builtin.os.tag == .windows) {
+            child.kill(io);
+        } else {
+            try std.posix.kill(child.id.?, .TERM);
+            const term = try child.wait(io);
+            try expect(term == .exited and term.exited == 128 + @backingInt(std.posix.SIG.TERM));
+        }
+        try waitForSilence(io, path);
+    }
+}
+
 /// Waits until `path` has something in it: the command writing it runs.
 fn waitForBeat(io: Io, path: []const u8) !void {
     for (0..3000) |_| {
@@ -170,7 +271,7 @@ pub fn main(init: std.process.Init) !void {
         meta ++ "}}");
     const tools = (try client.result(1)).get("tools").?.array.items;
     const names = [_][]const u8{
-        "echo", "list", "raw", "boom", "flood", "beat", "detach", "slow", "wipe", "work",
+        "echo", "list", "raw", "boom", "flood", "beat", "detach", "slow", "wipe", "work", "env",
     };
     try expect(tools.len == names.len);
     for (names, tools) |name, tool| {
@@ -413,6 +514,8 @@ pub fn main(init: std.process.Init) !void {
         try waitForSilence(io, child_file);
         try waitForSilence(io, stubborn_file);
     }
+
+    try overHttp(arena, io, dir, args[2], &environ);
 
     // A client of an earlier revision.
     var earlier: Client = .{ .arena = arena, .io = io, .child = undefined };

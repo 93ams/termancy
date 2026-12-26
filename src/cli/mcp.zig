@@ -1135,7 +1135,10 @@ const Server = struct {
                 return std.mem.eql(u8, a, b);
             }
         }.is;
-        if (is(method, "initialize")) {
+        // One in the form of 2026-07-28, which has none, is an unknown method below.
+        if (is(method, "initialize") and
+            (params.contains("protocolVersion") or !params.contains("_meta")))
+        {
             const asked = params.get("protocolVersion") orelse .null;
             if (asked != .string) {
                 try server.fail(id, .invalid_params, "protocolVersion must be a string", .{});
@@ -2456,6 +2459,8 @@ test "Host: each message alone, by the revision the transport names" {
         .{ ping, modern_version, -32602, "start with initialize" },
         .{ ping, "2024-11-05", -32022, "\"requested\":\"2024-11-05\"" },
         .{ modern, modern_version, -32601, "ping" },
+        .{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{" ++
+            test_support.meta ++ "}}", modern_version, -32601, "initialize" },
         .{ call, "2025-11-25", null, "\"rows\"" },
         .{ "[]", null, -32600, "object" },
         .{ "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", null, null, "" },
