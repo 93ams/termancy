@@ -146,6 +146,15 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
     const dir = args[1];
+    // A script's background job, as a whole test run may be, starts with Ctrl-C ignored, and so
+    // would the server, which rightly leaves that so.
+    if (comptime builtin.os.tag != .windows) for ([_]std.posix.SIG{ .TERM, .HUP, .INT }) |signal| {
+        std.posix.sigaction(signal, &.{
+            .handler = .{ .handler = std.posix.SIG.DFL },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        }, null);
+    };
     var environ: std.process.Environ.Map = .init(arena);
     for ([_][]const u8{ "HOME", "XDG_STATE_HOME", "LOCALAPPDATA" }) |name| {
         try environ.put(name, dir);
