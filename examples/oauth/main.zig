@@ -1,6 +1,6 @@
 //! A client of a web service whose users log in with their browser, to show how `cli.auth`
-//! (the commands), `sys.login` (OAuth 2.0), and `cfg.keychain` (where the tokens stay) go
-//! together:
+//! (the commands), `sys.login` (OAuth 2.0), `cfg.keychain` (where the tokens stay), and
+//! `sys.http` (the requests) go together:
 //!
 //! - `oauth login`: opens the browser and waits for it; `--device`, or a session over SSH,
 //!   shows a code to enter elsewhere. The tokens go to the keychain and nowhere else;
@@ -32,7 +32,7 @@ const Service = struct {
         .revoke_url = "https://auth.example.com/revoke",
         .scopes = &.{ "profile", "offline_access" },
     },
-    userinfo_url: []const u8 = "https://api.example.com/me",
+    api_url: []const u8 = "https://api.example.com",
     keychain: cfg.keychain.Keychain = .{},
     opener: sys.login.Opener = .system,
     /// The state directory; null for the user's.
@@ -81,37 +81,15 @@ const Session = struct {
 
     /// Who the service says it is: a request as any other command would make.
     fn userName(s: *Session, ctx: *cli.Context) ![]const u8 {
-        var token = try s.login.accessToken(ctx.arena);
-        var body: std.Io.Writer.Allocating = .init(ctx.arena);
-        var status = try s.get(ctx, token, &body.writer);
-        if (status == .unauthorized) {
-            token = try s.login.accessTokenAfter(ctx.arena, token);
-            body.clearRetainingCapacity();
-            status = try s.get(ctx, token, &body.writer);
-        }
-        if (status != .ok) return error.RequestFailed;
+        var api: sys.http.Client = .{
+            .client = &s.client,
+            .base_url = s.service.api_url,
+            .auth = &.{.{ .bearer = .from(&s.login) }},
+        };
         const User = struct { name: []const u8 };
-        const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
-        const user = try std.json.parseFromSliceLeaky(User, ctx.arena, body.written(), options);
+        const user = api.json(User, ctx.arena, .{ .path = "/me" }) catch |err|
+            return if (api.failure) |f| ctx.fail("{f}", .{f}) else err;
         return user.name;
-    }
-
-    fn get(
-        s: *Session,
-        ctx: *cli.Context,
-        token: []const u8,
-        out: *std.Io.Writer,
-    ) !std.http.Status {
-        const result = try s.client.fetch(.{
-            .location = .{ .url = s.service.userinfo_url },
-            .headers = .{ .authorization = .{
-                .override = try std.mem.concat(ctx.arena, u8, &.{ "Bearer ", token }),
-            } },
-            // A redirect to another host would take the token there.
-            .redirect_behavior = .not_allowed,
-            .response_writer = out,
-        });
-        return result.status;
     }
 };
 
@@ -171,7 +149,7 @@ fn runDemo(ctx: *cli.Context, flags: DemoFlags) !void {
             .token_url = try demo.url(ctx.arena, "/token"),
             .revoke_url = try demo.url(ctx.arena, "/revoke"),
         },
-        .userinfo_url = try demo.url(ctx.arena, "/me"),
+        .api_url = try demo.url(ctx.arena, ""),
         .keychain = .{ .os = .linux, .runner = demo.keychain() },
         .opener = .{ .context = &demo, .open = Demo.visit },
         .dir = flags.dir,

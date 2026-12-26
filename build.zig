@@ -128,6 +128,26 @@ const examples = [_]Example{
         .stdout = "logged in as ada\nstill ada\nlogout: done\nnobody is logged in\n",
     },
     .{
+        .name = "ask",
+        .args = &.{"why is the sky blue?"},
+        .stdout =
+        \\
+        \\  ## Why the sky is blue
+        \\
+        \\  Air scatters short wavelengths more than long ones: by the fourth power, so
+        \\  blue light about 5 times as much as red.
+        \\
+        \\   color │ nm  │ scattered
+        \\  ───────┼─────┼───────────
+        \\   red   │ 700 │ 1.0
+        \\   blue  │ 470 │ 4.9
+        \\
+        \\  1. At noon, the blue comes from every direction.
+        \\  2. At sunset, most of it is gone on the way: `red` is left.
+        \\
+        ,
+    },
+    .{
         .name = "buildlog",
         .args = &.{ "--demo", "--snapshot" },
         .stdout = "⠋ building  0.0s  0 lines\n",
