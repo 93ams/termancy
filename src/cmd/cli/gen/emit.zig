@@ -1,0 +1,374 @@
+//! Writes a `model.Model` as Zig, formatted as `zig fmt` would leave it.
+//!
+//! The description of an API is somebody else's text, and what is written here is compiled and
+//! run. So nothing of it reaches a file but through two functions: `string`, a literal in
+//! which only printable ASCII stands for itself, and `identifier`, a bare name or a quoted
+//! one that is escaped as strings are. Nothing of it is written into a comment.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+const Model = @import("model.zig").Model;
+const Type = @import("model.zig").Type;
+const Field = @import("model.zig").Field;
+
+/// `operations.zig`: the API and each of its operations, as data.
+pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
+    try w.writeAll(
+        \\//! The operations of the API, as commands: `flags` and `commands` are for `src/main.zig`.
+        \\//!
+        \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited:
+        \\//! change the API's description, or add commands of your own beside these.
+        \\
+        \\const cli = @import("cli");
+        \\const runtime = @import("runtime.zig");
+        \\
+        \\const api = runtime.Commands(
+    );
+    try literal(w, m.api, 0, .lines);
+    try w.writeAll(
+        \\, @import("../client.zig").configure);
+        \\
+        \\/// For the root command's `.persistent_flags`.
+        \\pub const flags = api.flags;
+        \\
+        \\/// For the root command's `.subcommands`.
+        \\pub const commands = [_]cli.Command{
+        \\
+    );
+    for (m.groups.values()) |group| {
+        if (group.operations.items.len == 0) continue;
+        try w.writeAll("    api.group(");
+        try string(w, group.name);
+        try w.writeAll(", ");
+        try string(w, group.summary);
+        try w.writeAll(", &.{\n");
+        for (group.operations.items) |op| {
+            try w.writeAll("        ");
+            try constant(w, group.name, op.name);
+            try w.writeAll(",\n");
+        }
+        try w.writeAll("    }),\n");
+    }
+    try w.writeAll("};\n");
+    for (m.groups.values()) |group| for (group.operations.items) |op| {
+        try w.writeAll("\nconst ");
+        try constant(w, group.name, op.name);
+        try w.writeAll(": cli.Command = api.command(");
+        try literal(w, op, 0, .lines);
+        try w.writeAll(");\n");
+    };
+    try w.writeAll(
+        \\
+        \\test "every command has its help" {
+        \\    try runtime.check(&commands);
+        \\}
+        \\
+    );
+}
+
+/// `pets get`: what the group and the command are called has no space, so no other constant
+/// can be called the same, nor can anything else.
+fn constant(w: *Writer, group: []const u8, name: []const u8) Writer.Error!void {
+    try w.writeAll("@\"");
+    try escaped(w, group);
+    try w.writeByte(' ');
+    try escaped(w, name);
+    try w.writeByte('"');
+}
+
+const Layout = enum { line, lines };
+
+/// `value` as a Zig literal without its type, leaving out the fields that have their default.
+/// `lines` gives each of its own fields, and each struct in a list, a line.
+fn literal(w: *Writer, value: anytype, indent: usize, layout: Layout) Writer.Error!void {
+    const T = @TypeOf(value);
+    if (T == []const u8) return string(w, value);
+    switch (@typeInfo(T)) {
+        .bool => try w.print("{}", .{value}),
+        .int, .comptime_int => try w.print("{d}", .{value}),
+        .@"enum" => {
+            try w.writeByte('.');
+            try identifier(w, @tagName(value));
+        },
+        .optional => if (value) |v| try literal(w, v, indent, layout) else try w.writeAll("null"),
+        .@"union" => switch (value) {
+            inline else => |payload, tag| if (@TypeOf(payload) == void) {
+                try w.writeAll("." ++ @tagName(tag));
+            } else {
+                try w.writeAll(".{ ." ++ @tagName(tag) ++ " = ");
+                try literal(w, payload, indent, .line);
+                try w.writeAll(" }");
+            },
+        },
+        .pointer => |pointer| {
+            if (pointer.size != .slice) @compileError("no literal for " ++ @typeName(T));
+            if (value.len == 0) return w.writeAll("&.{}");
+            if (layout == .lines and @typeInfo(pointer.child) == .@"struct") {
+                try w.writeAll("&.{\n");
+                for (value) |item| {
+                    try w.splatByteAll(' ', indent + 4);
+                    try literal(w, item, indent + 4, .line);
+                    try w.writeAll(",\n");
+                }
+                try w.splatByteAll(' ', indent);
+                return w.writeByte('}');
+            }
+            // `zig fmt` has no spaces around one item, but for a struct's own.
+            const pad = value.len > 1;
+            try w.writeAll(if (pad) "&.{ " else "&.{");
+            for (value, 0..) |item, i| {
+                if (i > 0) try w.writeAll(", ");
+                try literal(w, item, indent, .line);
+            }
+            try w.writeAll(if (pad) " }" else "}");
+        },
+        .@"struct" => {
+            var first = true;
+            inline for (comptime std.meta.fieldNames(T)) |name| {
+                const field_value = @field(value, name);
+                if (!isDefault(T, name, field_value)) {
+                    try w.writeAll(if (first)
+                        (if (layout == .lines) ".{\n" else ".{ ")
+                    else if (layout == .lines) "" else ", ");
+                    first = false;
+                    if (layout == .lines) try w.splatByteAll(' ', indent + 4);
+                    try w.writeByte('.');
+                    try identifier(w, name);
+                    try w.writeAll(" = ");
+                    try literal(w, field_value, indent + 4, layout);
+                    if (layout == .lines) try w.writeAll(",\n");
+                }
+            }
+            if (first) return w.writeAll(".{}");
+            if (layout == .lines) {
+                try w.splatByteAll(' ', indent);
+                return w.writeByte('}');
+            }
+            try w.writeAll(" }");
+        },
+        else => @compileError("no literal for " ++ @typeName(T)),
+    }
+}
+
+fn isDefault(comptime T: type, comptime name: []const u8, value: anytype) bool {
+    const V = @TypeOf(value);
+    const either = comptime default: {
+        const info = @typeInfo(T).@"struct";
+        for (info.field_names, info.field_attrs) |other, attrs| {
+            if (std.mem.eql(u8, other, name)) break :default attrs.defaultValue(V);
+        }
+        unreachable;
+    };
+    const default = either orelse return false;
+    return switch (@typeInfo(V)) {
+        .pointer => value.len == 0 and default.len == 0 or
+            V == []const u8 and std.mem.eql(u8, value, default),
+        .@"struct" => false,
+        // An empty list is not the same as none.
+        .optional => value == null and default == null,
+        .@"union" => std.meta.eql(value, default),
+        else => value == default,
+    };
+}
+
+/// A string literal: whatever is in it, only data.
+pub fn string(w: *Writer, text: []const u8) Writer.Error!void {
+    try w.writeByte('"');
+    try escaped(w, text);
+    try w.writeByte('"');
+}
+
+/// `text` as it is between quotes, only ASCII: `std.zig.stringEscape` leaves alone what turns
+/// the direction of a line around.
+fn escaped(w: *Writer, text: []const u8) Writer.Error!void {
+    var rest = text;
+    while (rest.len > 0) {
+        const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
+        const c: ?u21 = if (len == 1 or len > rest.len)
+            null
+        else
+            std.unicode.utf8Decode(rest[0..len]) catch null;
+        if (c) |code| {
+            try w.print("\\u{{{x}}}", .{code});
+        } else switch (rest[0]) {
+            '"', '\\' => |byte| try w.writeAll(&.{ '\\', byte }),
+            '\n' => try w.writeAll("\\n"),
+            ' ', '!', '#'...'[', ']'...'~' => |byte| try w.writeByte(byte),
+            else => |byte| try w.print("\\x{x:0>2}", .{byte}),
+        }
+        rest = rest[if (c == null) 1 else len..];
+    }
+}
+
+/// Whether Zig can have `name` as an identifier, quoted if need be.
+fn isIdentifier(name: []const u8) bool {
+    return name.len > 0 and std.mem.findScalar(u8, name, 0) == null;
+}
+
+/// The name of a field or a tag, which `isIdentifier`.
+fn identifier(w: *Writer, name: []const u8) Writer.Error!void {
+    // A primitive type's name (`type`) does as a field's.
+    if (std.zig.isValidId(name)) return w.writeAll(name);
+    try w.writeByte('@');
+    try string(w, name);
+}
+
+// -- Types ---------------------------------------------------------------------------------
+
+/// `types.zig`: the API's types for `std.json`, for commands written by hand.
+pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
+    try w.writeAll(
+        \\//! The types of the API, for commands of your own: `sys.http.Client.json` reads an answer
+        \\//! into one, and `std.json.Stringify` with `.emit_null_optional_fields = false` writes a
+        \\//! body. Bytes stay in base64, as JSON has them. Read them with
+        \\//! `.ignore_unknown_fields = true`: an API may add some at any time.
+        \\//!
+        \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited.
+        \\
+        \\
+    );
+    var needs_std = false;
+    for (m.defs.items) |def| needs_std = needs_std or switch (def.shape) {
+        .pending => true,
+        .choices => false,
+        .alias => |t| usesStd(t),
+        .record => |fields| for (fields) |f| {
+            if (usesStd(f.type)) break true;
+        } else false,
+    };
+    if (needs_std) try w.writeAll("const std = @import(\"std\");\n\n");
+    for (m.defs.items) |def| {
+        try w.print("pub const {s} = ", .{def.name});
+        switch (def.shape) {
+            .pending => try w.writeAll("std.json.Value"),
+            .alias => |t| try typeName(w, m, t, .alone),
+            .record => |fields| try record(w, m, fields),
+            .choices => |choices| {
+                const numbered = choices.numbers.len > 0;
+                try w.writeAll(if (numbered) "enum(i32) {\n" else "enum {\n");
+                for (choices.names, 0..) |name, i| {
+                    try w.writeAll("    ");
+                    try identifier(w, name);
+                    if (numbered) try w.print(" = {d}", .{choices.numbers[i]});
+                    try w.writeAll(",\n");
+                }
+                if (numbered) try w.writeAll("    _,\n");
+                try w.writeByte('}');
+            },
+        }
+        try w.writeAll(";\n\n");
+    }
+    try w.writeAll("test {\n");
+    for (m.defs.items) |def| try w.print("    _ = @sizeOf({s});\n", .{def.name});
+    try w.writeAll("}\n");
+}
+
+/// Whether the tags of an enum can be `names`; if not, a text has to do.
+pub fn areTags(choices: []const []const u8) bool {
+    for (choices, 0..) |name, i| {
+        // `_` makes an enum an open one.
+        if (!isIdentifier(name) or std.mem.eql(u8, name, "_")) return false;
+        for (choices[0..i]) |other| if (std.mem.eql(u8, name, other)) return false;
+    }
+    return choices.len > 0;
+}
+
+fn usesStd(t: Type) bool {
+    return switch (t) {
+        .any, .map => true,
+        .list => |item| usesStd(item.*),
+        else => false,
+    };
+}
+
+fn record(w: *Writer, m: *const Model, fields: []const Field) Writer.Error!void {
+    if (fields.len == 0) return w.writeAll("struct {}");
+    try w.writeAll("struct {\n");
+    for (fields) |f| {
+        if (!isIdentifier(f.name)) {
+            try w.writeAll("    // A field is missing here, whose name Zig cannot have.\n");
+            continue;
+        }
+        const t = m.resolved(f.type);
+        if (t == .any and t.any != .open) try w.print("    // {s}\n", .{t.any.note()});
+        try w.writeAll("    ");
+        try identifier(w, f.name);
+        const plain = f.zero or (f.required and !f.nullable);
+        try w.writeAll(if (plain) ": " else ": ?");
+        try typeName(w, m, f.type, .field);
+        try w.writeAll(if (f.zero) switch (t) {
+            .string, .bytes, .file => " = \"\"",
+            .bool => " = false",
+            .int, .float => " = 0",
+            .list => " = &.{}",
+            .map => " = .{}",
+            .any => " = .null",
+            .def => " = @fromBackingInt(@as(i32, 0))",
+        } else if (f.required) "" else " = null");
+        try w.writeAll(",\n");
+    }
+    try w.writeByte('}');
+}
+
+fn typeName(
+    w: *Writer,
+    m: *const Model,
+    t: Type,
+    at: enum { alone, field },
+) Writer.Error!void {
+    switch (t) {
+        .any => try w.writeAll("std.json.Value"),
+        .string, .bytes, .file => try w.writeAll("[]const u8"),
+        .bool => try w.writeAll("bool"),
+        .int => |int| try w.print("{s}{d}", .{ if (int.signed) "i" else "u", int.bits }),
+        .float => |bits| try w.print("f{d}", .{bits}),
+        .list => |item| {
+            try w.writeAll("[]const ");
+            try typeName(w, m, item.*, .alone);
+        },
+        .map => |item| {
+            try w.writeAll("std.json.ArrayHashMap(");
+            try typeName(w, m, item.*, .alone);
+            try w.writeByte(')');
+        },
+        .def => |index| {
+            // A record in a record is behind a pointer, so it may be part of itself.
+            const end = m.resolved(t);
+            if (at == .field and end == .def and m.defs.items[end.def].shape == .record)
+                try w.writeAll("*const ");
+            try w.writeAll(m.defs.items[index].name);
+        },
+    }
+}
+
+/// Both files of a model, for a test: they are Zig, formatted, and hold nothing but ASCII.
+pub fn checked(arena: Allocator, m: *const Model) ![2][]const u8 {
+    var out: [2][]const u8 = undefined;
+    for (&out, 0..) |*text, i| {
+        var w: Writer.Allocating = .init(arena);
+        try if (i == 0) operations(&w.writer, m) else types(&w.writer, m);
+        text.* = w.written();
+        for (text.*) |c| try std.testing.expect(c == '\n' or std.ascii.isPrint(c));
+        const source = try arena.dupeSentinel(u8, text.*, 0);
+        const tree: std.zig.Ast = try .parse(arena, source, .{});
+        if (tree.errors.len > 0) std.debug.print("not Zig:\n{s}\n", .{source});
+        try std.testing.expectEqual(0, tree.errors.len);
+        try std.testing.expectEqualStrings(try tree.renderAlloc(arena), text.*);
+    }
+    return out;
+}
+
+test string {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    var w: Writer.Allocating = .init(state.allocator());
+    const hostile = "\"); @panic(\"\\\n\r\x00\u{202e}`${x}\xff";
+    try string(&w.writer, hostile);
+    try std.testing.expectEqualStrings(
+        "\"\\\"); @panic(\\\"\\\\\\n\\x0d\\x00\\u{202e}`${x}\\xff\"",
+        w.written(),
+    );
+    const back = try std.zig.string_literal.parseAlloc(state.allocator(), w.written());
+    try std.testing.expectEqualStrings(hostile, back);
+}

@@ -1,0 +1,81 @@
+//! End-to-end tests for `termancy cli init --from`: a project is written from a description of
+//! an API, builds with its own `build.zig`, and passes its own tests; and its commands say the
+//! right things to a server on the loopback (`test/api/`).
+
+const std = @import("std");
+
+const Case = struct {
+    name: []const u8,
+    from: []const u8,
+    /// The files `from` refers to, for the build to know of them.
+    others: []const []const u8 = &.{},
+    tests: []const u8,
+    /// Build it as its user would, too: with `zig build`, through its `build.zig`.
+    is_built: bool = false,
+};
+
+const cases = [_]Case{
+    .{
+        .name = "shop",
+        .from = "test/api/shop.yaml",
+        .others = &.{"test/api/types.yaml"},
+        .tests = "test/api/openapi.zig",
+        .is_built = true,
+    },
+};
+
+/// `modules` are what a project imports, for this machine.
+pub fn addCases(
+    b: *std.Build,
+    exe: *std.Build.Step.Compile,
+    modules: []const std.Build.Module.Import,
+    step: *std.Build.Step,
+) void {
+    for (cases) |case| {
+        const init = b.addRunArtifact(exe);
+        init.setName(b.fmt("e2e: cli init --from {s}", .{case.from}));
+        init.clearEnvironment();
+        init.addArgs(&.{ "cli", "init", case.name, "--force" });
+        init.addPrefixedDirectoryArg("--module-path=", b.path("."));
+        init.addPrefixedFileArg("--from=", b.path(case.from));
+        for (case.others) |other| init.addFileInput(b.path(other));
+        const project = init.addPrefixedOutputDirectoryArg("--dir=", case.name);
+        init.expectExitCode(0);
+        // What the generator leaves out of these, which its own tests check.
+        _ = init.captureStdErr(.{});
+
+        const app = b.createModule(.{
+            .root_source_file = project.path(b, "src/main.zig"),
+            .target = b.graph.host,
+            .imports = modules,
+        });
+        const own = b.addRunArtifact(b.addTest(.{ .root_module = app }));
+        own.setName(b.fmt("e2e: the tests of {s}", .{case.name}));
+        step.dependOn(&own.step);
+
+        const root = b.createModule(.{
+            .root_source_file = b.path(case.tests),
+            .target = b.graph.host,
+            .imports = modules,
+        });
+        root.addImport(case.name, app);
+        const talk = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+        talk.setName(b.fmt("e2e: {s}", .{case.tests}));
+        step.dependOn(&talk.step);
+
+        if (!case.is_built) continue;
+        const build = std.Build.Step.Run.create(b, b.fmt("e2e: zig build in {s}", .{case.name}));
+        build.addArg(b.graph.zig_exe);
+        build.addArgs(&.{ "build", "test", "install", "--prefix" });
+        _ = build.addOutputDirectoryArg("installed");
+        build.addArg("--cache-dir");
+        build.addDirectoryArg(.{
+            .relative = .{ .base = .local_cache, .sub_path = "e2e-api-project" },
+        });
+        build.setCwd(project);
+        build.expectExitCode(0);
+        // The build reports on standard error; only the status matters.
+        _ = build.captureStdErr(.{});
+        step.dependOn(&build.step);
+    }
+}

@@ -1,0 +1,10 @@
+$defs:
+  Link:
+    type: object
+    properties:
+      name: { type: string }
+      url: { type: string }
+      up: { $ref: "#/$defs/Link" }
+      ring: { $ref: "#/$defs/Ring" }
+      outside: { $ref: "../../build.zig.zon" }
+  Ring: { type: array, items: { $ref: "#/$defs/Ring" } }

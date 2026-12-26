@@ -73,7 +73,8 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError!Manifest {
     return m;
 }
 
-fn parseFiles(arena: Allocator, value: cfg.Value) ParseError!Files {
+/// The hashes in `value.files`.
+pub fn parseFiles(arena: Allocator, value: cfg.Value) ParseError!Files {
     if (value != .table) return error.InvalidManifest;
     const table = value.table.get("files") orelse cfg.Value.empty_table;
     if (table != .table) return error.InvalidManifest;
@@ -102,14 +103,8 @@ pub fn render(arena: Allocator, m: Manifest) Allocator.Error![]const u8 {
     const names = try arena.dupe([]const u8, m.components.keys());
     std.mem.sort([]const u8, names, {}, lessThan);
     for (names) |name| {
-        var files: cfg.Value = .empty_table;
-        var it = m.components.get(name).?.iterator();
-        while (it.next()) |entry| {
-            const text = try arena.dupe(u8, entry.value_ptr);
-            try files.table.put(arena, entry.key_ptr.*, .{ .string = text });
-        }
         var entry: cfg.Value = .empty_table;
-        try entry.table.put(arena, "files", files);
+        try entry.table.put(arena, "files", try filesValue(arena, m.components.get(name).?));
         try components.table.put(arena, name, entry);
     }
     var root: cfg.Value = .empty_table;
@@ -119,6 +114,14 @@ pub fn render(arena: Allocator, m: Manifest) Allocator.Error![]const u8 {
     // Keys are non-empty and nesting is shallow, so only allocation can fail.
     cfg.zon.write(&out.writer, root, .{}) catch return error.OutOfMemory;
     return out.written();
+}
+
+/// What `parseFiles` reads.
+pub fn filesValue(arena: Allocator, files: Files) Allocator.Error!cfg.Value {
+    var out: cfg.Value = .empty_table;
+    for (files.keys(), files.values()) |path, *digest|
+        try out.table.put(arena, path, .{ .string = try arena.dupe(u8, digest) });
+    return out;
 }
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {

@@ -100,7 +100,8 @@ pub const Plan = struct {
     root: Io.Dir,
     files: std.ArrayList(File) = .empty,
 
-    pub const max_file_size = 1 << 20;
+    /// The commands of a large API take several megabytes.
+    pub const max_file_size = 64 << 20;
 
     pub const ReadError = error{ FileNotFound, ReadFailed } || PathError || Allocator.Error;
 

@@ -33,25 +33,42 @@ pub const gitignore =
     \\
 ;
 
-/// `build.zig`: the executable `name` from `src/main.zig`, with `cli` and `cfg` imported from
-/// the `termancy` dependency; `run`, `test`, and `schema` steps.
-pub fn buildZig(w: *Writer, name: []const u8) Writer.Error!void {
-    try w.print(
+/// What the project is made around.
+pub const Kind = enum {
+    /// Commands written by hand, and a configuration file.
+    plain,
+    /// The operations of an API.
+    api,
+};
+
+/// `build.zig`: the executable `name` from `src/main.zig`, with `cli` and what else its kind
+/// needs imported from the `termancy` dependency; `run` and `test` steps, and for a plain one
+/// `schema`.
+pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
+    try w.writeAll(
         \\const std = @import("std");
         \\
-        \\pub fn build(b: *std.Build) void {{
-        \\    const target = b.standardTargetOptions(.{{}});
-        \\    const optimize = b.standardOptimizeOption(.{{}});
-        \\    const termancy = b.dependency("termancy", .{{ .target = target, .optimize = optimize }});
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    const termancy = b.dependency("termancy", .{ .target = target, .optimize = optimize });
         \\
-        \\    const root_module = b.createModule(.{{
+        \\    const root_module = b.createModule(.{
         \\        .root_source_file = b.path("src/main.zig"),
         \\        .target = target,
         \\        .optimize = optimize,
-        \\        .imports = &.{{
-        \\            .{{ .name = "cli", .module = termancy.module("cli") }},
-        \\            .{{ .name = "cfg", .module = termancy.module("cfg") }},
-        \\            .{{ .name = "field", .module = termancy.module("field") }},
+        \\        .imports = &.{
+        \\
+    );
+    const modules: []const []const u8 = switch (kind) {
+        .plain => &.{ "cli", "cfg", "field" },
+        .api => &.{ "cli", "field", "sys" },
+    };
+    for (modules) |module| try w.print(
+        "            .{{ .name = \"{s}\", .module = termancy.module(\"{s}\") }},\n",
+        .{ module, module },
+    );
+    try w.print(
         \\        }},
         \\    }});
         \\    const exe = b.addExecutable(.{{ .name = "{s}", .root_module = root_module }});
@@ -65,25 +82,27 @@ pub fn buildZig(w: *Writer, name: []const u8) Writer.Error!void {
         \\    const tests = b.addTest(.{{ .root_module = root_module }});
         \\    b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
         \\
+    , .{ name, name });
+    if (kind == .plain) try w.writeAll(
+        \\
         \\    // The settings' JSON Schema, built for this machine whatever the target.
-        \\    const host_termancy = b.dependency("termancy", .{{ .target = b.graph.host }});
-        \\    const schema = b.addExecutable(.{{
+        \\    const host_termancy = b.dependency("termancy", .{ .target = b.graph.host });
+        \\    const schema = b.addExecutable(.{
         \\        .name = "schema",
-        \\        .root_module = b.createModule(.{{
+        \\        .root_module = b.createModule(.{
         \\            .root_source_file = b.path("src/settings.zig"),
         \\            .target = b.graph.host,
-        \\            .imports = &.{{
-        \\                .{{ .name = "cfg", .module = host_termancy.module("cfg") }},
-        \\                .{{ .name = "field", .module = host_termancy.module("field") }},
-        \\            }},
-        \\        }}),
-        \\    }});
-        \\    const schema_json = b.addRunArtifact(schema).captureStdOut(.{{}});
+        \\            .imports = &.{
+        \\                .{ .name = "cfg", .module = host_termancy.module("cfg") },
+        \\                .{ .name = "field", .module = host_termancy.module("field") },
+        \\            },
+        \\        }),
+        \\    });
+        \\    const schema_json = b.addRunArtifact(schema).captureStdOut(.{});
         \\    b.step("schema", "Write the settings' JSON Schema to zig-out/schema.json")
         \\        .dependOn(&b.addInstallFile(schema_json, "schema.json").step);
-        \\}}
-        \\
-    , .{ name, name });
+    );
+    try w.writeAll("}\n");
 }
 
 /// Where `build.zig.zon` gets `termancy` from.
@@ -173,6 +192,87 @@ pub fn mainZig(w: *Writer, name: []const u8) Writer.Error!void {
         \\}}
         \\
     , .{ name, name, subcommands_marker, tests_marker });
+}
+
+/// `src/main.zig` of an API's program: the commands of `src/api`, and at the markers those
+/// written by hand.
+pub fn apiMainZig(w: *Writer, name: []const u8) Writer.Error!void {
+    try w.print(
+        \\//! `{s}`: the entry point and the command tree.
+        \\//!
+        \\//! The API's commands are in `src/api/`, written by `termancy cli generate` whenever the
+        \\//! API's description changes. Those of your own go into `src/cmd/`: `termancy cli add
+        \\//! <path...>` writes one and lists it at the `termancy:subcommands` marker below.
+        \\
+        \\const std = @import("std");
+        \\const cli = @import("cli");
+        \\const operations = @import("api/operations.zig");
+        \\
+        \\pub const version = "0.1.0";
+        \\
+        \\pub const root = cli.command(.{{
+        \\    .name = "{s}",
+        \\    .summary = "A command-line client of an API",
+        \\    .persistent_flags = operations.flags,
+        \\    .subcommands = operations.commands ++ [_]cli.Command{{
+        \\        cli.mcp.command,
+        \\        {s}
+        \\    }},
+        \\}});
+        \\
+        \\pub fn main(init: std.process.Init) u8 {{
+        \\    const app: cli.App = .{{ .root = &root, .version = version }};
+        \\    return app.run(init);
+        \\}}
+        \\
+        \\test {{
+        \\    _ = operations;
+        \\    _ = @import("api/types.zig");
+        \\    {s}
+        \\}}
+        \\
+    , .{ name, name, subcommands_marker, tests_marker });
+}
+
+/// `src/client.zig`: what a project may change of its client. It is the user's.
+pub fn clientZig(w: *Writer) Writer.Error!void {
+    try w.writeAll(
+        \\//! The client that the commands in `src/api/` use. This file is yours.
+        \\
+        \\const cli = @import("cli");
+        \\const sys = @import("sys");
+        \\
+        \\/// Called before each request, with `client.auth` as the environment has it. For
+        \\/// credentials of another kind, as after a login in the browser (`sys.login`), set it here:
+        \\/// `.auth = &.{.{ .bearer = session.source() }}`.
+        \\pub fn configure(ctx: *cli.Context, client: *sys.http.Client) !void {
+        \\    _ = ctx;
+        \\    client.timeout = .fromSeconds(60);
+        \\}
+        \\
+    );
+}
+
+pub fn apiReadme(w: *Writer, name: []const u8) Writer.Error!void {
+    try w.print(
+        \\# {s}
+        \\
+        \\A command-line client of an API, built on the `cli` and `sys` modules of termancy.
+        \\
+        \\```sh
+        \\zig build run -- --help
+        \\zig build test
+        \\termancy cli generate
+        \\```
+        \\
+        \\`termancy cli generate` writes `src/api/` again from the API's description, which
+        \\`src/api/api.zon` names. It refuses to replace a file there that was edited: what is
+        \\yours goes into `src/client.zig` (credentials, headers, timeouts) and `src/cmd/`.
+        \\
+        \\Where the API is and who asks come from the environment; `--help` of a command and
+        \\`src/api/operations.zig` name the variables.
+        \\
+    , .{name});
 }
 
 /// `src/settings.zig`: what the configuration file holds, and a `main` that prints its JSON
@@ -945,7 +1045,7 @@ test "init templates" {
         \\}
     ;
     try testing.expect(std.mem.indexOf(u8, main, tests) != null);
-    const build = try render(arena, buildZig, .{"demo"});
+    const build = try render(arena, buildZig, .{ "demo", .plain });
     try testing.expect(std.mem.indexOf(u8, build, ".name = \"demo\", .root_module") != null);
     try testing.expect(std.mem.indexOf(u8, build, "b.dependency(\"termancy\"") != null);
     const readme_text = try render(arena, readme, .{"demo"});

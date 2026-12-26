@@ -1,0 +1,437 @@
+//! `termancy cli generate`: writes the commands of an API into a project, `src/api/`, from the
+//! API's description, and again whenever that changes. `termancy cli init --from` starts a
+//! project with them.
+//!
+//! What it writes is its own: `src/api/api.zon` has a hash of each file, and one that was
+//! edited is not replaced without `--force`. Beside them, `src/client.zig` is the user's.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const cli = @import("cli");
+const cfg = @import("cfg");
+const field = @import("field");
+const manifest = @import("../tui/project/manifest.zig");
+const status = @import("../tui/project/status.zig");
+const project = @import("project.zig");
+const templates = @import("templates.zig");
+const emit = @import("gen/emit.zig");
+const openapi = @import("gen/openapi.zig");
+const Model = @import("gen/model.zig").Model;
+
+const GenerateFlags = struct {
+    dir: []const u8 = ".",
+    from: ?[]const u8 = null,
+    force: bool = false,
+};
+const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateFlags){ .fields = .{
+    .dir = .{ .help = "The project directory" },
+    .from = .{ .help = from_help ++ " (default: the one src/api/api.zon names)" },
+    .force = .{ .help = "Replace files in src/api that were edited" },
+} }}), .{ .fields = .{
+    .dir = .{ .short = 'C', .value_name = "path" },
+    .from = .{ .value_name = "path" },
+} });
+
+pub const from_help = "The API's description: an OpenAPI 3 document, as JSON or YAML";
+
+pub const command = cli.command(.{
+    .name = "generate",
+    .summary = "Write the commands of an API into an application, from its description",
+    .description =
+    \\Write src/api/ from the description of an API: a command for each operation, with a flag
+    \\for each parameter and each field of the body, and the API's types for commands of your
+    \\own. Run it again when the description changes: src/api/api.zon has where it is.
+    \\
+    \\The files in src/api/ are not to be edited; one that was is not replaced without --force.
+    \\What is yours goes into src/client.zig, which is written once, and src/cmd/.
+    \\
+    \\To start a new application this way: termancy cli init NAME --from FILE.
+    ,
+    .flags = generate_flags,
+    .examples =
+    \\termancy cli generate
+    \\termancy cli generate --from ../api/openapi.yaml
+    ,
+    .run = run,
+});
+
+const folder = "src/api/";
+const record_name = "api.zon";
+const client_path = "src/client.zig";
+
+/// What `src/api/api.zon` records.
+const Record = struct {
+    /// The program's name.
+    name: []const u8 = "",
+    source: Source,
+    files: manifest.Files = .empty,
+};
+
+/// What to generate from. Paths are relative to the project, `/` between their parts.
+pub const Source = struct {
+    from: []const u8,
+};
+
+/// One file to write, by its path in the project.
+pub const File = struct { path: []const u8, content: []const u8 };
+
+pub const Generated = struct {
+    /// `src/api/`, with `api.zon`.
+    files: []const File,
+    /// `src/client.zig`, for a project that has none.
+    client: File,
+};
+
+fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
+    var dir = Io.Dir.cwd().openDir(ctx.io, flags.dir, .{}) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ flags.dir, err });
+    defer dir.close(ctx.io);
+    var plan: project.Plan = .{ .io = ctx.io, .arena = ctx.arena, .root = dir };
+    var record = try recorded(ctx, &plan) orelse none: {
+        if (flags.from == null) return ctx.usageError(
+            "--from is needed: there is no " ++ folder ++ record_name ++ " that names one",
+            .{},
+        );
+        break :none Record{ .name = try projectName(ctx, &plan), .source = .{ .from = "" } };
+    };
+    if (flags.from) |from| record.source.from = try relativeTo(ctx, dir, from);
+    const made = try generate(ctx, dir, record.name, record.source);
+
+    var edited: std.ArrayList(u8) = .empty;
+    for (made.files) |file| {
+        const old: ?*project.File = plan.get(file.path) catch |err| switch (err) {
+            error.FileNotFound => null,
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return ctx.fail("{s}: cannot read: {t}", .{ file.path, err }),
+        };
+        const is_record = std.mem.endsWith(u8, file.path, record_name);
+        const hash = record.files.get(file.path[folder.len..]);
+        const disk = if (old) |o| o.content else null;
+        // The record itself is replaced always: it is read, and not edited to any end.
+        switch (status.decide(disk, hash, file.content, flags.force or is_record)) {
+            .unchanged => {},
+            .create => try plan.create(file.path, file.content),
+            .update => {
+                old.?.content = file.content;
+                old.?.changed = true;
+            },
+            .skip => try edited.print(ctx.arena, "\n  {s}", .{file.path}),
+        }
+    }
+    if (edited.items.len > 0) return ctx.fail(
+        "nothing written: these were edited since they were generated, and --force would " ++
+            "replace them:{s}",
+        .{edited.items},
+    );
+    // Last, so that a run cut short leaves files that it does not call edited.
+    for (plan.files.items, 0..) |file, i| if (std.mem.eql(u8, file.path, folder ++ record_name)) {
+        plan.files.appendAssumeCapacity(plan.files.orderedRemove(i));
+        break;
+    };
+    const first = !(plan.exists(client_path) catch true);
+    if (first) try plan.create(made.client.path, made.client.content);
+    plan.commit(ctx.out, "") catch |err|
+        return ctx.fail("cannot write the project: {t}", .{err});
+    if (first) try ctx.err.writeAll(
+        \\In src/main.zig, give the root command the API's:
+        \\    .persistent_flags = @import("api/operations.zig").flags,
+        \\    .subcommands = @import("api/operations.zig").commands ++ [_]cli.Command{ ... },
+        \\and in build.zig, import termancy's module "sys" beside "cli" and "field".
+        \\
+    );
+}
+
+fn recorded(ctx: *cli.Context, plan: *project.Plan) !?Record {
+    const path = folder ++ record_name;
+    const file = plan.get(path) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return ctx.fail(path ++ ": cannot read: {t}", .{err}),
+    };
+    return parseRecord(ctx.arena, file.content) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => ctx.fail(path ++ ": not what termancy cli generate writes", .{}),
+    };
+}
+
+fn parseRecord(arena: Allocator, text: []const u8) !Record {
+    const root = try cfg.Format.zon.parse(arena, text, null);
+    if (root != .table) return error.InvalidManifest;
+    const name = root.table.get("name") orelse return error.InvalidManifest;
+    const from = root.table.get("from") orelse return error.InvalidManifest;
+    if (name != .string or from != .string) return error.InvalidManifest;
+    return .{
+        .name = name.string,
+        .source = .{ .from = from.string },
+        .files = try manifest.parseFiles(arena, root),
+    };
+}
+
+fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
+    var root: cfg.Value = .empty_table;
+    try root.table.put(arena, "name", .{ .string = record.name });
+    try root.table.put(arena, "from", .{ .string = record.source.from });
+    try root.table.put(arena, "files", try manifest.filesValue(arena, record.files));
+    var out: Io.Writer.Allocating = .init(arena);
+    cfg.zon.write(&out.writer, root, .{}) catch return error.OutOfMemory;
+    return out.written();
+}
+
+/// What `build.zig.zon` calls the package, with `-` as a command has it.
+fn projectName(ctx: *cli.Context, plan: *project.Plan) ![]const u8 {
+    const file = plan.get("build.zig.zon") catch return ctx.fail(
+        "no build.zig.zon here: run this in a project's directory, or give it with --dir",
+        .{},
+    );
+    const root = cfg.Format.zon.parse(ctx.arena, file.content, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return ctx.fail("build.zig.zon: not ZON", .{}),
+    };
+    const name = if (root == .table) root.table.get("name") orelse .null else .null;
+    if (name != .string or !std.zig.isValidId(name.string))
+        return ctx.fail("build.zig.zon: no .name", .{});
+    const out = try ctx.arena.dupe(u8, name.string);
+    std.mem.replaceScalar(u8, out, '_', '-');
+    return out;
+}
+
+/// `path`, from the working directory, as it is from the project's.
+pub fn relativeTo(ctx: *cli.Context, dir: Io.Dir, path: []const u8) ![]const u8 {
+    const real = Io.Dir.cwd().realPathFileAlloc(ctx.io, path, ctx.arena) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ path, err });
+    const base = dir.realPathFileAlloc(ctx.io, ".", ctx.arena) catch |err|
+        return ctx.fail("cannot resolve the project directory: {t}", .{err});
+    const out = try std.fs.path.relativeAlloc(ctx.arena, base, ctx.environ, base, real);
+    if (std.fs.path.sep == '/') return out;
+    const slashes = try ctx.arena.dupe(u8, out);
+    std.mem.replaceScalar(u8, slashes, std.fs.path.sep, '/');
+    return slashes;
+}
+
+/// The files of `src/api/` for the program `name`. Says on standard error what of the API is
+/// not in them.
+pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, source: Source) !Generated {
+    const arena = ctx.arena;
+    var m: Model = try .init(arena, name);
+    try readOpenApi(ctx, dir, source.from, &m);
+    if (m.groups.count() == 0) return ctx.fail("{s}: no operation to write a command for{s}", .{
+        source.from, if (m.notes.items.len > 0) ":" else "",
+    });
+
+    var operations: Io.Writer.Allocating = .init(arena);
+    emit.operations(&operations.writer, &m) catch return error.OutOfMemory;
+    var types: Io.Writer.Allocating = .init(arena);
+    emit.types(&types.writer, &m) catch return error.OutOfMemory;
+    const contents = [_]File{
+        .{ .path = "operations.zig", .content = operations.written() },
+        .{ .path = "types.zig", .content = types.written() },
+        .{ .path = "operation.zig", .content = @embedFile("gen/api/operation.zig") },
+        .{ .path = "runtime.zig", .content = @embedFile("gen/api/runtime.zig") },
+    };
+    var record: Record = .{ .name = name, .source = source };
+    var files: std.ArrayList(File) = .empty;
+    for (contents) |file| {
+        try record.files.put(arena, file.path, manifest.hash(file.content));
+        try files.append(arena, .{
+            .path = try std.mem.concat(arena, u8, &.{ folder, file.path }),
+            .content = file.content,
+        });
+    }
+    try files.append(arena, .{
+        .path = folder ++ record_name,
+        .content = try renderRecord(arena, record),
+    });
+    try report(ctx, &m);
+    return .{ .files = files.items, .client = .{
+        .path = client_path,
+        .content = try templates.render(arena, templates.clientZig, .{}),
+    } };
+}
+
+fn report(ctx: *cli.Context, m: *const Model) !void {
+    for (m.notes.items) |note| try ctx.err.print("{f}: {f}\n", .{
+        plainText(note.where), plainText(note.what),
+    });
+    var count: usize = 0;
+    for (m.groups.values()) |group| count += group.operations.items.len;
+    try ctx.err.print("{d} of {d} operations, in {d} groups\n", .{
+        count, m.seen, m.groups.count(),
+    });
+}
+
+/// A text of the API's, without what a terminal would obey.
+fn plainText(text: []const u8) std.fmt.Alt([]const u8, writePlain) {
+    return .{ .data = text };
+}
+
+fn writePlain(text: []const u8, w: *Io.Writer) Io.Writer.Error!void {
+    for (text) |c| try w.writeByte(if (std.ascii.isPrint(c)) c else '?');
+}
+
+// -- OpenAPI -------------------------------------------------------------------------------
+
+/// A description's own size; the largest public ones have about ten megabytes.
+const max_document = 64 << 20;
+
+const Loader = struct {
+    ctx: *cli.Context,
+    dir: Io.Dir,
+    files: *openapi.Files,
+
+    fn load(context: *anyopaque, path: []const u8) openapi.Error!?*const cfg.Value {
+        const l: *Loader = @ptrCast(@alignCast(context));
+        const arena = l.ctx.arena;
+        project.checkInside(l.ctx.io, l.dir, path) catch return null;
+        const text = l.dir.readFileAlloc(l.ctx.io, path, arena, .limited(max_document)) catch |err|
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                else => return null,
+            };
+        const value = try arena.create(cfg.Value);
+        var diag: cfg.Diagnostic = .{};
+        value.* = parse(arena, path, text, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                diag.file = path;
+                l.files.problem = try std.fmt.allocPrint(arena, "{f}", .{diag});
+                return error.InvalidApi;
+            },
+        };
+        return value;
+    }
+
+    fn parse(
+        arena: Allocator,
+        path: []const u8,
+        text: []const u8,
+        diag: *cfg.Diagnostic,
+    ) !cfg.Value {
+        const start = std.mem.trimStart(u8, text, " \t\r\n\u{feff}");
+        if (std.ascii.endsWithIgnoreCase(path, ".json") or std.mem.startsWith(u8, start, "{"))
+            return cfg.json.parse(arena, text, diag);
+        return cfg.yaml.parseWith(arena, text, diag, .{ .aliases = true });
+    }
+};
+
+fn readOpenApi(ctx: *cli.Context, dir: Io.Dir, from: []const u8, m: *Model) !void {
+    var base = dir.openDir(ctx.io, std.fs.path.dirname(from) orelse ".", .{}) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ from, err });
+    defer base.close(ctx.io);
+    var loader: Loader = .{ .ctx = ctx, .dir = base, .files = undefined };
+    var files: openapi.Files = .{ .context = &loader, .load = Loader.load };
+    loader.files = &files;
+    openapi.read(m, &files, std.fs.path.basename(from)) catch |err| switch (err) {
+        error.InvalidApi => return ctx.fail("{s}: {s}", .{ from, files.problem }),
+        else => |e| return e,
+    };
+}
+
+const testing = std.testing;
+
+/// Runs termancy with `args` in `dir`; the caller frees the result.
+fn termancy(dir: Io.Dir, args: []const []const u8) !cli.testing.Run {
+    const app: cli.App = .{ .root = &@import("../../main.zig").root, .completion_command = false };
+    return cli.testing.run(app, args, .{ .cwd = dir });
+}
+
+const small =
+    \\openapi: 3.1.0
+    \\paths:
+    \\  /pets:
+    \\    get: { operationId: listPets, responses: {} }
+    \\
+;
+
+test "a project is generated again, but not over what was edited" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buffer: [64 * 1024]u8 = undefined;
+    const operations = "zoo/src/api/operations.zig";
+    try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = small });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "zoo", "--from", "api.yaml" });
+    defer made.deinit();
+    try testing.expectEqual(0, made.status);
+    try testing.expectEqualStrings("1 of 1 operations, in 1 groups\n", made.err);
+    try testing.expect(std.mem.find(u8, made.out, "created " ++ operations ++ "\n") != null);
+
+    const same = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "zoo" });
+    defer same.deinit();
+    try same.expect(0, "", "1 of 1 operations, in 1 groups\n");
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "zoo/src/client.zig", .data = "// mine\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = small ++
+        "    post: { operationId: addPet, responses: {} }\n" });
+    const more = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "zoo" });
+    defer more.deinit();
+    try more.expect(0, "updated src/api/operations.zig\nupdated src/api/api.zon\n", "2 of 2 " ++
+        "operations, in 1 groups\n");
+    try testing.expectEqualStrings("// mine\n", try tmp.dir.readFile(
+        io,
+        "zoo/src/client.zig",
+        &buffer,
+    ));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = operations, .data = "// edited\n" });
+    const edited = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "zoo" });
+    defer edited.deinit();
+    try testing.expectEqual(1, edited.status);
+    try testing.expectEqualStrings("", edited.out);
+    try testing.expect(std.mem.endsWith(u8, edited.err, "nothing written: these were edited " ++
+        "since they were generated, and --force would replace them:\n" ++
+        "  src/api/operations.zig\n"));
+    const forced = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "zoo", "--force" });
+    defer forced.deinit();
+    try testing.expectEqual(0, forced.status);
+    try testing.expect(std.mem.find(
+        u8,
+        try tmp.dir.readFile(io, operations, &buffer),
+        "pets add",
+    ) != null);
+}
+
+test "an API is added to a project that is there" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, "docs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "docs/api.yaml", .data = small });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "my-app" });
+    defer made.deinit();
+    const none = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app" });
+    defer none.deinit();
+    try testing.expectEqual(2, none.status);
+    const added = try termancy(tmp.dir, &.{
+        "cli", "generate", "-C", "my-app", "--from", "docs/api.yaml",
+    });
+    defer added.deinit();
+    try testing.expectEqual(0, added.status);
+    try testing.expect(std.mem.find(u8, added.out, "created src/client.zig\n") != null);
+    var buffer: [4096]u8 = undefined;
+    const record = try tmp.dir.readFile(io, "my-app/src/api/api.zon", &buffer);
+    try testing.expect(std.mem.startsWith(u8, record,
+        \\.{
+        \\    .name = "my-app",
+        \\    .from = "../docs/api.yaml",
+    ));
+}
+
+test "what cannot be read is said" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bad.yaml", .data = "a: 1\nb: [\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "old.json", .data = "{\"swagger\":\"2.0\"}" });
+    for ([_][2][]const u8{
+        .{ "bad.yaml", ": bad.yaml:2:4: " },
+        .{ "old.json", "Swagger 2.0" },
+        .{ "none.json", "cannot open" },
+    }) |case| {
+        const result = try termancy(tmp.dir, &.{ "cli", "init", "x", "--from", case[0] });
+        defer result.deinit();
+        try testing.expectEqual(1, result.status);
+        if (std.mem.find(u8, result.err, case[1]) == null)
+            try testing.expectEqualStrings(case[1], result.err);
+    }
+}

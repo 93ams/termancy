@@ -6,16 +6,19 @@ const std = @import("std");
 const cli = @import("cli");
 const field = @import("field");
 const term = @import("term");
+const generate = @import("generate.zig");
 const templates = @import("templates.zig");
 
 const InitFlags = struct {
     dir: ?[]const u8 = null,
+    from: ?[]const u8 = null,
     module_path: ?[]const u8 = null,
     fetch: ?[]const u8 = null,
     force: bool = false,
 };
 const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fields = .{
     .dir = .{ .help = "Directory to create (default: the name)" },
+    .from = .{ .help = generate.from_help ++ "; the commands are its operations" },
     .module_path = .{
         .help = "Depend on a termancy checkout at this path (for offline or local work)",
     },
@@ -23,6 +26,7 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
     .force = .{ .help = "Write into a non-empty directory, replacing files" },
 } }}), .{ .fields = .{
     .dir = .{ .value_name = "path" },
+    .from = .{ .value_name = "path" },
     .module_path = .{ .value_name = "path" },
     .fetch = .{ .value_name = "url" },
 }, .exclusive = &.{&.{ .module_path, .fetch }} });
@@ -36,11 +40,15 @@ pub const command = cli.command(.{
     \\a path with --module-path, or is fetched with --fetch (which runs zig fetch
     \\--save=termancy <url>); with neither, add it yourself before building. Refuses to write
     \\into a non-empty directory without --force.
+    \\
+    \\With --from, the application is a client of the API that the file describes: src/api/ has
+    \\a command for each operation (see termancy cli generate), in place of the example.
     ,
     .flags = init_flags,
     .args = .{ .min = 1, .max = 1, .usage = "<name>" },
     .examples =
     \\termancy cli init demo --module-path ../termancy
+    \\termancy cli init shop --from openapi.yaml --module-path ../termancy
     \\termancy cli init demo --fetch git+https://github.com/93ams/termancy
     ,
     .run = run,
@@ -65,6 +73,11 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
     };
     defer dir.close(ctx.io);
 
+    // Before anything is written, as the description may turn out not to be one.
+    const api = if (flags.from) |from|
+        try generate.generate(ctx, dir, name, .{ .from = try generate.relativeTo(ctx, dir, from) })
+    else
+        null;
     const dependency: templates.Dependency = if (module_real) |real|
         .{ .path = try relativeTo(ctx, dir, real) }
     else
@@ -72,19 +85,55 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
     const random: std.Random.IoSource = .{ .io = ctx.io };
     const fingerprint = templates.fingerprint(random.interface(), package);
     const arena = ctx.arena;
-    const files = [_]struct { []const u8, []const u8 }{
-        .{ "build.zig", try templates.render(arena, templates.buildZig, .{name}) },
+    var files: std.ArrayList(generate.File) = .empty;
+    try files.appendSlice(arena, &.{
         .{
-            "build.zig.zon",
-            try templates.render(arena, templates.buildZon, .{ package, fingerprint, dependency }),
+            .path = "build.zig",
+            .content = try templates.render(arena, templates.buildZig, .{
+                name, @as(templates.Kind, if (api == null) .plain else .api),
+            }),
         },
-        .{ "src/main.zig", try templates.render(arena, templates.mainZig, .{name}) },
-        .{ "src/cmd/hello.zig", try templates.render(arena, templates.leaf, .{templates.hello}) },
-        .{ "src/settings.zig", try templates.render(arena, templates.settingsZig, .{name}) },
-        .{ "README.md", try templates.render(arena, templates.readme, .{name}) },
-        .{ ".gitignore", templates.gitignore },
-    };
-    for (files) |file| try writeFile(ctx, dir, dir_path, file[0], file[1], flags.force);
+        .{
+            .path = "build.zig.zon",
+            .content = try templates.render(arena, templates.buildZon, .{
+                package, fingerprint, dependency,
+            }),
+        },
+    });
+    if (api) |made| {
+        try files.appendSlice(arena, made.files);
+        try files.appendSlice(arena, &.{
+            made.client,
+            .{
+                .path = "src/main.zig",
+                .content = try templates.render(arena, templates.apiMainZig, .{name}),
+            },
+            .{
+                .path = "README.md",
+                .content = try templates.render(arena, templates.apiReadme, .{name}),
+            },
+        });
+    } else try files.appendSlice(arena, &.{
+        .{
+            .path = "src/main.zig",
+            .content = try templates.render(arena, templates.mainZig, .{name}),
+        },
+        .{
+            .path = "src/cmd/hello.zig",
+            .content = try templates.render(arena, templates.leaf, .{templates.hello}),
+        },
+        .{
+            .path = "src/settings.zig",
+            .content = try templates.render(arena, templates.settingsZig, .{name}),
+        },
+        .{
+            .path = "README.md",
+            .content = try templates.render(arena, templates.readme, .{name}),
+        },
+    });
+    try files.append(arena, .{ .path = ".gitignore", .content = templates.gitignore });
+    for (files.items) |file|
+        try writeFile(ctx, dir, dir_path, file.path, file.content, flags.force);
     if (flags.fetch) |url| try fetch(ctx, dir_path, url);
     if (flags.module_path == null and flags.fetch == null) {
         try ctx.out.print(

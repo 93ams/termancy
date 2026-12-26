@@ -259,7 +259,7 @@ test "wiring a build.zig made by termancy cli init" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const build = try templates.render(arena, templates.buildZig, .{"demo"});
+    const build = try templates.render(arena, templates.buildZig, .{ "demo", .plain });
     try testing.expectEqual(.wirable, wiring(build));
     const wired = try wire(arena, build);
     try testing.expectEqual(.wired, wiring(wired));

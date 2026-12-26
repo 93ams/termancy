@@ -29,6 +29,7 @@ const e2e_tui_widgets = @import("test/e2e_tui_widgets.zig");
 const e2e_tui_registry = @import("test/e2e_tui_registry.zig");
 const e2e_ssh = @import("test/e2e_ssh.zig");
 const e2e_web = @import("test/e2e_web.zig");
+const e2e_api = @import("test/e2e_api.zig");
 const compile_errors = @import("test/compile_errors/cases.zig");
 
 /// Compiled by `zig build check`, so platform-specific code is analysed for every target.
@@ -736,6 +737,11 @@ pub fn build(b: *std.Build) void {
     e2e_tui_registry.addCases(b, exe, end_to_end);
     e2e_ssh.addCases(b, exe, host.libs[library("sys")], end_to_end);
     e2e_web.addCases(b, exe, host.libs[library("sys")], end_to_end);
+    e2e_api.addCases(b, exe, &.{
+        .{ .name = "cli", .module = host.libs[library("cli")] },
+        .{ .name = "field", .module = host.libs[library("field")] },
+        .{ .name = "sys", .module = host.libs[library("sys")] },
+    }, end_to_end);
     // `cli.crash`: an app that panics, and a check of its message and its report.
     const crash_app = b.addExecutable(.{ .name = "crash-app", .root_module = b.createModule(.{
         .root_source_file = b.path("test/crash/app.zig"),

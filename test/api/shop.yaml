@@ -1,0 +1,203 @@
+# A shop with everything that is hard to write a program from: names that collide, that are
+# Zig's, or that try to be more than names; types that contain themselves; and texts that a
+# careless generator would compile.
+openapi: 3.1.0
+info:
+  title: "Shop\"); @compileError(\"title"
+  description: "Shop.\n\\\\ and `backticks`\x1b[31m"
+  version: "1"
+servers:
+  - url: "https://{region}.shop.example/{base}/"
+    variables:
+      region: { default: eu }
+      base: { default: v1 }
+security:
+  - key: [items]
+  - login: []
+    tenant: []
+tags:
+  - name: items
+    description: |
+      What the shop sells. "Quoted", `ticked`, and
+      const x = @import("nothing");
+paths:
+  /items:
+    parameters:
+      - { name: X-Trace, in: header, schema: { type: string } }
+    get:
+      operationId: listItems
+      tags: [items]
+      summary: "List them */ }; test { @panic(\"no\"); } // \u202e"
+      parameters:
+        - { name: page_token, in: query, schema: { type: string } }
+        # `cli` has these.
+        - { name: output, in: query, schema: { type: string } }
+        - { name: help, in: query, schema: { type: string } }
+        - { name: body, in: query, schema: { type: string } }
+        # The same flag, but for case and separators.
+        - { name: max_size, in: query, schema: { type: integer, format: int32 }, description: The first }
+        - { name: maxSize, in: query, schema: { type: integer, format: int32 } }
+        - { name: MAX-SIZE, in: header, schema: { type: integer, format: int32 } }
+        - { name: tag, in: query, schema: { type: array, items: { type: string } } }
+        - { name: ids, in: query, explode: false, schema: { type: array, items: { type: integer } } }
+        - { name: near, in: query, style: pipeDelimited, explode: false, schema: { type: array, items: { type: number } } }
+        - name: created
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            anyOf:
+              - { type: object, properties: { gte: { type: integer }, lt: { type: integer } } }
+              - { type: integer }
+        - { name: sort, in: query, schema: { enum: [name, "-name", null] } }
+        - { name: session, in: cookie, schema: { type: string } }
+        - { name: "", in: header, schema: { type: string }, x-none: true, $ref: "#/components/parameters/Verbose" }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Item" } }
+                  next_page_token: { type: string }
+    post:
+      operationId: createItem
+      tags: [items]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/Item" } }
+      responses:
+        "201": { content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+  /items/{item-id}:
+    get:
+      # The group's name is all of it.
+      operationId: items
+      tags: [items]
+      parameters:
+        - { name: item-id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        default: { content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+    delete:
+      operationId: ITEMS
+      tags: [items]
+      deprecated: true
+      security: []
+      responses: { "204": { description: Gone. } }
+    patch:
+      # No operationId.
+      tags: [items]
+      requestBody:
+        content:
+          application/merge-patch+json:
+            schema: { type: object, additionalProperties: { type: string } }
+      responses: { "200": { description: Done. } }
+  /items/{item-id}/photo:
+    put:
+      operationId: putPhoto
+      tags: [items]
+      requestBody:
+        required: true
+        content: { image/png: { schema: { type: string, format: binary } } }
+      responses: { "200": { description: Done. } }
+    get:
+      operationId: getPhoto
+      tags: [items]
+      responses:
+        "200": { content: { image/png: { schema: { type: string, format: binary } } } }
+    post:
+      operationId: uploadPhotos
+      tags: [items]
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                caption: { type: string }
+                labels: { type: array, items: { type: string } }
+      responses: { "200": { description: Done. } }
+  /charges:
+    post:
+      operationId: createCharge
+      tags: [charges]
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            encoding: { expand: { style: deepObject, explode: true } }
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: integer }
+                expand: { type: array, items: { type: string } }
+                card: { type: object, properties: { number: { type: string }, cvc: { type: string } } }
+                metadata: { type: object, additionalProperties: { type: string } }
+      responses: { "200": { content: { application/json: { schema: { type: object } } } } }
+  /v1/watch:
+    # No tag: in the group `watch`.
+    get:
+      operationId: watch
+      parameters: [ { name: since, in: query, schema: { type: string } } ]
+      responses:
+        "200": { content: { text/event-stream: { schema: { type: string } } } }
+  /links:
+    get:
+      operationId: list
+      tags: [completion]
+      responses:
+        "200":
+          headers: { Link: { schema: { type: string } } }
+          content:
+            application/json: { schema: { type: array, items: { $ref: "types.yaml#/$defs/Link" } } }
+  /elsewhere:
+    post:
+      operationId: remote
+      tags: [items]
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "https://example.com/never.yaml#/x" } }
+      responses: { "200": { description: Done. } }
+  "/not/{a":
+    get: { operationId: broken, responses: {} }
+  "/no #1":
+    get: { operationId: hash, responses: {} }
+components:
+  securitySchemes:
+    key: { type: http, scheme: bearer }
+    login: { type: http, scheme: basic }
+    tenant: { type: apiKey, in: query, name: tenant }
+  parameters:
+    Verbose: { name: v, in: query, schema: { type: boolean } }
+  schemas:
+    Item:
+      allOf:
+        - $ref: "#/components/schemas/std"
+        - type: object
+          required: [name, id]
+          properties:
+            id: { type: integer, format: int64, readOnly: true }
+            name: { type: string, default: "a \"thing\"" }
+            price: { type: number }
+            type: { $ref: "#/components/schemas/Error" }
+            parts: { type: array, items: { $ref: "#/components/schemas/Item" } }
+            maker:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                address: { type: object, properties: { city: { type: string } } }
+            in: { type: boolean }
+            size: { oneOf: [ { type: string }, { type: number } ] }
+            thumbnail: { type: string, contentEncoding: base64 }
+            attributes: { type: object, additionalProperties: { type: string } }
+    # Names that are Zig's, or that are the same but for case.
+    std: { type: object, properties: { fn: { type: string }, "a\"b": { type: string }, "_": { type: integer } } }
+    STD: { type: string }
+    Error: { type: string, enum: [error, "try", "a-b", "\"", "null"] }
+    error: { type: object, properties: { "}; const evil = 1;": { type: string }, "": { type: string } } }
+    Loop: { $ref: "#/components/schemas/Loop" }
