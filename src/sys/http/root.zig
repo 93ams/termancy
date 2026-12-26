@@ -3,7 +3,7 @@
 //! | name | |
 //! |---|---|
 //! | `Client` | base URL, credentials, JSON, retries, pages, streams, server-sent events |
-//! | `path`, `query`, `joined` | the parts of a URL, escaped |
+//! | `path`, `expand`, `query`, `joined` | the parts of a URL, escaped |
 //! | `Body` | JSON, a form, a multipart form, or any bytes |
 //! | `Response`, `Failure` | an answer, its links and rate limit; what went wrong |
 //! | `Revalidation` | answers kept in a `sys.Cache` and asked for again conditionally |
@@ -17,6 +17,7 @@ const std = @import("std");
 pub const Client = @import("Client.zig");
 pub const url = @import("url.zig");
 pub const path = url.path;
+pub const expand = url.expand;
 pub const query = url.query;
 pub const joined = url.joined;
 pub const Param = url.Param;

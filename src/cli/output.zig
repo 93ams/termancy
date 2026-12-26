@@ -26,6 +26,9 @@
 //! };
 //! ```
 //!
+//! A `std.json.Value`, for JSON whose shape is not known, is written as what it holds: objects
+//! as structs are, a list of them as a table with a column for each key.
+//!
 //! Rows that come one after another, as from a paged API, need not be collected first: see
 //! `RowWriter`.
 //!
@@ -90,6 +93,7 @@ const Position = enum { top, key, item };
 /// `indent`. A scalar ends its line; so does every entry of a collection.
 fn yaml(w: *Writer, value: anytype, indent: usize, at: Position) Writer.Error!void {
     const T = @TypeOf(value);
+    if (T == std.json.Value) return yamlJson(w, value, indent, at);
     if (comptime hasFormat(T)) {
         var buffer: [256]u8 = undefined;
         var fixed: Writer = .fixed(&buffer);
@@ -155,6 +159,27 @@ fn yaml(w: *Writer, value: anytype, indent: usize, at: Position) Writer.Error!vo
             }
         },
         else => @compileError("cli.output: cannot write " ++ @typeName(T) ++ " as YAML"),
+    }
+}
+
+/// A `std.json.Value` as what it holds, not as the union it is.
+fn yamlJson(w: *Writer, value: std.json.Value, indent: usize, at: Position) Writer.Error!void {
+    const object = switch (value) {
+        .number_string => |number| return yamlPlain(w, at, number),
+        .array => |items| return yamlSequence(w, items.items, indent, at),
+        .object => |object| object,
+        .null => return yamlPlain(w, at, "null"),
+        inline else => |scalar| return yaml(w, scalar, indent, at),
+    };
+    if (object.count() == 0) return yamlPlain(w, at, "{}");
+    try yamlOpen(w, at);
+    var it = object.iterator();
+    var first = true;
+    while (it.next()) |entry| {
+        if (!first or at != .item) try w.splatByteAll(' ', indent);
+        first = false;
+        try yamlKey(w, entry.key_ptr.*);
+        try yaml(w, entry.value_ptr.*, indent + 2, .key);
     }
 }
 
@@ -273,6 +298,11 @@ const EscapingWriter = struct {
 
 fn text(arena: Allocator, w: *Writer, value: anytype) Error!void {
     const T = @TypeOf(value);
+    if (T == std.json.Value) return switch (value) {
+        .array => |items| list(arena, w, std.json.Value, items.items),
+        .object => |object| jsonLines(arena, w, object),
+        else => w.print("{s}\n", .{try cell(arena, value)}),
+    };
     if (comptime hasFormat(T)) return w.print("{f}\n", .{value});
     if (comptime isString(T)) return w.print("{s}\n", .{value});
     switch (@typeInfo(T)) {
@@ -294,7 +324,42 @@ fn text(arena: Allocator, w: *Writer, value: anytype) Error!void {
     }
 }
 
+/// An object as `key: value` lines, what is in it in one line of JSON.
+fn jsonLines(arena: Allocator, w: *Writer, object: std.json.ObjectMap) Error!void {
+    const cells = try arena.alloc([]const u8, object.count());
+    for (object.values(), cells) |value, *out| out.* = try cell(arena, value);
+    try lines(w, object.keys(), cells);
+}
+
+/// Objects as a table with a column for each key that any of them has, in the order they
+/// first come; anything else among them as an empty row.
+fn jsonTable(arena: Allocator, w: *Writer, items: []const std.json.Value) Error!void {
+    var keys: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (items) |item| if (item == .object) {
+        for (item.object.keys()) |key| try keys.put(arena, key, {});
+    };
+    const titles = try arena.alloc([]const u8, keys.count());
+    for (keys.keys(), titles) |key, *title| {
+        const out = try std.ascii.allocUpperString(arena, key);
+        std.mem.replaceScalar(u8, out, '_', ' ');
+        title.* = out;
+    }
+    const rows = try arena.alloc([]const []const u8, items.len);
+    for (items, rows) |item, *row| {
+        const cells = try arena.alloc([]const u8, titles.len);
+        for (keys.keys(), cells) |key, *out| out.* = if (item == .object)
+            try cell(arena, item.object.get(key) orelse .null)
+        else
+            "";
+        row.* = cells;
+    }
+    try table(arena, w, titles, rows);
+}
+
 fn list(arena: Allocator, w: *Writer, comptime Item: type, items: []const Item) Error!void {
+    if (Item == std.json.Value) for (items) |item| {
+        if (item == .object) return jsonTable(arena, w, items);
+    };
     if (@typeInfo(Item) != .@"struct" or comptime hasFormat(Item)) {
         for (items) |item| try w.print("{s}\n", .{try cell(arena, item)});
         return;
@@ -398,6 +463,11 @@ fn upper(comptime name: []const u8) []const u8 {
 /// One value as text, for a table cell or a `field: value` line.
 fn cell(arena: Allocator, value: anytype) Allocator.Error![]const u8 {
     const T = @TypeOf(value);
+    if (T == std.json.Value) return switch (value) {
+        .null => "",
+        .string, .number_string => |s| s,
+        else => std.json.Stringify.valueAlloc(arena, value, .{}),
+    };
     if (comptime hasFormat(T)) return std.fmt.allocPrint(arena, "{f}", .{value});
     if (comptime isString(T)) return value;
     return switch (@typeInfo(T)) {
@@ -1593,4 +1663,42 @@ test "text: columns line up by the first rows, and a wider cell later moves its 
     try testing.expectEqual(0, run.status);
     try testing.expect(std.mem.startsWith(u8, run.out, "ID  N\na   7\n"));
     try testing.expect(std.mem.endsWith(u8, run.out, "a   7\nwide  7\na   7\n"));
+}
+
+test "a JSON value is written as what it holds" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var value = try std.json.parseFromSliceLeaky(std.json.Value, arena,
+        \\{"rows":[{"id":1,"big":12345678901234567890,"tags":["a","true"]},{"id":2,"name":"b"}],
+        \\ "none":null,"empty":{},"ok":true}
+    , .{});
+    var out: Writer.Allocating = .init(arena);
+    try write(arena, &out.writer, .yaml, value);
+    try testing.expectEqualStrings(
+        \\rows:
+        \\  - id: 1
+        \\    big: 12345678901234567890
+        \\    tags:
+        \\      - a
+        \\      - "true"
+        \\  - id: 2
+        \\    name: b
+        \\none: null
+        \\empty: {}
+        \\ok: true
+        \\
+    , out.written());
+    out.clearRetainingCapacity();
+    try write(arena, &out.writer, .text, value.object.get("rows").?);
+    try testing.expectEqualStrings(
+        \\ID  BIG                   TAGS          NAME
+        \\1   12345678901234567890  ["a","true"]  
+        \\2                                       b
+        \\
+    , out.written());
+    out.clearRetainingCapacity();
+    _ = value.object.orderedRemove("rows");
+    try write(arena, &out.writer, .text, value);
+    try testing.expectEqualStrings("none:  \nempty: {}\nok:    true\n", out.written());
 }

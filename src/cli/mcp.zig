@@ -29,7 +29,9 @@
 //! change the working directory, or never look at a cancelation; none of that may reach the
 //! server or its protocol stream. The cost is a process per call, about a millisecond.
 //!
-//! Its standard input is empty and nothing prompts. Standard output is the result's text and,
+//! Its standard input is empty and nothing prompts. The environment has `CLI_MCP`
+//! (`cli.mcp.variable`), for a command that should do less for a model than for a person: not
+//! send a file away, say, whose path is an argument. Standard output is the result's text and,
 //! for a command with `.output` (which runs with `--output=json`), its structured content;
 //! standard error is a second text. A non-zero exit status, usage errors included, is a
 //! result with `isError`. The result is what was written by half a second after the command
@@ -109,6 +111,9 @@ pub const Resource = struct {
     /// it prints is sent as it is, so a command that shows secrets does not belong here.
     args: []const []const u8,
 };
+
+/// Set in the environment of a command that runs as a tool.
+pub const variable = "CLI_MCP";
 
 /// The longest message read; a longer one is skipped and answered with an error.
 const max_message = 4 << 20;
@@ -259,6 +264,7 @@ fn prepare(
     else
         &.{};
     try environ.put("NO_COLOR", "1");
+    try environ.put(variable, "1");
     for ([_][]const u8{ "FORCE_COLOR", "CLICOLOR_FORCE" }) |name| _ = environ.swapRemove(name);
     return .{
         .io = ctx.io,

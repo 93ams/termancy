@@ -36,7 +36,7 @@ pub fn path(
     var given: [names.len]Param = undefined;
     inline for (names, &given) |name, *param|
         param.* = .{ .name = name, .value = try text(arena, @field(params, name)) };
-    return fill(arena, template, &given);
+    return expand(arena, template, &given);
 }
 
 fn checkTemplate(comptime template: []const u8, comptime names: []const []const u8) void {
@@ -59,18 +59,24 @@ fn checkTemplate(comptime template: []const u8, comptime names: []const []const 
         if (!found) @compileError("no {" ++ field ++ "} in " ++ template);
 }
 
-fn fill(arena: Allocator, template: []const u8, params: []const Param) PathError![]const u8 {
+/// `path` for a template known only at run time, as in a table of an API's operations. A name
+/// without a parameter, and a `{` without a `}`, are error.InvalidParameter too.
+pub fn expand(
+    arena: Allocator,
+    template: []const u8,
+    params: []const Param,
+) PathError![]const u8 {
     var out: Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
     var pieces = std.mem.splitScalar(u8, template, '{');
     w.writeAll(pieces.first()) catch return error.OutOfMemory;
     while (pieces.next()) |piece| {
-        const end = std.mem.findScalar(u8, piece, '}').?;
+        const end = std.mem.findScalar(u8, piece, '}') orelse return error.InvalidParameter;
         const whole = piece[0] != '+';
         const name = piece[@intFromBool(!whole)..end];
         const value = for (params) |param| {
             if (std.mem.eql(u8, param.name, name)) break param.value;
-        } else unreachable; // `checkTemplate`
+        } else return error.InvalidParameter;
         if (value.len == 0) return error.InvalidParameter;
         if (whole) {
             oauth.writePercentEncoded(w, value) catch return error.OutOfMemory;
@@ -293,6 +299,11 @@ test path {
         try testing.expectError(error.InvalidParameter, path(arena, "/a/{x}", .{ .x = bad }));
     for ([_][]const u8{ "a//b", "a/../b", "/a", "a/" }) |bad|
         try testing.expectError(error.InvalidParameter, path(arena, "/a/{+x}", .{ .x = bad }));
+
+    const params = [_]Param{.{ .name = "a b", .value = "1/2" }};
+    try testing.expectEqualStrings("/x/1%2F2", try expand(arena, "/x/{a b}", &params));
+    for ([_][]const u8{ "/{b}", "/{a b", "/{" }) |bad|
+        try testing.expectError(error.InvalidParameter, expand(arena, bad, &params));
 }
 
 test query {
