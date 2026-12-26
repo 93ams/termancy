@@ -14,7 +14,7 @@ each `main.zig` lists what it shows and how to try it.
 | `kv` | an interactive shell with history and tab completion (`cli.repl` and the `shell` component), completion from data, plugins, generated docs, the pager, a private store in the data directory |
 | `server-config` | layered configuration decoded into a struct, with each value's origin |
 | `conf-d` | a `conf.d` directory merged across formats |
-| `settings` | `cfg` tooling: variants, profiles, encrypted secrets, every problem located with a caret, JSON Schema, comment-preserving edits, diffs, migrations |
+| `settings` | `cfg` tooling: variants, profiles, encrypted secrets, every problem located with a caret, JSON Schema, comment-preserving edits, diffs, migrations of old files in place, as a command and as a question |
 | `buildlog` | a command's output streaming into the scrollback above a live status line, without the alternate screen: `Model.above`, `Cmd.stream` reading both pipes, the exit status passed on |
 | `logs` | a log file followed as it grows (`tui.sources.follow`) in the `logview` component: levels colored, a typed filter, the lowest level, following the tail |
 | `monitor` | a full-screen `tui` program from components (tabs, table, chart, spinner, progress), keymaps, timers, the mouse, and headless tests |

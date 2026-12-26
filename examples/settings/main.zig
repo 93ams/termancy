@@ -10,7 +10,9 @@
 //!   struct would reject; `--dry-run` prints what would change;
 //! - `edit`: every setting in a form (the `settings` component), filled in from the file,
 //!   with each change checked and saved into it, keeping its comments;
-//! - `diff`, `migrate` (upgrades a version 1 file), `schema`, and `seal` (encrypts a file).
+//! - `migrate`: brings a file from an earlier version up to date in place, keeping its
+//!   comments and a copy; `show` reads such a file as it is, and `edit` offers to migrate it;
+//! - `diff`, `schema`, and `seal` (encrypts a file).
 //!
 //!     zig build examples
 //!     cd examples/settings
@@ -132,11 +134,16 @@ fn show(ctx: *cli.Context, flags: ShowFlags) !void {
     const global = try ctx.flags(Global);
     var config: cfg.Config = try .initFor(shop, ctx.gpa);
     defer config.deinit();
+    config.useMigrations(&migrations, .{}); // a file from an earlier version works too
     var diag: cfg.Diagnostic = .{};
     const variants: []const []const u8 = &.{ flags.env orelse "", "local" };
     _ = config.loadVariants(ctx.io, .cwd(), global.file, variants, null, &diag) catch |err|
         switch (err) {
-            error.SyntaxError => return ctx.fail("{f}", .{diag}),
+            error.SyntaxError,
+            error.InvalidVersion,
+            error.TooNew,
+            error.MigrationFailed,
+            => return ctx.fail("{f}", .{diag}),
             else => return ctx.fail("{s}: {t}", .{ global.file, err }),
         };
     // Secrets kept in the repository, encrypted; without the passphrase they stay unset.
@@ -280,7 +287,7 @@ fn printChanges(ctx: *cli.Context, old: cfg.Value, new: cfg.Value) !void {
 // -- migrate -----------------------------------------------------------------------------
 
 /// Version 2 gave the server its own table; version 3 replaced `debug = true` with a log
-/// level.
+/// level. `server.request_timeout` needs no step: `shop` says what it is called now.
 const migrations = [_]cfg.migrate.Migration{
     .{ .to = 2, .steps = &.{
         .{ .rename = .{ .from = "host", .to = "server.host" } },
@@ -295,22 +302,52 @@ fn debugToLevel(arena: std.mem.Allocator, tree: *cfg.Value) !void {
     _ = tree.table.orderedRemove("debug");
 }
 
-fn migrate(ctx: *cli.Context) !void {
+/// The settings in the file, one from an earlier version read as if it were current.
+fn load(ctx: *cli.Context) !cfg.Config {
     const global = try ctx.flags(Global);
-    const format = try formatOf(ctx, global.file);
-    const source = try readFile(ctx, global.file);
-    const before = try format.parse(ctx.arena, source, null);
-    var tree = try before.clone(ctx.arena);
-    const result = cfg.migrate.run(ctx.arena, &tree, &migrations, .{}) catch |err|
-        return ctx.fail("{s}: {t}", .{ global.file, err });
-    if (result.from == result.to) {
-        return ctx.out.print("{s} is already at version {d}\n", .{ global.file, result.to });
+    var config: cfg.Config = try .initFor(shop, ctx.gpa);
+    errdefer config.deinit();
+    config.useMigrations(&migrations, .{});
+    var diag: cfg.Diagnostic = .{};
+    config.loadFile(ctx.io, .cwd(), global.file, null, &diag) catch |err|
+        return if (diag.message.len > 0)
+            ctx.fail("{f}", .{diag})
+        else
+            ctx.fail("{s}: {t}", .{ global.file, err });
+    return config;
+}
+
+/// Prints what bringing the files up to date changes. Returns them.
+fn printPlan(ctx: *cli.Context, config: *cfg.Config) ![]const cfg.migrate.File {
+    const files = try cfg.migrate.plan(shop, config, ctx.io, ctx.arena, .{}, null);
+    for (files) |file| try file.print(config, ctx.arena, ctx.out);
+    return files;
+}
+
+fn writePlan(ctx: *cli.Context, files: []const cfg.migrate.File) !void {
+    for (files) |file| {
+        if (file.text == null) continue; // `print` said why.
+        const backup = try file.write(ctx.io, ctx.arena);
+        try ctx.out.print("{s} updated; the old one is {s}\n", .{ file.name, backup });
     }
-    if (ctx.dry_run) return printChanges(ctx, before, tree);
-    var out: std.Io.Writer.Allocating = .init(ctx.arena);
-    try format.write(&out.writer, tree);
-    try sys.files.writeAtomic(ctx.io, .cwd(), global.file, out.written(), .{});
-    try ctx.out.print("{s}: version {d} -> {d}\n", .{ global.file, result.from, result.to });
+}
+
+/// As a command.
+fn migrate(ctx: *cli.Context) !void {
+    var config = try load(ctx);
+    defer config.deinit();
+    const files = try printPlan(ctx, &config);
+    if (files.len == 0) try ctx.out.writeAll("nothing to migrate\n");
+    if (!ctx.dry_run) try writePlan(ctx, files);
+}
+
+/// As a question, before something that needs the file to be current.
+fn offerMigration(ctx: *cli.Context, config: *cfg.Config) !void {
+    const files = try printPlan(ctx, config);
+    if (files.len == 0) return;
+    try ctx.out.flush();
+    try ctx.confirm("Bring the file up to date?", .{});
+    try writePlan(ctx, files);
 }
 
 // -- edit --------------------------------------------------------------------------------
@@ -419,13 +456,9 @@ fn settingsForm(
 
 fn edit(ctx: *cli.Context) !void {
     const global = try ctx.flags(Global);
-    var config: cfg.Config = try .initFor(shop, ctx.gpa);
+    var config = try load(ctx);
     defer config.deinit();
-    var diag: cfg.Diagnostic = .{};
-    config.loadFile(ctx.io, .cwd(), global.file, null, &diag) catch |err| switch (err) {
-        error.SyntaxError => return ctx.fail("{f}", .{diag}),
-        else => return ctx.fail("{s}: {t}", .{ global.file, err }),
-    };
+    try offerMigration(ctx, &config);
     var store: Store = .{ .config = &config, .io = ctx.io, .file = global.file };
     var form = try settingsForm(ctx.arena, ctx.gpa, &config, &store);
     defer form.deinit();
@@ -507,7 +540,7 @@ pub const root = cli.command(.{
         }),
         cli.command(.{
             .name = "migrate",
-            .summary = "Upgrade a file to the current version",
+            .summary = "Upgrade a file to the current version, keeping its comments",
             .dry_run = true,
             .run = migrate,
         }),
@@ -625,15 +658,28 @@ test "migrate upgrades a version 1 file" {
     const result = try runHere(args, &.{});
     defer result.deinit();
     try result.expect(0,
-        \\- debug = true
-        \\- host = 0.0.0.0
-        \\+ log.level = debug
-        \\- port = 8080
-        \\+ schema_version = 3
-        \\+ server.host = 0.0.0.0
-        \\+ server.port = 8080
+        \\examples/settings/old.toml: version 1 -> 3
+        \\  - debug = true
+        \\  - host = 0.0.0.0
+        \\  + log.level = debug
+        \\  - port = 8080
+        \\  + schema_version = 3
+        \\  + server.host = 0.0.0.0
+        \\  + server.port = 8080
         \\
     , "");
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const old = "# Where it listens.\nport = 8080 # not 80\n\n[server]\nrequest_timeout = \"5s\"\n";
+    const options: cfg.migrate.Options = .{ .renamed = cfg.migrate.renamedKeys(shop) };
+    const a = arena.allocator();
+    const done = try cfg.migrate.document(a, .toml, old, &migrations, options, false);
+    try testing.expectEqualStrings(
+        "schema_version = 3\n\n[server]\ntimeout = \"5s\"\n# Where it listens.\n" ++
+            "port = 8080 # not 80\n",
+        done.text.?,
+    );
 }
 
 test "seal makes an envelope show can open" {

@@ -107,9 +107,95 @@ pub fn applyAll(
     return text;
 }
 
+/// `source` with the value or table at `from` under the key `to` instead, null where `apply`
+/// would give null, or when there is nothing at `from` or something at `to` already. Within
+/// one table the key alone is rewritten, so the entry stays where it is; one that moves to
+/// another table takes the comment lines directly above it, and one after it, along. A table
+/// emptied by the move goes, if the format leaves it a place to be.
+pub fn rename(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+    from: []const u8,
+    to: []const u8,
+) Allocator.Error!?[]const u8 {
+    const before = format.parse(arena, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return null,
+    };
+    const old = path.split(arena, from) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPath => return null,
+    };
+    const new = path.split(arena, to) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPath => return null,
+    };
+    if (old.len == 0 or new.len == 0) return null;
+    var expected = try before.clone(arena);
+    const value = expected.lookup(from) orelse return null;
+    if (!expected.remove(from) or expected.lookup(to) != null) return null;
+    expected.put(arena, to, value) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPath, error.NotATable, error.IndexOutOfRange => return null,
+    };
+    const goal: Goal = .{ .format = format, .before = before, .expected = expected };
+
+    const bom = source[0..bomLength(source)];
+    const body = source[bom.len..];
+    if (rekey(arena, format, body, old, new)) |text| {
+        if (try goal.reached(arena, text)) return try std.mem.concat(arena, u8, &.{ bom, text });
+    } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+    const moved = try moveEntry(arena, format, source, from, to, value, old, new) orelse
+        return null;
+    return if (try goal.reached(arena, moved)) moved else null;
+}
+
+/// What a renamed document must read back as.
+const Goal = struct {
+    format: Format,
+    before: Value,
+    expected: Value,
+
+    fn reached(goal: Goal, arena: Allocator, text: []const u8) Allocator.Error!bool {
+        var actual = goal.format.parse(arena, text, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.SyntaxError => return false,
+        };
+        // Whether the table the key left stays, empty, is up to the format.
+        var expected = try goal.expected.clone(arena);
+        pruneEmptied(goal.before, &expected);
+        pruneEmptied(goal.before, &actual);
+        return same(actual, expected);
+    }
+};
+
+/// Removes from `new` the tables that are empty now and were not in `old`.
+pub fn pruneEmptied(old: Value, new: *Value) void {
+    if (old != .table or new.* != .table) return;
+    var i = new.table.count();
+    while (i > 0) {
+        i -= 1;
+        const was = old.table.get(new.table.keys()[i]) orelse continue;
+        if (was != .table or was.table.count() == 0) continue;
+        const now = &new.table.values()[i];
+        pruneEmptied(was, now);
+        if (now.* == .table and now.table.count() == 0) new.table.orderedRemoveAt(i);
+    }
+}
+
+/// `value` as `format` reads it back after `apply` puts it in a document; null when the
+/// format cannot hold it.
+pub fn asStored(arena: Allocator, format: Format, value: Value) Allocator.Error!?Value {
+    return switch (format) {
+        .kdl, .hcl, .csv, .tsv, .plist => try asRead(arena, format, value),
+        else => readBack(arena, format, value),
+    };
+}
+
 /// `Value.eql`, except that NaN equals NaN: an edit elsewhere in a file holding `nan`
 /// leaves it as it was.
-fn same(a: Value, b: Value) bool {
+pub fn same(a: Value, b: Value) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         .float => |x| x == b.float or (std.math.isNan(x) and std.math.isNan(b.float)),
@@ -1998,6 +2084,376 @@ fn removeSpans(
     return cut(arena, source, try tidyRemoval(arena, source, outer.items, markers, false));
 }
 
+// -- Renaming --------------------------------------------------------------------------
+
+/// Rewrites the names on the lines of `from`, leaving the lines where they are:
+/// `a.b = 1` as `a.c = 1`, and in TOML, INI, and dotenv, whose lines hold whole paths,
+/// `[a]` as `[x.y]` and `b = 1` as `x.b = 1` too.
+fn rekey(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+    from: []const []const u8,
+    to: []const []const u8,
+) EditError![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    var made = false;
+    const failed = struct {
+        fn f(err: anytype) EditError {
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.Unsupported;
+        }
+    }.f;
+    switch (format) {
+        .csv, .tsv => return error.Unsupported,
+        inline .toml, .ini => |tag| {
+            const codec = if (tag == .toml) toml else ini;
+            const all = codec.spans(arena, source) catch |err| return failed(err);
+            var section: []const []const u8 = &.{};
+            for (all) |span| {
+                const under = span.path.len >= from.len and
+                    segmentsEql(span.path[0..from.len], from);
+                const base = if (span.kind == .header) 0 else section.len;
+                if (span.kind == .header) section = span.path;
+                // Below a header that says it.
+                if (!under or from.len <= base) continue;
+                if (to.len <= base or !segmentsEql(from[0..base], to[0..base])) {
+                    return error.Unsupported;
+                }
+                var name: std.Io.Writer.Allocating = .init(arena);
+                var first = true;
+                const parts = [_][]const []const u8{ to[base..], span.path[from.len..] };
+                var depth = from.len;
+                for (parts, 0..) |part, p| for (part) |segment| {
+                    if (p == 1) {
+                        depth += 1;
+                        // An index of an array of tables is not spelled in a header.
+                        if (tag == .toml and span.kind == .header and
+                            isIndexAfterArray(source, all, span.path[0..depth])) continue;
+                    }
+                    if (!first) name.writer.writeByte('.') catch return error.OutOfMemory;
+                    first = false;
+                    if (tag == .toml) {
+                        toml.writeKey(&name.writer, segment) catch return error.Unsupported;
+                    } else if (span.kind == .header) {
+                        path.writeSegment(&name.writer, segment) catch return error.OutOfMemory;
+                    } else {
+                        // One name to a line.
+                        if (part.len != 1 or !ini.isPlainKey(segment)) return error.Unsupported;
+                        name.writer.writeAll(segment) catch return error.OutOfMemory;
+                    }
+                };
+                const range: [2]usize = if (span.kind == .header) header: {
+                    const open = std.mem.indexOfScalarPos(u8, source, span.start, '[').?;
+                    const start = std.mem.indexOfNonePos(u8, source, open, "[ \t") orelse
+                        return error.Unsupported;
+                    // shortcut: a `]` in a quoted name of a header declines, scan its quotes to
+                    // take one.
+                    const end = std.mem.indexOfScalarPos(u8, source, start, ']') orelse
+                        return error.Unsupported;
+                    break :header .{
+                        start,
+                        start + std.mem.trimEnd(u8, source[start..end], " \t").len,
+                    };
+                } else .{
+                    std.mem.indexOfNonePos(u8, source, span.start, " \t").?,
+                    nameEnd(source, span.start, span.value_start),
+                };
+                try out.appendSlice(arena, source[at..range[0]]);
+                try out.appendSlice(arena, name.written());
+                at = range[1];
+                made = true;
+            }
+        },
+        .dotenv => {
+            const joined = try std.mem.join(arena, ".", from);
+            const all = dotenv.spans(arena, source) catch |err| return failed(err);
+            for (all) |span| {
+                if (!std.mem.startsWith(u8, span.path, joined)) continue;
+                const rest = span.path[joined.len..];
+                if (rest.len > 0 and rest[0] != '.') continue;
+                var start = std.mem.indexOfNonePos(u8, source, span.start, " \t").?;
+                if (std.mem.startsWith(u8, source[start..], "export ")) {
+                    start = std.mem.indexOfNonePos(u8, source, start + "export ".len, " \t").?;
+                }
+                var name: std.Io.Writer.Allocating = .init(arena);
+                for (to, 0..) |segment, i| {
+                    if (i > 0) name.writer.writeAll("__") catch return error.OutOfMemory;
+                    dotenv.writeName(&name.writer, segment) catch return error.OutOfMemory;
+                }
+                var segments = std.mem.tokenizeScalar(u8, rest, '.');
+                while (segments.next()) |segment| {
+                    name.writer.writeAll("__") catch return error.OutOfMemory;
+                    dotenv.writeName(&name.writer, segment) catch return error.OutOfMemory;
+                }
+                try out.appendSlice(arena, source[at..start]);
+                try out.appendSlice(arena, name.written());
+                at = nameEnd(source, start, span.value_start);
+                made = true;
+            }
+        },
+        // One name to an entry, whose table is above it.
+        inline else => |tag| {
+            const last = from.len - 1;
+            if (from.len != to.len or !segmentsEql(from[0..last], to[0..last])) {
+                return error.Unsupported;
+            }
+            const all = switch (tag) {
+                .yaml => yaml.spans(arena, source),
+                .json => json.spans(arena, source, false),
+                .jsonc => json.spans(arena, source, true),
+                .zon => zon.spans(arena, source),
+                .kdl => kdl.spans(arena, source),
+                .hcl => hcl.spans(arena, source),
+                .plist => plist.spans(arena, source),
+                else => comptime unreachable,
+            } catch |err| return failed(err);
+            for (all) |span| {
+                if (!segmentsEql(span.path, from)) continue;
+                if (@hasField(@TypeOf(span), "fields") and span.kind != .field) continue;
+                if (@hasField(@TypeOf(span), "container") and span.kind == .item) {
+                    return error.Unsupported;
+                }
+                const start = span.start + if (tag == .yaml) span.indent else 0;
+                if (start < at) return error.Unsupported;
+                const end = start + (entryNameLen(tag, source[start..]) orelse
+                    return error.Unsupported);
+                try out.appendSlice(arena, source[at..start]);
+                try out.appendSlice(arena, try entryName(arena, tag, to[last]));
+                at = end;
+                made = true;
+            }
+        },
+    }
+    if (!made) return error.Unsupported;
+    try out.appendSlice(arena, source[at..]);
+    return out.items;
+}
+
+/// The end of the name before `=` or `:` and a value at `value_start`.
+fn nameEnd(source: []const u8, start: usize, value_start: usize) usize {
+    const before = std.mem.trimEnd(u8, source[start..value_start], " \t");
+    return start + std.mem.trimEnd(u8, before[0..before.len -| 1], " \t").len;
+}
+
+/// How long the name that starts `text`, an entry, is.
+fn entryNameLen(format: Format, text: []const u8) ?usize {
+    const quoted_at: usize = if (std.mem.startsWith(u8, text, ".@\"")) 2 else 0;
+    if (text.len > quoted_at and (text[quoted_at] == '"' or text[quoted_at] == '\'')) {
+        return quotedEnd(text[0..], quoted_at);
+    }
+    return switch (format) {
+        .plist => (std.mem.indexOf(u8, text, "</key>") orelse return null) + "</key>".len,
+        // The first `:` that ends a plain key: one with a blank, or nothing, after it.
+        .yaml => for (text, 0..) |c, i| {
+            if (c == '\n') break null;
+            if (c == ':' and (i + 1 == text.len or std.ascii.isWhitespace(text[i + 1]))) {
+                break std.mem.trimEnd(u8, text[0..i], " \t").len;
+            }
+        } else null,
+        // `(type)name` is not one this rewrites.
+        .kdl => if (text[0] == '(') null else std.mem.indexOfAny(u8, text, " \t\r\n={};\\") orelse
+            text.len,
+        else => std.mem.indexOfAny(u8, text, " \t\r\n=:{") orelse text.len,
+    };
+}
+
+fn entryName(arena: Allocator, format: Format, name: []const u8) EditError![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    (switch (format) {
+        .yaml => yaml.writeString(w, name),
+        .json, .jsonc => json.writeString(w, name),
+        .zon => zon.writeFieldName(w, name),
+        .kdl => return kdlName(arena, name),
+        .hcl => if (hcl.isName(name)) w.writeAll(name) else error.Unrepresentable,
+        .plist => plist.writeElement(w, "key", name),
+        else => unreachable,
+    }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else error.Unsupported;
+    return out.written();
+}
+
+/// Removes the entry at `from` and sets `to` to its value, with its comments. A table goes
+/// an entry at a time.
+fn moveEntry(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+    from: []const u8,
+    to: []const u8,
+    value: Value,
+    old: []const []const u8,
+    new: []const []const u8,
+) Allocator.Error!?[]const u8 {
+    if (value == .table and value.table.count() > 0) {
+        var text = source;
+        var it = value.table.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            text = try moveEntry(
+                arena,
+                format,
+                text,
+                try path.join(arena, from, key),
+                try path.join(arena, to, key),
+                entry.value_ptr.*,
+                try std.mem.concat(arena, []const u8, &.{ old, &.{key} }),
+                try std.mem.concat(arena, []const u8, &.{ new, &.{key} }),
+            ) orelse return null;
+        }
+        return text;
+    }
+    const comments = try commentsAt(arena, format, source, old);
+    // Alone in its table, it takes the table with it: an empty one may have no place.
+    var left = old.len;
+    const tree = format.parse(arena, source, null) catch return null;
+    while (left > 1) : (left -= 1) {
+        const table = lookupSegments(tree, old[0 .. left - 1]) orelse return null;
+        if (table != .table or table.table.count() > 1) break;
+        // Not one the new key goes in.
+        if (new.len >= left and segmentsEql(old[0 .. left - 1], new[0 .. left - 1])) break;
+    }
+    var gone: std.Io.Writer.Allocating = .init(arena);
+    for (old[0..left], 0..) |segment, i| {
+        if (i > 0) gone.writer.writeByte('.') catch return error.OutOfMemory;
+        path.writeSegment(&gone.writer, segment) catch return error.OutOfMemory;
+    }
+    const without = try apply(arena, format, source, .{ .unset = gone.written() }) orelse
+        return null;
+    const set: Edit = .{ .set = .{ .key = to, .value = value } };
+    const text = try apply(arena, format, without, set) orelse return null;
+    if (comments.above.len == 0 and comments.after.len == 0) return text;
+    const place = try entryLines(arena, format, text, new) orelse return text;
+    const start = lineStartAt(text, place[0]);
+    // Two entries on one line have no line above for either.
+    if (std.mem.trim(u8, text[start..place[0]], " \t").len > 0) return text;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, text[0..start]);
+    const indent = indentOf(text[start..]);
+    for (comments.above) |line| {
+        try out.appendSlice(arena, indent);
+        try out.appendSlice(arena, line);
+        try out.appendSlice(arena, lineBreak(text));
+    }
+    const above = out.items.len;
+    const line_end = std.mem.indexOfAnyPos(u8, text, place[1], "\r\n") orelse text.len;
+    try out.appendSlice(arena, text[start..line_end]);
+    if (comments.after.len > 0) {
+        try out.append(arena, ' ');
+        try out.appendSlice(arena, comments.after);
+    }
+    try out.appendSlice(arena, text[line_end..]);
+    const want = format.parse(arena, text, null) catch return null;
+    // A comment that would be read as something else stays behind.
+    if (try readsAs(arena, format, out.items, want)) return out.items;
+    const lines = try std.mem.concat(arena, u8, &.{ out.items[0..above], text[start..] });
+    return if (try readsAs(arena, format, lines, want)) lines else text;
+}
+
+fn readsAs(arena: Allocator, format: Format, text: []const u8, want: Value) Allocator.Error!bool {
+    const tree = format.parse(arena, text, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return false,
+    };
+    return same(tree, want);
+}
+
+/// What a line comment starts with; for a property list, any comment.
+fn commentMarkers(format: Format) []const []const u8 {
+    return switch (format) {
+        .toml, .yaml, .dotenv => &.{"#"},
+        .ini => &.{ ";", "#" },
+        .jsonc, .zon, .kdl => &.{"//"},
+        .hcl => &.{ "#", "//" },
+        .plist => &.{"<!--"},
+        .json, .csv, .tsv => &.{},
+    };
+}
+
+const Comments = struct {
+    /// The comment lines directly above, without their indentation.
+    above: []const []const u8 = &.{},
+    /// The comment after the entry on its line.
+    after: []const u8 = "",
+};
+
+/// The comments removing the entry at `key` takes with it (`tidyRemoval`).
+fn commentsAt(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+    key: []const []const u8,
+) Allocator.Error!Comments {
+    const markers = commentMarkers(format);
+    const place = try entryLines(arena, format, source, key) orelse return .{};
+    var start = lineStartAt(source, place[0]);
+    if (std.mem.trim(u8, source[start..place[0]], " \t").len > 0) return .{};
+    const startsComment = struct {
+        fn f(text: []const u8, all: []const []const u8) bool {
+            for (all) |marker| if (std.mem.startsWith(u8, text, marker)) return true;
+            return false;
+        }
+    }.f;
+    var above: std.ArrayList([]const u8) = .empty;
+    while (start > bomLength(source)) {
+        const previous = lineStartBefore(source, start);
+        const line = std.mem.trim(u8, source[previous..start], " \t\r\n");
+        if (!startsComment(line, markers)) break;
+        try above.insert(arena, 0, line);
+        start = previous;
+    }
+    const line_end = std.mem.indexOfScalarPos(u8, source, place[1], '\n') orelse source.len;
+    const rest = std.mem.trim(u8, source[place[1]..line_end], " \t\r,;");
+    return .{ .above = above.items, .after = if (startsComment(rest, markers)) rest else "" };
+}
+
+/// Where the entry at `key` starts, past its line's indentation, and where its value ends.
+fn entryLines(
+    arena: Allocator,
+    format: Format,
+    source: []const u8,
+    key: []const []const u8,
+) Allocator.Error!?[2]usize {
+    switch (format) {
+        .csv, .tsv => return null,
+        inline else => |tag| {
+            const all = switch (tag) {
+                .toml => toml.spans(arena, source),
+                .ini => ini.spans(arena, source),
+                .dotenv => dotenv.spans(arena, source),
+                .yaml => yaml.spans(arena, source),
+                .json => json.spans(arena, source, false),
+                .jsonc => json.spans(arena, source, true),
+                .zon => zon.spans(arena, source),
+                .kdl => kdl.spans(arena, source),
+                .hcl => hcl.spans(arena, source),
+                .plist => plist.spans(arena, source),
+                .csv, .tsv => comptime unreachable,
+            } catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.SyntaxError => return null,
+            };
+            const joined = if (tag == .dotenv) try std.mem.join(arena, ".", key) else {};
+            // The last, which is the one that counts where a key may repeat.
+            var i = all.len;
+            while (i > 0) {
+                i -= 1;
+                const span = all[i];
+                const found = if (tag == .dotenv)
+                    std.mem.eql(u8, span.path, joined)
+                else
+                    segmentsEql(span.path, key);
+                if (!found or span.value_end == 0) continue;
+                if (@hasField(@TypeOf(span), "container") and span.kind != .entry) return null;
+                const start = std.mem.indexOfNonePos(u8, source, span.start, " \t") orelse
+                    span.start;
+                return .{ start, span.value_end };
+            }
+            return null;
+        },
+    }
+}
+
 // -- Text ------------------------------------------------------------------------------
 
 /// The start of the line `at` is on.
@@ -3360,4 +3816,105 @@ test "reformat dotenv keeps comments and values" {
         \\export A=${DB__HOST}
         \\
     );
+}
+
+fn expectRename(
+    format: Format,
+    source: []const u8,
+    from: []const u8,
+    to: []const u8,
+    expected: ?[]const u8,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const actual = try rename(arena.allocator(), format, source, from, to);
+    if (expected) |text| {
+        try testing.expectEqualStrings(text, actual orelse return error.Declined);
+    } else if (actual) |text| {
+        std.debug.print("expected a refusal, found:\n{s}\n", .{text});
+        return error.TestExpectedEqual;
+    }
+}
+
+test "rename rewrites the key where it is" {
+    try expectRename(
+        .toml,
+        "# top\nport  =  80 # why\n[a]\nb.c = 1\n[a.b.d]\nx = 1\n[[a.b.e]]\ny = 1\n",
+        "a.b",
+        "a.\"n w\"",
+        "# top\nport  =  80 # why\n[a]\n\"n w\".c = 1\n[a.\"n w\".d]\nx = 1\n" ++
+            "[[a.\"n w\".e]]\ny = 1\n",
+    );
+    try expectRename(
+        .toml,
+        "# all\n[ log ] # l\nlevel = 1\n",
+        "log",
+        "sys.log",
+        "# all\n[ sys.log ] # l\nlevel = 1\n",
+    );
+    // Before any header, a dotted key does.
+    try expectRename(.toml, "port = 80 # c\n", "port", "server.port", "server.port = 80 # c\n");
+    try expectRename(.yaml, "# n\nport:   80  # w\nz: 1\n", "port", "p", "# n\np:   80  # w\nz: 1\n");
+    try expectRename(.yaml, "a:\n  # n\n  'b': [1]\n", "a.b", "a.c", "a:\n  # n\n  c: [1]\n");
+    try expectRename(.json, "{ \"a\": {\"b\" : 1} }", "a.b", "a.c", "{ \"a\": {\"c\" : 1} }");
+    try expectRename(
+        .jsonc,
+        "{\n  // n\n  \"a\": 1, // w\n}\n",
+        "a",
+        "b",
+        "{\n  // n\n  \"b\": 1, // w\n}\n",
+    );
+    try expectRename(
+        .zon,
+        ".{\n    // n\n    .a = 1, // w\n}\n",
+        "a",
+        "b c",
+        ".{\n    // n\n    .@\"b c\" = 1, // w\n}\n",
+    );
+    try expectRename(.ini, "; n\n[a]\nb = 1\n", "a.b", "a.c", "; n\n[a]\nc = 1\n");
+    try expectRename(.ini, "; n\n[a]\nb = 1\n", "a", "x", "; n\n[x]\nb = 1\n");
+    try expectRename(
+        .dotenv,
+        "# n\nexport PORT=80 # w\n",
+        "port",
+        "server.port",
+        "# n\nexport SERVER__PORT=80 # w\n",
+    );
+    try expectRename(.kdl, "// n\nport 80 // w\n", "port", "p", "// n\np 80 // w\n");
+    try expectRename(.hcl, "# n\nport = 80 # w\n", "port", "p", "# n\np = 80 # w\n");
+    // Windows' line endings and a byte order mark stay.
+    const bom = "\xef\xbb\xbf";
+    try expectRename(.yaml, bom ++ "a: 1\r\nb: 2\r\n", "a", "c", bom ++ "c: 1\r\nb: 2\r\n");
+}
+
+test "rename to another table takes the comments along" {
+    try expectRename(
+        .toml,
+        "# p\n# q\nport = 80 # c\n\n[server]\nhost = 'h'\n",
+        "port",
+        "server.port",
+        "[server]\nhost = 'h'\n# p\n# q\nport = 80 # c\n",
+    );
+    try expectRename(
+        .yaml,
+        "# p\nport: 80 # c\nserver:\n  host: h\n",
+        "port",
+        "server.port",
+        "server:\n  host: h\n  # p\n  port: 80 # c\n",
+    );
+    try expectRename(
+        .jsonc,
+        "{\n  // p\n  \"port\": 80, // c\n  \"server\": {\n    \"host\": \"h\"\n  }\n}\n",
+        "port",
+        "server.port",
+        "{\n  \"server\": {\n    \"host\": \"h\",\n    // p\n    \"port\": 80 // c\n  }\n}\n",
+    );
+}
+
+test "rename refuses a key that is not there, and one that is" {
+    try expectRename(.toml, "a = 1\n", "b", "c", null);
+    try expectRename(.toml, "a = 1\nb = 2\n", "a", "b", null);
+    try expectRename(.toml, "a = 1\nb = 2\n", "a", "b.c", null);
+    try expectRename(.toml, "a = ", "a", "b", null);
+    try expectRename(.csv, "a,b\n1,2\n", "0.a", "0.c", null);
 }

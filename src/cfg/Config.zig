@@ -48,6 +48,7 @@ const yaml = @import("yaml.zig");
 const ini = @import("ini.zig");
 const locator = @import("locate.zig");
 const edit = @import("edit.zig");
+const migrate = @import("migrate.zig");
 const toml = @import("toml.zig");
 
 const Config = @This();
@@ -169,6 +170,8 @@ secret_commands: ?*const SecretCommandOptions = null,
 fetch_command: ?*const @TypeOf(secret_command.fetch) = null,
 /// `${name:argument}` resolvers that are not secrets (`addResolver`).
 resolvers: std.StringArrayHashMapUnmanaged(SecretProvider) = .empty,
+/// How files of earlier versions are read (`useMigrations`).
+migrations: ?migrate.Reading = null,
 /// The top-level key listing files to include (`useIncludes`); null when off.
 include_key: ?[]const u8 = null,
 /// Opens encrypted files (`usePassphrase`). Borrowed, not copied.
@@ -197,6 +200,8 @@ const FileSource = struct {
     /// Loaded through another file's include: `reload` reaches it from that file again,
     /// or not at all if the file no longer includes it.
     included: bool = false,
+    /// From an earlier version, and brought up to date in `tree` alone (`useMigrations`).
+    behind: bool = false,
     /// The file's size, modification time and inode when read, for `changed`.
     stamp: ?Stamp = null,
     /// The text parsed, to point at keys in it (`locateDiagnostic`); empty when it was
@@ -591,6 +596,11 @@ pub const LoadError = Io.Dir.ReadFileAllocError || error{
     InvalidInclude,
     /// A `Source` failed; `diag` names it and the error.
     SourceFailed,
+    /// With `useMigrations`: a file whose version is not a number, is newer than the last
+    /// migration's, or that a migration fails on. `diag` names the file and says why.
+    InvalidVersion,
+    TooNew,
+    MigrationFailed,
     /// An encrypted file, and no passphrase was given (`usePassphrase`).
     PassphraseRequired,
     /// An encrypted file the passphrase does not open, or one that was changed.
@@ -694,7 +704,7 @@ fn loadIncluding(
         if (diag) |d| d.* = .{ .key = config.include_key.?, .message = cycle.items };
         return error.IncludeCycle;
     }
-    var file = try config.readFile(io, dir, file_path, format, diag);
+    var file = try config.readFile(io, dir, file_path, format, out.items.len > 0, diag);
     errdefer file.arena.deinit();
     file.included = chain.items.len > 0;
     if (config.include_key) |key| if (file.tree.table.fetchOrderedRemove(key)) |entry| {
@@ -731,13 +741,69 @@ pub fn useIncludes(config: *Config, key: []const u8) Allocator.Error!void {
     config.include_key = try config.arena.allocator().dupe(u8, key);
 }
 
-/// Reads and parses one file into a new `FileSource`.
+/// Reads files written for earlier versions as if they were written for this one: each file
+/// loaded from here on (`loadFile`, `loadVariants`, `loadDir`, and what they include) goes
+/// through `migrations` in memory, by the version it says it has, before its secrets are
+/// expanded. The files stay as they are: `cfg.migrate.plan` says what to write. One newer
+/// than the last migration is `error.TooNew`. The version key itself is taken out, so the
+/// settings type need not have it; `setInFile` gives a file without one the current
+/// version, and refuses a file that is behind. `migrations` is borrowed.
+///
+/// Text and sources (`loadText`, `loadReader`, `loadFrom`) are the program's own and are not
+/// migrated, nor are environment variables and flags: bind an old name to a new key
+/// (`bindEnv`).
+pub fn useMigrations(
+    config: *Config,
+    migrations: []const migrate.Migration,
+    options: migrate.Options,
+) void {
+    config.migrations = .{ .migrations = migrations, .options = options };
+}
+
+/// Brings `tree`, read from `file`, up to date (`useMigrations`). `partial` says it is laid
+/// over others. Returns whether the file is behind.
+fn bringUp(
+    config: *Config,
+    a: Allocator,
+    tree: *Value,
+    file: []const u8,
+    partial: bool,
+    diag: ?*Diagnostic,
+) (error{ InvalidVersion, TooNew, MigrationFailed } || Allocator.Error)!bool {
+    var reading = config.migrations orelse return false;
+    const options = &reading.options;
+    options.profiles_key = options.profiles_key orelse config.profiles_key;
+    return reading.read(reading, a, tree, partial, diag) catch |err| {
+        // The file's arena goes with the failure.
+        if (diag) |d| {
+            const m = config.messages();
+            d.* = .{
+                .key = try m.dupe(u8, d.key),
+                .message = try m.dupe(u8, d.message),
+                .file = try m.dupe(u8, file),
+            };
+        }
+        return switch (err) {
+            error.NotATable => unreachable, // `parseSource` checked.
+            else => |e| e,
+        };
+    };
+}
+
+/// Whether `tree` names files to include, which are loaded below it.
+fn includesFiles(config: *const Config, tree: Value) bool {
+    const value = tree.table.get(config.include_key orelse return false) orelse return false;
+    return value != .array or value.array.items.len > 0;
+}
+
+/// Reads and parses one file into a new `FileSource`; `over` says others are below it.
 fn readFile(
     config: *Config,
     io: Io,
     dir: Io.Dir,
     file_path: []const u8,
     format: ?Format,
+    over: bool,
     diag: ?*Diagnostic,
 ) LoadError!FileSource {
     // An encrypted file names its format inside; `app.toml.enc` is decided on reading.
@@ -784,6 +850,8 @@ fn readFile(
         };
         return err;
     };
+    const partial = over or config.includesFiles(tree);
+    const behind = try config.bringUp(a, &tree, file_path, partial, diag);
     if (plaintext != null) {
         // Parsers may borrow strings from the text, which is about to be wiped.
         tree = try tree.clone(a);
@@ -804,6 +872,7 @@ fn readFile(
         .from = .{ .file = dir },
         .stamp = stamp,
         .text = source,
+        .behind = behind,
     };
 }
 
@@ -1259,11 +1328,24 @@ fn editFile(
         if (diag) |d| d.file = name;
         return err;
     };
-    switch (change) {
+    const over = if (index) |i| i > 0 else config.files.items.len > 0;
+    var changes: []const edit.Edit = &.{change};
+    if (config.migrations) |reading| if (tree == .table) {
+        // What is written is of this version, so the file must be, or say, no other.
+        if (reading.missingVersion(tree)) |version| {
+            changes = try s.dupe(edit.Edit, &.{ change, version });
+        }
+        var current = try tree.clone(s);
+        const behind = try config.bringUp(s, &current, name, over, diag);
+        if (behind and tree.table.count() > 0) {
+            return config.notEditable(diag, name, "from an earlier version: migrate it first");
+        }
+    };
+    for (changes) |each| switch (each) {
         .set => |set_| try tree.put(s, set_.key, set_.value),
         .unset => |k| if (!tree.remove(k)) return false,
-    }
-    const edited = try edit.apply(s, format, source, change) orelse edited: {
+    };
+    const edited = try edit.applyAll(s, format, source, changes) orelse edited: {
         // HCL has no writer to fall back on.
         if (format == .hcl) return config.notEditable(diag, name, "hcl cannot make this change: " ++
             "only literal attributes are set or removed, in place");
@@ -1291,7 +1373,7 @@ fn editFile(
         break :edited out.written();
     };
     // In place of the file as loaded, to decode and to keep if it is written.
-    var fresh = try config.fileFromText(io, dir, name, format, edited, diag);
+    var fresh = try config.fileFromText(io, dir, name, format, edited, over, diag);
     var displaced: ?FileSource = null;
     if (index) |i| {
         fresh.included = config.files.items[i].included;
@@ -1310,7 +1392,7 @@ fn editFile(
     }
     try config.rebuildFiles();
     try config.checkAt(X, s, change, name, diag);
-    try writeFileKeeping(io, dir, name, edited);
+    try replaceFile(io, dir, name, edited);
     const slot = &config.files.items[index orelse config.files.items.len - 1];
     slot.stamp = stampOf(io, dir, name);
     if (slot.stamp) |*stamp| {
@@ -1420,6 +1502,7 @@ fn fileFromText(
     name: []const u8,
     format: Format,
     text: []const u8,
+    over: bool,
     diag: ?*Diagnostic,
 ) LoadError!FileSource {
     var arena: std.heap.ArenaAllocator = .init(config.gpa);
@@ -1427,6 +1510,7 @@ fn fileFromText(
     const a = arena.allocator();
     const source = try a.dupe(u8, text);
     var tree = try config.parseSource(a, source, format, diag);
+    const behind = try config.bringUp(a, &tree, name, over, diag);
     try config.expandSecrets(io, a, &tree, diag);
     // shortcut: the files it includes stay as loaded; `reload` follows a changed include.
     if (config.include_key) |key| _ = tree.table.orderedRemove(key);
@@ -1438,22 +1522,33 @@ fn fileFromText(
         .format = format,
         .from = .{ .file = dir },
         .text = source,
+        .behind = behind,
     };
 }
 
-/// Replaces `name` in `dir` with `bytes` atomically, keeping its permissions, or creates
-/// it and its directories.
-fn writeFileKeeping(
+/// What `replaceFile` can fail with.
+pub const ReplaceError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
+    Io.File.Atomic.ReplaceError;
+
+/// Internal, for `migrate`: replaces `name` in `dir` (what it links to, for a link) with
+/// `bytes` atomically, keeping its permissions, or creates it and its directories.
+pub fn replaceFile(
     io: Io,
     dir: Io.Dir,
     name: []const u8,
     bytes: []const u8,
-) (Io.Dir.CreateFileAtomicError || Io.File.Writer.Error || Io.File.Atomic.ReplaceError)!void {
-    const permissions = if (dir.statFile(io, name, .{})) |stat|
-        stat.permissions
-    else |_|
-        Io.File.Permissions.default_file;
-    var atomic = try dir.createFileAtomic(io, name, .{
+) ReplaceError!void {
+    // A link, as dotfile managers make, stays one: the file it leads to is replaced.
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const target = if (dir.realPathFile(io, name, &buffer)) |n| buffer[0..n] else |err| name: {
+        keepCancel(io, err);
+        break :name name;
+    };
+    const permissions = if (dir.statFile(io, name, .{})) |stat| stat.permissions else |err| new: {
+        keepCancel(io, err);
+        break :new Io.File.Permissions.default_file;
+    };
+    var atomic = try dir.createFileAtomic(io, target, .{
         .permissions = permissions,
         .make_path = true,
         .replace = true,
@@ -2755,8 +2850,8 @@ pub fn writeExplained(config: *Config, w: *Io.Writer) (Allocator.Error || Io.Wri
     try w.writeAll("```\n");
 }
 
-/// Whether `key` is a secret or under one.
-fn underSecret(config: *const Config, key: []const u8) bool {
+/// Internal, for `migrate`: whether `key` is a secret or under one.
+pub fn underSecret(config: *const Config, key: []const u8) bool {
     for (config.secrets.keys()) |secret| {
         if (key.len < secret.len) continue;
         const head = key[0..secret.len];
@@ -5326,6 +5421,23 @@ const EditSettings = settings_.settings(struct {
 }, field.Set(.{field.Spec(EditServer){ .fields = .{
     .port = .{ .checks = &.{.min(1024)} },
 } }}), .{});
+
+test "setInFile writes through a symbolic link" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "dotfiles");
+    try tmp.dir.writeFile(io, .{ .sub_path = "dotfiles/app.toml", .data = "port = 1\n" });
+    try tmp.dir.symLink(io, "dotfiles/app.toml", "app.toml", .{});
+    var config: Config = .init(testing.allocator);
+    defer config.deinit();
+    try config.loadFile(io, tmp.dir, "app.toml", null, null);
+    try config.setInFile(io, struct { port: u16 = 0 }, "port", 2, .{}, null);
+    const text = try tmp.dir.readFileAlloc(io, "dotfiles/app.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("port = 2\n", text);
+}
 
 /// Loads `name` holding `text` from a temporary directory, sets `server.port` to 9090 in
 /// it, and checks the file then holds `expected` and the configuration reads it.

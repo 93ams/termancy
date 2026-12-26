@@ -11,6 +11,8 @@
 //! - allocation failure at any point is `error.OutOfMemory`;
 //! - an in-place edit (`edit.apply`) of any document either declines or reads back as the
 //!   change describes, and changing a scalar of a written TOML document always succeeds;
+//! - a document migrated in place (`migrate.document`) reads back as its tree migrated, and
+//!   the second time nothing changes;
 //! - nesting far past `max_depth` is an error, not a stack overflow;
 //! - reformatting is idempotent;
 //! - any parsed tree decodes into a struct or fails with a diagnostic, and what decodes
@@ -39,6 +41,7 @@ const kdl = @import("kdl.zig");
 const csv = @import("csv.zig");
 const plist = @import("plist.zig");
 const edit = @import("edit.zig");
+const migrate = @import("migrate.zig");
 const locate = @import("locate.zig");
 const path = @import("path.zig");
 const decoding = @import("decode.zig");
@@ -896,6 +899,102 @@ test "in-place edits decline or are right" {
     }
 }
 
+fn asList(arena: Allocator, value: Value) anyerror!Value {
+    if (value == .array) return value;
+    var list: Array = .empty;
+    try list.append(arena, value);
+    return .{ .array = list };
+}
+
+/// Migrates `doc` with random steps over its own keys. Returns whether that changed it, in
+/// place; checks the result against migrating the tree.
+fn expectMigrate(format: Format, doc: []const u8, random: std.Random, seed: u64) !bool {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tree = format.parse(arena, doc, null) catch return false;
+    if (tree != .table) return false;
+    var keys: std.ArrayList([]const u8) = .empty;
+    try tree.leafPaths(arena, "", &keys);
+    try keys.appendSlice(arena, tree.table.keys());
+    try keys.appendSlice(arena, &.{ "new", "a.b", "x.\"y z\"", "server.port", "profiles" });
+    var steps: [4]migrate.Step = undefined;
+    for (&steps) |*step| {
+        const from = keys.items[random.uintLessThan(usize, keys.items.len)];
+        const to = if (random.boolean()) sibling: {
+            const dot = std.mem.lastIndexOfScalar(u8, from, '.') orelse break :sibling "moved";
+            break :sibling try std.mem.concat(arena, u8, &.{ from[0 .. dot + 1], "moved" });
+        } else keys.items[random.uintLessThan(usize, keys.items.len)];
+        step.* = switch (random.uintLessThan(u8, 6)) {
+            0, 1, 2 => .{ .rename = .{ .from = from, .to = to } },
+            3 => .{ .remove = from },
+            4 => .{ .set = .{ .key = to, .value = .{ .string = "set" } } },
+            else => .{ .change = .{ .from = from, .to = to, .with = asList } },
+        };
+    }
+    const migrations = [_]migrate.Migration{
+        .{ .to = 2, .steps = steps[0..2] },
+        .{ .to = 3, .steps = steps[2..] },
+    };
+    const options: migrate.Options = .{ .profiles_key = "profiles" };
+    const done = migrate.document(arena, format, doc, &migrations, options, false) catch |err| {
+        switch (err) {
+            error.OutOfMemory, error.SyntaxError, error.NotATable => return err,
+            // Of the document, or of a step that crosses one of its values.
+            error.InvalidVersion, error.TooNew, error.MigrationFailed => return false,
+        }
+    };
+    const text = done.text orelse return false;
+    var expected = try tree.clone(arena);
+    _ = try migrate.run(arena, &expected, &migrations, options);
+    if (std.mem.eql(u8, text, doc)) {
+        // Nothing to do, but for the version, which `run` always writes.
+        if (tree.lookup("schema_version") == null) _ = expected.remove("schema_version");
+    }
+    const read = try edit.asStored(arena, format, expected) orelse expected;
+    const actual = format.parse(arena, text, null) catch |err| {
+        report(format, seed, "the migrated document does not parse", text);
+        return err;
+    };
+    if (!sameValue(actual, read)) {
+        report(format, seed, "the migrated document reads back differently", text);
+        return error.TestUnexpectedResult;
+    }
+    if (std.mem.eql(u8, text, doc)) return false;
+    const again = try migrate.document(arena, format, text, &migrations, options, false);
+    if (!std.mem.eql(u8, again.text orelse "", text)) {
+        report(format, seed, "migrating twice changes it again", text);
+        return error.TestUnexpectedResult;
+    }
+    return true;
+}
+
+test "a document is migrated in place as its tree is, or left alone" {
+    for (formats) |format| {
+        // Lists of rows, which have no keys to migrate.
+        if (format == .csv or format == .tsv) continue;
+        const base: u64 = 0x3d19_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
+        var made: usize = 0;
+        for (0..600) |i| {
+            const seed = base + i;
+            var prng: std.Random.DefaultPrng = .init(seed);
+            const random = prng.random();
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const docs = corpus(format);
+            const sample = docs[random.uintLessThan(usize, docs.len)];
+            const a = arena.allocator();
+            const doc = if (random.boolean()) sample else try mutate(random, a, sample);
+            if (try expectMigrate(format, doc, random, seed)) made += 1;
+        }
+        // HCL's blocks and templates are not moved.
+        testing.expect(made > @as(usize, if (format == .hcl) 50 else 100)) catch |err| {
+            std.debug.print("{t}: {d} made\n", .{ format, made });
+            return err;
+        };
+    }
+}
+
 test "changing a scalar of a written TOML document is done in place" {
     for (0..500) |i| {
         const seed = 0x3d18_0000 + i;
@@ -1510,6 +1609,14 @@ fn fuzzEdit(format: Format, smith: *testing.Smith) anyerror!void {
     _ = try expectEdit(format, doc, prng.random(), seed);
 }
 
+fn fuzzMigrate(format: Format, smith: *testing.Smith) anyerror!void {
+    var buffer: [4096]u8 = undefined;
+    const doc = buffer[0..smith.slice(&buffer)];
+    const seed = smith.value(u64);
+    var prng: std.Random.DefaultPrng = .init(seed);
+    _ = try expectMigrate(format, doc, prng.random(), seed);
+}
+
 fn fuzzReformat(format: Format, smith: *testing.Smith) anyerror!void {
     var buffer: [4096]u8 = undefined;
     const doc = buffer[0..smith.slice(&buffer)];
@@ -1561,6 +1668,42 @@ test "fuzz: edit csv" {
 
 test "fuzz: edit tsv" {
     try testing.fuzz(Format.tsv, fuzzEdit, .{ .corpus = fuzzInputs(.tsv) });
+}
+
+test "fuzz: migrate toml" {
+    try testing.fuzz(Format.toml, fuzzMigrate, .{ .corpus = fuzzInputs(.toml) });
+}
+
+test "fuzz: migrate yaml" {
+    try testing.fuzz(Format.yaml, fuzzMigrate, .{ .corpus = fuzzInputs(.yaml) });
+}
+
+test "fuzz: migrate zon" {
+    try testing.fuzz(Format.zon, fuzzMigrate, .{ .corpus = fuzzInputs(.zon) });
+}
+
+test "fuzz: migrate jsonc" {
+    try testing.fuzz(Format.jsonc, fuzzMigrate, .{ .corpus = fuzzInputs(.jsonc) });
+}
+
+test "fuzz: migrate dotenv" {
+    try testing.fuzz(Format.dotenv, fuzzMigrate, .{ .corpus = fuzzInputs(.dotenv) });
+}
+
+test "fuzz: migrate ini" {
+    try testing.fuzz(Format.ini, fuzzMigrate, .{ .corpus = fuzzInputs(.ini) });
+}
+
+test "fuzz: migrate kdl" {
+    try testing.fuzz(Format.kdl, fuzzMigrate, .{ .corpus = fuzzInputs(.kdl) });
+}
+
+test "fuzz: migrate hcl" {
+    try testing.fuzz(Format.hcl, fuzzMigrate, .{ .corpus = fuzzInputs(.hcl) });
+}
+
+test "fuzz: migrate plist" {
+    try testing.fuzz(Format.plist, fuzzMigrate, .{ .corpus = fuzzInputs(.plist) });
 }
 
 test "fuzz: reformat toml" {
