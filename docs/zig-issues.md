@@ -686,3 +686,21 @@ Go held it until the server's idle timeout.
 
 termancy sets `request.reader.state = .ready` after the head of such an answer
 (`src/sys/http/Client.zig`, `src/sys/distribution/download.zig`, `src/cfg/http.zig`).
+
+## 12. `std.http` panics on a head that ends in `\r\n\n\r\n`
+
+**Labels:** bug, security, lib/std, http
+
+`http.HeadParser` takes `\r\n\n\r\n` for the end of a head (or not: it depends on how the bytes
+fall into its blocks of 16), and `Request.Head.parse` and `Response.Head.parse` accept the
+line that is a lone line feed. `http.HeaderIterator` looks for the empty line that ends the
+headers, which is not there, and takes `.?` of null: a panic, or worse in a build without
+safety. Whoever can connect to a server that calls `iterateHeaders` can stop it so, before any
+authentication, and a server can stop its client.
+
+Found by `zig build fuzz` (`requests to an MCP server`). To reproduce, send
+`"GET / HTTP/1.1\r\nHost: ab\r\n\n\r\n"` to a server that iterates over the headers.
+
+termancy refuses a head that does not end in `\r\n\r\n` before it iterates (`receiveHead` in
+`src/sys/web/Server.zig`; `src/sys/http/Client.zig`, `src/sys/distribution/download.zig`,
+`src/cfg/http.zig`).

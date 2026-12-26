@@ -677,6 +677,19 @@ test "a body is read as it arrives, or not to its end" {
     }
 }
 
+test "a head that ends in no empty line is no answer" {
+    var f: Fixture = undefined;
+    const arena = try f.init(struct {
+        fn answer(g: *Server.Got, _: usize) !void {
+            try g.request.server.out.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\n\r\n");
+            try g.request.server.out.flush();
+        }
+    }.answer);
+    defer f.deinit();
+    f.api.retry.attempts = 1;
+    try testing.expectError(error.RequestFailed, f.api.send(arena, .{ .path = "/" }));
+}
+
 test "a call can be canceled, between attempts too" {
     var f: Fixture = undefined;
     const arena = try f.init(struct {

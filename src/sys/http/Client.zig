@@ -929,6 +929,9 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
     var response = while (true) {
         const response = s.request.receiveHead(&.{}) catch |err|
             return call.failed(causeOf(&s.request, err));
+        // `iterateHeaders` would run past its end (docs/zig-issues.md, issue 12).
+        if (!std.mem.endsWith(u8, response.head.bytes, "\r\n\r\n"))
+            return call.failed(error.HttpHeadersInvalid);
         // 103 Early Hints comes before the answer.
         if (response.head.status.class() != .informational) break response;
     };

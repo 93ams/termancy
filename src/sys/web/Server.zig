@@ -498,6 +498,14 @@ fn serveConnection(
 }
 
 /// A request head read in a task of its own, so that it can be given up on.
+/// `server.receiveHead`, but refuses a head that `iterateHeaders` would run past the end of
+/// (docs/zig-issues.md, issue 12).
+pub fn receiveHead(server: *http.Server) http.Server.ReceiveHeadError!http.Server.Request {
+    const request = try server.receiveHead();
+    if (!std.mem.endsWith(u8, request.head_buffer, "\r\n\r\n")) return error.HttpHeadersInvalid;
+    return request;
+}
+
 const Head = struct {
     server: *http.Server,
     /// Null until the read ends.
@@ -505,7 +513,7 @@ const Head = struct {
     done: Io.Event = .unset,
 
     fn receive(h: *Head, io: Io) void {
-        h.request = h.server.receiveHead();
+        h.request = receiveHead(h.server);
         h.done.set(io);
     }
 };
@@ -632,7 +640,8 @@ test link {
     );
 }
 
-fn takeSlot(sessions: *std.atomic.Value(u32), max: u32) bool {
+/// Counts one more in `sessions`, unless there are `max`.
+pub fn takeSlot(sessions: *std.atomic.Value(u32), max: u32) bool {
     var n = sessions.load(.monotonic);
     while (n < max) n = sessions.cmpxchgWeak(n, n + 1, .acquire, .monotonic) orelse return true;
     return false;
@@ -690,7 +699,7 @@ fn queryValue(query: []const u8, name: []const u8) ?[]const u8 {
 }
 
 /// In time independent of where they differ: both are hashed, and the digests compared.
-fn tokenMatches(want: []const u8, got: ?[]const u8) bool {
+pub fn tokenMatches(want: []const u8, got: ?[]const u8) bool {
     if (want.len == 0) return false;
     const Sha256 = std.crypto.hash.sha2.Sha256;
     var a: [Sha256.digest_length]u8 = undefined;
@@ -702,7 +711,7 @@ fn tokenMatches(want: []const u8, got: ?[]const u8) bool {
 
 /// Whether the page that opens the socket came from this server: `Origin` is the scheme
 /// and `Host` (browsers always send it; without one, no).
-fn sameOrigin(request: *const http.Server.Request) bool {
+pub fn sameOrigin(request: *const http.Server.Request) bool {
     var origin: ?[]const u8 = null;
     var host: ?[]const u8 = null;
     var it = request.iterateHeaders();
@@ -720,7 +729,7 @@ fn sameOrigin(request: *const http.Server.Request) bool {
 }
 
 /// Whether `Host` is `localhost` or an address, port or not: no name DNS could rebind.
-fn hostIsLiteral(request: *const http.Server.Request) bool {
+pub fn hostIsLiteral(request: *const http.Server.Request) bool {
     var it = request.iterateHeaders();
     const value = while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "host")) break h.value;
@@ -831,6 +840,22 @@ test "the page and the socket want the token and this server's origin" {
             return err;
         };
     }
+}
+
+test "a head that ends in no empty line is no request" {
+    const io = testing.io;
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    const config: Config = .{ .handler = echo, .token = "t" };
+    var serving = try io.concurrent(serve, .{ testing.allocator, io, &listener, &config });
+    defer serving.cancel(io) catch {};
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var writer = stream.writer(io, &.{});
+    try writer.interface.writeAll("GET / HTTP/1.1\r\nHost: ab\r\n\n\r\n");
+    var buffer: [64]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    try testing.expectError(error.EndOfStream, reader.interface.takeByte());
 }
 
 test "a session: its size first, data both ways, a resize, and its exit" {

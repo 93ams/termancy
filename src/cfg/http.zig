@@ -253,6 +253,9 @@ pub const Remote = struct {
         var response = while (true) {
             request = h.send(uri, headers_left, condition) catch |err| return h.failed(err);
             const response = request.?.receiveHead(&.{}) catch |err| return h.failed(err);
+            // `iterateHeaders` would run past its end (docs/zig-issues.md, issue 12).
+            if (!std.mem.endsWith(u8, response.head.bytes, "\r\n\r\n"))
+                return h.failed(error.HttpHeadersInvalid);
             switch (response.head.status) {
                 .moved_permanently,
                 .found,
@@ -768,6 +771,33 @@ fn answerNotModified(
     try writer.interface.writeAll("HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n\r\n");
     try io.sleep(.fromSeconds(5), .awake);
     gave_up.store(true, .release);
+}
+
+test "a head that ends in no empty line is no answer" {
+    if (comptime builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var serving = try io.concurrent(struct {
+        fn answer(server: *Io.net.Server, io_: Io) anyerror!void {
+            const stream = try server.accept(io_);
+            defer stream.close(io_);
+            var buffer: [4096]u8 = undefined;
+            var reader = stream.reader(io_, &buffer);
+            while (try reader.interface.takeDelimiter('\n')) |line| if (line.len < 2) break;
+            var writer = stream.writer(io_, &.{});
+            try writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\n\r\n");
+        }
+    }.answer, .{ &listener, io });
+    defer serving.cancel(io) catch {};
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://{f}/", .{listener.socket.address});
+    var remote: Remote = .init(gpa, &client, url, .{});
+    defer remote.deinit();
+    try std.testing.expectError(error.RequestFailed, remote.fetch());
 }
 
 test "a 304 without a length does not wait for the server to hang up" {

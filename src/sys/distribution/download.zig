@@ -104,6 +104,8 @@ pub fn receive(
         error.ReadFailed => readFailure(request),
         else => failure(err),
     };
+    // `iterateHeaders` would run past its end (docs/zig-issues.md, issue 12).
+    if (!std.mem.endsWith(u8, response.head.bytes, "\r\n\r\n")) return error.FetchFailed;
     // It has no body, which std would wait for (docs/zig-issues.md, issue 11).
     if (response.head.status == .not_modified) request.reader.state = .ready;
     // std follows a redirect to plain http too: such a body is never read.
@@ -516,6 +518,8 @@ const Script = struct {
     chunked: bool = false,
     /// Waits this long before answering.
     delay: Io.Duration = .zero,
+    /// Instead of an answer.
+    raw: ?[]const u8 = null,
 };
 
 /// A server on 127.0.0.1 that follows a `Script`, honoring `Range` with `If-Range`.
@@ -562,6 +566,10 @@ const TestServer = struct {
         var request = try server.receiveHead();
         s.requests += 1;
         try io.sleep(s.script.delay, .awake);
+        if (s.script.raw) |bytes| {
+            try server.out.writeAll(bytes);
+            return server.out.flush();
+        }
         if (s.requests <= s.script.failures) {
             const after: [1]http.Header = .{.{
                 .name = "retry-after",
@@ -733,6 +741,14 @@ test "a part whose validator no longer matches is downloaded again from zero" {
     const result = try f.get(.{});
     try testing.expectEqual(0, result.resumed);
     try f.expectOut("0123456789abcdefghij");
+}
+
+test "a head that ends in no empty line is no answer" {
+    var f: Fixture = undefined;
+    var serving = try fixture(&f, .{ .raw = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\n\r\n" });
+    defer f.deinit();
+    defer serving.cancel(testing.io);
+    try testing.expectError(error.FetchFailed, f.get(.{ .retries = 0 }));
 }
 
 test "a 503 is retried" {
