@@ -1,8 +1,9 @@
 //! OpenSSH's `known_hosts`: which host keys belong to which hosts. Lines are
-//! `[@revoked|@cert-authority] patterns keytype base64 [comment]`; patterns are host names, `[host]:port`
-//! for ports other than 22, wildcards (`*`, `?`), negations (`!pattern`), or one hashed
-//! name (`|1|salt|hmac`, as `HashKnownHosts` writes). The key of a `@cert-authority` line
-//! signs the certificates of its hosts (`checkCertificate`), and is never a host's own.
+//! `[@revoked|@cert-authority] patterns keytype base64 [comment]`; patterns are host names,
+//! `[host]:port` for ports other than 22, wildcards (`*`, `?`), negations (`!pattern`), or
+//! one hashed name (`|1|salt|hmac`, as `HashKnownHosts` writes). The key of a
+//! `@cert-authority` line signs the certificates of its hosts (`checkCertificate`), and is
+//! never a host's own.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

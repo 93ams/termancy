@@ -1118,7 +1118,8 @@ test "a program carries the connection (ProxyCommand), and is stopped with it" {
     var buffer: [16]u8 = undefined;
     const text = try tmp.dir.readFile(testing.io, "pid", &buffer);
     const pid = try std.fmt.parseInt(std.posix.pid_t, std.mem.trimEnd(u8, text, "\n"), 10);
-    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, @fromBackingInt(@intCast(0))));
+    const no_signal: std.posix.SIG = @fromBackingInt(@intCast(0));
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, no_signal));
     const missing = [_][]const u8{"/nothing/here"};
     try testing.expectError(
         error.FileNotFound,
@@ -1472,6 +1473,39 @@ test "questions: nobody to answer, a server that asks without end, and too many 
             try testing.expectError(case[2], client);
         }
     }
+}
+
+test "questions: who gave up once is not asked again, though a key was a step on the way" {
+    const msg = transport.msg;
+    var s: Scripted = .{
+        .listener = undefined,
+        .script = struct {
+            fn script(t: *transport.Transport) anyerror!void {
+                _ = try Scripted.expectRequest(t, "none");
+                try Scripted.say(t, .{ msg.userauth_failure, "publickey", false });
+                _ = try Scripted.expectRequest(t, "publickey");
+                const blob = agentKey(1).publicBlob();
+                try Scripted.say(t, .{ msg.userauth_pk_ok, "ssh-ed25519", &blob });
+                _ = try Scripted.expectRequest(t, "publickey");
+                try Scripted.say(t, .{ msg.userauth_failure, "keyboard-interactive", true });
+                _ = try Scripted.expectRequest(t, "keyboard-interactive");
+                try Scripted.say(t, .{ msg.userauth_info_request, "", "", "", 1, "code", false });
+                // Nothing more but the client's leaving.
+                if (t.read()) |m| try testing.expectEqual(msg.disconnect, m[0]) else |_| {}
+            }
+        }.script,
+    };
+    try s.start();
+    defer s.listener.deinit(testing.io);
+    const client = s.connect(.{
+        .user = "hal",
+        .verify_host_key = trust,
+        .identity = .{ .ed25519 = agentKey(1) },
+        .interactive = .{ .answer = Answering.giveUp },
+    });
+    if (client) |c| c.close() else |_| {}
+    try s.future.await(testing.io);
+    try testing.expectError(error.AuthenticationFailed, client);
 }
 
 test "the agent over a Windows named pipe, as OpenSSH's agent listens" {

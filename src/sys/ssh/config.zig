@@ -14,14 +14,17 @@
 //! Followed: `Host` patterns with `!`, `Match` (`all`, `host`, `originalhost`, `user`,
 //! `localuser`, `canonical`, each with `!`), `Include`, `HostName`, `User`, `Port`,
 //! `IdentityFile`, `CertificateFile`, `IdentitiesOnly`, `UserKnownHostsFile`,
-//! `StrictHostKeyChecking`, `ProxyJump`, and `ProxyCommand`; the first value given wins, except that every
-//! `IdentityFile` and `CertificateFile` counts. The tokens `%h %n %p %r %u %d %%` are expanded, and a leading `~/`.
+//! `StrictHostKeyChecking`, `ProxyJump`, and `ProxyCommand`; the first value given wins,
+//! except that every `IdentityFile` and `CertificateFile` counts. The tokens `%h %n %p %r
+//! %u %d %%` are expanded, and a leading `~/`.
 //!
-//! What would send the connection another way and cannot be followed is `error.Unsupported`,
-//! with `Query.problem` saying what and where: `CanonicalizeHostname`, a `Match` that depends on a criterion not evaluated here (`exec`, `final`, `localnetwork`,
-//! ...), and tokens not listed above. Any other option that is not followed is listed in
-//! `Host.ignored`, unless it is known not to change how one connects or whom one trusts
-//! (`LogLevel`, `ServerAliveInterval`, ...). Both only where the option applies to the host.
+//! What would send the connection another way and cannot be followed is
+//! `error.Unsupported`, with `Query.problem` saying what and where: `CanonicalizeHostname`,
+//! a `Match` that depends on a criterion not evaluated here (`exec`, `final`,
+//! `localnetwork`, ...), and tokens not listed above. Any other option that is not followed
+//! is listed in `Host.ignored`, unless it is known not to change how one connects or whom
+//! one trusts (`LogLevel`, `ServerAliveInterval`, ...). Both only where the option applies
+//! to the host.
 //!
 //! OpenSSH also refuses a `~/.ssh/config` that others may write; this does not check.
 
@@ -923,17 +926,22 @@ test "ProxyCommand: tokens put in, the rest left to the shell, names a shell cou
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const text = "ProxyCommand=nc -X \"${X}\" %h %p '%n' %r 100%% # $(x)\nProxyJump b\nHostName h.%h";
+    const text = "ProxyCommand=nc -X \"${X}\" %h %p '%n' %r 100%% # $(x)\n" ++
+        "ProxyJump b\nHostName h.%h";
     const h = try resolveText(arena, text, testQuery("DB"));
     try testing.expectEqualStrings(
         "nc -X \"${X}\" h.db 22 'DB' ann 100% # $(x)",
         h.proxy_command.?,
     );
     try testing.expectEqual(0, h.jumps.len);
-    for ([_][]const u8{
-        "$(touch ran)",     "a;b", "a b", "`x`", "a|b", "a&b", "a>b",   "a'b",    "a\"b", "a\\b", "a\nb",
-        "-oProxyCommand=x", "",    "a*",  "~a",  "#a",  "a!b", "{a,b}", "a\x00b", "$a",
-    }) |name| {
+    // zig fmt: off
+    const unsafe = [_][]const u8{
+        "$(touch ran)", "a;b", "a b", "`x`", "a|b", "a&b", "a>b", "a'b", "a\"b",
+        "a\\b", "a\nb", "-oProxyCommand=x", "", "a*", "~a", "#a", "a!b",
+        "{a,b}", "a\x00b", "$a",
+    };
+    // zig fmt: on
+    for (unsafe) |name| {
         errdefer std.debug.print("{s}\n", .{name});
         const command = "ProxyCommand nc %n";
         try testing.expectError(error.UnsafeName, resolveText(arena, command, testQuery(name)));

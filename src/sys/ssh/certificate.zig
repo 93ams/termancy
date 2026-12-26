@@ -1,17 +1,18 @@
-//! OpenSSH certificates (PROTOCOL.certkeys), first those of users: a key signed by a certificate authority,
-//! for some principals (user names), for a time, under some options, as `ssh-keygen -s ca
-//! -I id -n alice -V +1h key.pub` makes them. A server that trusts the CA (sshd's
-//! `TrustedUserCAKeys`) lets the key in as any of its principals.
+//! OpenSSH certificates (PROTOCOL.certkeys), first those of users: a key signed by a
+//! certificate authority, for some principals (user names), for a time, under some options,
+//! as `ssh-keygen -s ca -I id -n alice -V +1h key.pub` makes them. A server that trusts the
+//! CA (sshd's `TrustedUserCAKeys`) lets the key in as any of its principals.
 //!
 //! `parse` reads certificates of every key kind `keys` knows (Ed25519, ECDSA, RSA), and
-//! `parseLine` the line of a `-cert.pub` file; `Client` logs in with them, and `Server` lets
-//! them in. `Certificate.check` does every check sshd does for a user certificate: its type,
-//! a trusted CA (any key kind `keys` verifies, but not itself a certificate), the CA's
-//! signature over the whole certificate, the user among its principals (an empty list is refused), the validity window, and its
-//! critical options: `force-command` (returned, for the server to run instead) and
-//! `source-address` (checked); any other critical option refuses the certificate. Its
-//! `permit-agent-forwarding`, `permit-port-forwarding`, and `permit-pty` extensions are
-//! returned as `Permits`, which `Server` holds the login to; other extensions are ignored.
+//! `parseLine` the line of a `-cert.pub` file; `Client` logs in with them, and `Server`
+//! lets them in. `Certificate.check` does every check sshd does for a user certificate: its
+//! type, a trusted CA (any key kind `keys` verifies, but not itself a certificate), the
+//! CA's signature over the whole certificate, the user among its principals (an empty list
+//! is refused), the validity window, and its critical options: `force-command` (returned,
+//! for the server to run instead) and `source-address` (checked); any other critical option
+//! refuses the certificate. Its `permit-agent-forwarding`, `permit-port-forwarding`, and
+//! `permit-pty` extensions are returned as `Permits`, which `Server` holds the login to;
+//! other extensions are ignored.
 //!
 //! A host certificate (`ssh-keygen -h -s ca -I id -n db.lan key.pub`) is a server's key
 //! signed the same way, for host names. `known_hosts` decides which authorities are trusted

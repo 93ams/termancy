@@ -121,7 +121,7 @@ const copies = setupServing(" --sftp .") ++
     \\printf 'Host box\n HostName 127.0.0.1\n Port %s\n User alice\n' $port >config
     \\printf ' IdentityFile ~/client\n UserKnownHostsFile %s/known\n' "$dir" >>config
     \\printf ' StrictHostKeyChecking accept-new\n Tunnel yes\n' >>config
-    \\echo 'echo "$1" >ran; exit 0' >proxy
+    \\echo 'echo "$1" >ran; read x; exit 0' >proxy
     \\printf 'Host odd\n User x\n ProxyCommand sh proxy %%h\n' >>config
     \\printf 'Host a* -*\n ProxyCommand touch no; nc %%h\n' >>config
     \\head -c 300000 /dev/urandom >sent
@@ -449,7 +449,8 @@ pub fn main(init: std.process.Init) !void {
         try out.print("{s}: {s} {d}\n", .{ flag, result.stdout, result.status orelse 255 });
     }
     var command_buffer: [256]u8 = undefined;
-    const command = try std.fmt.bufPrint(&command_buffer, "exec ssh -F /dev/null -o BatchMode=yes " ++
+    const command = try std.fmt.bufPrint(&command_buffer, "exec ssh -F /dev/null " ++
+        "-o BatchMode=yes " ++
         "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR " ++
         "-p {d} -W 127.0.0.1:{d} e2e@127.0.0.1", .{ port, port });
     const client = try ssh.Client.connectCommand(gpa, io, &.{ "sh", "-c", command }, .{

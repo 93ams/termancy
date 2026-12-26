@@ -1,10 +1,10 @@
-//! An SSH client: connects over a stream, checks the server's host key (with
-//! `known_hosts` or a function of the caller's; nothing is trusted silently), logs in with
-//! a key, answers to the server's questions, or a password, or several of them where the
-//! server wants several, and opens sessions: commands with their input, output, and exit
-//! status, or shells on a terminal. It also forwards local connections through the server
-//! (`ssh -L`) and the server's to here (`ssh -R`), and reaches further servers through it (`ssh -J`, `connectThrough`), or its
-//! server through a program (`ProxyCommand`, `connectCommand`).
+//! An SSH client: connects over a stream, checks the server's host key (with `known_hosts`
+//! or a function of the caller's; nothing is trusted silently), logs in with a key, answers
+//! to the server's questions, or a password, or several of them where the server wants
+//! several, and opens sessions: commands with their input, output, and exit status, or
+//! shells on a terminal. It also forwards local connections through the server (`ssh -L`)
+//! and the server's to here (`ssh -R`), and reaches further servers through it (`ssh -J`,
+//! `connectThrough`), or its server through a program (`ProxyCommand`, `connectCommand`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
 //! `default_identities`; RSA keys sign with SHA-2 only. A key with a certificate among
@@ -352,6 +352,8 @@ const Login = struct {
     } = .{},
     /// The server accepted something, and wants more.
     stepped: bool = false,
+    /// Whoever answers the server's questions gave up, or was wrong too often.
+    gave_up: bool = false,
 
     /// The most rounds of methods tried, one for each step at most.
     const max_rounds = 8;
@@ -433,7 +435,7 @@ const Login = struct {
     fn interactive(l: *Login) Error!bool {
         const who = l.config.interactive orelse return false;
         for (0..Interactive.max_tries) |_| {
-            if (!l.methods.interactive) return false;
+            if (!l.methods.interactive or l.gave_up) return false;
             const before = l.stepped;
             l.stepped = false;
             defer l.stepped = l.stepped or before;
@@ -455,11 +457,15 @@ const Login = struct {
                 var prompts: [Challenge.max_prompts]Challenge.Prompt = undefined;
                 const challenge = try Challenge.parse(reply, &prompts);
                 if (challenge.prompts.len > 0) asked = true;
-                if (!try l.respond(who, challenge)) return false;
+                if (!try l.respond(who, challenge)) {
+                    l.gave_up = true;
+                    return false;
+                }
             } else return error.ProtocolError;
             // A step taken, or nothing that another answer could change.
             if (l.stepped or !asked) return false;
         }
+        l.gave_up = true;
         return false;
     }
 
@@ -544,8 +550,8 @@ const Login = struct {
     }
 
     /// Logs in with `blob`, a key or a user certificate, if the server takes public keys, and
-    /// this one. Asks first, so that a key is used (and an agent asks its user) only when the server
-    /// would take it.
+    /// this one. Asks first, so that a key is used (and an agent asks its user) only when the
+    /// server would take it.
     fn offer(l: *Login, blob: []const u8, signer: Signer) Error!bool {
         if (!l.methods.publickey) return false;
         const c = l.c;
@@ -826,11 +832,13 @@ fn ask(c: *Client, name: []const u8, f: *const RemoteForward, chosen: ?*RemoteFo
         defer m.lock.unlock(m.io);
         c.answer = .{ .awaited = chosen };
     }
-    try c.transport.send(b.bytes());
+    const sent = c.transport.send(b.bytes());
     m.lock.lockUncancelable(m.io);
     defer m.lock.unlock(m.io);
-    while (c.answer == .awaited and !c.ended) m.changed.waitUncancelable(m.io, &m.lock);
+    // Before returning: `f` may be freed then.
     defer c.answer = .none;
+    try sent;
+    while (c.answer == .awaited and !c.ended) m.changed.waitUncancelable(m.io, &m.lock);
     return if (c.answer == .given) c.answer.given else error.Disconnected;
 }
 
