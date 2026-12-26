@@ -7,13 +7,16 @@ with Zig 0.17.0 (`zig.exe`, through anyzig), not cross-compiled:
 |---|---|
 | `zig build unit` | passes |
 | `zig build examples e2e console` | passes (`console`: ten cases under ConPTY) |
-| `zig build test check` (what CI runs) | passes, `check` cross-compiling from Windows, `aarch64-windows` included |
+| `zig build test check` | passes, `check` cross-compiling from Windows, `aarch64-windows` included |
 
 To rerun from WSL, with a cache on the Windows side:
 
 ```sh
 cmd.exe /c "zig build test check console --summary all --cache-dir %LOCALAPPDATA%\zig-termancy-cache"
 ```
+
+CI runs `zig build test` and `zig build console` on `windows-latest` and `windows-11-arm` for
+every push.
 
 ## Done
 
@@ -126,7 +129,6 @@ What the first native run found, and what changed:
 
 | What | State |
 |---|---|
-| The first CI run | `ci.yml` runs `zig build test` and `zig build console` on `windows-latest`; it has never run. Locally everything above passes |
 | `termancy passkey` elsewhere | `get` uses a USB key under `/dev/hidraw` on Linux (not tried with a real key here); `create` needs Windows Hello, as `ctap` has no makeCredential; macOS has neither |
 | Authenticode signing | the release step has not run: it needs a code-signing certificate in the secrets. Without one `termancy.exe` ships unsigned, and SmartScreen warns on first run |
 | A winget submission | the manifest is generated; winget-pkgs takes the multi-file form (`wingetcreate update`), a pull request to that repository |
@@ -135,7 +137,6 @@ What the first native run found, and what changed:
 | Ctrl+Z suspend | nothing to do: Windows consoles have no job control |
 | A cached example that crashes with no output | once, `zig build examples` ran `first-app.exe` and `tasks.exe` from the cache, and they crashed silently (status 5, or an access violation) on every run, while byte-identical copies, even in the same folder, ran fine. Windows was mapping a stale image of those files; copying the same bytes over each fixed it. Not termancy's code. If it comes back, replace the file, or delete that `o/` folder |
 | Installing with Scoop | the README's `scoop install .../termancy.json` waits for a release to exist; the manifest is generated and its fields tested |
-| ARM64 Windows | compiled by `check`; `ci.yml` runs the tests and `console` on `windows-11-arm`, which has never run either |
 
 ## Upstream reports
 

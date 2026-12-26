@@ -125,7 +125,8 @@ alone does not crash, write the test by hand from what the log shows.
 
 `.github/workflows/ci.yml` runs `zig build test` on Linux, macOS, and Windows (x86_64 and
 ARM64), with coverage and a bounded fuzzing run. `release.yml` publishes signed archives and
-manifests for a version tag, and `site.yml` the documentation site (`zig build site-gifs`) to
+manifests for a version tag (started by hand, it does all of that but publish, and keeps the
+files as an artifact), and `site.yml` the documentation site (`zig build site-gifs`) to
 GitHub Pages.
 
 ## Design notes

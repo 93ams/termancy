@@ -19,6 +19,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # By hand: a rehearsal. Everything but Publish, with the files as an artifact.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -39,10 +41,11 @@ jobs:
         run: |
           zig build
           reported="v$(zig-out/bin/termancy --version | awk '{print $2}')"
-          if [ "$reported" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$reported" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME, but termancy reports $reported" >&2
             exit 1
           fi
+          echo "TAG=$reported" >> "$GITHUB_ENV"
 
       - name: Code-signing certificate
         env:
@@ -100,7 +103,7 @@ jobs:
           previous=$({
             gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'
             gh release view --json tagName --jq .tagName 2>/dev/null || true
-          } | grep -vx "$GITHUB_REF_NAME" | sort -u || true)
+          } | grep -vx "$TAG" | sort -u || true)
           tool=out/x86_64-linux-musl/bin/termancy # ReleaseSafe, and runs here
           unpack() {
             case $1 in *.zip) unzip -q "$1" -d "$2" ;; *) tar -xzf "$1" -C "$2" ;; esac
@@ -144,17 +147,25 @@ jobs:
 
       - name: Manifests
         run: |
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           cd dist
           for format in homebrew scoop winget; do
             case $format in homebrew) ext=rb ;; scoop) ext=json ;; winget) ext=yaml ;; esac
             ../zig-out/bin/termancy release manifest -f $format --license Apache-2.0 \
-              --version "$GITHUB_REF_NAME" --url "$url" > "termancy.$ext"
+              --version "$TAG" --url "$url" > "termancy.$ext"
           done
 
+      - name: Keep the rehearsal
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-rehearsal
+          path: dist
+
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=$(case "$GITHUB_REF_NAME" in *-*) echo --prerelease ;; esac)
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes $prerelease
+          prerelease=$(case "$TAG" in *-*) echo --prerelease ;; esac)
+          gh release create "$TAG" dist/* --verify-tag --generate-notes $prerelease

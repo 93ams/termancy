@@ -37,9 +37,10 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 
 ## What is not covered
 
-- **`tui` and `sys`** stay at 0.x after `cli` and `cfg` reach 1.0: they still change
-  shape as the components and the operating-system support grow. Their breaking changes
-  are listed in the CHANGELOG under **Breaking**. New there, and so the likeliest to
+- **`term`, `tui`, and `sys`** carry the same version number, but its promise does not cover
+  them yet, not even after 1.0: they still change shape as the components and the
+  operating-system support grow. A minor release may break them, and lists how in the
+  CHANGELOG under **Breaking**; a patch release does not. New there, and so the likeliest to
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`, `sys.RotatingFile`, `sys.otlp`,
   `sys.ssh.config`, `sys.ssh.Client.connectThrough`, `sys.ssh.SftpClient`, `sys.login`,

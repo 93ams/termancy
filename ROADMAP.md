@@ -114,8 +114,8 @@ guide ([docs/upgrading-zig.md](docs/upgrading-zig.md)). Left:
 
 | Item | Size | Notes |
 |---|---|---|
-| **CI on its first run** | S | `ci.yml` (tests on Linux, macOS, and Windows, the Windows console checks, cross-compiling, coverage, fuzzing), `release.yml`, and `site.yml` have not run on GitHub yet. Every step except publishing was run locally: the six release builds, the archives (bar the Windows `.zip`, as this machine has no `zip`), signing, the manifests, the docs, kcov, and the fuzzer. |
-| **The release key in CI** | S | The key exists and `termancy update` requires its signatures; its secret half must be stored as the `TERMANCY_SIGNING_KEY` repository secret, or `release.yml` fails at its Sign step. |
+| **The first release** | S | `ci.yml` and `site.yml` run on every push, and the signing key is stored as `TERMANCY_SIGNING_KEY`. `release.yml` has not published yet: run it by hand first (Actions, release, Run workflow), which does everything but publish; then push the tag. |
+| **An independent audit** | L | Of the SSH protocol, the browser terminal, and the update chain; [SECURITY.md](SECURITY.md) says nobody outside has done one. |
 
 ---
 
@@ -179,5 +179,5 @@ These would make every user pay for what a few want:
 - A WASM plugin runtime. `cli.App.executeLine` covers embedding a CLI in a WASM host; running
   third-party WASM inside a CLI is a separate project.
 
-`tui` and `sys` (terminal UIs, daemons, self-update, telemetry, crash reports) were on
-this list for 0.1 and shipped in 0.2.
+`tui` and `sys` (terminal UIs, daemons, self-update, telemetry, crash reports) were once on
+this list, and have shipped since.
