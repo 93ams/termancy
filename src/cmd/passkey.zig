@@ -204,9 +204,9 @@ fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
 fn plugIn(ctx: *cli.Context, key: *Key) !void {
     if (builtin.os.tag == .macos) return key.open(ctx.io) catch |err| switch (err) {
         error.NoDevice => ctx.fail("no FIDO security key found", .{}),
-        error.AccessDenied => ctx.fail("macOS does not let this program open the security key", .{}),
+        error.AccessDenied => ctx.fail("macOS does not let termancy open the security key", .{}),
         error.DeviceBusy => ctx.fail(busy, .{}),
-        error.Unavailable, error.OpenFailed => ctx.fail("cannot open the security key: {t}", .{err}),
+        else => ctx.fail("cannot open the security key: {t}", .{err}),
     };
     const paths = try Key.list(ctx.arena, ctx.io);
     if (paths.len == 0) return ctx.fail("no FIDO security key found (in /dev/hidraw*)", .{});

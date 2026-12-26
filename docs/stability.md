@@ -44,6 +44,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.Proxy`, `sys.Cache`, `sys.RotatingFile`, `sys.otlp`,
   `sys.ssh.config`, `sys.ssh.Client.connectThrough`, `sys.ssh.SftpClient`, `sys.login`,
+  `sys.ctap.register`, `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
+  `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
   and a `sys.watch` path that names a directory's contents (`"src/."`).
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`, `outline`): the libraries' own parts, public so their

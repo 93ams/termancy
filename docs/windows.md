@@ -129,7 +129,7 @@ What the first native run found, and what changed:
 
 | What | State |
 |---|---|
-| `termancy passkey` elsewhere | `get` uses a USB key under `/dev/hidraw` on Linux (not tried with a real key here); `create` needs Windows Hello, as `ctap` has no makeCredential; macOS has neither |
+| `termancy passkey` elsewhere | `get` and `create` use a USB key on Linux (`/dev/hidraw`) and macOS (IOKit); neither has been tried with a real key, and the macOS side has never run ([what to try](development.md#trying-a-security-key)) |
 | Authenticode signing | the release step has not run: it needs a code-signing certificate in the secrets. Without one `termancy.exe` ships unsigned, and SmartScreen warns on first run |
 | A winget submission | the manifest is generated; winget-pkgs takes the multi-file form (`wingetcreate update`), a pull request to that repository |
 | Compile errors that flake | once in a few runs of `zig build test`, a `compile-errors` case fails because the compiler cannot read a file of its own library (`unable to load "test.zig": Unexpected`, a different file each time) during a full `zig build test`. Not the cases colliding: run one at a time, the cases still failed once in six runs, and 30 runs of one case alone, or of ten at once, never failed. Something else in the full run sets it off (the end-to-end tests start many processes; an antivirus scan is a guess). Zig's, not termancy's; rerunning passes |

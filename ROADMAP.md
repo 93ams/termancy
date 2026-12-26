@@ -82,7 +82,8 @@ keyboard), `tui.Keymap`, underline shapes and colors, and the `viewport`, `tree`
 keyboard protocol, the macOS pty e2e cases,
 `tui init --dependency`, retiring removed component files, release archives and
 pre-releases in `sys.update`, WebAuthn signature and sign-count checks, CTAP2 over
-CTAPHID with a Linux hidraw transport and ClientPIN (both PIN/UV auth protocols), and
+CTAPHID, credentials made and used, with transports for Linux (hidraw) and macOS (IOKit; on
+Windows it is `webauthn.dll`) and ClientPIN (both PIN/UV auth protocols), and
 `proctitle.scrub` on Windows (through the process environment block, checked against
 `Get-CimInstance Win32_Process`), and signed self-update for termancy (its release key is
 compiled into `termancy update`, which requires signatures). Since then: `tui.run` and
@@ -92,9 +93,8 @@ sessions, drops silent tabs, and moves its token into a cookie. Left:
 
 | Item | Size | Notes |
 |---|---|---|
-| **CTAP2 on macOS and Windows** | M | `ctap.Device` has a Linux hidraw implementation only. macOS needs IOKit's HID manager; on Windows an unelevated process cannot open a FIDO device, so the way there is `webauthn.dll`, a different API from CTAP. Everything else left for Windows is in [docs/windows.md](docs/windows.md). |
 | **Dogfooding leftovers** | S | From building `examples/repos`: `Keymap` modes were judged unnecessary (two keymaps chosen in `view` do it); `testing.Driver` frees a model only when its `deinit` is `pub fn (*M) void`, which is documented, not checked at compile time; `cfg` places its configuration directory by hand to match `sys.dirs`, since it imports only std, so the two must be kept in step; `help`, `paginator`, `stopwatch`, `timer`, and `shell` have no `termancy ui demo`, so the site shows no GIF for them. |
-| **CTAP2 on a real key** | S | The protocol layers, ClientPIN included, are tested against a simulated authenticator (and AES-CBC against NIST's vectors); no hardware key has been through `Hidraw` yet. |
+| **CTAP2 on a real key** | S | The protocol layers, ClientPIN included, are tested against a simulated authenticator (and AES-CBC against NIST's vectors); no hardware key has been through `Hidraw` yet, and macOS's `IoHid` has never run but against fakes of the frameworks. What to try: [docs/development.md](docs/development.md#trying-a-security-key). |
 
 ---
 

@@ -121,6 +121,46 @@ fails until the parser is fixed. A target that draws more after the document (a 
 some of `src/cfg/fuzz.zig`) replays a regression with nothing after it; if the document
 alone does not crash, write the test by hand from what the log shows.
 
+## Trying a security key
+
+`sys.ctap` has only met a simulated key, and its macOS side no Mac: CI's looks up IOKit's
+symbols and lists the devices. With a FIDO2 key plugged in over USB, in bash or zsh, on Linux
+(where `ls -l /dev/hidraw*` should show an ACL, `+`, or see the
+[udev rule](sys.md#security-keys-on-linux); WSL sees a key only through `usbipd`) and on macOS:
+
+```sh
+zig build && alias t=$PWD/zig-out/bin/termancy && cd "$(mktemp -d)"
+rp='"challenge":"MDEyMzQ1Njc4OWFiY2RlZg"'
+user='"user":{"id":"dTE","name":"ana","displayName":"Ana"}'
+algs='"pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-8}]'
+make="$rp,$user,$algs,\"rp\":{\"id\":\"example.com\",\"name\":\"Example\"}"
+origin=https://example.com
+```
+
+These credentials take no room on the key (they are not discoverable), and nothing is reset.
+
+1. `read -rs TERMANCY_FIDO_PIN && export TERMANCY_FIDO_PIN`, if the key has a PIN. Three
+   wrong ones block it until it is plugged in again, eight for good.
+2. `echo "{$make}" | t passkey create --origin $origin | tee made.json`: the key blinks, and
+   after a touch, JSON with an `attestationObject`.
+3. `id=$(t cfg -c made.json get id)`, then
+   `echo "{$rp,\"rpId\":\"example.com\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"$id\"}]}" > get.json`
+   and `t passkey get --origin $origin get.json`: after a touch, JSON with a `signature`.
+4. `echo "{$make,\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"$id\"}]}" | t passkey create --origin $origin`:
+   after a touch, "this authenticator already has a credential for the account".
+5. `echo "{$rp,\"rpId\":\"example.org\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"$id\"}]}" | t passkey get --origin https://example.org`:
+   "the security key has no credential the relying party accepts".
+6. `TERMANCY_FIDO_PIN= t passkey create --origin $origin <<< "{$make}"` with a key that has a
+   PIN: "the security key needs its PIN" (some keys do without, and ask for a touch).
+7. Step 2 again without touching the key: it stops blinking when it, or `timeout`, gives up,
+   with "the security key was not touched in time". Then again, pulling the key out while it
+   blinks: "the security key was unplugged, or stopped answering".
+8. The same steps with each kind of key at hand, one with a fingerprint reader and one that
+   speaks only PIN protocol one (CTAP 2.0) most of all.
+
+A signature is not checked by these commands; `sys.webauthn.verify` does it in a program. On
+macOS, say too which version it is and whether it asked for a permission.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `zig build test` on Linux, macOS, and Windows (x86_64 and
