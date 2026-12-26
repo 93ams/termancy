@@ -129,6 +129,30 @@ manifests for a version tag (started by hand, it does all of that but publish, a
 files as an artifact), and `site.yml` the documentation site (`zig build site-gifs`) to
 GitHub Pages.
 
+## Releasing
+
+1. Push `master` and wait for `ci` to pass.
+2. Rehearse: Actions, `release`, **Run workflow**. It does everything but publish, and keeps the
+   archives, signatures, and manifests as the artifact `release-rehearsal`.
+3. Set `.version` in `build.zig.zon`, turn `## Unreleased` in the CHANGELOG into
+   `## <version> - <date>` under a new empty one, commit, and push.
+4. `git tag v<version> && git push origin v<version>`. The workflow refuses a tag that is not
+   the version termancy reports, and a tag with a hyphen (`v0.2.0-rc.1`) makes a pre-release.
+5. Try what the README says: the `curl` line, `scoop install`, and, from the second release on,
+   `termancy update` with the version before.
+
+The secret half of the signing key exists as the secret `TERMANCY_SIGNING_KEY` and wherever its
+owner keeps a copy. Without it no installed termancy accepts an update again, so keep one offline.
+
+Package managers, once a release exists:
+
+- **Homebrew** wants a repository named `homebrew-<something>`: put the release's `termancy.rb` in
+  its `Formula/`, and `brew install <owner>/<something>/termancy` works.
+- **winget** takes a pull request to `microsoft/winget-pkgs`, which `wingetcreate new <url of the
+  .zip>` writes, and `wingetcreate update` from then on.
+- **Windows signing** needs a code-signing certificate, as the secrets `WINDOWS_CERTIFICATE` (the
+  PKCS#12 file, base64) and `WINDOWS_CERTIFICATE_PASSWORD`.
+
 ## Design notes
 
 - **No hidden work.** No threads, watchers, or global state, and no network access except
