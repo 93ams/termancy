@@ -3,13 +3,13 @@
 //!
 //! | name | |
 //! |---|---|
-//! | `keys` | public keys, fingerprints, `authorized_keys`, signatures; Ed25519 key files |
+//! | `keys` | public keys, fingerprints, `authorized_keys`, signatures; private key files |
 //! | `Server`, `Session` | the server: logins, sessions with terminals, forwarding |
-//! | `Client` | the client: host key checks, logins, commands, shells, `ssh -L` |
+//! | `Client` | the client: host key checks, logins, commands, shells, `ssh -L`, `-R` |
 //! | `Agent` | an ssh-agent's keys and signatures, over `$SSH_AUTH_SOCK` |
 //! | `known_hosts` | OpenSSH's `known_hosts`: host keys checked and recorded |
 //! | `config` | OpenSSH's `~/.ssh/config`: what it says of a host, jump hosts included |
-//! | `certificate` | OpenSSH user certificates, checked against trusted CAs |
+//! | `certificate` | OpenSSH certificates, of users and of hosts, checked |
 //! | `sftp` | an SFTP v3 server, rooted at a directory |
 //! | `SftpClient` | the client's side of SFTP: files and directories, `Client.sftp` |
 //! | `connection` | channels and their windows, for either side |

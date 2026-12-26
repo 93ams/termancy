@@ -110,7 +110,7 @@ const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields 
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
         "changed key is still refused" },
     .config = .{ .help = "Read what this OpenSSH configuration (~/.ssh/config) says of the " ++
-        "host: its address, user, keys, and jump hosts" },
+        "host: its address, user, keys, jump hosts, and ProxyCommand (which is run)" },
     .passphrase = passphrase_spec,
 } }}), .{ .fields = .{
     .identity = .{ .short = 'i' },
