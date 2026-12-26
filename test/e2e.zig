@@ -1641,6 +1641,24 @@ const cases = [_]Case{
         .status = 2,
     },
     .{
+        .name = "service schedule: a systemd timer",
+        .args = &.{
+            "service", "schedule", "every", "15m",       "--name", "s", "--dry-run",
+            "--os",    "linux",    "--",    "/bin/true",
+        },
+        .env = &.{ .{ "HOME", "/home/ann" }, .{ "USERPROFILE", "C:\\Users\\ann" } },
+        .stdout_contains = "[Timer]\nOnCalendar=*-*-* *:00/15:00\n",
+    },
+    .{
+        .name = "service schedule refuses what not every system can keep",
+        .args = &.{ "service", "schedule", "every", "7m", "--name", "s", "--dry-run", "--", "sh" },
+        .env = &.{ .{ "HOME", "/home/ann" }, .{ "USERPROFILE", "C:\\Users\\ann" } },
+        .stderr = "termancy: not a schedule every system can keep: every <n>m needs an n that " ++
+            "divides 60, and every <n>h one that divides 24\n" ++
+            "Run 'termancy service schedule --help' for usage.\n",
+        .status = 2,
+    },
+    .{
         .name = "service status of one not installed",
         .args = &.{ "service", "status", "--name", "termancy-e2e-none" },
         .env = &.{ .{ "HOME", "/nonexistent/ann" }, .{ "USERPROFILE", "C:\\nonexistent" } },
@@ -1977,12 +1995,21 @@ fn addServiceChecks(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Buil
         .{ .name = "systemd-analyze", .tool = "systemd-analyze", .script =
         \\dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT
         \\"$1" service show --env 'A=50% "x"' -- serve "a b" '$HOME' >"$dir/t.service" &&
-        \\systemd-analyze --user verify "$dir/t.service" && echo valid
+        \\systemd-analyze --user verify "$dir/t.service" &&
+        \\"$1" service schedule mon,fri 03:00 --name s --dry-run -- sh -c 'echo $HOME 5%' |
+        \\    sed "/s.timer:$/{s|.*|TIMER|;}" >"$dir/both" &&
+        \\sed '/^TIMER$/,$d' "$dir/both" >"$dir/s.service" &&
+        \\sed '1,/^TIMER$/d' "$dir/both" >"$dir/s.timer" &&
+        \\systemd-analyze --user verify "$dir/s.timer" "$dir/s.service" && echo valid
         },
         .{ .name = "xmllint", .tool = "xmllint", .script =
         \\"$1" service show --os macos --env 'A=<&>' -- serve "a&b" | xmllint --noout - &&
         \\"$1" service show --os windows -- serve "<x>" | sed -n '1,/<\/Task>/p' |
-        \\    sed 's/UTF-16/UTF-8/' | xmllint --noout - && echo valid
+        \\    sed 's/UTF-16/UTF-8/' | xmllint --noout - &&
+        \\"$1" service schedule sun 03:00 --name s --dry-run --os macos -- /bin/a "x&y" |
+        \\    xmllint --noout - &&
+        \\"$1" service schedule every 6h --name s --dry-run --os windows -- 'C:\a.exe' '<x>' |
+        \\    sed -n '1,/<\/Task>/p' | sed 's/UTF-16/UTF-8/' | xmllint --noout - && echo valid
         },
     };
     for (checks) |check| {

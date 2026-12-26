@@ -5,7 +5,8 @@
 //! reports and CTAP2 responses; the WebAuthn JSON relying parties and browsers send; OpenSSH
 //! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
 //! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
-//! cache entries; and OTLP's headers variable.
+//! cache entries; OTLP's headers variable; the text of schedules, and what
+//! service managers say of a job.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -31,6 +32,7 @@ const delta = @import("distribution/delta.zig");
 const gitignore = @import("system/gitignore.zig");
 const Proxy = @import("distribution/Proxy.zig");
 const Cache = @import("system/Cache.zig");
+const service = @import("system/service.zig");
 const otlp = @import("observability/otlp.zig");
 
 /// The longest input a target reads.
@@ -1061,4 +1063,46 @@ test "fuzz: a login's return" {
         "state=s&error=access_denied&error_description=x",
         "code=1&code=2&state=%73",
     });
+}
+
+// -- Schedules -------------------------------------------------------------------------
+
+const schedule_seeds = [_][]const u8{
+    "every 15m", "Every 12h", "03:00", "mon,wed 09:30", "sat-tue,thu 23:59", "every 300m",
+};
+
+fn fuzzSchedule(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    const schedule = service.Schedule.parse(text) catch return;
+    var buffer: [64]u8 = undefined;
+    const written = try std.fmt.bufPrint(&buffer, "{f}", .{schedule});
+    try testing.expectEqual(schedule, try service.Schedule.parse(written));
+    var out: std.Io.Writer.Discarding = .init(&.{});
+    try schedule.writeOnCalendar(&out.writer);
+    try schedule.writeCalendarIntervals(&out.writer);
+    try schedule.writeTriggers(1798757400, &out.writer);
+}
+
+const runs_seeds = [_][]const u8{
+    "NextElapseUSecRealtime=Sun 2026-12-27 03:00:00 UTC\nLastTriggerUSec=\nActiveState=active\n" ++
+        "\nExecMainStartTimestamp=Sat 2026-12-26 03:00:01 UTC\nExecMainStatus=1\n",
+    "\tstate = running\n\tlast exit code = 78: EX_CONFIG\n",
+    "state=3\r\nnext=\r\nlast=2026-12-20 17:35:08\r\nexit=0\r\n",
+};
+
+fn fuzzRuns(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    for ([_]service.Os{ .linux, .macos, .windows }) |os| {
+        _ = service.parseRuns(os, .{ .term = .{ .exited = 0 }, .stdout = @constCast(text), .stderr = &.{} });
+    }
+}
+
+test "fuzz: schedules' runs" {
+    try fuzzWith(fuzzRuns, &runs_seeds);
+}
+
+test "fuzz: schedules" {
+    try fuzzWith(fuzzSchedule, &schedule_seeds);
 }

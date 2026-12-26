@@ -239,8 +239,9 @@ pub const SystemdUnit = struct {
     working_directory: ?[]const u8 = null,
     /// `User=`; null runs as root for a system unit, as the user for a user unit.
     user: ?[]const u8 = null,
-    /// `WantedBy=`: `multi-user.target` for a system unit, `default.target` for a user one.
-    wanted_by: []const u8 = "multi-user.target",
+    /// `WantedBy=`: `multi-user.target` for a system unit, `default.target` for a user one;
+    /// null leaves out `[Install]`, for a unit another starts (a timer).
+    wanted_by: ?[]const u8 = "multi-user.target",
 
     /// `Restart=` values.
     pub const Restart = enum {
@@ -303,9 +304,11 @@ pub const SystemdUnit = struct {
             try writeSystemdLine(w, user);
             try w.writeByte('\n');
         }
-        try w.writeAll("\n[Install]\nWantedBy=");
-        try writeSystemdLine(w, unit.wanted_by);
-        try w.writeByte('\n');
+        if (unit.wanted_by) |target| {
+            try w.writeAll("\n[Install]\nWantedBy=");
+            try writeSystemdLine(w, target);
+            try w.writeByte('\n');
+        }
     }
 };
 
@@ -363,7 +366,7 @@ fn writeSystemdEscaped(w: *Io.Writer, text: []const u8, dollar: bool) Io.Writer.
 }
 
 /// An unquoted value that must stay on its line.
-fn writeSystemdLine(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
+pub fn writeSystemdLine(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
     for (text) |c| switch (c) {
         '%' => try w.writeAll("%%"),
         0...0x1f, 0x7f => try w.writeByte(' '),

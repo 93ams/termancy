@@ -65,6 +65,7 @@ test {
     std.testing.refAllDecls(files);
     std.testing.refAllDecls(daemon);
     std.testing.refAllDecls(service);
+    std.testing.refAllDecls(@import("schedule.zig"));
     std.testing.refAllDecls(proctitle);
     std.testing.refAllDecls(dynlib);
     std.testing.refAllDecls(timezone);
