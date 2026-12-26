@@ -97,6 +97,8 @@ pub const Options = struct {
     max_message: usize = 16 << 20,
     /// What becomes of a child's standard error, where servers log.
     stderr: enum { ignore, inherit } = .ignore,
+    /// Told why `start` or `connect` failed, as `failure` has it, when the server said.
+    why: ?*Io.Writer = null,
 };
 
 pub const Info = struct {
@@ -115,7 +117,8 @@ pub const Failure = struct {
 
     pub fn format(f: Failure, w: *Io.Writer) Io.Writer.Error!void {
         try redact.clean(w, f.message, .one_line);
-        if (f.code != 0) try w.print(" ({d})", .{f.code});
+        // HTTP's are in the message.
+        if (f.code < 0) try w.print(" ({d})", .{f.code});
     }
 };
 
@@ -189,7 +192,7 @@ pub fn start(
     const child = &c.link.child;
     child.reader = child.tree.child.stdout.?.readerStreaming(io, &child.buffer);
     errdefer c.close();
-    try c.negotiate();
+    try c.open();
     return c;
 }
 
@@ -204,7 +207,7 @@ pub fn connect(gpa: Allocator, api: HttpClient, options: Options) anyerror!*Clie
     own.retry = .{ .attempts = 1 };
     own.max_size = options.max_message;
     errdefer c.close();
-    try c.negotiate();
+    try c.open();
     return c;
 }
 
@@ -575,6 +578,13 @@ fn fail(c: *Client, arena: Allocator, err: anyerror, message: []const u8) anyerr
     return err;
 }
 
+fn open(c: *Client) anyerror!void {
+    c.negotiate() catch |err| {
+        if (c.options.why) |w| if (c.failure) |failure| w.print("{f}", .{failure}) catch {};
+        return err;
+    };
+}
+
 /// Finds out which revision to speak: `server/discover` is known only since 2026-07-28.
 fn negotiate(c: *Client) anyerror!void {
     const arena = c.state.allocator();
@@ -875,7 +885,7 @@ fn writeMessage(
 const Taken = union(enum) {
     /// Its answer, in the arena.
     answer: Value,
-    /// A request of the server's: what to send back.
+    /// A request of the server's: what to send back, in `scratch`.
     reply: []const u8,
     nothing,
 };
@@ -897,7 +907,7 @@ fn take(c: *Client, arena: Allocator, text: []const u8, waiting: Waiting) Alloca
     const id = message.get("id");
     if (string(message.get("method"))) |method| {
         if (id) |theirs| if (theirs == .string or theirs == .number_string) return .{
-            .reply = try replyTo(arena, theirs, method),
+            .reply = try replyTo(apart, theirs, method),
         };
         if (std.mem.eql(u8, method, "notifications/progress")) report(message, waiting);
         return .nothing;
@@ -1108,7 +1118,10 @@ fn overHttp(
         var rest: []const u8 = buffered;
         while (try parser.next(&rest)) |event| switch (try c.take(arena, event.data, waiting)) {
             .answer => |answer| return answer,
-            .reply => |reply| try c.sendOnly(arena, reply, try c.commonHeaders(arena)),
+            .reply => |reply| {
+                const apart = c.scratch.allocator();
+                try c.sendOnly(apart, reply, try c.commonHeaders(apart));
+            },
             .nothing => {},
         };
     }
@@ -1397,6 +1410,58 @@ test "a server that ends, floods, or never agrees is an error" {
     try testing.expectError(error.UnsupportedVersion, startScript(newer, .{}));
 }
 
+test "a server slow to start may still answer the first question" {
+    const slow = "read -r a; read -r b; printf '%s\\n' '" ++ comptime discoveredAs("1") ++ "'";
+    const c = try startScript(slow, .{ .connect_timeout = .fromMilliseconds(500) });
+    defer c.close();
+    try testing.expectEqualStrings(modern, c.version);
+    try testing.expectEqualStrings("s", c.server.name);
+}
+
+test "what a server started is stopped with it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = path_buffer[0..try tmp.dir.realPathFile(testing.io, ".", &path_buffer)];
+    var script_buffer: [Io.Dir.max_path_bytes + 100]u8 = undefined;
+    const script = try std.fmt.bufPrint(&script_buffer, "cd '{s}'; " ++
+        "(trap '' TERM; while :; do echo >>beat; sleep 0.02; done) & wait", .{path});
+    try testing.expectError(error.Timeout, startScript(script, .{
+        .connect_timeout = .fromMilliseconds(200),
+    }));
+    const size = (try tmp.dir.statFile(testing.io, "beat", .{})).size;
+    try testing.expect(size > 0);
+    try testing.io.sleep(.fromMilliseconds(200), .awake);
+    try testing.expectEqual(size, (try tmp.dir.statFile(testing.io, "beat", .{})).size);
+}
+
+test "a list without an end, and requests without one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = try startScript(test_server, .{ .max_message = 1000 });
+    defer c.close();
+    // The same page over and over, then ever others, too long together.
+    try testing.expectError(error.InvalidResponse, c.resources(arena));
+    try testing.expectEqualStrings("the list does not go on", c.failure.?.message);
+    try testing.expectError(error.TooLarge, c.resources(arena));
+    // What is answered on the way is not kept.
+    var small: [16 << 10]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&small);
+    try testing.expect((try c.call(fixed.allocator(), "pings", .{}, .{})).is_error);
+}
+
+test environment {
+    var from: Environ.Map = .init(testing.allocator);
+    defer from.deinit();
+    try from.put("PATH", "/bin");
+    try from.put("GITHUB_TOKEN", "s3cret");
+    var map = try environment(testing.allocator, &from);
+    defer map.deinit();
+    try testing.expectEqual(1, map.count());
+    try testing.expectEqualStrings("/bin", map.get("PATH").?);
+}
+
 test "JSON that nests too deep is not looked at" {
     try checkDepth("{\"a\":\"[[[\\\"[\",\"b\":[]}");
     try checkDepth(&@as([128]u8, @splat('[')));
@@ -1530,16 +1595,19 @@ const HttpFixture = struct {
 };
 
 const test_events = "content-type: text/event-stream\r\n";
-const test_discovered = "{\"id\":2,\"result\":{\"resultType\":\"complete\"," ++
-    "\"supportedVersions\":[\"2026-07-28\"],\"_meta\":{\"" ++ field.server ++
-    "\":{\"name\":\"s\",\"version\":\"2\"}}}}";
+
+fn discoveredAs(comptime id: []const u8) []const u8 {
+    return "{\"id\":" ++ id ++ ",\"result\":{\"resultType\":\"complete\"," ++
+        "\"supportedVersions\":[\"2026-07-28\"],\"_meta\":{\"" ++ field.server ++
+        "\":{\"name\":\"s\",\"version\":\"2\"}}}}";
+}
 
 test "over HTTP: what goes into headers, a stream, and headers learned late" {
     var f: HttpFixture = undefined;
     const api = try f.start(&.{
         .{ .status = 400, .body = "{\"id\":1,\"error\":{\"code\":-32022,\"data\":" ++
             "{\"supported\":[\"2026-07-28\"]}}}" },
-        .{ .body = test_discovered },
+        .{ .body = comptime discoveredAs("2") },
         .{ .status = 400, .body = "{\"id\":3,\"error\":{\"code\":-32020}}" },
         .{ .body = "{\"id\":4,\"result\":{\"tools\":[" ++
             "{\"name\":\"t\",\"inputSchema\":{\"properties\":{" ++
@@ -1614,6 +1682,16 @@ test "over HTTP before 2026-07-28: a session, opened again when it is lost" {
     try f.expectSeen(2, "mcp-session-id: one\r\n");
     try f.expectSeen(5, "mcp-session-id: two\r\n");
     try f.expectSeen(1, "DELETE /mcp?a=b HTTP/1.1\r\n");
+}
+
+test "over HTTP: why it does not connect" {
+    var f: HttpFixture = undefined;
+    const api = try f.start(&.{.{ .status = 401, .body = "{\"message\":\"who\\u001b?\"}" }});
+    defer f.stop();
+    var buffer: [200]u8 = undefined;
+    var why: Io.Writer = .fixed(&buffer);
+    try testing.expectError(error.HttpStatus, connect(testing.allocator, api, .{ .why = &why }));
+    try testing.expectStringEndsWith(why.buffered(), "/mcp: 401 Unauthorized: who ?");
 }
 
 test "over HTTP: credentials do not go over plain http" {

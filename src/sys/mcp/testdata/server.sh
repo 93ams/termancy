@@ -35,5 +35,18 @@ while read -r line; do
     *'"requestId":3}'*) say '{"id":3,"result":{}}' ;;
     *'"name":"next"'*) say '{"id":4,"result":{"isError":true}}' ;;
     *'"name":"end"'*) exit ;;
+    *'"resources/list"'*)
+        n=$((${n:-2} + 1))
+        [ $n -lt 5 ] && cursor=same || cursor=$n
+        say '{"id":'$n',"result":{"nextCursor":"'$cursor'","resources":[{"uri":"a"},{"uri":"b"},{"uri":"c"}]}}'
+        ;;
+    *'"name":"pings"'*)
+        i=0
+        while [ $((i += 1)) -le 1000 ]; do
+            say '{"id":"0123456789012345678901234567890123456789","method":"ping"}'
+            read -r pong
+        done
+        say '{"id":'$((n + 1))',"result":{"isError":true}}'
+        ;;
     esac
 done
