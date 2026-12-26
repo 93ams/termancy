@@ -61,6 +61,7 @@ jobs:
         run: |
           date=$(git log -1 --format=%cs)
           mkdir dist
+          notices="LICENSE NOTICE third-party"
           for target in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos \
                         x86_64-windows aarch64-windows; do
             zig build -Dtarget=$target -Doptimize=ReleaseSafe \
@@ -79,9 +80,10 @@ jobs:
               fi
               archive=termancy-$os-$cpu.zip exe=termancy.exe
               (cd "out/$target/bin" && zip -q "$GITHUB_WORKSPACE/dist/$archive" $exe)
+              zip -qr "dist/$archive" $notices
             else
               archive=termancy-$os-$cpu.tar.gz exe=termancy
-              tar -C "out/$target/bin" -czf "dist/$archive" $exe
+              tar -czf "dist/$archive" -C "out/$target/bin" $exe -C "$GITHUB_WORKSPACE" $notices
             fi
             sum=$(sha256sum < "out/$target/bin/$exe" | cut -d' ' -f1)
             printf '%s  %s.unpacked\n' "$sum" "$archive" >> unpacked.sums
@@ -146,7 +148,7 @@ jobs:
           cd dist
           for format in homebrew scoop winget; do
             case $format in homebrew) ext=rb ;; scoop) ext=json ;; winget) ext=yaml ;; esac
-            ../zig-out/bin/termancy release manifest -f $format \
+            ../zig-out/bin/termancy release manifest -f $format --license Apache-2.0 \
               --version "$GITHUB_REF_NAME" --url "$url" > "termancy.$ext"
           done
 

@@ -188,3 +188,9 @@ The generated project builds and its tests pass with no edits. For a walkthrough
 - [CHANGELOG.md](CHANGELOG.md): what changed.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability.
+
+## License
+
+[Apache 2.0](LICENSE): use it for anything, commercial work included. If you distribute a
+changed version, say in the files you changed that you changed them, and keep the
+[NOTICE](NOTICE), which also names the data that comes from others.

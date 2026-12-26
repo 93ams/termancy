@@ -1,0 +1,13 @@
+termancy
+Copyright 2026 André Stielau
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). If you distribute a changed
+version, the files you changed must say so (section 4b), and this notice stays with it.
+
+This product includes data from:
+
+- The Unicode Character Database, © Unicode, Inc., under the Unicode License v3
+  (third-party/Unicode-3.0.txt): src/term/unicode_tables.zig, src/term/bidi_tables.zig.
+- The Public Suffix List (https://publicsuffix.org), under the Mozilla Public License 2.0
+  (https://mozilla.org/MPL/2.0/): src/sys/security/public_suffix.txt, where its source
+  is named.

@@ -40,3 +40,8 @@ gets a line in the Unreleased section of [CHANGELOG.md](CHANGELOG.md).
 ## Security
 
 Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says, never in an issue.
+
+## License
+
+What you contribute is under the [Apache License 2.0](LICENSE), as section 5 of it says,
+with no further agreement to sign.

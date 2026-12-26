@@ -12,5 +12,8 @@
         "src",
         "test",
         "README.md",
+        "LICENSE",
+        "NOTICE",
+        "third-party",
     },
 }
