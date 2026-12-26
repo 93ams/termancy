@@ -1,13 +1,13 @@
 Components are yours to change
 
-The components that `termancy tui add` copies into a project (src/cmd/tui/registry, but for
-root.zig), the starter code that `termancy cli init`, `termancy cli add`, and
-`termancy tui init` write there, the component previews that `termancy tui dev` writes in its
-.zig-cache, and what `termancy cli generate` and `termancy cli init --from` write from the
-description of an API, the files they copy (src/cmd/cli/gen/api) included, may be used under the
-license below in place of the Apache
-License 2.0: change them freely, with nothing to mark, name, or keep. Everything else in
-termancy, the libraries they import included, is under the Apache License 2.0 alone (LICENSE).
+The components that `termancy tui add` copies into a project (src/cmd/tui/registry, but
+for root.zig), the starter code that `termancy cli init`, `termancy cli add`, and
+`termancy tui init` write there, the component previews that `termancy tui dev` writes in
+its .zig-cache, and what `termancy cli generate` and `termancy cli init --from` write from
+the description of an API, the files they copy (src/cmd/cli/gen/api) included, may be used
+under the license below in place of the Apache License 2.0: change them freely, with
+nothing to mark, name, or keep. Everything else in termancy, the libraries they import
+included, is under the Apache License 2.0 alone (LICENSE).
 
 BSD Zero Clause License (SPDX: 0BSD)
 
