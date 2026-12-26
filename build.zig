@@ -802,6 +802,23 @@ pub fn build(b: *std.Build) void {
     run_check.expectExitCode(0);
     end_to_end.dependOn(&run_check.step);
 
+    // `termancy tui dev`: a terminal it runs on, and a project being edited.
+    const dev_check = b.addRunArtifact(b.addExecutable(.{
+        .name = "dev-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/dev/check.zig"),
+            .target = b.graph.host,
+            .imports = &.{.{ .name = "term", .module = host.libs[library("term")] }},
+        }),
+    }));
+    _ = dev_check.addOutputDirectoryArg("state");
+    dev_check.addArtifactArg(exe);
+    dev_check.addArg(b.graph.zig_exe);
+    dev_check.addDirectoryArg(b.path("."));
+    dev_check.addFileArg(b.path("test/dev/app.zig"));
+    dev_check.expectExitCode(0);
+    end_to_end.dependOn(&dev_check.step);
+
     const rejected = b.step("compile-errors", "Check that cli rejects bad commands when compiling");
     compile_errors.addCases(b, rejected);
 

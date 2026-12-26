@@ -1,5 +1,6 @@
 //! `termancy tui`: a shadcn-style registry of `tui` components that are copied into your
-//! project as source you own (`init`, `add`, `list`, `diff`).
+//! project as source you own (`init`, `add`, `list`, `diff`), and a program running while it
+//! is edited (`dev`).
 
 const std = @import("std");
 const cli = @import("cli");
@@ -7,11 +8,12 @@ const init = @import("init.zig");
 const add = @import("add.zig");
 const list = @import("list.zig");
 const diff = @import("diff.zig");
+const dev = @import("dev.zig");
 
 pub const command = cli.command(.{
     .name = "tui",
     .summary = "Components to copy into your project",
-    .subcommands = .{ init.command, add.command, list.command, diff.command },
+    .subcommands = .{ init.command, add.command, list.command, diff.command, dev.command },
 });
 
 test {
@@ -19,6 +21,8 @@ test {
     std.testing.refAllDecls(add);
     std.testing.refAllDecls(list);
     std.testing.refAllDecls(diff);
+    std.testing.refAllDecls(dev);
+    std.testing.refAllDecls(@import("Relay.zig"));
     std.testing.refAllDecls(@import("project/catalog.zig"));
     std.testing.refAllDecls(@import("project/manifest.zig"));
     std.testing.refAllDecls(@import("project/status.zig"));
