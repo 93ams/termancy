@@ -47,7 +47,7 @@ pub const command = cli.command(.{
     .args = .{ .min = 1, .max = null, .usage = "<file>..." },
     .flags = flags_flags,
     .exit_statuses = &.{
-        .{ .code = 0, .meaning = "Every command does what the documents show, or --update wrote it" },
+        .{ .code = 0, .meaning = "Every command does what is shown, or --update wrote it" },
         .{ .code = 1, .meaning = "Some command does not, or could not be run" },
     },
     .examples =
@@ -76,7 +76,8 @@ fn find(ctx: *cli.Context, text: []const u8) !Program {
     const os = sys.dirs.native;
     const found = try sys.process.which(ctx.arena, ctx.io, ctx.environ, os, given) orelse
         return ctx.fail("{s}: no such program", .{given});
-    const path = Dir.cwd().realPathFileAlloc(ctx.io, std.fs.path.dirname(found) orelse ".", ctx.arena) catch |err|
+    const parent = std.fs.path.dirname(found) orelse ".";
+    const path = Dir.cwd().realPathFileAlloc(ctx.io, parent, ctx.arena) catch |err|
         return ctx.fail("{s}: {t}", .{ found, err });
     const file = std.fs.path.basename(found);
     const base = std.fs.path.basename(given);
@@ -97,7 +98,9 @@ fn document(ctx: *cli.Context, path: []const u8, programs: []const Program, flag
     var line: usize = 0;
     const steps = transcript.parse(arena, text, &line) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        error.BadFile => return ctx.fail("{s}:{d}: file= leads out of the directory", .{ path, line }),
+        error.BadFile => return ctx.fail("{s}:{d}: file= leads out of the directory", .{
+            path, line,
+        }),
     };
 
     const temp = try sys.dirs.tempDir(arena, ctx.environ, sys.dirs.native);
@@ -116,7 +119,8 @@ fn document(ctx: *cli.Context, path: []const u8, programs: []const Program, flag
         // Removed also when interrupted.
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        Dir.cwd().deleteTree(io, root) catch |err| ctx.warn("{s}: left behind: {t}", .{ root, err });
+        Dir.cwd().deleteTree(io, root) catch |err|
+            ctx.warn("{s}: left behind: {t}", .{ root, err });
     }
     const work = try std.fs.path.join(arena, &.{ root, "work" });
     try Dir.cwd().createDir(io, work, .default_dir);
@@ -181,7 +185,7 @@ const Runner = struct {
     pub fn run(r: Runner, shown: transcript.Command) !transcript.Outcome {
         const arena = r.ctx.arena;
         if (shown.shell) {
-            if (!r.flags.shell) return .{ .refused = "its block is for a shell; allow one with --shell" };
+            if (!r.flags.shell) return .{ .refused = "the block is for a shell: see --shell" };
             return r.capture(&.{ "sh", "-c", shown.text }, r.environ);
         }
         const words = switch (try transcript.Words.split(arena, shown.text)) {
@@ -208,10 +212,11 @@ const Runner = struct {
         environ: *const std.process.Environ.Map,
     ) !transcript.Outcome {
         const arena = r.ctx.arena;
+        const ns = r.flags.timeout.ns;
         const output = sys.process.capture(arena, r.ctx.io, argv, .{
             .cwd = r.work,
             .environ = environ,
-            .timeout = if (r.flags.timeout.ns == 0) null else .{ .nanoseconds = r.flags.timeout.ns },
+            .timeout = if (ns == 0) null else .{ .nanoseconds = ns },
             .reach = .tree,
         }) catch |err| switch (err) {
             error.OutOfMemory, error.Canceled => |e| return e,
@@ -341,11 +346,12 @@ test "only the programs given, and a shell only when allowed" {
     try r.expect(1,
         \\a.md:2: `touch x`: not run: touch is not one of the programs given with --program
         \\a.md:3: `app hang`: not run: stopped: it was still running after --timeout
-        \\a.md:6: `app fail 2>&1 | tail -n 1`: not run: its block is for a shell; allow one with --shell
+        \\a.md:6: `app fail 2>&1 | tail -n 1`: not run: the block is for a shell: see --shell
         \\a.md: 0 passed, 3 failed, 0 skipped
         \\
     , "");
-    const allowed = try f.check(text[std.mem.indexOf(u8, text, "```console shell").?..], &(app_args ++ .{"--shell"}));
+    const marked = text[std.mem.indexOf(u8, text, "```console shell").?..];
+    const allowed = try f.check(marked, &(app_args ++ .{"--shell"}));
     defer allowed.deinit();
     try allowed.expect(0, "a.md: 1 passed, 0 failed, 0 skipped\n", "");
 

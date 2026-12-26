@@ -101,12 +101,14 @@ fn tree(comptime name: []const u8, comptime value_type: []const u8) []const u8 {
         "\"constraints\":{\"exclusive\":[[\"f\",\"g\"]],\"together\":[[\"f\",\"g\"]]," ++
         "\"one_required\":[[\"f\"]]},\"deprecated\":null,\"runnable\":true,\"topic\":false," ++
         "\"args\":{\"min\":1,\"max\":null,\"passthrough\":false,\"interspersed\":true," ++
-        "\"positionals\":[{\"name\":\"p\",\"choices\":[],\"value_type\":\"int\",\"label\":\"int\"," ++
+        "\"positionals\":[{\"name\":\"p\",\"choices\":[],\"value_type\":\"int\"," ++
+        "\"label\":\"int\"," ++
         "\"range\":[0,255]}]},\"flags\":[{\"name\":\"f\",\"short\":\"f\",\"kind\":\"value\"," ++
         "\"label\":\"x\",\"choices\":[\"a\"],\"default\":\"a\",\"env\":\"F\",\"required\":true," ++
         "\"repeatable\":true,\"inherited\":true,\"deprecated\":null,\"aliases\":[\"e\"]," ++
         "\"minimum\":1,\"maximum\":2.5,\"range\":null,\"min_length\":1,\"max_length\":3," ++
-        "\"pattern\":\"a*\",\"separator\":\",\",\"requires\":[\"f\"],\"value_type\":" ++ value_type ++
+        "\"pattern\":\"a*\",\"separator\":\",\",\"requires\":[\"f\"]," ++
+        "\"value_type\":" ++ value_type ++
         "}],\"aliases\":[\"c\"],";
     return "{\"name\":\"" ++ name ++ "\"," ++ rest ++ "\"subcommands\":[{\"name\":\"s\"," ++ rest ++
         "\"subcommands\":[]}]}";

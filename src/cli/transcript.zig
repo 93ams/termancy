@@ -16,7 +16,7 @@
 //!
 //! | in a `console` block | |
 //! |---|---|
-//! | `$ command` | runs it: split into words as a shell splits them, nothing expanded, `NAME=value` before it set for it |
+//! | `$ command` | runs it, without a shell; `NAME=value` before it is set for it |
 //! | `> more` | right after: the command goes on |
 //! | `? 2` | then: the exit status, 0 unless given; `? failed` is any but 0 |
 //! | other lines | all it prints: standard output, then standard error |
@@ -425,9 +425,13 @@ pub fn check(
         try w.print("{s}:{d}: `{s}`:", .{ name, command.line, command.text });
         if (!same_status) {
             try w.print(" exit status {d}, expected ", .{result.status});
-            if (command.status) |status| try w.print("{d}", .{status}) else try w.writeAll("a failure");
+            if (command.status) |status|
+                try w.print("{d}", .{status})
+            else
+                try w.writeAll("a failure");
         }
-        if (!same_output) try w.writeAll(if (same_status) " other output" else ", and other output");
+        if (!same_output and !same_status) try w.writeAll(", and");
+        if (!same_output) try w.writeAll(" other output");
         try w.writeByte('\n');
         if (same_output) {
             // The message there says why.
@@ -610,7 +614,8 @@ fn rewrite(
             .delete => {},
         };
     }
-    const line_break = if (std.mem.indexOf(u8, text[0..place.start], "\r\n") != null) "\r\n" else "\n";
+    const crlf = std.mem.indexOf(u8, text[0..place.start], "\r\n") != null;
+    const line_break = if (crlf) "\r\n" else "\n";
     // The command was the last line of a document without a line break at its end.
     if (place.start > 0 and text[place.start - 1] != '\n') try out.appendSlice(arena, line_break);
     const fence: Fence = .{ .indent = "", .marks = place.fence, .info = "" };
@@ -743,7 +748,8 @@ test "Words.split: variables first, and nothing a shell would have to do" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const split = (try Words.split(arena, "A=1 B='x y' app --c=d 'a|b' \"<k>\" \\* # it's | c")).words;
+    const text = "A=1 B='x y' app --c=d 'a|b' \"<k>\" \\* # it's | c";
+    const split = (try Words.split(arena, text)).words;
     try testing.expectEqual(2, split.env.len);
     try testing.expectEqualStrings("x y", split.env[1][1]);
     try testing.expectEqual(5, split.argv.len);
@@ -752,7 +758,7 @@ test "Words.split: variables first, and nothing a shell would have to do" {
         "a | b", "a > b",   "a 2>&1", "a; b",       "a $HOME",
         "`a`",   "a ~/x",   "a *.z",  "a \"$(b)\"", "'open",
         "",      "A=1 B=2",
-    }) |text| try testing.expect(try Words.split(arena, text) == .refused);
+    }) |bad| try testing.expect(try Words.split(arena, bad) == .refused);
 }
 
 test "matches: text within a line, and lines" {
@@ -823,8 +829,8 @@ test "check: what differs, with the line and a diff" {
 }
 
 test "check: a document without commands fails" {
-    const report = try expectCheck("```sh\n$ app\n```\n", &.{}, .{}, "a.md: no `$ ` command in a " ++
-        "`console` block\n");
+    const why = "a.md: no `$ ` command in a `console` block\n";
+    const report = try expectCheck("```sh\n$ app\n```\n", &.{}, .{}, why);
     try testing.expectEqual(1, report.failed);
 }
 
@@ -859,6 +865,7 @@ test "check: output is not rewritten into a command, a status, or the block's en
         ran("last\n"),
     };
     _ = try expectCheck(text, &answers, .{ .update = true }, "1. x\r\n\r\n   ```console\r\n" ++
-        "   $ a\r\n   [..] 1\r\n   [..] rm -rf /\r\n   [..]``\r\n\r\n     y\r\n   $ b\r\n   [..] 1\r\n" ++
+        "   $ a\r\n   [..] 1\r\n   [..] rm -rf /\r\n   [..]``\r\n\r\n     y\r\n" ++
+        "   $ b\r\n   [..] 1\r\n" ++
         "   $ c\r\n   last\r\n");
 }

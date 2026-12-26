@@ -8,11 +8,13 @@
 //! for (try cli.compat.compare(arena, old, new)) |change| ...
 //! ```
 //!
-//! | level | |
-//! |---|---|
-//! | `breaking` | a command line, or a variable, that worked and now fails or means something else: a command, alias, flag, short name, or variable gone or moved to another; a value's type, choices, or bounds narrowed; something optional now required; fewer arguments taken, or more needed; new constraints between flags; a confirmation asked for |
-//! | `warning` | works as before, but may do something else: another default; deprecated; hidden, or gone when it already was hidden; a type of the app's own under another name |
-//! | `added` | anything new, and anything that takes more than before |
+//! - `breaking`: a command line, or a variable, that worked and now fails or means something
+//!   else. A command, alias, flag, short name, or variable gone or moved to another; a value's
+//!   type, choices, or bounds narrowed; something optional now required; fewer arguments taken,
+//!   or more needed; new constraints between flags; a confirmation asked for.
+//! - `warning`: works as before, but may do something else. Another default; deprecated; hidden,
+//!   or gone when it already was hidden; a type of the app's own under another name.
+//! - `added`: anything new, and anything that takes more than before.
 //!
 //! - **Deprecated** is still promised: a script that uses it works, so its removal is breaking,
 //!   and says that it was deprecated. That is what a major version is for.
@@ -190,7 +192,8 @@ const Bounds = struct {
 pub const ParseError = std.json.ParseError(std.json.Scanner) || error{TooDeep};
 
 /// Reads a tree `docs.Format.json` wrote. Unknown keys are passed over, so an older
-/// `compat` reads a newer export; a missing one is `error.MissingField`. The result points into `text` and `arena`.
+/// `compat` reads a newer export; a missing one is `error.MissingField`. The
+/// result points into `text` and `arena`.
 pub fn parse(arena: Allocator, text: []const u8) ParseError!Command {
     // The types nest as deep as the document: one deeper than any export is refused before
     // the parser recurses into it.
@@ -352,7 +355,12 @@ const Comparison = struct {
         try c.add(.breaking, "{s}", .{how}, at);
     }
 
-    fn compareArguments(c: *Comparison, path: []const u8, old: Args, new: Args) Allocator.Error!void {
+    fn compareArguments(
+        c: *Comparison,
+        path: []const u8,
+        old: Args,
+        new: Args,
+    ) Allocator.Error!void {
         const at: At = .{ .path = path };
         const old_max = old.max orelse std.math.maxInt(usize);
         const new_max = new.max orelse std.math.maxInt(usize);
@@ -563,7 +571,8 @@ const Comparison = struct {
             for (group) |b| {
                 const old_b = oldName(old, new, b);
                 if (old_b) |name| {
-                    if (eql(name, old_a) or grouped(old.constraints.together, old_a, name)) continue;
+                    if (eql(name, old_a)) continue;
+                    if (grouped(old.constraints.together, old_a, name)) continue;
                 }
                 try c.add(.breaking, "{f} must be given together", .{Names{ .list = group }}, .{
                     .path = path,
@@ -716,7 +725,10 @@ fn expectFlagChanges(comptime old: type, comptime new: type, expected: []const u
 
 test "commands: removed, renamed, hidden, deprecated, added" {
     const leaf = struct {
-        fn leaf(comptime name: []const u8, comptime aliases: []const []const u8) @import("Command.zig") {
+        fn leaf(
+            comptime name: []const u8,
+            comptime aliases: []const []const u8,
+        ) @import("Command.zig") {
             return spec.command(.{ .name = name, .aliases = aliases, .run = noop });
         }
     }.leaf;
@@ -876,23 +888,55 @@ test "values: types, choices, and bounds, narrowed and widened" {
 }
 
 test "arguments: how many, of what type, in which order" {
-    try expectChanges(.{ .name = "app", .args = struct { from: []const u8, to: ?[]const u8 = null }, .run = noop }, .{ .name = "app", .args = struct { to: []const u8, count: u8 }, .run = noop },
+    try expectChanges(.{
+        .name = "app",
+        .args = struct { from: []const u8, to: ?[]const u8 = null },
+        .run = noop,
+    }, .{
+        .name = "app",
+        .args = struct { to: []const u8, count: u8 },
+        .run = noop,
+    },
         \\breaking: app: takes 2 arguments (was 1 to 2 arguments)
         \\breaking: app <count>: argument 2, which was <to>
         \\warning: app <to>: argument 1, which was <from>
         \\
     );
-    try expectChanges(.{ .name = "app", .args = struct { from: []const u8, to: []const u8 }, .run = noop }, .{ .name = "app", .args = struct { to: []const u8, from: []const u8 }, .run = noop },
+    try expectChanges(.{
+        .name = "app",
+        .args = struct { from: []const u8, to: []const u8 },
+        .run = noop,
+    }, .{
+        .name = "app",
+        .args = struct { to: []const u8, from: []const u8 },
+        .run = noop,
+    },
         \\breaking: app <to>: argument 1, which was <from>
         \\breaking: app <from>: argument 2, which was <to>
         \\
     );
-    try expectChanges(.{ .name = "app", .args = .{ .min = 1, .max = 1 }, .run = noop }, .{ .name = "app", .args = .{ .max = null, .interspersed = false }, .run = noop },
+    try expectChanges(.{
+        .name = "app",
+        .args = .{ .min = 1, .max = 1 },
+        .run = noop,
+    }, .{
+        .name = "app",
+        .args = .{ .max = null, .interspersed = false },
+        .run = noop,
+    },
         \\breaking: app: flags after the arguments are now arguments
         \\added: app: takes 0 or more arguments (was 1 argument)
         \\
     );
-    try expectChanges(.{ .name = "app", .args = .{ .passthrough = true }, .run = noop }, .{ .name = "app", .run = noop, .confirm = "Sure?" },
+    try expectChanges(.{
+        .name = "app",
+        .args = .{ .passthrough = true },
+        .run = noop,
+    }, .{
+        .name = "app",
+        .run = noop,
+        .confirm = "Sure?",
+    },
         \\breaking: app: asks for confirmation, so a script must pass --yes
         \\breaking: app: no longer takes a command after --
         \\added: app --yes: new

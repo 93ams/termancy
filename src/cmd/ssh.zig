@@ -1152,8 +1152,9 @@ const Forward = struct {
     }
 
     fn writeEndpoint(w: *Io.Writer, host: []const u8, port: u16) Io.Writer.Error!void {
-        const bracket = std.mem.indexOfScalar(u8, host, ':') != null;
-        if (bracket) try w.print("[{s}]:{d}", .{ host, port }) else try w.print("{s}:{d}", .{ host, port });
+        if (std.mem.indexOfScalar(u8, host, ':') != null)
+            return w.print("[{s}]:{d}", .{ host, port });
+        try w.print("{s}:{d}", .{ host, port });
     }
 };
 
@@ -1253,7 +1254,10 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
                     "{f}: not allowed to listen there (ports below 1024 may need root)",
                     .{address},
                 ),
-                error.AddressUnavailable => ctx.fail("{f}: not an address of this machine", .{address}),
+                error.AddressUnavailable => ctx.fail(
+                    "{f}: not an address of this machine",
+                    .{address},
+                ),
                 else => ctx.fail("{f}: cannot listen: {t}", .{ address, err }),
             };
         locals.appendAssumeCapacity(.{ .forward = forward, .listener = listener });
@@ -1291,7 +1295,9 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
                     "forwarding is not allowed",
                 .{ remote.host, forward.port },
             ),
-            else => ctx.fail("{s}: cannot forward port {d}: {t}", .{ remote.host, forward.port, err }),
+            else => ctx.fail("{s}: cannot forward port {d}: {t}", .{
+                remote.host, forward.port, err,
+            }),
         };
         if (alone or forward.port == 0) try ctx.err.print(
             "{s} listens on port {d} for {f} from here\n",
@@ -1318,7 +1324,8 @@ fn listenAlone(io: Io, address: Io.net.IpAddress) !Io.net.Server {
     } else |err| {
         if (err != error.AddressInUse) return err;
         const all = std.meta.eql(address, .{ .ip4 = .unspecified(address.getPort()) });
-        const asked: Io.net.IpAddress = if (all) .{ .ip4 = .loopback(address.getPort()) } else address;
+        const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(address.getPort()) };
+        const asked = if (all) loopback else address;
         if (asked.connect(io, .{ .mode = .stream })) |stream| {
             stream.close(io);
             return err;
@@ -1513,12 +1520,14 @@ const TunnelFixture = struct {
         var buffer: [8]u8 = undefined;
         const port = try std.fmt.bufPrint(&buffer, "{d}", .{f.listener.socket.address.getPort()});
         const all = try std.mem.concat(std.testing.allocator, []const u8, &.{
-            &.{ "ssh", "run", "--accept-new", "--known-hosts", "known", "-p", port, "ann@127.0.0.1" },
+            &.{ "ssh", "run", "--accept-new", "--known-hosts", "known", "-p", port },
+            &.{"ann@127.0.0.1"},
             args,
         });
         defer std.testing.allocator.free(all);
         const app: cli.App = .{ .root = &@import("../main.zig").root, .completion_command = false };
-        return cli.testing.run(app, all, .{ .cwd = f.tmp.dir, .env = &.{.{ "HOME", "/nonexistent" }} });
+        const env = [_][2][]const u8{.{ "HOME", "/nonexistent" }};
+        return cli.testing.run(app, all, .{ .cwd = f.tmp.dir, .env = &env });
     }
 };
 
@@ -1596,7 +1605,9 @@ test "ssh run without a command forwards until it is interrupted, or the server 
         defer greeting.cancel(t.io);
         const port = try freePort();
         var buffers: [3][128]u8 = undefined;
-        const local = try std.fmt.bufPrint(&buffers[0], "{d}:localhost:{d}", .{ port, target_port });
+        const local = try std.fmt.bufPrint(&buffers[0], "{d}:localhost:{d}", .{
+            port, target_port,
+        });
         const remote = try std.fmt.bufPrint(&buffers[1], "0:localhost:{d}", .{target_port});
         var ending = try t.io.concurrent(endAfterGreeting, .{ port, server });
         const r = try f.run(&.{ "-L", local, "-R", remote });
@@ -1607,7 +1618,8 @@ test "ssh run without a command forwards until it is interrupted, or the server 
         try t.expectEqualStrings("", r.out);
         const listening = try std.fmt.bufPrint(
             &buffers[2],
-            "listening on 127.0.0.1:{d} for localhost:{d} from 127.0.0.1\n127.0.0.1 listens on port ",
+            "listening on 127.0.0.1:{d} for localhost:{d} from 127.0.0.1\n" ++
+                "127.0.0.1 listens on port ",
             .{ port, target_port },
         );
         try t.expect(std.mem.indexOf(u8, r.err, listening) != null);

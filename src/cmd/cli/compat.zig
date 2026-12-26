@@ -161,7 +161,8 @@ test "the new version from a command" {
     defer same.deinit();
     try same.expect(0, "0 breaking, 0 warnings, 0 added\n", "");
     const script = "echo no >&2; exit 3";
-    const failed = try termancy(&.{ "cli", "compat", "old.json", "--", "sh", "-c", script }, tmp.dir);
+    const args = [_][]const u8{ "cli", "compat", "old.json", "--", "sh", "-c", script };
+    const failed = try termancy(&args, tmp.dir);
     defer failed.deinit();
     try failed.expect(2, "", "no\ntermancy: sh: exited with status 3\n");
 }
@@ -171,7 +172,8 @@ test "what cannot be compared is status 2" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "x.json", .data = "{}" });
     const cases = [_]struct { []const []const u8, []const u8 }{
-        .{ &.{"none.json"}, "termancy: give the new version as a file, or as a command after --\n" ++
+        .{ &.{"none.json"}, "termancy: give the new version as a file, or as a command " ++
+            "after --\n" ++
             "Run 'termancy cli compat --help' for usage.\n" },
         .{ &.{ "none.json", "x.json" }, "termancy: none.json: FileNotFound\n" },
         .{ &.{ "x.json", "x.json" }, "termancy: x.json: not a command line as " ++
