@@ -303,9 +303,12 @@ fn fuzzImage(_: void, smith: *testing.Smith) anyerror!void {
     } else |err| switch (err) {
         error.InvalidImage, error.UnsupportedImage, error.OutOfMemory => {},
     }
-    if (image.readJpeg(testing.allocator, bytes)) |decoded| {
-        var img = decoded;
-        defer img.deinit(testing.allocator);
+    if (!std.mem.startsWith(u8, bytes, "\xff\xd8")) return;
+    // Arithmetically, a few bytes make a picture as large as there may be, as with WebP.
+    const room = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(room);
+    var small: std.heap.FixedBufferAllocator = .init(room);
+    if (image.readJpeg(small.allocator(), bytes)) |img| {
         try testing.expectEqual(img.width * img.height, img.pixels.len);
     } else |err| switch (err) {
         error.InvalidImage, error.UnsupportedImage, error.OutOfMemory => {},
@@ -375,6 +378,8 @@ test "fuzz: png, gif, and jpeg" {
         @embedFile("testdata/jpeg_rare/deep_gray_33x17.jpg"),
         @embedFile("testdata/jpeg_rare/lossless_9x7_4.jpg"),
         @embedFile("testdata/jpeg_rare/lossless_rst_33x17.jpg"),
+        @embedFile("testdata/jpeg_rare/arithmetic_rst_33x17_420.jpg"),
+        @embedFile("testdata/jpeg_rare/arithmetic_prog_33x17_420.jpg"),
     };
     try fuzzWith(fuzzImage, &(seeds ++ image_regressions));
 }

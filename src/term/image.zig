@@ -21,6 +21,7 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const flate = std.compress.flate;
 const webp = @import("webp.zig");
+const qm = @import("qm.zig");
 
 /// A pixel. Alpha is 255 for opaque.
 pub const Rgba = struct {
@@ -1123,11 +1124,12 @@ pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
 /// canvas. The pixels are those libwebp gives.
 pub const readWebp = webp.read;
 
-/// Reads a JPEG: baseline, extended, and progressive Huffman-coded DCT, 8 bits a sample or
-/// 12 (rounded to 8); lossless, 2 to 16 bits a sample (the top 8 kept); grayscale, YCbCr,
-/// RGB, and Adobe CMYK and YCCK; any sampling factors; restart intervals; turned as its EXIF
-/// orientation says. Not read (`error.UnsupportedImage`): arithmetic coding, hierarchical
-/// JPEG, lossless with subsampled colors, and a height left to a DNL marker.
+/// Reads a JPEG: baseline, extended, and progressive DCT, 8 bits a sample or 12 (rounded to
+/// 8), coded with Huffman's codes or arithmetically; lossless, 2 to 16 bits a sample (the
+/// top 8 kept), with Huffman's; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling
+/// factors; restart intervals; turned as its EXIF orientation says. Not read
+/// (`error.UnsupportedImage`): hierarchical JPEG, lossless that is coded arithmetically or
+/// has subsampled colors, and a height left to a DNL marker.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1192,22 +1194,27 @@ const Bits = struct {
 
     fn fill(b: *Bits) void {
         while (b.count <= 56) {
-            var byte: u8 = 0;
-            if (!b.marker and b.at < b.data.len) {
-                byte = b.data[b.at];
-                if (byte != 0xff) {
-                    b.at += 1;
-                } else if (b.at + 1 < b.data.len and b.data[b.at + 1] == 0) {
-                    b.at += 2;
-                } else {
-                    b.marker = true;
-                    byte = 0;
-                    b.padding += 8;
-                }
-            } else b.padding += 8;
-            b.buffer |= @as(u64, byte) << @intCast(56 - b.count);
+            b.buffer |= @as(u64, b.byte()) << @intCast(56 - b.count);
             b.count += 8;
         }
+    }
+
+    /// The next byte of the data, which `qm` takes them by.
+    pub fn byte(b: *Bits) u8 {
+        if (!b.marker and b.at < b.data.len) {
+            const value = b.data[b.at];
+            if (value != 0xff) {
+                b.at += 1;
+                return value;
+            }
+            if (b.at + 1 < b.data.len and b.data[b.at + 1] == 0) {
+                b.at += 2;
+                return value;
+            }
+            b.marker = true;
+        }
+        b.padding += 8;
+        return 0;
     }
 
     /// Whether bits past the data were taken: the scan (or restart interval) ran out.
@@ -1277,6 +1284,8 @@ const Component = struct {
     /// row of `blocks_w * 8` after another.
     coefs: []i16 = &.{},
     dc: i32 = 0,
+    /// What its last DC difference was like, for arithmetic coding.
+    context: u8 = 0,
     /// How far down a lossless scan's samples were shifted.
     shift: u4 = 0,
     dc_table: u8 = 0,
@@ -1304,6 +1313,11 @@ const Jpeg = struct {
     mcus_y: usize = 0,
     progressive: bool = false,
     lossless: bool = false,
+    arithmetic: bool = false,
+    qm: qm.Decoder = .{},
+    conditioning: qm.Decoder.Conditioning = .{},
+    /// Blocks decoded arithmetically from the zeros after a scan's data.
+    padded: usize = 0,
     /// Bits a sample.
     precision: u8 = 8,
     restart_interval: usize = 0,
@@ -1336,9 +1350,10 @@ const Jpeg = struct {
             const body = data[at + 2 .. at + len];
             at += len;
             switch (marker) {
-                0xc0...0xc3 => try j.frame(body, marker),
-                0xc5...0xc7, 0xc9...0xcb, 0xcd...0xcf => return error.UnsupportedImage,
+                0xc0...0xc3, 0xc9, 0xca => try j.frame(body, marker),
+                0xc5...0xc7, 0xcb, 0xcd...0xcf => return error.UnsupportedImage,
                 0xc4 => try j.huffman(body),
+                0xcc => try j.condition(body),
                 0xdb => try j.quantization(body),
                 0xdd => {
                     if (body.len < 2) return error.InvalidImage;
@@ -1358,7 +1373,8 @@ const Jpeg = struct {
     fn frame(j: *Jpeg, body: []const u8, marker: u8) DecodeError!void {
         if (j.count != 0 or body.len < 6) return error.InvalidImage;
         j.precision = body[0];
-        j.progressive = marker == 0xc2;
+        j.progressive = marker == 0xc2 or marker == 0xca;
+        j.arithmetic = marker >= 0xc9;
         j.lossless = marker == 0xc3;
         if (if (j.lossless) j.precision < 2 or j.precision > 16 else j.precision != 8 and
             j.precision != 12) return error.UnsupportedImage;
@@ -1387,7 +1403,8 @@ const Jpeg = struct {
         // is not one.
         var least: usize = if (j.lossless) j.width * j.height * count else 0;
         for (components[0..count]) |c| least += j.blocksAcross(c) * j.blocksDown(c);
-        if (j.data.len * 8 < least) return error.InvalidImage;
+        // But arithmetically, a picture of one color takes none.
+        if (!j.arithmetic and j.data.len * 8 < least) return error.InvalidImage;
         if (j.width * j.height > max_pixels) return error.UnsupportedImage;
         for (components[0..count]) |*c| {
             c.blocks_w = j.mcus_x * c.h;
@@ -1422,6 +1439,26 @@ const Jpeg = struct {
             const table: Huffman = try .init(counts, rest[17..][0..total]);
             if (class == 0) j.dc[index] = table else j.ac[index] = table;
             rest = rest[17 + total ..];
+        }
+    }
+
+    /// A DAC segment: what arithmetic coding's contexts go by.
+    fn condition(j: *Jpeg, body: []const u8) DecodeError!void {
+        var rest = body;
+        while (rest.len > 0) : (rest = rest[2..]) {
+            if (rest.len < 2) return error.InvalidImage;
+            const index = rest[0] & 15;
+            if (index > 3) return error.InvalidImage;
+            const value = rest[1];
+            switch (rest[0] >> 4) {
+                0 => {
+                    if (value & 15 > value >> 4) return error.InvalidImage;
+                    j.conditioning.lower[index] = @intCast(value & 15);
+                    j.conditioning.upper[index] = @intCast(value >> 4);
+                },
+                1 => j.conditioning.kx[index] = value,
+                else => return error.InvalidImage,
+            }
         }
     }
 
@@ -1494,11 +1531,15 @@ const Jpeg = struct {
                 ah > 13 or al > 13) return error.InvalidImage;
         } else if (ss != 0 or se != 63 or ah != 0 or al != 0) return error.InvalidImage;
         for (in_scan[0..n]) |c| {
-            if ((j.lossless or ss == 0 and ah == 0) and !j.dc[c.dc_table].defined)
-                return error.InvalidImage;
-            if (!j.lossless and se > 0 and !j.ac[c.ac_table].defined) return error.InvalidImage;
+            if (!j.arithmetic) {
+                if ((j.lossless or ss == 0 and ah == 0) and !j.dc[c.dc_table].defined)
+                    return error.InvalidImage;
+                if (!j.lossless and se > 0 and !j.ac[c.ac_table].defined)
+                    return error.InvalidImage;
+            }
             c.shift = @intCast(al);
             c.dc = 0;
+            c.context = 0;
         }
         // Each scan walks every block again: many small ones took time quadratic in the
         // file's size. Encoders write about ten.
@@ -1506,6 +1547,7 @@ const Jpeg = struct {
         j.scans += 1;
         j.eobrun = 0;
         var bits: Bits = .{ .data = j.data, .at = start };
+        if (j.arithmetic) j.qm = .init(&bits);
         const scan_: Scan = .{ .ss = ss, .se = se, .ah = ah, .al = al };
         var mcus: usize = 0;
         if (j.lossless) {
@@ -1539,7 +1581,11 @@ const Jpeg = struct {
     fn restartIf(j: *Jpeg, bits: *Bits, mcus: *usize, in_scan: []const *Component) void {
         if (j.restart_interval != 0 and mcus.* > 0 and mcus.* % j.restart_interval == 0) {
             bits.restart();
-            for (in_scan) |c| c.dc = 0;
+            for (in_scan) |c| {
+                c.dc = 0;
+                c.context = 0;
+            }
+            if (j.arithmetic) j.qm = .init(bits);
             j.eobrun = 0;
         }
         mcus.* += 1;
@@ -1596,6 +1642,7 @@ const Jpeg = struct {
         b: *[64]i16,
         s: Scan,
     ) DecodeError!void {
+        if (j.arithmetic) return j.arithmeticBlock(bits, c, b, s);
         // Past the data the blocks stay as they are, as libjpeg leaves them: decoding the
         // zeros there cost what real data does, for data that is not there.
         if (bits.exhausted()) return;
@@ -1672,6 +1719,37 @@ const Jpeg = struct {
             }
             j.eobrun -= 1;
         }
+    }
+
+    fn arithmeticBlock(
+        j: *Jpeg,
+        bits: *Bits,
+        c: *Component,
+        b: *[64]i16,
+        s: Scan,
+    ) DecodeError!void {
+        if (bits.padding > 0) {
+            // Blocks may well follow the data, whose last zeros are left out: in one scan,
+            // or in the few that refine each. Not in the hundred of a file made to be slow.
+            var blocks: usize = 0;
+            for (j.components[0..j.count]) |x| blocks += x.blocks_w * x.blocks_h;
+            if (j.padded >= 8 * blocks) return;
+            j.padded += 1;
+        }
+        const d = &j.qm;
+        const shift: u4 = @intCast(s.al);
+        if (s.ss == 0) {
+            if (s.ah == 0) {
+                c.dc +%= try d.difference(bits, c.dc_table, &j.conditioning, &c.context);
+                b[0] = @truncate(c.dc << shift);
+            } else if (d.refineDc(bits)) b[0] |= @as(i16, 1) << shift;
+            if (s.se == 0) return;
+        }
+        const from = @max(1, s.ss);
+        if (s.ah == 0) {
+            const conditioning = &j.conditioning;
+            try d.coefficients(bits, c.ac_table, conditioning, b, &zigzag, from, s.se, shift);
+        } else try d.refine(bits, c.ac_table, b, &zigzag, from, s.se, shift);
     }
 
     fn refine(bits: *Bits, coef: *i16, p1: i16, m1: i16) void {
@@ -2079,6 +2157,33 @@ test "JPEG: 12 bits a sample match libjpeg-turbo's pixels, rounded to 8" {
     try expectJpegIn("jpeg_rare", "deep_gray_33x17", 33, 17, 25);
 }
 
+test "JPEG: arithmetic coding gives the pixels Huffman's does" {
+    // libjpeg-turbo's cjpeg makes both from the same coefficients.
+    inline for (.{ "", "prog_", "rst_" }) |kind| {
+        const name = "arithmetic_" ++ kind ++ "33x17_420";
+        try expectJpegIn("jpeg_rare", name, 33, 17, 25);
+    }
+    try expectJpegIn("jpeg_rare", "arithmetic_deep_prog_33x17_444", 33, 17, 50);
+    // One color: hardly any data, and none for most blocks.
+    try expectJpegIn("jpeg_rare", "arithmetic_flat_200x120", 200, 120, 0);
+}
+
+test "JPEG: arithmetic scans of nothing are not decoded without end" {
+    const gpa = testing.allocator;
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(gpa);
+    // 8 by 8 in progressive grayscale, and as many empty scans as are read.
+    try data.appendSlice(gpa, "\xff\xd8\xff\xdb\x00\x43\x00");
+    try data.appendNTimes(gpa, 1, 64);
+    try data.appendSlice(gpa, "\xff\xca\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00");
+    for (0..100) |_| try data.appendSlice(gpa, "\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x00");
+    try data.appendSlice(gpa, "\xff\xd9");
+    var jpeg: Jpeg = .{ .gpa = gpa, .data = data.items };
+    defer jpeg.deinit();
+    try jpeg.read();
+    try testing.expectEqual(8, jpeg.padded);
+}
+
 test "JPEG: lossless is exact, with every predictor and depth" {
     inline for (1..8) |predictor| {
         const name = std.fmt.comptimePrint("lossless_9x7_{d}", .{predictor});
@@ -2117,8 +2222,9 @@ test "JPEG: extended is baseline's; hierarchical, 10-bit, and garbage are refuse
 test "JPEG: cut short or corrupted, an error or an image, never a crash" {
     const gpa = testing.allocator;
     inline for (.{
-        "jpeg/prog_rst_33x17_444",  "jpeg/rst_33x17_420",
-        "jpeg_rare/lossless_9x7_4", "jpeg_rare/lossless_rst_33x17",
+        "jpeg/prog_rst_33x17_444",            "jpeg/rst_33x17_420",
+        "jpeg_rare/lossless_9x7_4",           "jpeg_rare/lossless_rst_33x17",
+        "jpeg_rare/arithmetic_rst_33x17_420", "jpeg_rare/arithmetic_prog_33x17_420",
     }) |name| {
         const original = @embedFile("testdata/" ++ name ++ ".jpg");
         for (0..original.len) |n| {

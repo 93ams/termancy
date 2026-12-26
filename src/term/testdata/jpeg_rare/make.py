@@ -42,9 +42,11 @@ def header(data):
     return fields + [data[at:]]
 
 
-def make(name, w, h, *args, bits=8, gray=False, reduce=None):
+def make(name, w, h, *args, bits=8, gray=False, flat=False, reduce=None):
     maximum = (1 << bits) - 1
     img = pattern(w, h, maximum)
+    if flat:
+        img[:] = img[0, 0]
     if gray:
         img = img[:, :, 2:]
     if bits != 8:
@@ -74,3 +76,8 @@ make("lossless_rst_33x17", 33, 17, "-lossless", "7", "-restart", "3")
 make("lossless_4bit_33x17", 33, 17, "-lossless", "4", bits=4, reduce=lambda v: v * 17)
 make("lossless_12bit_33x17", 33, 17, "-lossless", "6,1", bits=12, reduce=lambda v: v >> 4)
 make("lossless_16bit_33x17", 33, 17, "-lossless", "5", bits=16, reduce=lambda v: v >> 8)
+for kind, args in ("", ()), ("prog_", ("-progressive",)), ("rst_", ("-restart", "2B")):
+    make("arithmetic_" + kind + "33x17_420", 33, 17, "-quality", "90", "-arithmetic", *args)
+make("arithmetic_deep_prog_33x17_444", 33, 17, "-quality", "95", "-arithmetic", "-progressive",
+     "-sample", "1x1", bits=12, reduce=nearest)
+make("arithmetic_flat_200x120", 200, 120, "-arithmetic", flat=True)
