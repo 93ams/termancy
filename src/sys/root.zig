@@ -62,6 +62,7 @@ pub const Version = distribution.Version;
 pub const update = distribution.update;
 pub const delta = distribution.delta;
 pub const manifests = distribution.manifests;
+pub const packages = distribution.packages;
 pub const remote = distribution.remote;
 /// `download(client, url, dir, sub_path, options)`: see `distribution.download`.
 pub const download = distribution.download.download;

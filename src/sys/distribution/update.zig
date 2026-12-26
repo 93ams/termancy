@@ -256,10 +256,12 @@ fn namesFor(comptime Entry: type, entries: []const Entry, tag: anytype) ?[]const
     return null;
 }
 
-/// Checksums, signatures, patches, and the like, which ride along with the binaries.
+/// Checksums, signatures, patches, bills of materials, and the system packages an update
+/// cannot install, which ride along with the binaries.
 pub fn isSidecar(name: []const u8) bool {
     const suffixes = [_][]const u8{
-        ".sha256", ".sha256sum", ".sig", ".minisig", ".asc", ".pem", ".patch", ".unpacked",
+        ".sha256", ".sha256sum", ".sig", ".minisig", ".asc",      ".pem",
+        ".patch",  ".unpacked",  ".deb", ".rpm",     ".cdx.json", ".spdx.json",
     };
     for (suffixes) |suffix| {
         if (endsWithIgnoreCase(name, suffix)) return true;
@@ -1942,11 +1944,14 @@ test "check + apply: a signed patch from the running version, else the whole arc
     try testing.expectEqual(error.FetchFailed, fetched.patch_failed.?);
 }
 
-test "selectAsset never picks a patch or an unpacked checksum name" {
+test "selectAsset never picks a patch, an unpacked checksum name, a package, or an SBOM" {
     const assets = [_]Asset{
         .{ .name = "app-linux-x86_64.from-1.0.0.patch", .url = "p" },
         .{ .name = "app-linux-x86_64", .url = "a" },
         .{ .name = "app-linux-x86_64.tar.gz.unpacked", .url = "u" },
+        .{ .name = "app-linux-amd64.deb", .url = "d" },
+        .{ .name = "app-1.1.0-1.linux.x86_64.rpm", .url = "r" },
+        .{ .name = "app-linux-x86_64.cdx.json", .url = "s" },
     };
     const release: Release = .{
         .tag = "v1.1.0",

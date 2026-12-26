@@ -64,14 +64,15 @@ pub const Package = struct {
     homepage: []const u8,
     /// SPDX license identifier: `MIT`.
     license: []const u8,
-    /// `Name <email>`; only the Debian control file uses it, and requires it.
+    /// `Name <email>`; only Debian (which requires it) and `sys.packages` use it.
     maintainer: []const u8 = "",
     /// Who publishes the package, one word: `93ams`. Only winget uses it, and requires
     /// it: the package identifier is `<publisher>.<name>`.
     publisher: []const u8 = "",
-    /// The Arch package release and the Debian revision.
+    /// The Arch and RPM package release and the Debian revision.
     release: u32 = 1,
-    assets: []const Asset,
+    /// The downloads the manifests name; `sys.packages`, which holds the files, uses none.
+    assets: []const Asset = &.{},
 
     /// The asset for one target, if any.
     pub fn find(package: Package, os: Os, arch: Arch) ?Asset {
@@ -175,13 +176,24 @@ pub fn writePkgbuild(writer: *Writer, package: Package) WriteError!void {
 pub fn writeDebianControl(writer: *Writer, package: Package, arch: Arch) WriteError!void {
     try validate(package);
     if (package.find(.linux, arch) == null) return error.NoAssets;
+    try writeControl(writer, package, arch, "");
+}
+
+/// The control file, `fields` (whole lines) after its architecture. For `packages`, which
+/// has no assets but knows the installed size and the dependencies. Internal.
+pub fn writeControl(
+    writer: *Writer,
+    package: Package,
+    arch: Arch,
+    fields: []const u8,
+) WriteError!void {
     try singleLine(package.maintainer);
     try singleLine(package.homepage);
     try writer.print("Package: {s}\nVersion: ", .{package.name});
     try writeDebianVersion(writer, package.version);
     try writer.print("-{d}\n", .{package.release});
     try writer.writeAll("Section: utils\nPriority: optional\n");
-    try writer.print("Architecture: {s}\n", .{debianArchName(arch)});
+    try writer.print("Architecture: {s}\n{s}", .{ debianArchName(arch), fields });
     try writer.print("Maintainer: {s}\nHomepage: {s}\n", .{ package.maintainer, package.homepage });
     try writer.writeAll("Description:");
     try debianFolded(writer, package.description);
@@ -189,7 +201,8 @@ pub fn writeDebianControl(writer: *Writer, package: Package, arch: Arch) WriteEr
 
 // Validation.
 
-fn validate(package: Package) Error!void {
+/// What every format needs of `package`. Internal, for `packages`.
+pub fn validate(package: Package) Error!void {
     try validateName(package.name);
     try validateVersion(package.version);
     try singleLine(package.description);
@@ -209,7 +222,6 @@ fn validate(package: Package) Error!void {
     }
 }
 
-/// The intersection of the Debian, Arch, Homebrew, and Scoop package-name rules.
 /// One segment of a winget package identifier: 1 to 32 bytes, none of them a dot,
 /// whitespace, a control byte, or `\/:*?"<>|`.
 fn validatePublisher(publisher: []const u8) Error!void {
@@ -220,7 +232,9 @@ fn validatePublisher(publisher: []const u8) Error!void {
     };
 }
 
-fn validateName(name: []const u8) Error!void {
+/// The intersection of the Debian, Arch, Homebrew, and Scoop package-name rules. Internal,
+/// for `packages`.
+pub fn validateName(name: []const u8) Error!void {
     if (name.len < 2) return error.InvalidName;
     if (!std.ascii.isLower(name[0]) and !std.ascii.isDigit(name[0])) return error.InvalidName;
     for (name) |byte| {
@@ -239,9 +253,10 @@ fn validateVersion(version: []const u8) Error!void {
     }
 }
 
-fn singleLine(text: []const u8) Error!void {
+/// Neither empty nor broken over lines, nor cut short by a zero byte. Internal, for `packages`.
+pub fn singleLine(text: []const u8) Error!void {
     if (text.len == 0) return error.InvalidField;
-    if (std.mem.indexOfAny(u8, text, "\r\n") != null) return error.InvalidField;
+    if (std.mem.indexOfAny(u8, text, "\r\n\x00") != null) return error.InvalidField;
 }
 
 /// The base name of `path`, with `/` or `\` as separators.
@@ -513,7 +528,8 @@ fn pkgbuildInstallLine(
 
 // Debian.
 
-fn debianArchName(arch: Arch) []const u8 {
+/// Debian's name for `arch`. Internal, for `packages`.
+pub fn debianArchName(arch: Arch) []const u8 {
     return switch (arch) {
         .x86_64 => "amd64",
         .aarch64 => "arm64",

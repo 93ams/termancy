@@ -1,6 +1,6 @@
 //! `termancy release`: the publishing side of `sys.update`. Signing keys and
-//! signatures in the form `update.verifySignature` checks, and package-manager manifests
-//! from a release's checksum file.
+//! signatures in the form `update.verifySignature` checks, package-manager manifests from a
+//! release's checksum file, and `.deb` and `.rpm` packages.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -10,6 +10,7 @@ const sys = @import("sys");
 const Ed25519 = std.crypto.sign.Ed25519;
 const base64 = std.base64.standard;
 const manifests = sys.manifests;
+const packages = sys.packages;
 const update = sys.update;
 
 /// Where `sign` reads the secret key when `--key` is not given, so CI can pass it as a
@@ -18,13 +19,14 @@ const key_variable = "TERMANCY_SIGNING_KEY";
 
 pub const command = cli.command(.{
     .name = "release",
-    .summary = "Sign release assets and write package manifests",
+    .summary = "Sign release assets, and make packages and manifests",
     .description =
     \\Tools for publishing releases that sys.update installs: an Ed25519 signing key,
     \\a signature beside each asset (<asset>.sig, base64), patches from earlier versions,
-    \\and Homebrew, Scoop, and Arch Linux manifests generated from the release's SHA256SUMS.
+    \\Homebrew, Scoop, winget, and Arch Linux manifests generated from the release's
+    \\SHA256SUMS, and .deb and .rpm packages.
     ,
-    .subcommands = .{ keygen, sign, verify, diff, manifest },
+    .subcommands = .{ keygen, sign, verify, diff, package_command, manifest },
 });
 
 const keygen = cli.command(.{
@@ -237,7 +239,7 @@ const ManifestFlags = struct {
     name: []const u8 = "termancy",
     description: []const u8 = "Build command-line tools in Zig",
     homepage: []const u8 = "https://github.com/93ams/termancy",
-    license: []const u8 = "MIT",
+    license: []const u8 = "Apache-2.0",
     publisher: []const u8 = "93ams",
 };
 const manifest_flags = cli.flags(ManifestFlags, field.Set(.{field.Spec(ManifestFlags){ .fields = .{
@@ -302,6 +304,186 @@ fn runManifest(ctx: *cli.Context, flags: ManifestFlags) !void {
     };
 }
 
+const PackageFormat = enum { deb, rpm };
+
+const PackageFlags = struct {
+    format: PackageFormat = .deb,
+    output: []const u8 = "",
+    name: []const u8 = "",
+    version: []const u8,
+    revision: u32 = 1,
+    description: []const u8,
+    homepage: []const u8,
+    license: []const u8,
+    maintainer: []const u8,
+    depends: []const []const u8 = &.{},
+    man: []const u8 = "",
+    bash: []const u8 = "",
+    zsh: []const u8 = "",
+    fish: []const u8 = "",
+    license_file: []const []const u8 = &.{},
+    unit: []const []const u8 = &.{},
+};
+const package_flags = cli.flags(PackageFlags, field.Set(.{field.Spec(PackageFlags){ .fields = .{
+    .format = .{ .help = "The package format" },
+    .output = .{ .help = "Where to write it (default: <name>_<version>-<revision>_<cpu>.deb, " ++
+        "<name>-<version>-<revision>.<cpu>.rpm)" },
+    .name = .{ .help = "The package and command name (default: the executable's)" },
+    .version = .{ .help = "The version packaged, without v" },
+    .revision = .{ .help = "The packaging's own number, raised when only that changes" },
+    .description = .{ .help = "One line for listings" },
+    .homepage = .{ .help = "The project's home page" },
+    .license = .{ .help = "SPDX license identifier" },
+    .maintainer = .{ .help = "Who answers for the package, \"Name <email>\"" },
+    .depends = .{ .help = "A package it needs, \"name\" or \"name >= 1.2\" (repeatable)" },
+    .man = .{ .help = "A directory of man pages, as docs --format man --dir writes them" },
+    .bash = .{ .help = "The bash completion script" },
+    .zsh = .{ .help = "The zsh completion script" },
+    .fish = .{ .help = "The fish completion script" },
+    .license_file = .{ .help = "A license or notice to include (repeatable)" },
+    .unit = .{ .help = "A systemd system unit to install, not enabled (repeatable)" },
+} }}), .{ .fields = .{
+    .format = .{ .short = 'f' },
+    .output = .{ .short = 'o', .value_name = "file" },
+    .man = .{ .value_name = "dir" },
+    .bash = .{ .value_name = "file" },
+    .zsh = .{ .value_name = "file" },
+    .fish = .{ .value_name = "file" },
+    .license_file = .{ .value_name = "file" },
+    .unit = .{ .value_name = "file" },
+} });
+
+const package_command = cli.command(.{
+    .name = "package",
+    .summary = "Make a .deb or .rpm package from an executable",
+    .description =
+    \\Pack a Linux <executable>, already built, into a .deb or .rpm, without dpkg or rpm. Its
+    \\CPU comes from its ELF header; it is never run, so its man pages and completions are
+    \\given as files. A pre-release (1.0.0-rc.1) sorts below its release (1.0.0~rc.1).
+    \\
+    \\The same files give the same bytes: every entry belongs to root and is dated
+    \\$SOURCE_DATE_EPOCH (seconds since 1970; default: 1980).
+    \\
+    \\Dependencies are never guessed: name what a dynamically linked executable needs with
+    \\--depends, in the words of the distribution. A unit is installed but not enabled;
+    \\removing the package stops it.
+    ,
+    .flags = package_flags,
+    .args = .{ .min = 1, .max = 1, .usage = "<executable>" },
+    .examples =
+    \\termancy release package zig-out/bin/app -f deb --version 1.2.0 --license MIT \
+    \\    --description "Does things" --homepage https://example.com \
+    \\    --maintainer "Ann Example <ann@example.com>" \
+    \\    --man man --bash app.bash --license-file LICENSE
+    ,
+    .run = runPackage,
+});
+
+fn runPackage(ctx: *cli.Context, flags: PackageFlags) !void {
+    const executable = try readFile(ctx, ctx.args[0], .unlimited);
+    const arch = packages.archOf(executable) orelse return ctx.fail(
+        "{s}: not an ELF executable for x86_64 or aarch64",
+        .{ctx.args[0]},
+    );
+    var build: packages.Build = .{ .arch = arch, .files = &.{}, .depends = flags.depends };
+    if (ctx.environ.get("SOURCE_DATE_EPOCH")) |text| {
+        build.mtime = std.fmt.parseInt(u32, text, 10) catch
+            return ctx.usageError("$SOURCE_DATE_EPOCH: not a number of seconds: {s}", .{text});
+    }
+    var files: std.ArrayList(packages.File) = .empty;
+    try files.append(ctx.arena, .{ .kind = .executable, .data = executable });
+    if (flags.man.len > 0) try addManPages(ctx, &files, flags.man);
+    for ([_]struct { packages.File.Kind, []const u8 }{
+        .{ .bash, flags.bash }, .{ .zsh, flags.zsh }, .{ .fish, flags.fish },
+    }) |entry| if (entry[1].len > 0) {
+        const data = try readFile(ctx, entry[1], .unlimited);
+        try files.append(ctx.arena, .{ .kind = entry[0], .data = data });
+    };
+    for ([_]struct { packages.File.Kind, []const []const u8 }{
+        .{ .license, flags.license_file }, .{ .unit, flags.unit },
+    }) |entry| for (entry[1]) |path| try files.append(ctx.arena, .{
+        .kind = entry[0],
+        .name = std.fs.path.basename(path),
+        .data = try readFile(ctx, path, .unlimited),
+    });
+    build.files = files.items;
+
+    const described: manifests.Package = .{
+        .name = if (flags.name.len > 0) flags.name else std.fs.path.basename(ctx.args[0]),
+        .version = std.mem.trimStart(u8, flags.version, "v"),
+        .release = flags.revision,
+        .description = flags.description,
+        .homepage = flags.homepage,
+        .license = flags.license,
+        .maintainer = flags.maintainer,
+    };
+    const made = switch (flags.format) {
+        .deb => packages.deb(ctx.arena, described, build),
+        .rpm => packages.rpm(ctx.arena, described, build),
+    };
+    const bytes = made catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidName => ctx.fail("{s}: not a package name: lower-case letters, digits, " ++
+            "and + . - only", .{described.name}),
+        error.InvalidDependency => ctx.fail("--depends takes \"name\" or \"name >= 1.2\", with " ++
+            "< <= = >= or >", .{}),
+        else => ctx.fail("cannot make the package: {t}", .{err}),
+    };
+    // The version as given: GitHub renames an uploaded file whose name has a `~`.
+    const path = if (flags.output.len > 0) flags.output else switch (flags.format) {
+        .deb => try std.fmt.allocPrint(ctx.arena, "{s}_{s}-{d}_{s}.deb", .{
+            described.name, described.version, described.release, manifests.debianArchName(arch),
+        }),
+        .rpm => try std.fmt.allocPrint(ctx.arena, "{s}-{s}-{d}.{t}.rpm", .{
+            described.name, described.version, described.release, arch,
+        }),
+    };
+    const written = sys.files.writeAtomic(ctx.io, std.Io.Dir.cwd(), path, bytes, .{});
+    written catch |err| return ctx.fail("{s}: cannot write: {t}", .{ path, err });
+    try ctx.out.print("{s}\n", .{path});
+}
+
+/// Every man page (`name.1`) directly in `path`.
+fn addManPages(ctx: *cli.Context, files: *std.ArrayList(packages.File), path: []const u8) !void {
+    var dir = std.Io.Dir.cwd().openDir(ctx.io, path, .{ .iterate = true }) catch |err|
+        return ctx.fail("{s}: cannot open: {t}", .{ path, err });
+    defer dir.close(ctx.io);
+    const before = files.items.len;
+    var entries = dir.iterate();
+    while (entries.next(ctx.io) catch |err|
+        return ctx.fail("{s}: cannot list: {t}", .{ path, err })) |entry|
+    {
+        const extension = std.fs.path.extension(entry.name);
+        if (extension.len != 2 or !std.ascii.isDigit(extension[1])) continue;
+        const name = try ctx.arena.dupe(u8, entry.name);
+        const page = try std.fs.path.join(ctx.arena, &.{ path, name });
+        const data = try readFile(ctx, page, .unlimited);
+        try files.append(ctx.arena, .{ .kind = .man, .name = name, .data = data });
+    }
+    if (files.items.len == before) return ctx.fail("{s}: holds no man pages (name.1)", .{path});
+}
+
+/// The lines of a checksum file, as `sha256sum` writes it.
+const SumLines = struct {
+    lines: std.mem.TokenIterator(u8, .any),
+
+    const Line = struct { hex: []const u8, file: []const u8 };
+
+    fn init(sums: []const u8) SumLines {
+        return .{ .lines = std.mem.tokenizeAny(u8, sums, "\r\n") };
+    }
+
+    fn next(it: *SumLines) ?Line {
+        while (it.lines.next()) |line| {
+            var fields = std.mem.tokenizeAny(u8, line, " \t");
+            const hex = fields.next() orelse continue;
+            const file = std.mem.trimStart(u8, fields.rest(), "*");
+            if (file.len > 0) return .{ .hex = hex, .file = file };
+        }
+        return null;
+    }
+};
+
 /// The assets of a checksum file whose names say which OS and CPU they are for.
 fn assetsFrom(
     arena: std.mem.Allocator,
@@ -311,13 +493,12 @@ fn assetsFrom(
 ) ![]const manifests.Asset {
     var assets: std.ArrayList(manifests.Asset) = .empty;
     const base = std.mem.trimEnd(u8, url, "/");
-    var lines = std.mem.tokenizeAny(u8, sums, "\r\n");
+    var lines: SumLines = .init(sums);
     while (lines.next()) |line| {
-        var fields = std.mem.tokenizeAny(u8, line, " \t");
-        const hex = fields.next() orelse continue;
-        const file = std.mem.trimStart(u8, fields.rest(), "*");
-        // Patches and the `.unpacked` lines for them are not what a package manager installs.
-        if (file.len == 0 or update.isSidecar(file)) continue;
+        const file = line.file;
+        // Patches, the `.unpacked` lines for them, and .deb and .rpm packages are not what
+        // these package managers install.
+        if (update.isSidecar(file)) continue;
         const os, const arch = targetOf(file) orelse continue;
         const archive = update.packagingOf(file) != .bare;
         const path = if (!archive)
@@ -330,7 +511,7 @@ fn assetsFrom(
             .os = os,
             .arch = arch,
             .url = try std.fmt.allocPrint(arena, "{s}/{s}", .{ base, file }),
-            .sha256 = hex,
+            .sha256 = line.hex,
             .path = path,
         });
     }
@@ -462,6 +643,8 @@ test "assetsFrom reads OS, CPU, and the executable's path from names" {
         \\eeee  SHA256SUMS.sig
         \\ffff  termancy-linux-x86_64.tar.gz.unpacked
         \\abcd  termancy-linux-x86_64.tar.gz.from-0.1.0.patch
+        \\abce  termancy-amd64.deb
+        \\abcf  termancy-linux-aarch64.rpm
         \\
     ;
     const assets = try assetsFrom(arena.allocator(), sums, "https://dl/v1/", "termancy");
@@ -474,6 +657,36 @@ test "assetsFrom reads OS, CPU, and the executable's path from names" {
     try testing.expectEqualStrings("bbbb", assets[1].sha256);
     try testing.expectEqual(manifests.Os.macos, assets[2].os);
     try testing.expectEqualStrings("termancy-darwin-aarch64", assets[2].path);
+}
+
+test "what a release holds: an update takes the archive, whichever files lie beside it" {
+    const names = [_][]const u8{
+        "termancy-linux-x86_64.tar.gz",                  "termancy-linux-aarch64.tar.gz",
+        "termancy-macos-x86_64.tar.gz",                  "termancy-macos-aarch64.tar.gz",
+        "termancy-windows-x86_64.zip",                   "termancy-windows-aarch64.zip",
+        "termancy-amd64.deb",                            "termancy-arm64.deb",
+        "termancy-x86_64.rpm",                           "termancy-aarch64.rpm",
+        "termancy-amd64.deb.sig",                        "termancy-x86_64.rpm.sig",
+        "termancy.cdx.json",                             "termancy.cdx.json.sig",
+        "termancy-linux-x86_64.tar.gz.sig",              "termancy.rb",
+        "termancy.json",                                 "termancy.yaml",
+        "termancy-linux-x86_64.tar.gz.from-0.1.0.patch", "SHA256SUMS",
+    };
+    var assets: [names.len]update.Asset = undefined;
+    for (names, &assets) |name, *asset| asset.* = .{ .name = name, .url = name };
+    const release: update.Release = .{
+        .tag = "v0.2.0",
+        .version = try sys.Version.parse("0.2.0"),
+        .assets = &assets,
+    };
+    var at: usize = 0;
+    for ([_]std.Target.Os.Tag{ .linux, .macos, .windows }) |os| {
+        for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
+            const found = try update.selectAsset(release, .{ .os = os, .arch = arch }, .{});
+            try testing.expectEqualStrings(names[at], found.name);
+            at += 1;
+        }
+    }
 }
 
 test "diff writes a patch that rebuilds the new file" {
@@ -500,4 +713,53 @@ test "diff writes a patch that rebuilds the new file" {
     const rebuilt = try sys.delta.apply(gpa, old_data, patch, 1 << 20);
     defer gpa.free(rebuilt);
     try testing.expectEqualStrings(new_data, rebuilt);
+}
+
+test "package: a .deb and an .rpm from files, the CPU from the executable" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    var elf: [64]u8 = @splat(0);
+    elf[0..6].* = "\x7fELF\x02\x01".*;
+    elf[18] = 183;
+    try tmp.dir.createDir(testing.io, "man", .default_dir);
+    for ([_][2][]const u8{
+        .{ "app", &elf },              .{ "app.bash", "complete app\n" },
+        .{ "man/app.1", ".TH APP 1" }, .{ "man/README", "not a page" },
+        .{ "LICENSE", "MIT" },         .{ "text", "no ELF" },
+    }) |file| try tmp.dir.writeFile(testing.io, .{ .sub_path = file[0], .data = file[1] });
+    const path = struct {
+        fn path(a: std.mem.Allocator, root: []const u8, name: []const u8) ![]const u8 {
+            return std.fs.path.join(a, &.{ root, name });
+        }
+    }.path;
+    const bash = try path(arena, dir, "app.bash");
+    const common = [_][]const u8{
+        "release",        "package",                       "--version", "v1.0.0-rc.1",
+        "--description",  "An app",                        "--license", "MIT",
+        "--homepage",     "https://x.test",                "--bash",    bash,
+        "--maintainer",   "Ann <ann@example.com>",         "--man",     try path(arena, dir, "man"),
+        "--license-file", try path(arena, dir, "LICENSE"),
+    };
+    const app = try path(arena, dir, "app");
+    for ([_][]const u8{ "deb", "rpm" }) |format| {
+        const out = try path(arena, dir, format);
+        const made = try termancy(&common ++ .{ "-f", format, "-o", out, app }, &.{
+            .{ "SOURCE_DATE_EPOCH", "1000000000" },
+        });
+        defer made.deinit();
+        try testing.expectEqualStrings("", made.err);
+        try testing.expectEqual(0, made.status);
+    }
+    const deb = try tmp.dir.readFileAlloc(testing.io, "deb", arena, .unlimited);
+    try testing.expect(std.mem.startsWith(u8, deb, "!<arch>\ndebian-binary   1000000000"));
+    const rpm = try tmp.dir.readFileAlloc(testing.io, "rpm", arena, .unlimited);
+    try testing.expect(std.mem.indexOf(u8, rpm, "app(aarch-64)\x00") != null);
+
+    const text = try termancy(&common ++ .{try path(arena, dir, "text")}, &.{});
+    defer text.deinit();
+    try testing.expectEqual(1, text.status);
 }

@@ -1797,7 +1797,7 @@ const cases = [_]Case{
             "serve\tServe a terminal program over SSH (wish) or the web (ttyd)\n" ++
             "ssh\tSSH: run commands remotely; keys: make, show, back up as words, sign, verify\n" ++
             "passkey\tSign in with a passkey or security key, or create one, from a script\n" ++
-            "release\tSign release assets and write package manifests\n" ++
+            "release\tSign release assets, and make packages and manifests\n" ++
             "dirs\tPrint where an application's files go on this system\n" ++
             "service\tRun termancy in the background, as a per-user service\n" ++
             "info\tPrint the OS, architecture, CI service, and terminal state\n" ++

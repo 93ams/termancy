@@ -1,6 +1,6 @@
 //! `sys/distribution` - getting a program to its users and keeping it current:
-//! semantic versions, self-update from GitHub releases, package-manager manifests, and
-//! files fetched from a URL with a cache (remote configuration).
+//! semantic versions, self-update from GitHub releases, package-manager manifests, .deb and
+//! .rpm packages, and files fetched from a URL with a cache (remote configuration).
 //!
 //! Nothing here touches the network or the filesystem unless the caller calls a function
 //! that says it does (`update.apply`, `update.install`, `update.HttpTransport.fetch`,
@@ -16,6 +16,8 @@ pub const update = @import("update.zig");
 pub const delta = @import("delta.zig");
 /// Homebrew, Scoop, PKGBUILD, and Debian control files from one package description.
 pub const manifests = @import("manifests.zig");
+/// `.deb` and `.rpm` packages from an executable already built.
+pub const packages = @import("packages.zig");
 /// A URL's body, revalidated with its ETag, and read from a cache when offline.
 pub const remote = @import("remote.zig");
 /// A URL to a file: resumed, retried, checked, renamed into place.
@@ -33,6 +35,7 @@ test {
     std.testing.refAllDecls(update);
     std.testing.refAllDecls(delta);
     std.testing.refAllDecls(manifests);
+    std.testing.refAllDecls(packages);
     std.testing.refAllDecls(remote);
     std.testing.refAllDecls(download);
     std.testing.refAllDecls(update_notice);
