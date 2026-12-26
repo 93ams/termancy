@@ -453,6 +453,7 @@ fn build(
             },
         }
     }
+    // shortcut: replaces a credential that is a cookie; join the two once an API has both.
     if (cookies.items.len > 0)
         try headers.append(arena, .{ .name = "cookie", .value = cookies.items });
     if (op.events) {

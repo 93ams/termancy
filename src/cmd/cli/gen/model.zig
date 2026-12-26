@@ -144,7 +144,10 @@ pub const Model = struct {
         const entry = try m.groups.getOrPut(m.arena, key);
         if (!entry.found_existing) {
             const last = candidates[candidates.len - 1];
-            const other = try std.mem.concat(m.arena, u8, &.{ last, "-api" });
+            const other = if (last.len == 0)
+                "api"
+            else
+                try std.mem.concat(m.arena, u8, &.{ last, "-api" });
             const all = try std.mem.concat(m.arena, []const u8, &.{ candidates, &.{other} });
             entry.value_ptr.* = .{
                 .name = try m.group_names.pick(m.arena, all, "-", key),

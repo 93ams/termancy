@@ -1096,7 +1096,14 @@ fn operationName(
     method: std.http.Method,
     path: []const u8,
 ) Allocator.Error![]const u8 {
-    const name = try names.kebab(arena, id);
+    var name = try names.kebab(arena, id);
+    // FastAPI's: `get_item_items__item_id__get`, for `get_item`.
+    const added = try std.fmt.allocPrint(arena, "-{s}-{s}", .{
+        try names.kebab(arena, path),
+        try std.ascii.allocLowerString(arena, @tagName(method)),
+    });
+    if (name.len > added.len and std.mem.endsWith(u8, name, added))
+        name = name[0 .. name.len - added.len];
     if (name.len > 0) {
         const singular = std.mem.trimEnd(u8, group.name, "s");
         for ([_][]const u8{ group.name, singular }) |word| {
@@ -1184,6 +1191,21 @@ test "references, within the document and beside it" {
     try testing.expectEqual(null, std.mem.find(u8, text[0], "loop"));
     try expectIn(text[1], "pub const SharedResponse = struct {");
     try expectIn(text[1], "a: ?std.json.Value = null");
+}
+
+test "names of operations, and of groups with nothing to name them" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const text = try written(state.allocator(),
+        \\openapi: "3.1.0"
+        \\paths:
+        \\  /items/{item_id}:
+        \\    get: { operationId: get_item_items__item_id__get, tags: [ items ] }
+        \\    put: { operationId: rename_items_item_id_get, tags: [ "'" ] }
+    , "");
+    try expectIn(text[0], "const @\"items get\"");
+    try expectIn(text[0], ".name = \"rename-items-item-id-get\"");
+    try testing.expectEqual(null, std.mem.find(u8, text[0], "(\"-"));
 }
 
 test "a document that unfolds to too much" {
