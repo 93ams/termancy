@@ -866,19 +866,19 @@ fn writeAny(w: *Io.Writer, value: anytype, secrets: []const []const u8) Io.Write
 /// Splits text into runs of clear text, each followed by a secret value or the end, so a
 /// writer can escape the clear runs and write `redacted` in place of each secret without
 /// copying the text. At one position the longest secret wins.
-const Scrubber = struct {
+pub const Scrubber = struct {
     secrets: []const []const u8,
     text: []const u8,
     pos: usize = 0,
 
-    const Piece = struct {
+    pub const Piece = struct {
         clear: []const u8,
         /// Whether a secret followed `clear` (and was skipped).
         hit: bool,
     };
 
     /// The next piece, or null once the text is used up.
-    fn next(scrubber: *Scrubber) ?Piece {
+    pub fn next(scrubber: *Scrubber) ?Piece {
         if (scrubber.pos >= scrubber.text.len) return null;
         const rest = scrubber.text[scrubber.pos..];
         var best: ?usize = null;

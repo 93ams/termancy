@@ -6,7 +6,8 @@
 //! certificates; an SFTP server's answers; `ssh_config` files; update patches; `.gitignore`
 //! files; what a browser brings back from a login; proxies' URLs, exceptions, and answers;
 //! cache entries; OTLP's headers variable; the text of schedules, and what service managers
-//! say of a job; and what goes into a package and a bill of materials.
+//! say of a job; what goes into a package and a bill of materials; server-sent events; and
+//! what `sys.http` reads in an answer: links, rate limits, and errors.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -36,6 +37,8 @@ const Proxy = @import("distribution/Proxy.zig");
 const Cache = @import("system/Cache.zig");
 const service = @import("system/service.zig");
 const otlp = @import("observability/otlp.zig");
+const sse = @import("http/sse.zig");
+const Answer = @import("http/Response.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1173,5 +1176,108 @@ test "fuzz: what goes into a package and a bill of materials" {
             "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00",
         "git\napp@.timer\n1220ab\n",
         "a, b\n../x.service\nN-V-__8AAA\n",
+    });
+}
+
+// Web APIs.
+
+/// However a stream is cut into pieces, its events are the same, valid UTF-8, and no longer
+/// than allowed.
+fn fuzzEvents(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    const size = 1 + bytes[0] % 16;
+    const stream = bytes[1..];
+    const whole = try eventsOf(stream, stream.len + 1);
+    defer testing.allocator.free(whole);
+    const cut = try eventsOf(stream, size);
+    defer testing.allocator.free(cut);
+    try testing.expectEqualStrings(whole, cut);
+}
+
+fn eventsOf(stream: []const u8, size: usize) ![]const u8 {
+    const max_size = 64;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(testing.allocator);
+    var parser: sse.Parser = .init(testing.allocator, .{ .max_size = max_size });
+    defer parser.deinit();
+    var pieces = std.mem.window(u8, stream, size, size);
+    while (pieces.next()) |piece| {
+        var rest = piece;
+        while (parser.next(&rest) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.TooLarge => {
+                try out.appendSlice(testing.allocator, "too large");
+                return out.toOwnedSlice(testing.allocator);
+            },
+        }) |event| {
+            for ([_][]const u8{ event.name, event.data, event.id }) |text| {
+                try testing.expect(std.unicode.utf8ValidateSlice(text));
+                try testing.expect(text.len <= max_size);
+            }
+            try testing.expect(event.name.len > 0);
+            try out.print(testing.allocator, "{s}\x00{s}\x00{s}\x00", .{
+                event.name, event.data, event.id,
+            });
+        }
+        try testing.expectEqual(0, rest.len);
+    }
+    if (parser.retry) |retry| try out.print(testing.allocator, "{f}", .{retry});
+    return out.toOwnedSlice(testing.allocator);
+}
+
+test "fuzz: server-sent events" {
+    try fuzzWith(fuzzEvents, &.{
+        "\x00\xef\xbb\xbfdata: a\r\ndata\r\revent:b\nid: 1\ndata: \n\n",
+        "\x00id: \x87\nevent: \xff\ndata: 1\n\n",
+        "\x02retry: 10\n: c\nid: a\x00b\ndata:\xff\xc3\n\nid\ndata: 2\n\ndata: cut",
+        "\x03data: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123\n\n",
+    });
+}
+
+/// Whatever an answer says: its links are in the header, the time to wait is not negative,
+/// and what is shown of an error is one line without the secret.
+fn fuzzAnswer(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    if (Answer.findLink(bytes, "next")) |target| try testing.expect(target.len + 2 <= bytes.len);
+    for ([_][]const u8{
+        "link", "retry-after", "ratelimit", "x-ratelimit-reset", "ratelimit-remaining",
+    }) |name| {
+        const answer: Answer = .{
+            .status = .too_many_requests,
+            .url = "https://api.test/a/b?c",
+            .headers = &.{
+                .{ .name = name, .value = bytes },
+                .{ .name = "x-ratelimit-remaining", .value = "0" },
+            },
+            .body = bytes,
+        };
+        if (answer.link(arena, "next") catch null) |next|
+            try testing.expect(std.mem.startsWith(u8, next, "http"));
+        const failure: Answer.Failure = try .of(arena, .GET, answer, &.{"s3cret"}, .zero);
+        if (failure.retry_after) |wait| try testing.expect(wait.nanoseconds >= 0);
+        const shown = try std.fmt.allocPrint(arena, "{f}", .{failure});
+        try testing.expect(std.unicode.utf8ValidateSlice(shown));
+        for (shown) |c| try testing.expect(!std.ascii.isControl(c));
+        try testing.expectEqual(null, std.mem.indexOf(u8, shown, "s3cret"));
+    }
+}
+
+test "fuzz: what an answer says of links, limits, and errors" {
+    try fuzzWith(fuzzAnswer, &.{
+        "<https://a.test/?p=2>; rel=\"next last\"; title=\"a, <b>\", </c>; rel=prev",
+        "</a>; anchor=\"#x\"; rel=next, <?p=3> ;REL = next",
+        "\"default\";r=0;t=30, \"day\";a=9;w=60",
+        "99999999999999999999",
+        "Wed, 21 Oct 2026 07:28:00 GMT",
+        "{\"title\":\"a\",\"detail\":\"s3cret\\n\\u001b[1m\",\"type\":\"t\"}",
+        "{\"errors\":[{\"message\":\"a\"},\"b\",{\"c\":[1]}],\"code\":5}",
+        "{\"error\":{\"message\":\"a\",\"code\":\"b\",\"status\":\"c\"}}",
+        "{\"error\":\"invalid\",\"error_description\":\"\"}",
     });
 }

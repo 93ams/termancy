@@ -1,5 +1,5 @@
 //! `sys` - the operating system, as a command-line program needs it, grouped by
-//! concern: `system`, `security`, `observability`, `distribution`. Every file is also
+//! concern: `system`, `security`, `observability`, `distribution`, `http`. Every file is also
 //! re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
 //! The module imports only `std`, `watch`, the file watcher it shares with `cfg` and
@@ -46,6 +46,9 @@ pub const ssh = @import("ssh/root.zig");
 /// A terminal in the browser: a page and a WebSocket server for terminal programs.
 pub const web = @import("web/root.zig");
 
+/// A client for web APIs: credentials, JSON, retries, pages, server-sent events.
+pub const http = @import("http/root.zig");
+
 /// Logging, crash reports, phase timing, trace context, opt-in telemetry.
 pub const observability = @import("observability/root.zig");
 pub const log = observability.log;
@@ -80,5 +83,6 @@ test {
     std.testing.refAllDecls(distribution);
     std.testing.refAllDecls(ssh);
     std.testing.refAllDecls(web);
+    std.testing.refAllDecls(http);
     _ = @import("fuzz.zig");
 }
