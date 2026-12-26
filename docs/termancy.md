@@ -80,7 +80,8 @@ Without `--config`, the first `termancy.*` in `.`, `$XDG_CONFIG_HOME/termancy`, 
 
 `set` and `unset` keep a file's comments and layout, changing only the edited lines, and `fmt`
 keeps the comments of TOML, ZON, dotenv, and YAML. What cannot be done in place (an array
-element in JSON, say) is rewritten whole, losing its comments, with a warning.
+element in JSON, say) is rewritten whole, losing its comments, with a warning; in HCL, where
+only literal attributes can be set and removed, it is an error.
 
 `init --schema s.json` names the schema in the file it writes, so that editors complete and check
 it ([how](cfg.md#validation-and-errors)): by its path from the file, or as `--schema-ref` says (a

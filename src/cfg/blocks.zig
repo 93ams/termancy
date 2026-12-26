@@ -5,6 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = @import("value.zig").Value;
+const Span = @import("span.zig").Span;
 
 /// One node, block, attribute, or property.
 pub const Entry = struct {
@@ -16,6 +17,9 @@ pub const Entry = struct {
     /// Whether giving it more than once makes an array; otherwise a second one is
     /// `error.Duplicate`.
     repeatable: bool = true,
+    /// The spans of the entry and all it holds, when they are gathered: from the first to
+    /// before the second, indices into their list.
+    spans: [2]usize = .{ 0, 0 },
 };
 
 /// What `build` can fail with, besides memory: an entry that is a value where another
@@ -59,6 +63,34 @@ pub fn build(arena: Allocator, entries: []const Entry, failed: *usize) Error!Val
         } else return error.Conflict;
     }
     return root;
+}
+
+/// Adds to the paths of `spans` the index of each entry `build` makes an element of an array,
+/// since its name was given more than once. `depth` is how deep the table of `entries` is.
+pub fn index(
+    arena: Allocator,
+    entries: []const Entry,
+    spans: []Span,
+    depth: usize,
+) Allocator.Error!void {
+    const Count = struct { total: usize = 0, seen: usize = 0 };
+    var counts: std.StringHashMapUnmanaged(Count) = .empty;
+    for (entries) |entry| {
+        const gop = try counts.getOrPutValue(arena, try pathKey(arena, entry.path), .{});
+        gop.value_ptr.total += 1;
+    }
+    for (entries) |entry| {
+        const count = counts.getPtr(try pathKey(arena, entry.path)).?;
+        if (count.total < 2) continue;
+        const number = try std.fmt.allocPrint(arena, "{d}", .{count.seen});
+        count.seen += 1;
+        const at = depth + entry.path.len;
+        for (spans[entry.spans[0]..entry.spans[1]]) |*span| span.path = try std.mem.concat(
+            arena,
+            []const u8,
+            &.{ span.path[0..at], &.{number}, span.path[at..] },
+        );
+    }
 }
 
 /// `segments` as one unambiguous key: each one's length, then its bytes.

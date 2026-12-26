@@ -278,9 +278,10 @@ test "threeText writes the tree whole where it cannot edit in place" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const base = try Format.kdl.parse(a, "a 1\n", null);
-    const theirs = try Format.kdl.parse(a, "a 1\nb 2\n", null);
-    const merged = try threeText(a, .kdl, "// mine\na 3\n", base, theirs);
+    const base = try Format.kdl.parse(a, "a 1\nb 1\n", null);
+    const theirs = try Format.kdl.parse(a, "a 1\nb \"x\"\n", null);
+    // The type is the old value's.
+    const merged = try threeText(a, .kdl, "// mine\na 3\nb (u8)1\n", base, theirs);
     try testing.expect(!merged.in_place);
-    try testing.expectEqualStrings("a 3\nb 2\n", merged.text);
+    try testing.expectEqualStrings("a 3\nb \"x\"\n", merged.text);
 }

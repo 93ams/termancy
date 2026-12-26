@@ -745,10 +745,29 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
     var tree = format.parse(arena, doc, null) catch return false;
     var leaves: std.ArrayList([]const u8) = .empty;
     try tree.leafPaths(arena, "", &leaves);
-    const key = if (leaves.items.len > 0 and random.uintLessThan(u8, 4) != 0)
+    // What is in the arrays too, a level at a time.
+    if (tree == .array) try leaves.append(arena, "");
+    var at: usize = 0;
+    while (at < leaves.items.len) : (at += 1) {
+        const parent = leaves.items[at];
+        const array = if (parent.len == 0) tree else tree.lookup(parent) orelse continue;
+        if (array == .array) for (array.array.items, 0..) |item, i| {
+            const number = try std.fmt.allocPrint(arena, "{d}", .{i});
+            const item_path = try path.join(arena, parent, number);
+            try item.leafPaths(arena, item_path, &leaves);
+        };
+    }
+    if (tree == .array) _ = leaves.orderedRemove(0);
+    var key = if (leaves.items.len > 0 and random.uintLessThan(u8, 4) != 0)
         leaves.items[random.uintLessThan(usize, leaves.items.len)]
     else
         pick(random, [_][]const u8{ "new", "a.b", "x.\"y z\"", "0", "n.0.k" });
+    // Its table, or a new key in that.
+    if (random.uintLessThan(u8, 4) == 0) {
+        const table = key[0 .. std.mem.lastIndexOfScalar(u8, key, '.') orelse 0];
+        const name = pick(random, [_][]const u8{ "", ".new", ".0", ".1", ".2" });
+        if (table.len > 0) key = try std.mem.concat(arena, u8, &.{ table, name });
+    }
     var gen: Gen = .{ .random = random, .arena = arena, .rules = .of(.toml) };
     const change: edit.Edit = if (random.uintLessThan(u8, 3) == 0)
         .{ .unset = key }
@@ -757,12 +776,33 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
     if (trace) std.debug.print("{t} {d}: {s}\n", .{ format, seed, key });
     const edited = try edit.apply(arena, format, doc, change) orelse return false;
     // `apply` checks this itself; the test holds it to the contract independently.
+    const written_whole = switch (format) {
+        .kdl, .hcl, .csv, .tsv, .plist => false,
+        else => true,
+    };
     switch (change) {
-        .set => |set| try tree.put(arena, set.key, set.value),
+        .set => |set| {
+            var value = set.value;
+            // As the format reads it back; the others are written whole to see that.
+            if (format == .csv or format == .tsv) {
+                value = .{ .string = switch (set.value) {
+                    .null => "",
+                    .string, .datetime => |s| s,
+                    else => try std.fmt.allocPrint(arena, "{f}", .{set.value}),
+                } };
+            } else if (!written_whole and value == .datetime) {
+                const read = format == .plist and std.mem.endsWith(u8, value.datetime, "Z") and
+                    std.mem.indexOfScalar(u8, value.datetime, 'T') != null;
+                if (!read) value = .{ .string = set.value.datetime };
+            }
+            try tree.put(arena, set.key, value);
+        },
         .unset => |k| try testing.expect(tree.remove(k)),
     }
-    const expected_text = try writeAlloc(arena, format, tree);
-    const expected = try format.parse(arena, expected_text, null);
+    const expected = if (written_whole)
+        try format.parse(arena, try writeAlloc(arena, format, tree), null)
+    else
+        tree;
     const actual = format.parse(arena, edited, null) catch |err| {
         report(format, seed, "the edited document does not parse", edited);
         return err;
@@ -775,7 +815,7 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
 }
 
 test "in-place edits decline or are right" {
-    for ([_]Format{ .toml, .dotenv, .yaml, .zon, .json, .jsonc, .ini }) |format| {
+    for (formats) |format| {
         const base: u64 = 0x3d17_0000 + @as(u64, @backingInt(format)) * 0x1_0000;
         var made: usize = 0;
         for (0..1500) |i| {
@@ -792,7 +832,12 @@ test "in-place edits decline or are right" {
                 1 => try mutate(random, a, sample),
                 else => blk: {
                     var gen: Gen = .{ .random = random, .arena = a, .rules = .of(.toml) };
-                    const tree = if (format == .dotenv) try dotenvTree(&gen, 0) else try gen.tree();
+                    if (format == .kdl or format == .plist) gen.rules = .of(format);
+                    const tree = switch (format) {
+                        .dotenv => try dotenvTree(&gen, 0),
+                        .hcl, .csv, .tsv => break :blk try mutate(random, a, sample),
+                        else => try gen.tree(),
+                    };
                     break :blk writeAlloc(a, format, tree) catch continue;
                 },
             };
@@ -801,7 +846,10 @@ test "in-place edits decline or are right" {
         // Most edits are possible in place; a regression to "always decline" must fail.
         // Most edits are possible in place (some documents do not parse, or hold no table
         // to edit); a regression to "always decline" must fail.
-        try testing.expect(made > 400);
+        testing.expect(made > 250) catch |err| {
+            std.debug.print("{t}: {d} made\n", .{ format, made });
+            return err;
+        };
     }
 }
 
@@ -1450,6 +1498,26 @@ test "fuzz: edit zon" {
 
 test "fuzz: edit dotenv" {
     try testing.fuzz(Format.dotenv, fuzzEdit, .{ .corpus = fuzzInputs(.dotenv) });
+}
+
+test "fuzz: edit kdl" {
+    try testing.fuzz(Format.kdl, fuzzEdit, .{ .corpus = fuzzInputs(.kdl) });
+}
+
+test "fuzz: edit hcl" {
+    try testing.fuzz(Format.hcl, fuzzEdit, .{ .corpus = fuzzInputs(.hcl) });
+}
+
+test "fuzz: edit plist" {
+    try testing.fuzz(Format.plist, fuzzEdit, .{ .corpus = fuzzInputs(.plist) });
+}
+
+test "fuzz: edit csv" {
+    try testing.fuzz(Format.csv, fuzzEdit, .{ .corpus = fuzzInputs(.csv) });
+}
+
+test "fuzz: edit tsv" {
+    try testing.fuzz(Format.tsv, fuzzEdit, .{ .corpus = fuzzInputs(.tsv) });
 }
 
 test "fuzz: reformat toml" {

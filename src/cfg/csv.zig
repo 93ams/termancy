@@ -17,6 +17,7 @@ const Value = @import("value.zig").Value;
 const Array = @import("value.zig").Array;
 const Diagnostic = @import("Diagnostic.zig");
 const scalar = @import("scalar.zig");
+const bomLength = @import("format.zig").bomLength;
 
 /// What `parse` can fail with.
 pub const Error = error{SyntaxError} || Allocator.Error;
@@ -93,6 +94,28 @@ pub fn parseWith(
         try rows.append(arena, row);
     }
     return .{ .array = rows };
+}
+
+/// Where the records of a document are, the header first; `spans` gathers them.
+pub const Record = struct {
+    fields: []const []const u8,
+    /// Each field's text, its quotes included.
+    places: []const [2]usize,
+    /// From the first field to past the line break.
+    start: usize,
+    end: usize,
+};
+
+/// Reads `source` as `Reader` does and returns where its records are.
+pub fn spans(
+    arena: Allocator,
+    source: []const u8,
+    separator: []const u8,
+) Reader.ReadError![]const Record {
+    var list: std.ArrayList(Record) = .empty;
+    var reader: Reader = .{ .separator = separator, .records = &list };
+    _ = try reader.parse(arena, source);
+    return list.items;
 }
 
 fn fieldValue(text: []const u8, infer: bool) Value {
@@ -204,6 +227,8 @@ pub const Reader = struct {
     line: usize = 1,
     found: usize = 0,
     wanted: usize = 0,
+    /// Where to gather the records' places (`spans`).
+    records: ?*std.ArrayList(Record) = null,
 
     pub const ReadError = error{ OutOfMemory, BareQuote, Quote, UnterminatedQuote, FieldCount };
 
@@ -213,7 +238,8 @@ pub const Reader = struct {
         arena: Allocator,
         input: []const u8,
     ) ReadError![]const []const []const u8 {
-        const text = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) input[3..] else input;
+        const text = input[bomLength(input)..];
+        const offset = input.len - text.len;
         var records: std.ArrayList([]const []const u8) = .empty;
         var wanted: ?usize = std.math.cast(usize, csv.fields_per_record);
         if (wanted == 0) wanted = null;
@@ -226,9 +252,13 @@ pub const Reader = struct {
                 continue;
             }
             const first_line = csv.line;
+            const start = i;
             var fields: std.ArrayList([]const u8) = .empty;
+            var places: std.ArrayList([2]usize) = .empty;
             while (true) {
+                const from = i;
                 try fields.append(arena, try csv.field(arena, text, &i));
+                if (csv.records != null) try places.append(arena, .{ offset + from, offset + i });
                 if (std.mem.startsWith(u8, text[i..], csv.separator)) {
                     i += csv.separator.len;
                 } else break;
@@ -245,6 +275,12 @@ pub const Reader = struct {
                 return error.FieldCount;
             };
             try records.append(arena, fields.items);
+            if (csv.records) |list| try list.append(arena, .{
+                .fields = fields.items,
+                .places = places.items,
+                .start = offset + start,
+                .end = offset + i,
+            });
         }
         return records.items;
     }

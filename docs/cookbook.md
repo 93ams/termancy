@@ -305,7 +305,8 @@ commas.
 `.kdl` and `.hcl` files load like any other format (`cfg.Format.fromPath` picks by
 extension). KDL 2.0 reads in full and writes back; HCL reads its native syntax without
 evaluating anything (a `${...}` template is kept as text; `var.x` or `1 + 2` is an error),
-and does not write. In KDL a node with
+and is not written whole. `termancy cfg set` and `cfg.edit` change both in place, keeping
+their comments; in HCL, only attributes with literal values. In KDL a node with
 neither properties nor children is its arguments, and a repeated node name is an array; in
 HCL, a block is the table at its type and labels (`resource "aws_s3_bucket" "logs" {}` is
 `resource.aws_s3_bucket.logs`). The details are at the top of `src/cfg/kdl.zig` and

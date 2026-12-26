@@ -1,4 +1,4 @@
-//! HCL's native syntax -> `Value`, read-only.
+//! HCL's native syntax -> `Value`.
 //!
 //! The configuration subset of HCL 2 (https://github.com/hashicorp/hcl): attributes
 //! (`name = value`), blocks with labels, and `#`, `//`, and `/* */` comments. A block is
@@ -13,7 +13,8 @@
 //! `%{...}` are kept as text (`$${` and `%%{` are the literal `${` and `%{`); anything
 //! else that needs evaluating, such as `var.x`, `f(x)`, or `1 + 2`, is a syntax error.
 //!
-//! HCL has no writer here: `Format.hcl.write` is `error.Unrepresentable`.
+//! A tree does not say which tables are blocks, so there is no writer here (`Format.hcl.write`
+//! is `error.Unrepresentable`); `cfg.edit` changes literal attributes in place.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -34,20 +35,87 @@ pub const max_depth = 128;
 /// Parses one HCL document into a `.table`. All memory comes from `arena`.
 pub fn parse(arena: Allocator, source: []const u8, diag: ?*Diagnostic) Error!Value {
     var p: Parser = .{ .arena = arena, .source = source, .diag = diag, .i = bomLength(source) };
-    return p.build(try p.body(0, &.{}));
+    return p.build(try p.body(0, &.{}), 0);
 }
 
-/// An attribute or block, for locating keys: its key path, and where it starts (an
-/// attribute: where its value starts). A repeated block's path leaves out its index.
-pub const Span = struct { path: []const []const u8, offset: usize };
+/// An attribute, a block, or, as `item`s, what is in an attribute's list or object.
+pub const Span = @import("span.zig").Span;
 
-/// Parses `source` and returns where each attribute and block is. Fails as `parse` does.
+/// Parses `source` and returns where each attribute and block is, and what lists and objects
+/// hold. Fails as `parse` does.
 pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
     var list: std.ArrayList(Span) = .empty;
     var p: Parser = .{ .arena = arena, .source = source, .diag = null, .i = bomLength(source) };
     p.spans = &list;
-    _ = try p.build(try p.body(0, &.{}));
+    _ = try p.build(try p.body(0, &.{}), 0);
     return list.items;
+}
+
+/// What `writeLiteral` can fail with.
+pub const WriteError = std.Io.Writer.Error || error{Unrepresentable};
+
+/// Writes `value` on one line as a literal, for editing a document in place. A string with
+/// a `${` or `%{` in it is `error.Unrepresentable`: whether it is a template to evaluate is
+/// not for the text to say. So are numbers that are not finite, and text that is not UTF-8.
+pub fn writeLiteral(writer: *std.Io.Writer, value: Value) WriteError!void {
+    switch (value) {
+        .null => try writer.writeAll("null"),
+        .bool => |b| try writer.print("{}", .{b}),
+        .int => |n| try writer.print("{d}", .{n}),
+        .float => |f| {
+            if (!std.math.isFinite(f)) return error.Unrepresentable;
+            try writer.print("{f}", .{value});
+        },
+        .string, .datetime => |s| try writeString(writer, s),
+        .array => |a| {
+            try writer.writeByte('[');
+            for (a.items, 0..) |item, i| {
+                if (i > 0) try writer.writeAll(", ");
+                try writeLiteral(writer, item);
+            }
+            try writer.writeByte(']');
+        },
+        .table => |t| {
+            if (t.count() == 0) return writer.writeAll("{}");
+            var it = t.iterator();
+            var separator: []const u8 = "{ ";
+            while (it.next()) |entry| {
+                try writer.writeAll(separator);
+                separator = ", ";
+                if (isName(entry.key_ptr.*)) {
+                    try writer.writeAll(entry.key_ptr.*);
+                } else try writeString(writer, entry.key_ptr.*);
+                try writer.writeAll(" = ");
+                try writeLiteral(writer, entry.value_ptr.*);
+            }
+            try writer.writeAll(" }");
+        },
+    }
+}
+
+/// Whether `name` can be an attribute's: an ASCII identifier.
+pub fn isName(name: []const u8) bool {
+    if (name.len == 0 or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
+    for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
+    return true;
+}
+
+fn writeString(writer: *std.Io.Writer, s: []const u8) WriteError!void {
+    const template = std.mem.indexOf(u8, s, "${") != null or std.mem.indexOf(u8, s, "%{") != null;
+    if (template or !std.unicode.utf8ValidateSlice(s)) return error.Unrepresentable;
+    try writer.writeByte('"');
+    for (s) |c| switch (c) {
+        '\n' => try writer.writeAll("\\n"),
+        '\r' => try writer.writeAll("\\r"),
+        '\t' => try writer.writeAll("\\t"),
+        '"' => try writer.writeAll("\\\""),
+        '\\' => try writer.writeAll("\\\\"),
+        else => if (c < 0x20 or c == 0x7f)
+            try writer.print("\\u{x:0>4}", .{c})
+        else
+            try writer.writeByte(c),
+    };
+    try writer.writeByte('"');
 }
 
 const unsupported = "expressions are not supported: only literals, strings, lists, and " ++
@@ -59,6 +127,9 @@ const Parser = struct {
     diag: ?*Diagnostic,
     i: usize,
     spans: ?*std.ArrayList(Span) = null,
+    /// Whether the value being read is free of templates and heredocs, and has comments.
+    literal: bool = true,
+    commented: bool = false,
 
     fn fail(p: *Parser, at: usize, message: []const u8) Error {
         Diagnostic.report(p.diag, p.source, at, message);
@@ -73,7 +144,9 @@ const Parser = struct {
         return std.mem.startsWith(u8, p.source[p.i..], text);
     }
 
-    fn build(p: *Parser, entries: []const blocks.Entry) Error!Value {
+    /// The table `entries` make, `depth` keys below the root.
+    fn build(p: *Parser, entries: []const blocks.Entry, depth: usize) Error!Value {
+        if (p.spans) |list| try blocks.index(p.arena, entries, list.items, depth);
         var failed: usize = 0;
         return blocks.build(p.arena, entries, &failed) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -84,9 +157,49 @@ const Parser = struct {
         };
     }
 
-    fn place(p: *Parser, path: []const []const u8, at: usize) Allocator.Error!void {
-        const list = p.spans orelse return;
-        try list.append(p.arena, .{ .path = path, .offset = at });
+    fn mark(p: *Parser) usize {
+        return if (p.spans) |list| list.items.len else 0;
+    }
+
+    /// `expression`, noting where it is: the value of what is at `path`, which starts at
+    /// `start`.
+    fn placed(
+        p: *Parser,
+        depth: usize,
+        path: []const []const u8,
+        kind: @FieldType(Span, "kind"),
+        start: usize,
+    ) Error!Value {
+        const list = p.spans orelse return p.expression(depth, path);
+        const outer = [2]bool{ p.literal, p.commented };
+        p.literal = true;
+        p.commented = false;
+        const at = p.i;
+        const value = try p.expression(depth, path);
+        try list.append(p.arena, .{
+            .path = path,
+            .offset = at,
+            .kind = kind,
+            .start = start,
+            .end = p.i,
+            .value_start = at,
+            .value_end = p.i,
+            .literal = p.literal,
+            .commented = p.commented,
+        });
+        p.literal = p.literal and outer[0];
+        p.commented = p.commented or outer[1];
+        return value;
+    }
+
+    /// `path` and `key`, when spans are gathered.
+    fn below(
+        p: *Parser,
+        path: []const []const u8,
+        key: []const u8,
+    ) Allocator.Error![]const []const u8 {
+        if (p.spans == null) return &.{};
+        return std.mem.concat(p.arena, []const u8, &.{ path, &.{key} });
     }
 
     /// Past spaces, tabs, and comments; with `newlines`, past line breaks too. A line
@@ -97,10 +210,12 @@ const Parser = struct {
             if (c == ' ' or c == '\t' or c == '\r' or (newlines and c == '\n')) {
                 p.i += 1;
             } else if (c == '#' or p.startsWith("//")) {
+                p.commented = true;
                 while (p.i < p.source.len and p.source[p.i] != '\n') p.i += 1;
             } else if (p.startsWith("/*")) {
                 const close = std.mem.indexOfPos(u8, p.source, p.i + 2, "*/") orelse
                     return p.fail(p.i, "unterminated comment");
+                p.commented = true;
                 p.i = close + 2;
             } else return;
         }
@@ -122,21 +237,20 @@ const Parser = struct {
                 return list.items;
             }
             const start = p.i;
+            const before = p.mark();
             const name = p.identifier() orelse
                 return p.fail(p.i, "expected an attribute or block name");
             try p.skip(false);
             if (p.peek(0) == '=' and p.peek(1) != '=') {
                 p.i += 1;
                 try p.skip(false);
-                const at = p.i;
-                const value = try p.expression(depth);
-                const path = try p.arena.dupe([]const u8, &.{name});
-                try p.place(try std.mem.concat(p.arena, []const u8, &.{ prefix, path }), at);
+                const value = try p.placed(depth, try p.below(prefix, name), .entry, start);
                 try list.append(p.arena, .{
-                    .path = path,
+                    .path = try p.arena.dupe([]const u8, &.{name}),
                     .value = value,
                     .offset = start,
                     .repeatable = false,
+                    .spans = .{ before, p.mark() },
                 });
             } else {
                 var path: std.ArrayList([]const u8) = .empty;
@@ -153,12 +267,22 @@ const Parser = struct {
                 if (depth + 1 > max_depth) return p.fail(p.i, "nesting is too deep");
                 p.i += 1;
                 const full = try std.mem.concat(p.arena, []const u8, &.{ prefix, path.items });
-                try p.place(full, start);
+                const opened = p.i;
                 const inner = try p.body(depth + 1, full);
+                const value = try p.build(inner, full.len);
+                if (p.spans) |out| try out.append(p.arena, .{
+                    .path = full,
+                    .offset = start,
+                    .start = start,
+                    .end = p.i,
+                    .container = .table,
+                    .inside = .{ opened, p.i - 1 },
+                });
                 try list.append(p.arena, .{
                     .path = path.items,
-                    .value = try p.build(inner),
+                    .value = value,
                     .offset = start,
+                    .spans = .{ before, p.mark() },
                 });
             }
             // An item ends its line, or the block it closes.
@@ -185,13 +309,14 @@ const Parser = struct {
         return p.source[start..p.i];
     }
 
-    fn expression(p: *Parser, depth: usize) Error!Value {
+    /// `path` is its key path, for `spans`.
+    fn expression(p: *Parser, depth: usize, path: []const []const u8) Error!Value {
         if (depth > max_depth) return p.fail(p.i, "nesting is too deep");
         const at = p.i;
         const c = p.peek(0);
         if (c == '"') return .{ .string = try p.quoted() };
-        if (c == '[') return p.tuple(depth);
-        if (c == '{') return p.object(depth);
+        if (c == '[') return p.tuple(depth, path);
+        if (c == '{') return p.object(depth, path);
         if (p.startsWith("<<")) return .{ .string = try p.heredoc() };
         if (std.ascii.isDigit(c) or (c == '-' and std.ascii.isDigit(p.peek(1)))) {
             return p.number();
@@ -236,7 +361,7 @@ const Parser = struct {
         return .{ .float = f };
     }
 
-    fn tuple(p: *Parser, depth: usize) Error!Value {
+    fn tuple(p: *Parser, depth: usize, path: []const []const u8) Error!Value {
         p.i += 1;
         var items: Array = .empty;
         while (true) {
@@ -246,7 +371,13 @@ const Parser = struct {
                 return .{ .array = items };
             }
             if (p.i >= p.source.len) return p.fail(p.i, "expected ']'");
-            try items.append(p.arena, try p.expression(depth + 1));
+            const position = if (p.spans == null) "" else try std.fmt.allocPrint(
+                p.arena,
+                "{d}",
+                .{items.items.len},
+            );
+            const item = try p.placed(depth + 1, try p.below(path, position), .item, p.i);
+            try items.append(p.arena, item);
             try p.skip(true);
             if (p.peek(0) == ',') {
                 p.i += 1;
@@ -256,7 +387,7 @@ const Parser = struct {
         }
     }
 
-    fn object(p: *Parser, depth: usize) Error!Value {
+    fn object(p: *Parser, depth: usize, path: []const []const u8) Error!Value {
         p.i += 1;
         var table: Table = .empty;
         while (true) {
@@ -275,7 +406,7 @@ const Parser = struct {
             if (p.peek(0) != '=' and p.peek(0) != ':') return p.fail(p.i, "expected '=' or ':'");
             p.i += 1;
             try p.skip(true);
-            const value = try p.expression(depth + 1);
+            const value = try p.placed(depth + 1, try p.below(path, key), .item, at);
             const gop = try table.getOrPut(p.arena, key);
             if (gop.found_existing) return p.fail(at, "this key is given twice in one object");
             gop.value_ptr.* = value;
@@ -321,6 +452,7 @@ const Parser = struct {
         }
         if (!p.startsWith("${") and !p.startsWith("%{")) return false;
         const start = p.i;
+        p.literal = false;
         p.i += 2;
         var level: usize = 1;
         var in_string = false;
@@ -376,6 +508,7 @@ const Parser = struct {
     /// ending with a line break. `<<-` strips the indentation the lines share.
     fn heredoc(p: *Parser) Error![]const u8 {
         const start = p.i;
+        p.literal = false;
         p.i += 2;
         const indented = p.peek(0) == '-';
         if (indented) p.i += 1;
@@ -544,9 +677,22 @@ test "syntax errors carry a position" {
 test spans {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const found = try spans(arena.allocator(), "a = 1\nb \"x\" {\n  c = [1]\n}\n");
-    try testing.expectEqual(3, found.len);
-    try testing.expectEqualStrings("a", found[0].path[0]);
-    try testing.expectEqual(4, found[0].offset);
-    try testing.expectEqual(3, found[2].path.len);
+    const a = arena.allocator();
+    const source = "a = 1\nb \"x\" {\n  c = [1, \"${v}\"]\n}\nb \"x\" { d = 2 }\n";
+    const found = try spans(a, source);
+    const expected = [_]struct { []const u8, []const u8, bool }{
+        .{ "a", "a = 1", true },
+        .{ "b.x.0.c.0", "1", true },
+        .{ "b.x.0.c.1", "\"${v}\"", false },
+        .{ "b.x.0.c", "c = [1, \"${v}\"]", false },
+        .{ "b.x.0", source[6..33], true },
+        .{ "b.x.1.d", "d = 2", true },
+        .{ "b.x.1", "b \"x\" { d = 2 }", true },
+    };
+    try testing.expectEqual(expected.len, found.len);
+    for (expected, found) |want, span| {
+        try testing.expectEqualStrings(want[0], try std.mem.join(a, ".", span.path));
+        try testing.expectEqualStrings(want[1], source[span.start..span.end]);
+        try testing.expectEqual(want[2], span.literal);
+    }
 }

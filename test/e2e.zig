@@ -725,9 +725,9 @@ const cases = [_]Case{
         .stdout = "name = \"from-plist\"\n\n[server]\nport = 8080\ntls = true\n",
     },
     .{
-        .name = "HCL is read-only",
+        .name = "HCL cannot be written whole",
         .args = &.{ "cfg", "convert", "app.ini", "--to", "hcl" },
-        .stderr = "termancy: hcl is read-only: it cannot be written\n",
+        .stderr = "termancy: hcl cannot be written whole, only edited in place\n",
         .status = 1,
     },
     // diff
@@ -2234,6 +2234,70 @@ const edit_chains = [_]EditChain{
             .{ .args = &.{ "set", "host", "h" } },
         },
         .content = "// A comment that set keeps.\n.{ .port = 2, .host = \"h\" }\n",
+    },
+    .{
+        .name = "set keeps KDL comments",
+        .seed = "kdl_commented",
+        .file = "commented.kdl",
+        .steps = &.{
+            .{ .args = &.{ "set", "port", "2" } },
+            .{ .args = &.{ "set", "server.host", "h" } },
+            .{ .args = &.{ "unset", "server.tls" } },
+        },
+        .content =
+        \\// A comment that set keeps.
+        \\port 2
+        \\server { host "h"; } // and this one
+        \\
+        ,
+    },
+    .{
+        .name = "set and unset change HCL's literals, and no more",
+        .seed = "hcl_commented",
+        .file = "commented.hcl",
+        .steps = &.{
+            .{ .args = &.{ "set", "port", "2" } },
+            .{
+                .args = &.{ "set", "name", "x" },
+                .stderr = "termancy: commented.hcl: hcl cannot make this change: " ++
+                    "only literal attributes are set or removed, in place\n",
+                .status = 1,
+            },
+            .{ .args = &.{ "set", "host", "h" } },
+            .{ .args = &.{ "unset", "port" } },
+        },
+        .content = "name = \"${var.name}\" # as it is\nhost = \"h\"\n",
+    },
+    .{
+        .name = "set keeps a property list's comments",
+        .seed = "plist_commented",
+        .file = "commented.plist",
+        .steps = &.{
+            .{ .args = &.{ "set", "port", "2" } },
+            .{ .args = &.{ "set", "server.host", "h" } },
+            .{ .args = &.{ "unset", "server.host" } },
+        },
+        .content =
+        \\<plist version="1.0">
+        \\<dict>
+        \\  <!-- A comment that set keeps. -->
+        \\  <key>port</key> <integer>2</integer>
+        \\  <key>server</key> <dict>
+        \\  </dict>
+        \\</dict>
+        \\</plist>
+        \\
+        ,
+    },
+    .{
+        .name = "set and unset in CSV",
+        .seed = "csv",
+        .file = "hosts.csv",
+        .steps = &.{
+            .{ .args = &.{ "set", "0.note", "main" } },
+            .{ .args = &.{ "unset", "1" } },
+        },
+        .content = "host,note\nalpha,\"main\"\n",
     },
     .{
         .name = "set keeps JSON comments",

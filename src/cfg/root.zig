@@ -119,7 +119,7 @@ pub const zon = @import("zon.zig");
 pub const ini = @import("ini.zig");
 /// KDL 2.0 documents.
 pub const kdl = @import("kdl.zig");
-/// HCL documents, read-only.
+/// HCL documents: read, and edited in place (`edit`), but not written whole.
 pub const hcl = @import("hcl.zig");
 /// CSV and TSV: arrays of rows.
 pub const csv = @import("csv.zig");

@@ -1166,8 +1166,8 @@ pub const FileEditOptions = struct {
 pub const FileEditError = error{
     /// The settings type refuses the value, or the file without the key.
     InvalidValue,
-    /// The file cannot be changed: it is encrypted, was not read from a file, is HCL
-    /// (read-only), or, without `rewrite`, the change cannot be made in place.
+    /// The file cannot be changed: it is encrypted, was not read from a file, or the
+    /// change cannot be made in place, and `rewrite` is off or the format (HCL) has no writer.
     NotEditable,
     /// No file is loaded, and `FileEditOptions.file` names none.
     NoFile,
@@ -1245,7 +1245,6 @@ fn editFile(
     } else .cwd();
     const format = if (index) |i| config.files.items[i].format else Format.fromPath(name) orelse
         return config.notEditable(diag, name, "not a known format");
-    if (format == .hcl) return config.notEditable(diag, name, "hcl is read-only");
     const source = dir.readFileAlloc(io, name, s, .limited(max_file_size)) catch |err|
         switch (err) {
             error.FileNotFound => if (index == null) "" else return err,
@@ -1264,6 +1263,9 @@ fn editFile(
         .unset => |k| if (!tree.remove(k)) return false,
     }
     const edited = try edit.apply(s, format, source, change) orelse edited: {
+        // HCL has no writer to fall back on.
+        if (format == .hcl) return config.notEditable(diag, name, "hcl cannot make this change: " ++
+            "only literal attributes are set or removed, in place");
         // An empty file has no comments to lose.
         if (!options.rewrite and source.len > 0) {
             const message = try std.fmt.allocPrint(
@@ -5529,8 +5531,8 @@ test "setInFile names a format it cannot edit in place, and rewrites when allowe
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "app.kdl", .data = "// a comment\nmode \"fast\"\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "app.hcl", .data = "mode = \"fast\"\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.kdl", .data = "// a comment\nmode (u8)1\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.hcl", .data = "mode = \"fast${x}\"\n" });
     var config: Config = try .initFor(EditSettings, testing.allocator);
     defer config.deinit();
     try config.loadFile(io, tmp.dir, "app.hcl", null, null);
@@ -5550,6 +5552,10 @@ test "setInFile names a format it cannot edit in place, and rewrites when allowe
     try testing.expectError(
         error.NotEditable,
         config.setInFile(io, EditSettings, "mode", "slow", .{ .file = "app.hcl" }, &diag),
+    );
+    try testing.expectEqualStrings(
+        "hcl cannot make this change: only literal attributes are set or removed, in place",
+        diag.message,
     );
 
     try config.loadText("given", "mode = \"fast\"\n", .toml, null);

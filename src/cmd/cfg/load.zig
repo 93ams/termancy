@@ -328,7 +328,9 @@ pub fn encode(ctx: *cli.Context, value: cfg.Value, format: cfg.Format) ![]const 
     format.write(&out.writer, value) catch |err| switch (err) {
         error.WriteFailed => return error.OutOfMemory,
         error.Unrepresentable => {
-            if (format == .hcl) return ctx.fail("hcl is read-only: it cannot be written", .{});
+            if (format == .hcl) {
+                return ctx.fail("hcl cannot be written whole, only edited in place", .{});
+            }
             return ctx.fail("this value cannot be written as {s}", .{formatName(format)});
         },
     };

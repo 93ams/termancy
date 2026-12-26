@@ -42,19 +42,20 @@ pub const max_depth = 128;
 /// Reads an XML property list.
 pub fn parse(arena: Allocator, source: []const u8, diag: ?*Diagnostic) Error!Value {
     var p: Parser = .{ .arena = arena, .source = source, .i = bomLength(source), .diag = diag };
-    try p.prolog();
-    var wrapped = false;
-    if (try p.open()) |tag| {
-        if (std.mem.eql(u8, tag.name, "plist") and !tag.empty) {
-            wrapped = true;
-        } else p.i = tag.start;
-    }
-    const v = try p.value(0);
-    p.misc();
-    if (wrapped) try p.close("plist");
-    p.misc();
-    if (p.i < source.len) return p.fail(p.i, "expected the end of the property list");
-    return v;
+    return p.document();
+}
+
+/// The root value, an entry of a dict, or an item of an array.
+pub const Span = @import("span.zig").Span;
+
+/// Parses `source` and returns where each value is, what it holds before it, and the root
+/// last. Fails as `parse` does.
+pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
+    var list: std.ArrayList(Span) = .empty;
+    var p: Parser = .{ .arena = arena, .source = source, .i = bomLength(source), .diag = null };
+    p.spans = &list;
+    _ = try p.document();
+    return list.items;
 }
 
 const Tag = struct { name: []const u8, empty: bool, start: usize };
@@ -64,6 +65,66 @@ const Parser = struct {
     source: []const u8,
     i: usize,
     diag: ?*Diagnostic,
+    spans: ?*std.ArrayList(Span) = null,
+
+    fn document(p: *Parser) Error!Value {
+        try p.prolog();
+        var wrapped = false;
+        if (try p.open()) |tag| {
+            if (std.mem.eql(u8, tag.name, "plist") and !tag.empty) {
+                wrapped = true;
+            } else p.i = tag.start;
+        }
+        p.misc();
+        const v = try p.placed(0, &.{}, .entry, p.i);
+        p.misc();
+        if (wrapped) try p.close("plist");
+        p.misc();
+        if (p.i < p.source.len) return p.fail(p.i, "expected the end of the property list");
+        return v;
+    }
+
+    /// `value`, noting where it is: the value of the entry or item at `path`, which starts
+    /// at `start`.
+    fn placed(
+        p: *Parser,
+        depth: usize,
+        path: []const []const u8,
+        kind: @FieldType(Span, "kind"),
+        start: usize,
+    ) Error!Value {
+        const list = p.spans orelse return p.value(depth, path, null);
+        p.misc();
+        const at = p.i;
+        var inside: ?[2]usize = null;
+        const v = try p.value(depth, path, &inside);
+        try list.append(p.arena, .{
+            .path = path,
+            .offset = at,
+            .kind = kind,
+            .start = start,
+            .end = p.i,
+            .value_start = at,
+            .value_end = p.i,
+            .container = switch (v) {
+                .table => .table,
+                .array => .array,
+                else => .none,
+            },
+            .inside = inside,
+        });
+        return v;
+    }
+
+    /// `path` and `key`, when spans are gathered.
+    fn below(
+        p: *Parser,
+        path: []const []const u8,
+        key: []const u8,
+    ) Allocator.Error![]const []const u8 {
+        if (p.spans == null) return &.{};
+        return std.mem.concat(p.arena, []const u8, &.{ path, &.{key} });
+    }
 
     fn fail(p: *Parser, at: usize, message: []const u8) error{SyntaxError} {
         Diagnostic.report(p.diag, p.source, at, message);
@@ -140,7 +201,13 @@ const Parser = struct {
         p.i += 1;
     }
 
-    fn value(p: *Parser, depth: usize) Error!Value {
+    /// `path` is its key path, for `spans`; `inside` is set to where a container's text is.
+    fn value(
+        p: *Parser,
+        depth: usize,
+        path: []const []const u8,
+        inside: ?*?[2]usize,
+    ) Error!Value {
         const tag = try p.open() orelse return p.fail(p.i, "expected a value element");
         const name = tag.name;
         if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) {
@@ -149,14 +216,22 @@ const Parser = struct {
         }
         if (std.mem.eql(u8, name, "dict") or std.mem.eql(u8, name, "array")) {
             if (depth + 1 > max_depth) return p.fail(tag.start, "nesting is too deep");
+            const opened = p.i;
             if (name[0] == 'a') {
                 var items: Array = .empty;
                 if (tag.empty) return .{ .array = items };
                 while (true) {
                     p.misc();
                     if (std.mem.startsWith(u8, p.rest(), "</")) break;
-                    try items.append(p.arena, try p.value(depth + 1));
+                    const position = if (p.spans == null) "" else try std.fmt.allocPrint(
+                        p.arena,
+                        "{d}",
+                        .{items.items.len},
+                    );
+                    const item = try p.placed(depth + 1, try p.below(path, position), .item, p.i);
+                    try items.append(p.arena, item);
                 }
+                if (inside) |range| range.* = .{ opened, p.i };
                 try p.close(name);
                 return .{ .array = items };
             }
@@ -172,8 +247,10 @@ const Parser = struct {
                 const key = if (key_tag.empty) "" else try p.text("key");
                 const entry = try table.table.getOrPut(p.arena, key);
                 if (entry.found_existing) return p.fail(key_tag.start, "a key repeats in a dict");
-                entry.value_ptr.* = try p.value(depth + 1);
+                const below_path = try p.below(path, key);
+                entry.value_ptr.* = try p.placed(depth + 1, below_path, .entry, key_tag.start);
             }
+            if (inside) |range| range.* = .{ opened, p.i };
             try p.close(name);
             return table;
         }
@@ -287,48 +364,79 @@ const head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++
     "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" ++
     "<plist version=\"1.0\">\n";
 
-fn indent(writer: *Writer, depth: usize) Writer.Error!void {
-    try writer.splatByteAll('\t', depth);
-}
+/// The white space `writeIndented` writes.
+pub const Layout = struct {
+    /// What each line starts with, before the levels.
+    prefix: []const u8 = "",
+    unit: []const u8 = "\t",
+    line_break: []const u8 = "\n",
+
+    fn indent(layout: Layout, writer: *Writer, depth: usize) Writer.Error!void {
+        try writer.writeAll(layout.prefix);
+        for (0..depth) |_| try writer.writeAll(layout.unit);
+    }
+};
 
 fn writeValue(writer: *Writer, value: Value, depth: usize) WriteError!void {
-    try indent(writer, depth);
-    switch (value) {
-        .null => return error.Unrepresentable,
-        .bool => |b| try writer.writeAll(if (b) "<true/>\n" else "<false/>\n"),
-        .int => |n| try writer.print("<integer>{d}</integer>\n", .{n}),
-        .float => |f| {
-            if (!std.math.isFinite(f)) return error.Unrepresentable;
-            try writer.print("<real>{f}</real>\n", .{value});
-        },
-        .string => |s| try writeElement(writer, "string", s),
-        .datetime => |s| {
-            const utc = std.mem.indexOfScalar(u8, s, 'T') != null and std.mem.endsWith(u8, s, "Z");
-            try writeElement(writer, if (utc) "date" else "string", s);
-        },
-        .array => |a| {
-            if (a.items.len == 0) return writer.writeAll("<array/>\n");
-            try writer.writeAll("<array>\n");
-            for (a.items) |item| try writeValue(writer, item, depth + 1);
-            try indent(writer, depth);
-            try writer.writeAll("</array>\n");
-        },
-        .table => |t| {
-            if (t.count() == 0) return writer.writeAll("<dict/>\n");
-            try writer.writeAll("<dict>\n");
-            var it = t.iterator();
-            while (it.next()) |entry| {
-                try indent(writer, depth + 1);
-                try writeElement(writer, "key", entry.key_ptr.*);
-                try writeValue(writer, entry.value_ptr.*, depth + 1);
-            }
-            try indent(writer, depth);
-            try writer.writeAll("</dict>\n");
-        },
-    }
+    try writeIndented(writer, value, .{}, depth);
 }
 
-fn writeElement(writer: *Writer, name: []const u8, text: []const u8) Writer.Error!void {
+/// Writes `value` alone, as lines `depth` levels deep.
+pub fn writeIndented(
+    writer: *Writer,
+    value: Value,
+    layout: Layout,
+    depth: usize,
+) WriteError!void {
+    try layout.indent(writer, depth);
+    const nl = layout.line_break;
+    switch (value) {
+        .null => return error.Unrepresentable,
+        .bool => |b| try writer.writeAll(if (b) "<true/>" else "<false/>"),
+        .int => |n| try writer.print("<integer>{d}</integer>", .{n}),
+        .float => |f| {
+            if (!std.math.isFinite(f)) return error.Unrepresentable;
+            try writer.print("<real>{f}</real>", .{value});
+        },
+        .string => |s| try writeElement(writer, "string", s),
+        .datetime => |s| try writeElement(writer, if (isDate(s)) "date" else "string", s),
+        .array => |a| {
+            if (a.items.len == 0) {
+                try writer.writeAll("<array/>");
+            } else {
+                try writer.print("<array>{s}", .{nl});
+                for (a.items) |item| try writeIndented(writer, item, layout, depth + 1);
+                try layout.indent(writer, depth);
+                try writer.writeAll("</array>");
+            }
+        },
+        .table => |t| {
+            if (t.count() == 0) {
+                try writer.writeAll("<dict/>");
+            } else {
+                try writer.print("<dict>{s}", .{nl});
+                var it = t.iterator();
+                while (it.next()) |entry| {
+                    try layout.indent(writer, depth + 1);
+                    try writeElement(writer, "key", entry.key_ptr.*);
+                    try writer.writeAll(nl);
+                    try writeIndented(writer, entry.value_ptr.*, layout, depth + 1);
+                }
+                try layout.indent(writer, depth);
+                try writer.writeAll("</dict>");
+            }
+        },
+    }
+    try writer.writeAll(nl);
+}
+
+/// Whether a date-time is one a `<date>` holds: in UTC.
+pub fn isDate(text: []const u8) bool {
+    return std.mem.indexOfScalar(u8, text, 'T') != null and std.mem.endsWith(u8, text, "Z");
+}
+
+/// Writes `<name>text</name>`.
+pub fn writeElement(writer: *Writer, name: []const u8, text: []const u8) Writer.Error!void {
     try writer.print("<{s}>", .{name});
     for (text) |c| switch (c) {
         '<' => try writer.writeAll("&lt;"),
@@ -336,7 +444,7 @@ fn writeElement(writer: *Writer, name: []const u8, text: []const u8) Writer.Erro
         '&' => try writer.writeAll("&amp;"),
         else => try writer.writeByte(c),
     };
-    try writer.print("</{s}>\n", .{name});
+    try writer.print("</{s}>", .{name});
 }
 
 const testing = std.testing;

@@ -42,23 +42,25 @@ pub fn parse(arena: Allocator, source: []const u8, diag: ?*Diagnostic) Error!Val
     var p: Parser = .{ .arena = arena, .source = source, .diag = diag, .i = bomLength(source) };
     try p.checkCodePoints();
     const entries = try p.nodes(0, &.{});
-    return p.build(entries);
+    return p.build(entries, 0);
 }
 
-/// A node or property, for locating keys: its key path in the tree, and where it starts
-/// (a node with one argument: where that starts).
-pub const Span = struct { path: []const []const u8, offset: usize };
+/// A node, a property, or one of a node's several arguments.
+pub const Span = @import("span.zig").Span;
 
-/// Parses `source` and returns where each node and property is. A repeated node's path
-/// leaves out its index. Fails as `parse` does.
+/// Parses `source` and returns where each node and property is, but for a property a later
+/// one replaces. Fails as `parse` does.
 pub fn spans(arena: Allocator, source: []const u8) Error![]const Span {
     var list: std.ArrayList(Span) = .empty;
     var p: Parser = .{ .arena = arena, .source = source, .diag = null, .i = bomLength(source) };
     p.spans = &list;
     try p.checkCodePoints();
-    _ = try p.build(try p.nodes(0, &.{}));
+    _ = try p.build(try p.nodes(0, &.{}), 0);
     return list.items;
 }
+
+/// An argument or property: where it starts, and its value without its type annotation.
+const Place = struct { start: usize, value: usize, end: usize, typed: bool };
 
 const Parser = struct {
     arena: Allocator,
@@ -70,17 +72,12 @@ const Parser = struct {
     /// valid KDL, not map to a tree.
     dashed: usize = 0,
 
-    fn place(
-        p: *Parser,
-        path: []const []const u8,
-        more: []const []const u8,
-        at: usize,
-    ) Allocator.Error!void {
+    /// Notes `span`, its path being `span.path` below `prefix`.
+    fn place(p: *Parser, prefix: []const []const u8, span: Span) Allocator.Error!void {
         const list = p.spans orelse return;
-        try list.append(p.arena, .{
-            .path = try std.mem.concat(p.arena, []const u8, &.{ path, more }),
-            .offset = at,
-        });
+        var full = span;
+        full.path = try std.mem.concat(p.arena, []const u8, &.{ prefix, span.path });
+        try list.append(p.arena, full);
     }
 
     /// Forgets the spans after the first `length`, as `mark` gave before a commented-out part.
@@ -111,7 +108,9 @@ const Parser = struct {
         }
     }
 
-    fn build(p: *Parser, entries: []const blocks.Entry) Error!Value {
+    /// The table `entries` make, `depth` keys below the root.
+    fn build(p: *Parser, entries: []const blocks.Entry, depth: usize) Error!Value {
+        if (p.spans) |list| try blocks.index(p.arena, entries, list.items, depth);
         var failed: usize = 0;
         return blocks.build(p.arena, entries, &failed) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -220,7 +219,8 @@ const Parser = struct {
             }
             const before = p.mark();
             p.dashed += @intFromBool(dashed);
-            const entry = try p.node(depth, prefix);
+            var entry = try p.node(depth, prefix);
+            entry.spans = .{ before, p.mark() };
             p.dashed -= @intFromBool(dashed);
             // The terminator: `;`, a line break or comment, or the parent's `}`.
             _ = try p.nodeSpace();
@@ -240,9 +240,14 @@ const Parser = struct {
         try p.typeAnnotation();
         _ = try p.nodeSpace();
         const name = try p.string() orelse return p.fail(p.i, "expected a node name");
+        // Where the node ends, and where its arguments and properties do.
+        var end = p.i;
+        var listed_end = p.i;
         var args: std.ArrayList(Value) = .empty;
-        var arg_starts: std.ArrayList(usize) = .empty;
+        var arg_places: std.ArrayList(Place) = .empty;
         var props: std.ArrayList(blocks.Entry) = .empty;
+        var prop_places: std.ArrayList(Place) = .empty;
+        var inside: ?[2]usize = null;
         var children: ?[]const blocks.Entry = null;
         var had_block = false;
         while (true) {
@@ -255,6 +260,7 @@ const Parser = struct {
             if (p.peek(0) == '{') {
                 if (depth + 1 > max_depth) return p.fail(p.i, "nesting is too deep");
                 p.i += 1;
+                const opened = p.i;
                 var labels: std.ArrayList([]const u8) = .empty;
                 try labels.append(p.arena, name);
                 for (args.items) |arg| if (arg == .string) try labels.append(p.arena, arg.string);
@@ -264,9 +270,11 @@ const Parser = struct {
                 const block = try p.nodes(depth + 1, inner);
                 p.dashed -= @intFromBool(dashed);
                 had_block = true;
+                end = p.i;
                 if (dashed) p.forget(before) else {
                     if (children != null) return p.fail(start, "a node has one children block");
                     children = block;
+                    inside = .{ opened, p.i - 1 };
                 }
                 continue;
             }
@@ -281,26 +289,46 @@ const Parser = struct {
             const typed = p.peek(0) == '(';
             try p.typeAnnotation();
             if (typed) _ = try p.nodeSpace();
+            const value_at = p.i;
             const key_or_value = try p.value();
             const before_eq = p.i;
             _ = try p.nodeSpace();
             if (!typed and key_or_value.string and p.peek(0) == '=') {
                 p.i += 1;
                 _ = try p.nodeSpace();
+                const prop_typed = p.peek(0) == '(';
                 try p.typeAnnotation();
                 _ = try p.nodeSpace();
+                const prop_at = p.i;
                 const prop = try p.value();
-                if (!dashed) try props.append(p.arena, .{
-                    .path = try p.arena.dupe([]const u8, &.{key_or_value.value.string}),
-                    .value = prop.value,
-                    .offset = at,
-                });
+                end = p.i;
+                if (!dashed) {
+                    try props.append(p.arena, .{
+                        .path = try p.arena.dupe([]const u8, &.{key_or_value.value.string}),
+                        .value = prop.value,
+                        .offset = at,
+                    });
+                    try prop_places.append(p.arena, .{
+                        .start = at,
+                        .value = prop_at,
+                        .end = p.i,
+                        .typed = prop_typed,
+                    });
+                    listed_end = p.i;
+                }
                 continue;
             }
             p.i = before_eq;
+            end = p.i;
             if (!dashed) {
                 try args.append(p.arena, key_or_value.value);
-                try arg_starts.append(p.arena, at);
+                try arg_places.append(p.arena, .{
+                    .start = at,
+                    .value = value_at,
+                    .end = p.i,
+                    .typed = typed,
+                });
+                listed_end = p.i;
             }
         }
         if (p.dashed > 0) {
@@ -313,35 +341,79 @@ const Parser = struct {
                 1 => args.items[0],
                 else => .{ .array = args },
             };
-            const at = if (arg_starts.items.len == 1) arg_starts.items[0] else start;
-            try p.place(prefix, &.{name}, at);
+            const places = arg_places.items;
+            const first = if (places.len > 0) places[0].value else listed_end;
+            // Arguments with more than spaces between them are not one piece of text.
+            const whole = for (places[@min(1, places.len)..], 0..) |to, i| {
+                if (to.typed or !allSpace(p.source[places[i].end..to.start])) break false;
+            } else true;
+            try p.place(prefix, .{
+                .path = &.{name},
+                .offset = if (places.len == 1) places[0].start else start,
+                .start = start,
+                .end = end,
+                .value_start = if (whole) first else 0,
+                .value_end = if (whole) listed_end else 0,
+                .typed = places.len > 0 and places[0].typed,
+            });
+            if (places.len > 1 and p.spans != null) for (places, 0..) |at, i| {
+                try p.place(prefix, .{
+                    .path = &.{ name, try std.fmt.allocPrint(p.arena, "{d}", .{i}) },
+                    .offset = at.start,
+                    .kind = .item,
+                    .start = at.start,
+                    .end = at.end,
+                    .value_start = at.value,
+                    .value_end = at.end,
+                    .typed = at.typed,
+                });
+            };
             return .{ .path = try p.arena.dupe([]const u8, &.{name}), .value = v, .offset = start };
         }
-        // A later property replaces an earlier one; then the children follow.
-        var entries: std.ArrayList(blocks.Entry) = .empty;
-        for (props.items, 0..) |prop, i| {
-            const replaced = for (props.items[i + 1 ..]) |later| {
-                if (std.mem.eql(u8, later.path[0], prop.path[0])) break true;
-            } else false;
-            if (!replaced) try entries.append(p.arena, prop);
-        }
-        const kept_props = entries.items.len;
-        try entries.appendSlice(p.arena, children orelse &.{});
-        const body = try p.build(entries.items);
         var path_segments: std.ArrayList([]const u8) = .empty;
         try path_segments.append(p.arena, name);
-        for (args.items, arg_starts.items) |arg, at| {
+        for (args.items, arg_places.items) |arg, at| {
             if (arg != .string) {
-                return p.fail(at, "an argument of a node with properties or children " ++
+                return p.fail(at.start, "an argument of a node with properties or children " ++
                     "must be a string: it names a nested table");
             }
             try path_segments.append(p.arena, arg.string);
         }
-        try p.place(prefix, path_segments.items, start);
         const full = try std.mem.concat(p.arena, []const u8, &.{ prefix, path_segments.items });
-        for (entries.items[0..kept_props]) |prop| {
-            try p.place(full, prop.path, prop.offset);
+        // A later property replaces an earlier one; then the children follow.
+        var entries: std.ArrayList(blocks.Entry) = .empty;
+        for (props.items, prop_places.items, 0..) |prop, at, i| {
+            const replaced = for (props.items[i + 1 ..]) |later| {
+                if (std.mem.eql(u8, later.path[0], prop.path[0])) break true;
+            } else false;
+            if (replaced) continue;
+            var kept = prop;
+            kept.spans[0] = p.mark();
+            try p.place(full, .{
+                .path = prop.path,
+                .offset = at.start,
+                .kind = .property,
+                .start = at.start,
+                .end = at.end,
+                .value_start = at.value,
+                .value_end = at.end,
+                .typed = at.typed,
+            });
+            kept.spans[1] = p.mark();
+            try entries.append(p.arena, kept);
         }
+        try entries.appendSlice(p.arena, children orelse &.{});
+        const body = try p.build(entries.items, full.len);
+        try p.place(prefix, .{
+            .path = path_segments.items,
+            .offset = start,
+            .start = start,
+            .end = end,
+            .value_start = listed_end,
+            .value_end = listed_end,
+            .container = .table,
+            .inside = inside,
+        });
         return .{ .path = path_segments.items, .value = body, .offset = start };
     }
 
@@ -810,7 +882,7 @@ pub fn writeScalar(writer: *std.Io.Writer, value: Value) WriteError!void {
 }
 
 /// Writes `s` quoted, or bare when `bare` allows and it is an identifier.
-fn writeString(writer: *std.Io.Writer, s: []const u8, bare: bool) WriteError!void {
+pub fn writeString(writer: *std.Io.Writer, s: []const u8, bare: bool) WriteError!void {
     if (!std.unicode.utf8ValidateSlice(s)) return error.Unrepresentable;
     if (bare and isIdentifier(s)) return writer.writeAll(s);
     try writer.writeByte('"');

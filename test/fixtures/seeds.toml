@@ -22,6 +22,22 @@ yaml_flow = """
 list: [a,
   b]"""
 
+kdl_commented = """
+// A comment that set keeps.
+port 1
+server { tls #true; } // and this one"""
+hcl_commented = """
+# A comment that set keeps.
+port = 1 # and this one
+name = "${var.name}" # as it is"""
+plist_commented = """
+<plist version="1.0">
+<dict>
+  <!-- A comment that set keeps. -->
+  <key>port</key> <integer>1</integer>
+</dict>
+</plist>"""
+csv = "host,note\nalpha,\"first, main\"\nbeta,"
 zon_commented = """
 // A comment that set keeps.
 .{ .port = 1 }"""

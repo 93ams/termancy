@@ -14,7 +14,8 @@
 //! Every edit is checked before it is returned: the edited source must parse, and to the
 //! tree the change describes, as the format reads it back. When either check fails, or the
 //! edit is one the format's editor does not make (YAML is edited in block style only, INI
-//! cannot hold tables in arrays), `apply` returns null rather than a wrong document.
+//! cannot hold tables in arrays, HCL's templates and heredocs stay as they are), `apply`
+//! returns null rather than a wrong document.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -28,6 +29,11 @@ const yaml = @import("yaml.zig");
 const zon = @import("zon.zig");
 const ini = @import("ini.zig");
 const json = @import("json.zig");
+const kdl = @import("kdl.zig");
+const hcl = @import("hcl.zig");
+const csv = @import("csv.zig");
+const plist = @import("plist.zig");
+const Span = @import("span.zig").Span;
 
 /// One edit of a document.
 pub const Edit = union(enum) {
@@ -59,17 +65,28 @@ pub fn apply(
         error.SyntaxError => return null,
     };
     switch (change) {
-        .set => |set| expected.put(arena, set.key, set.value) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidPath, error.NotATable, error.IndexOutOfRange => return null,
+        .set => |set| {
+            const read = try asRead(arena, format, set.value);
+            expected.put(arena, set.key, read) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidPath, error.NotATable, error.IndexOutOfRange => return null,
+            };
         },
         .unset => |key| if (!expected.remove(key)) return null,
     }
-    const edited = edit(arena, format, source, change) catch |err| switch (err) {
+    // Without the byte order mark, whose line would not start with what is on it.
+    const bom = source[0..bomLength(source)];
+    const text = edit(arena, format, source[bom.len..], change) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unsupported => return null,
     };
-    const intended = try readBack(arena, format, expected) orelse return null;
+    const edited = if (bom.len == 0) text else try std.mem.concat(arena, u8, &.{ bom, text });
+    const intended = switch (format) {
+        // `asRead` did it for the value that is new. The rest of the document may be what
+        // its writer refuses, and HCL has none.
+        .kdl, .hcl, .csv, .tsv, .plist => expected,
+        else => try readBack(arena, format, expected) orelse return null,
+    };
     const actual = format.parse(arena, edited, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return null,
@@ -111,6 +128,41 @@ fn same(a: Value, b: Value) bool {
     };
 }
 
+/// `value` as a format `apply` does not write whole reads it back: CSV has only text, and
+/// KDL, HCL, and mostly property lists have no date-times.
+fn asRead(arena: Allocator, format: Format, value: Value) Allocator.Error!Value {
+    const text_only = format == .csv or format == .tsv;
+    switch (format) {
+        .kdl, .hcl, .csv, .tsv, .plist => {},
+        else => return value,
+    }
+    switch (value) {
+        .datetime => |s| {
+            return if (format == .plist and plist.isDate(s)) value else .{ .string = s };
+        },
+        .string => return value,
+        .null => return if (text_only) .{ .string = "" } else value,
+        .bool, .int, .float => return if (text_only)
+            .{ .string = try std.fmt.allocPrint(arena, "{f}", .{value}) }
+        else
+            value,
+        .array => |a| {
+            const items = try arena.alloc(Value, a.items.len);
+            for (a.items, items) |item, *out| out.* = try asRead(arena, format, item);
+            return .{ .array = .fromOwnedSlice(items) };
+        },
+        .table => |t| {
+            var out: Value = .empty_table;
+            var it = t.iterator();
+            while (it.next()) |entry| {
+                const read = try asRead(arena, format, entry.value_ptr.*);
+                try out.table.put(arena, entry.key_ptr.*, read);
+            }
+            return out;
+        },
+    }
+}
+
 /// `value` as `format` reads it after writing it: dotenv, for one, keeps only strings.
 fn readBack(arena: Allocator, format: Format, value: Value) Allocator.Error!?Value {
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -135,12 +187,11 @@ fn edit(arena: Allocator, format: Format, source: []const u8, change: Edit) Edit
         .ini => editIni(arena, source, change),
         .json => editJson(arena, source, change, false),
         .jsonc => editJson(arena, source, change, true),
-        // shortcut: no in-place edits, so KDL is rewritten (losing comments) and HCL, being
-        // read-only, cannot be changed; edit through `kdl.spans` / `hcl.spans` to keep them.
-        .kdl, .hcl => error.Unsupported,
-        // shortcut: CSV and property lists are rewritten whole; edit them in place through
-        // spans of their own when comments in a plist matter.
-        .csv, .tsv, .plist => error.Unsupported,
+        .kdl => editKdl(arena, source, change),
+        .hcl => editHcl(arena, source, change),
+        .plist => editPlist(arena, source, change),
+        .csv => editCsv(arena, source, change, ","),
+        .tsv => editCsv(arena, source, change, "\t"),
     };
 }
 
@@ -825,7 +876,7 @@ fn insertToml(
     const at = best.insert_at;
     const nl = lineBreak(source);
     write: {
-        if (at > bomLength(source) and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
+        if (at > 0 and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
         for (key[best.path.len..], 0..) |segment, i| {
             if (i > 0) w.writeByte('.') catch break :write;
             toml.writeKey(w, segment) catch |err| switch (err) {
@@ -1178,7 +1229,7 @@ fn editIni(arena: Allocator, source: []const u8, change: Edit) EditError![]const
         for (sections) |candidate| {
             if (!segmentsEql(candidate.path, section)) continue;
             at = candidate.insert_at;
-            if (at > bomLength(source) and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
+            if (at > 0 and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
             w.print("{s} = {s}{s}", .{ name, value.written(), nl }) catch break :write;
             // A key added to the root just before the first header (or the comment above
             // it): keep a blank line.
@@ -1187,7 +1238,7 @@ fn editIni(arena: Allocator, source: []const u8, change: Edit) EditError![]const
             if (before_header) w.writeAll(nl) catch break :write;
             return splice(arena, source, at, at, line.written());
         }
-        if (source.len > bomLength(source) and source[source.len - 1] != '\n') w.writeAll(nl) catch break :write;
+        if (source.len > 0 and source[source.len - 1] != '\n') w.writeAll(nl) catch break :write;
         if (source.len > 0) w.writeAll(nl) catch break :write;
         w.writeByte('[') catch break :write;
         for (section, 0..) |segment, n| {
@@ -1276,7 +1327,7 @@ fn insertYaml(
     const w = &text.writer;
     const nl = lineBreak(source);
     write: {
-        if (at > bomLength(source) and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
+        if (at > 0 and source[at - 1] != '\n') w.writeAll(nl) catch break :write;
         for (key[base..], 0..) |segment, i| {
             w.splatByteAll(' ', indent + 2 * i) catch break :write;
             yaml.writeString(w, segment) catch break :write;
@@ -1452,7 +1503,7 @@ fn editDotenv(arena: Allocator, source: []const u8, change: Edit) EditError![]co
             const w = &line.writer;
             write: {
                 const nl = lineBreak(source);
-                if (source.len > bomLength(source) and source[source.len - 1] != '\n') {
+                if (source.len > 0 and source[source.len - 1] != '\n') {
                     w.writeAll(nl) catch break :write;
                 }
                 for (key, 0..) |segment, n| {
@@ -1477,7 +1528,497 @@ fn editDotenv(arena: Allocator, source: []const u8, change: Edit) EditError![]co
     }
 }
 
+// -- KDL -------------------------------------------------------------------------------
+
+fn editKdl(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
+    const all = kdl.spans(arena, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Unsupported,
+    };
+    const key = try splitKey(arena, change);
+    const value = switch (change) {
+        .unset => return removeSpans(arena, source, all, key, &.{"//"}, ";"),
+        .set => |set| set.value,
+    };
+    if (spanAt(all, key)) |span| {
+        // Arguments with a comment among them have no one text to replace.
+        if (span.container != .none or span.value_end == 0) return error.Unsupported;
+        if (span.typed) {
+            // `(u8)1` may become `(u8)2`, but not `(u8)"x"`.
+            const tree = kdl.parse(arena, source, null) catch return error.Unsupported;
+            const old = lookupSegments(tree, key) orelse return error.Unsupported;
+            if (std.meta.activeTag(old) != std.meta.activeTag(value)) return error.Unsupported;
+        }
+        const text = try kdlArguments(arena, value);
+        const bare = span.value_start == span.value_end;
+        const replacement = if (bare) try std.mem.concat(arena, u8, &.{ " ", text }) else text;
+        return splice(arena, source, span.value_start, span.value_end, replacement);
+    }
+    if (spanAt(all, key[0 .. key.len - 1])) |list| if (list.container == .none) {
+        // One more argument of a node with several.
+        if (list.value_end == 0) return error.Unsupported;
+        const text = try kdlArguments(arena, value);
+        const argument = try std.mem.concat(arena, u8, &.{ " ", text });
+        return splice(arena, source, list.value_end, list.value_end, argument);
+    };
+    const table = deepestTable(all, key);
+    const depth = if (table) |t| t.path.len else 0;
+    const inside: [2]usize = if (table) |t| t.inside orelse {
+        // A node of properties gets another.
+        if (key.len != depth + 1 or value == .array or value == .table) return error.Unsupported;
+        const property = try std.fmt.allocPrint(arena, " {s}={s}", .{
+            try kdlName(arena, key[depth]), try kdlArguments(arena, value),
+        });
+        return splice(arena, source, t.value_end, t.value_end, property);
+    } else .{ 0, source.len };
+
+    var written: std.Io.Writer.Allocating = .init(arena);
+    kdl.write(&written.writer, try nest(arena, key[depth..], value), .{}) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.Unrepresentable => return error.Unsupported,
+    };
+    const text = written.written();
+    if (table != null and !ownLine(source, inside[1])) {
+        // `{ a 1 }` stays on its line.
+        const node = std.mem.trimEnd(u8, text, "\n");
+        if (std.mem.indexOfScalar(u8, node, '\n') != null) return error.Unsupported;
+        const before = std.mem.trimEnd(u8, source[inside[0]..inside[1]], " \t\r\n");
+        const at = inside[0] + before.len;
+        const ended = std.mem.endsWith(u8, before, ";");
+        const start = if (ended or before.len == 0) " " else "; ";
+        const end = if (ended) ";" else if (at == inside[1]) " " else "";
+        return splice(arena, source, at, at, try std.mem.concat(arena, u8, &.{ start, node, end }));
+    }
+    return insertLines(arena, source, all, table, inside[1], text, "    ");
+}
+
+/// `value` as the arguments of a node: one, or an array's several.
+fn kdlArguments(arena: Allocator, value: Value) EditError![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const items: []const Value = if (value == .array) value.array.items else &.{value};
+    for (items, 0..) |item, i| {
+        if (i > 0) out.writer.writeByte(' ') catch return error.OutOfMemory;
+        kdl.writeScalar(&out.writer, item) catch |err| switch (err) {
+            error.WriteFailed => return error.OutOfMemory,
+            error.Unrepresentable => return error.Unsupported,
+        };
+    }
+    return out.written();
+}
+
+fn kdlName(arena: Allocator, name: []const u8) EditError![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    kdl.writeString(&out.writer, name, true) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.Unrepresentable => return error.Unsupported,
+    };
+    return out.written();
+}
+
+// -- HCL -------------------------------------------------------------------------------
+
+/// Sets and removes attributes whose values are literals, and sets what is in their lists
+/// and objects. Blocks are neither made nor removed: a tree does not say what is one.
+fn editHcl(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
+    const all = hcl.spans(arena, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Unsupported,
+    };
+    const key = try splitKey(arena, change);
+    const found = spanAt(all, key);
+    if (found) |span| if (span.container != .none or !span.literal) return error.Unsupported;
+    const value = switch (change) {
+        .unset => {
+            const span = found orelse return error.Unsupported;
+            if (span.kind != .entry) return error.Unsupported;
+            return removeSpans(arena, source, all, key, &.{ "#", "//" }, "");
+        },
+        .set => |set| set.value,
+    };
+    var out: std.Io.Writer.Allocating = .init(arena);
+    hcl.writeLiteral(&out.writer, value) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.Unrepresentable => return error.Unsupported,
+    };
+    const text = out.written();
+    if (found) |span| {
+        if (span.commented) return error.Unsupported;
+        return splice(arena, source, span.value_start, span.value_end, text);
+    }
+
+    const table = deepestTable(all, key);
+    const depth = if (table) |t| t.path.len else 0;
+    const name = key[key.len - 1];
+    // A new table might have to be a block.
+    if (key.len != depth + 1 or value == .table or !hcl.isName(name)) return error.Unsupported;
+    if (value == .array) for (value.array.items) |item| {
+        if (item == .table) return error.Unsupported;
+    };
+    const attribute = try std.fmt.allocPrint(arena, "{s} = {s}", .{ name, text });
+    const inside: [2]usize = if (table) |t| t.inside.? else .{ 0, source.len };
+    // After the last attribute, above the blocks.
+    var last: ?Span = null;
+    for (all) |span| {
+        if (span.kind != .entry or span.container != .none or span.path.len != key.len) continue;
+        if (span.start >= inside[0] and span.end <= inside[1]) last = span;
+    }
+    if (last) |span| {
+        const line_end = std.mem.indexOfScalarPos(u8, source, span.end, '\n') orelse source.len;
+        const rest = std.mem.trim(u8, source[span.end..line_end], " \t\r");
+        const comment = std.mem.startsWith(u8, rest, "#") or std.mem.startsWith(u8, rest, "//");
+        if (!ownLine(source, span.start) or (rest.len > 0 and !comment)) return error.Unsupported;
+        const line_start = lineStartAt(source, span.start);
+        const at = std.mem.trimEnd(u8, source[0..line_end], "\r").len;
+        const line = try std.mem.concat(arena, u8, &.{
+            lineBreak(source), source[line_start..span.start], attribute,
+        });
+        return splice(arena, source, at, at, line);
+    }
+    if (table != null and !ownLine(source, inside[1])) {
+        // `{}`, or a block that breaks HCL's rules for one on a line.
+        if (std.mem.trim(u8, source[inside[0]..inside[1]], " \t").len > 0) return error.Unsupported;
+        const body = try std.fmt.allocPrint(arena, " {s} ", .{attribute});
+        return splice(arena, source, inside[0], inside[1], body);
+    }
+    const line = try std.mem.concat(arena, u8, &.{ attribute, "\n" });
+    return insertLines(arena, source, all, table, inside[1], line, "  ");
+}
+
+// -- Property lists --------------------------------------------------------------------
+
+fn editPlist(arena: Allocator, source: []const u8, change: Edit) EditError![]const u8 {
+    const all = plist.spans(arena, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SyntaxError => return error.Unsupported,
+    };
+    const key = try splitKey(arena, change);
+    const value = switch (change) {
+        .unset => return removeSpans(arena, source, all, key, &.{"<!--"}, ""),
+        .set => |set| set.value,
+    };
+    var layout: plist.Layout = .{ .unit = indentUnit(source), .line_break = lineBreak(source) };
+    if (spanAt(all, key)) |span| {
+        const old = source[span.value_start..span.value_end];
+        if (std.mem.indexOf(u8, old, "<!--") != null) return error.Unsupported;
+        if (value == .string and std.mem.startsWith(u8, old, "<data") and isBase64(value.string)) {
+            const data = try std.fmt.allocPrint(arena, "<data>{s}</data>", .{value.string});
+            return splice(arena, source, span.value_start, span.value_end, data);
+        }
+        layout.prefix = indentOf(source[lineStartAt(source, span.value_start)..]);
+        const text = std.mem.trim(u8, try plistElement(arena, value, layout), " \t\r\n");
+        return splice(arena, source, span.value_start, span.value_end, text);
+    }
+
+    // The root is the last span, and holds every key.
+    var best = all[all.len - 1];
+    for (all) |span| {
+        if (span.container == .none or span.path.len >= key.len) continue;
+        if (span.path.len <= best.path.len) continue;
+        if (segmentsEql(span.path, key[0..span.path.len])) best = span;
+    }
+    if (best.container == .none) return error.Unsupported;
+    const depth = best.path.len;
+    const nested = try nest(arena, key[depth + 1 ..], value);
+    const name = if (best.container == .table) key[depth] else null;
+    const outer = indentOf(source[lineStartAt(source, best.value_start)..]);
+    const inside = best.inside orelse {
+        // `<dict/>` opens.
+        layout.prefix = try std.mem.concat(arena, u8, &.{ outer, layout.unit });
+        const tag = if (best.container == .table) "dict" else "array";
+        const entry = try plistEntry(arena, name, nested, layout, null);
+        const opened = try std.mem.concat(arena, u8, &.{
+            "<", tag, ">", layout.line_break, entry, outer, "</", tag, ">",
+        });
+        return splice(arena, source, best.value_start, best.value_end, opened);
+    };
+    if (!ownLine(source, inside[1])) {
+        const entry = try plistEntry(arena, name, nested, .{ .unit = "", .line_break = "" }, null);
+        return splice(arena, source, inside[1], inside[1], entry);
+    }
+    const at = lineStartAt(source, inside[1]);
+    // `<key>a</key> <true/>` on a line stays the style.
+    var beside: ?[]const u8 = null;
+    layout.prefix = try std.mem.concat(arena, u8, &.{ indentOf(source[at..]), layout.unit });
+    if (lastWithin(all, best)) |last| {
+        const start = lineStartAt(source, last.start);
+        if (ownLine(source, last.start)) layout.prefix = source[start..last.start];
+        const before = std.mem.trimEnd(u8, source[last.start..last.value_start], " \t");
+        if (std.mem.endsWith(u8, before, "</key>")) {
+            beside = source[last.start + before.len .. last.value_start];
+        }
+    }
+    const entry = try plistEntry(arena, name, nested, layout, beside);
+    return splice(arena, source, at, at, entry);
+}
+
+/// `<key>` when there is a name, and the value, as lines; `beside` is what is between them
+/// when they share one.
+fn plistEntry(
+    arena: Allocator,
+    name: ?[]const u8,
+    value: Value,
+    layout: plist.Layout,
+    beside: ?[]const u8,
+) EditError![]const u8 {
+    const element = try plistElement(arena, value, layout);
+    const named = name orelse return element;
+    var out: std.Io.Writer.Allocating = .init(arena);
+    plist.writeElement(&out.writer, "key", named) catch return error.OutOfMemory;
+    const between = beside orelse layout.line_break;
+    const rest = if (beside == null) element else element[layout.prefix.len..];
+    return std.mem.concat(arena, u8, &.{ layout.prefix, out.written(), between, rest });
+}
+
+fn plistElement(arena: Allocator, value: Value, layout: plist.Layout) EditError![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    plist.writeIndented(&out.writer, value, layout, 0) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.Unrepresentable => return error.Unsupported,
+    };
+    return out.written();
+}
+
+fn isBase64(text: []const u8) bool {
+    const decoder = std.base64.standard.Decoder;
+    const size = decoder.calcSizeForSlice(text) catch return false;
+    if (size == 0) return false;
+    for (text, 0..) |c, i| {
+        const padding = c == '=' and i + 2 >= text.len;
+        if (!(std.ascii.isAlphanumeric(c) or c == '+' or c == '/' or padding)) return false;
+    }
+    return true;
+}
+
+// -- CSV -------------------------------------------------------------------------------
+
+/// Sets a field (`0.name`) or a row (`0`) with the header's columns, adds a row after the
+/// last, and removes a row.
+fn editCsv(
+    arena: Allocator,
+    source: []const u8,
+    change: Edit,
+    separator: []const u8,
+) EditError![]const u8 {
+    const records = csv.spans(arena, source, separator) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Unsupported,
+    };
+    const key = try splitKey(arena, change);
+    if (records.len == 0) return error.Unsupported;
+    const header = records[0].fields;
+    const row = std.fmt.parseUnsigned(usize, key[0], 10) catch return error.Unsupported;
+    if (row >= records.len) return error.Unsupported;
+    const record: ?csv.Record = if (row + 1 < records.len) records[row + 1] else null;
+    const value = switch (change) {
+        .unset => {
+            const r = record orelse return error.Unsupported;
+            if (key.len != 1) return error.Unsupported;
+            return cut(arena, source, &.{.{ r.start, r.end }});
+        },
+        .set => |set| set.value,
+    };
+    var out: std.Io.Writer.Allocating = .init(arena);
+    if (key.len == 2) {
+        const r = record orelse return error.Unsupported;
+        const column = for (header, 0..) |name, i| {
+            if (std.mem.eql(u8, name, key[1])) break i;
+        } else return error.Unsupported;
+        const place = r.places[column];
+        const quoted = place[0] < place[1] and source[place[0]] == '"';
+        const text = try csvText(arena, value);
+        const written = if (quoted or (header.len == 1 and text.len == 0))
+            try std.mem.concat(arena, u8, &.{
+                "\"", try std.mem.replaceOwned(u8, arena, text, "\"", "\"\""), "\"",
+            })
+        else blk: {
+            csv.writeField(&out.writer, text, separator) catch return error.OutOfMemory;
+            break :blk out.written();
+        };
+        return splice(arena, source, place[0], place[1], written);
+    }
+    if (key.len != 1 or value != .table or value.table.count() != header.len) {
+        return error.Unsupported;
+    }
+    const fields = try arena.alloc([]const u8, header.len);
+    for (header, fields) |name, *field| {
+        field.* = try csvText(arena, value.table.get(name) orelse return error.Unsupported);
+    }
+    csv.writeRecord(&out.writer, fields, separator) catch return error.OutOfMemory;
+    const line = std.mem.trimEnd(u8, out.written(), "\n");
+    if (record) |r| {
+        return splice(arena, source, r.places[0][0], r.places[r.places.len - 1][1], line);
+    }
+    const end = records[records.len - 1].end;
+    const nl = lineBreak(source);
+    const before = if (source[end - 1] == '\n') "" else nl;
+    const added = try std.mem.concat(arena, u8, &.{ before, line, nl });
+    return splice(arena, source, end, end, added);
+}
+
+fn csvText(arena: Allocator, value: Value) EditError![]const u8 {
+    return switch (try asRead(arena, .csv, value)) {
+        .string => |s| s,
+        else => error.Unsupported,
+    };
+}
+
+// -- Spans -----------------------------------------------------------------------------
+
+/// The segments of the key `change` is about; there is at least one.
+fn splitKey(arena: Allocator, change: Edit) EditError![]const []const u8 {
+    const text = switch (change) {
+        .set => |set| set.key,
+        .unset => |key| key,
+    };
+    const key = path.split(arena, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPath => return error.Unsupported,
+    };
+    return if (key.len > 0) key else error.Unsupported;
+}
+
+fn spanAt(all: []const Span, key: []const []const u8) ?Span {
+    for (all) |span| if (segmentsEql(span.path, key)) return span;
+    return null;
+}
+
+/// The table deepest down that `key` is below; null for the document.
+fn deepestTable(all: []const Span, key: []const []const u8) ?Span {
+    var best: ?Span = null;
+    for (all) |span| {
+        if (span.container != .table or span.path.len >= key.len) continue;
+        if (!segmentsEql(span.path, key[0..span.path.len])) continue;
+        if (best == null or span.path.len > best.?.path.len) best = span;
+    }
+    return best;
+}
+
+/// The last entry directly in `outer`, or, without one, in the document.
+fn lastWithin(all: []const Span, outer: ?Span) ?Span {
+    const inside = if (outer) |o| o.inside.? else .{ 0, std.math.maxInt(usize) };
+    var last: ?Span = null;
+    for (all) |span| {
+        if (span.kind == .property or span.start < inside[0] or span.end > inside[1]) continue;
+        // What is within an entry starts after it.
+        if (last) |l| if (span.start >= l.start and span.end <= l.end) continue;
+        if (last == null or span.start > last.?.start or span.end >= last.?.end) last = span;
+    }
+    return last;
+}
+
+/// `value` below the tables `names`.
+fn nest(arena: Allocator, names: []const []const u8, value: Value) Allocator.Error!Value {
+    var nested = value;
+    var i = names.len;
+    while (i > 0) {
+        i -= 1;
+        var table: Value = .empty_table;
+        try table.table.put(arena, names[i], nested);
+        nested = table;
+    }
+    return nested;
+}
+
+/// Puts the lines of `text` above the one that `closes` `table`, or at the end of the
+/// document, indented as what is there.
+fn insertLines(
+    arena: Allocator,
+    source: []const u8,
+    all: []const Span,
+    table: ?Span,
+    closes: usize,
+    text: []const u8,
+    unit: []const u8,
+) Allocator.Error![]const u8 {
+    const nl = lineBreak(source);
+    const last = lastWithin(all, table);
+    const indent = if (last != null and ownLine(source, last.?.start))
+        source[lineStartAt(source, last.?.start)..last.?.start]
+    else if (table != null)
+        try std.mem.concat(arena, u8, &.{ indentOf(source[lineStartAt(source, closes)..]), unit })
+    else
+        "";
+    const at = if (table != null) lineStartAt(source, closes) else source.len;
+    var out: std.ArrayList(u8) = .empty;
+    if (at > 0 and source[at - 1] != '\n') try out.appendSlice(arena, nl);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| {
+        for ([_][]const u8{ indent, line, nl }) |part| try out.appendSlice(arena, part);
+    }
+    return splice(arena, source, at, at, out.items);
+}
+
+/// Removes what is at `key`, which may be in several places, with its lines, a comment
+/// after it on them, and those `tidyRemoval` takes. `ends` ends an entry before the end of
+/// its line.
+fn removeSpans(
+    arena: Allocator,
+    source: []const u8,
+    all: []const Span,
+    key: []const []const u8,
+    markers: []const []const u8,
+    ends: []const u8,
+) EditError![]const u8 {
+    var ranges: std.ArrayList([2]usize) = .empty;
+    for (all) |span| {
+        if (span.path.len < key.len or !segmentsEql(span.path[0..key.len], key)) continue;
+        if (span.kind == .property or (span.kind == .item and ends.len > 0)) {
+            // KDL: with the space before it.
+            const start = std.mem.trimEnd(u8, source[0..span.start], " \t").len;
+            try ranges.append(arena, .{ start, span.end });
+            continue;
+        }
+        var end = span.end;
+        const after = std.mem.indexOfNonePos(u8, source, end, " \t") orelse source.len;
+        if (ends.len > 0 and std.mem.startsWith(u8, source[after..], ends)) end = after + ends.len;
+        if (ownLine(source, span.start)) {
+            const line_end = std.mem.indexOfScalarPos(u8, source, end, '\n') orelse source.len;
+            const rest = std.mem.trim(u8, source[end..line_end], " \t\r");
+            for (markers) |marker| {
+                if (!std.mem.startsWith(u8, rest, marker)) continue;
+                const xml = std.mem.eql(u8, marker, "<!--");
+                if (!xml or std.mem.indexOf(u8, rest, "-->") == rest.len -| 3) end = line_end;
+            }
+        }
+        try ranges.append(arena, wholeLines(source, span.start, end));
+    }
+    if (ranges.items.len == 0) return error.Unsupported;
+    std.mem.sort([2]usize, ranges.items, {}, struct {
+        fn lessThan(_: void, a: [2]usize, b: [2]usize) bool {
+            return a[0] < b[0] or (a[0] == b[0] and a[1] > b[1]);
+        }
+    }.lessThan);
+    // What is within a removed table goes with it.
+    var outer: std.ArrayList([2]usize) = .empty;
+    for (ranges.items) |range| {
+        if (outer.items.len == 0 or range[0] >= outer.items[outer.items.len - 1][1]) {
+            try outer.append(arena, range);
+        }
+    }
+    return cut(arena, source, try tidyRemoval(arena, source, outer.items, markers, false));
+}
+
 // -- Text ------------------------------------------------------------------------------
+
+/// The start of the line `at` is on.
+fn lineStartAt(source: []const u8, at: usize) usize {
+    return if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |n| n + 1 else 0;
+}
+
+/// Whether only blanks are before `at` on its line.
+fn ownLine(source: []const u8, at: usize) bool {
+    return std.mem.trim(u8, source[lineStartAt(source, at)..at], " \t").len == 0;
+}
+
+/// What the first indented line starts with, or a tab.
+fn indentUnit(source: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        const indent = indentOf(line);
+        if (indent.len > 0 and std.mem.trim(u8, line, " \t\r").len > 0) return indent;
+    }
+    return "\t";
+}
 
 fn segmentsEql(a: []const []const u8, b: []const []const u8) bool {
     if (a.len != b.len) return false;
@@ -1647,6 +2188,261 @@ fn expectEdit(format: Format, source: []const u8, change: Edit, expected: ?[]con
     } else {
         try testing.expectEqual(null, edited);
     }
+}
+
+test "KDL: change, add, and remove, keeping comments" {
+    const source =
+        \\// A service.
+        \\name "demo" // shown
+        \\ports 80 443
+        \\server tls=#true host="a" // here
+        \\/* old */ level (u8)1
+        \\
+        \\// The listener.
+        \\listen "a" {
+        \\  addr #"C:\x"#
+        \\  /- old 1
+        \\}
+        \\listen "b" { addr "y"; }
+        \\hook { run 1 }
+        \\hook { run 2 }
+        \\hook { run 3 }
+        \\
+    ;
+    const Case = struct { Edit, []const u8, []const u8 };
+    var two: [2]Value = .{ .{ .int = 1 }, .{ .string = "x y" } };
+    var table: Value = .empty_table;
+    defer table.table.deinit(testing.allocator);
+    try table.table.put(testing.allocator, "k", .{ .array = .fromOwnedSlice(&two) });
+    for ([_]Case{
+        .{ setTo("name", .{ .string = "a \"b\"" }), "\"demo\"", "\"a \\\"b\\\"\"" },
+        .{ setTo("name", .{ .array = .fromOwnedSlice(&two) }), "\"demo\"", "1 \"x y\"" },
+        .{ setTo("ports", .{ .int = 1 }), "80 443", "1" },
+        .{ setTo("ports.1", .{ .int = 444 }), "80 443", "80 444" },
+        .{ setTo("ports.2", .{ .int = 444 }), "80 443", "80 443 444" },
+        .{ setTo("server.tls", .{ .bool = false }), "tls=#true", "tls=#false" },
+        .{ setTo("server.port", .{ .int = 1 }), "host=\"a\"", "host=\"a\" port=1" },
+        .{ setTo("level", .{ .int = 2 }), "(u8)1", "(u8)2" },
+        .{ setTo("listen.a.addr", .{ .string = "z" }), "#\"C:\\x\"#", "\"z\"" },
+        .{ setTo("listen.a.new", .null), "old 1\n", "old 1\n  new #null\n" },
+        .{ setTo("listen.b.new", .{ .int = 1 }), "\"y\";", "\"y\"; new 1;" },
+        .{ setTo("hook.1.new", .{ .int = 1 }), "run 2", "run 2; new 1" },
+        .{ setTo("hook.2.run", .{ .int = 9 }), "run 3", "run 9" },
+        .{ setTo("listen.a.t", table), "old 1\n", "old 1\n  t {\n      k 1 \"x y\"\n  }\n" },
+        .{ setTo("a.b", .{ .int = 1 }), "run 3 }\n", "run 3 }\na {\n    b 1\n}\n" },
+        .{ .{ .unset = "name" }, "// A service.\nname \"demo\" // shown\n", "" },
+        .{ .{ .unset = "level" }, "level (u8)1", "" },
+        .{ .{ .unset = "server.tls" }, " tls=#true", "" },
+        .{ .{ .unset = "hook.0" }, "hook { run 1 }\n", "" },
+        .{ .{ .unset = "listen.b.addr" }, "addr \"y\"; ", "" },
+        .{
+            .{ .unset = "listen" },
+            source[std.mem.indexOf(u8, source, "// The").?..std.mem.indexOf(u8, source, "hook").?],
+            "",
+        },
+    }) |case| try expectReplaced(.kdl, source, case[0], case[1], case[2]);
+    // A type names the value's; what is a table is not one value; two are not one.
+    try expectEdit(.kdl, source, setTo("level", .{ .string = "x" }), null);
+    try expectEdit(.kdl, source, setTo("listen", .{ .int = 1 }), null);
+    try expectEdit(.kdl, source, .{ .unset = "ports.0" }, null);
+    try expectEdit(.kdl, "a 1 /* c */ 2\n", setTo("a", .{ .int = 1 }), null);
+    try expectEdit(.kdl, "a", setTo("a", .{ .int = 1 }), "a 1");
+    try expectEdit(.kdl, "a {}\n", setTo("a.b", .{ .int = 1 }), "a { b 1 }\n");
+    try expectEdit(.kdl, "a 1", setTo("b", .{ .int = 1 }), "a 1\nb 1\n");
+}
+
+test "HCL: literal attributes change, and what is evaluated does not" {
+    const source =
+        \\# A service.
+        \\name = "demo" # shown
+        \\tags = ["a", { k = 1 }]
+        \\made = "x-${var.y}"
+        \\some = [
+        \\  1, # one
+        \\]
+        \\
+        \\# Where to listen.
+        \\server "a" {
+        \\  port = 80 // default
+        \\  tls {}
+        \\}
+        \\hook { run = 1 }
+        \\hook { run = 2 }
+        \\text = <<EOT
+        \\name = "demo"
+        \\EOT
+        \\
+    ;
+    const Case = struct { Edit, []const u8, []const u8 };
+    var two: [2]Value = .{ .{ .int = 1 }, .{ .float = 2 } };
+    for ([_]Case{
+        .{ setTo("name", .{ .string = "a \"b\"\n" }), "\"demo\" #", "\"a \\\"b\\\"\\n\" #" },
+        .{ setTo("tags.1.k", .{ .bool = true }), "k = 1", "k = true" },
+        .{ setTo("tags", .null), "[\"a\", { k = 1 }]", "null" },
+        .{ setTo("server.a.port", .{ .int = 81 }), "80 //", "81 //" },
+        .{ setTo("server.a.on", .{ .bool = true }), "// default\n", "// default\n  on = true\n" },
+        .{ setTo("server.a.tls.on", .{ .bool = true }), "{}", "{ on = true }" },
+        .{ setTo("hook.1.run", .{ .int = 3 }), "run = 2", "run = 3" },
+        .{
+            setTo("new", .{ .array = .fromOwnedSlice(&two) }),
+            "\"demo\"\nEOT\n",
+            "\"demo\"\nEOT\nnew = [1, 2.0]\n",
+        },
+        .{ .{ .unset = "name" }, "# A service.\nname = \"demo\" # shown\n", "" },
+        .{ .{ .unset = "server.a.port" }, "  port = 80 // default\n", "" },
+        .{ .{ .unset = "hook.0.run" }, "run = 1 ", "" },
+    }) |case| try expectReplaced(.hcl, source, case[0], case[1], case[2]);
+    var table: Value = .empty_table;
+    defer table.table.deinit(testing.allocator);
+    try table.table.put(testing.allocator, "k", .{ .int = 1 });
+    for ([_]Edit{
+        // A template, a comment within, a heredoc, and what would become a template.
+        setTo("made", .{ .int = 1 }),
+        .{ .unset = "made" },
+        setTo("some", .{ .int = 1 }),
+        setTo("text", .{ .string = "x" }),
+        .{ .unset = "text" },
+        setTo("name", .{ .string = "${x}" }),
+        // Blocks, and what could be one.
+        setTo("server.a", table),
+        .{ .unset = "server" },
+        .{ .unset = "server.a.tls" },
+        setTo("new", table),
+        setTo("new.k", .{ .int = 1 }),
+        // A block on one line has one attribute.
+        setTo("hook.0.new", .{ .int = 1 }),
+        setTo("a b", .{ .int = 1 }),
+        .{ .unset = "tags.0" },
+        setTo("name", .{ .float = std.math.nan(f64) }),
+    }) |change| try expectEdit(.hcl, source, change, null);
+    try expectEdit(.hcl, "", setTo("a", .{ .int = 1 }), "a = 1\n");
+    try expectEdit(.hcl, "b {\n}", setTo("b.a", .{ .int = 1 }), "b {\n  a = 1\n}");
+}
+
+test "property lists: change, add, and remove, keeping comments" {
+    const source =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<plist version="1.0">
+        \\<!-- The job. -->
+        \\<dict>
+        \\  <key>Label</key>
+        \\  <string>a &amp; b</string> <!-- its name -->
+        \\  <!-- How. -->
+        \\  <key>Args</key>
+        \\  <array>
+        \\    <string>x</string>
+        \\    <!-- last -->
+        \\    <string>y</string>
+        \\  </array>
+        \\  <key>Env</key> <dict><key>A</key><string>1</string></dict>
+        \\  <key>Icon</key>
+        \\  <data>
+        \\    AAEC
+        \\  </data>
+        \\  <key>None</key> <dict/>
+        \\</dict>
+        \\</plist>
+        \\
+    ;
+    const Case = struct { Edit, []const u8, []const u8 };
+    var two: [2]Value = .{ .{ .int = 1 }, .{ .bool = true } };
+    const list: Value = .{ .array = .fromOwnedSlice(&two) };
+    for ([_]Case{
+        .{ setTo("Label", .{ .string = "<c>" }), "a &amp; b", "&lt;c&gt;" },
+        .{ setTo("Label", .{ .int = 3 }), "<string>a &amp; b</string>", "<integer>3</integer>" },
+        .{ setTo("Args.1", .{ .string = "z" }), ">y<", ">z<" },
+        .{ setTo("Args.2", .{ .bool = true }), ">y</string>\n", ">y</string>\n    <true/>\n" },
+        .{ setTo("Icon", .{ .string = "AAED" }), "\n    AAEC\n  ", "AAED" },
+        .{
+            setTo("Label", list),
+            "<string>a &amp; b</string>",
+            "<array>\n    <integer>1</integer>\n    <true/>\n  </array>",
+        },
+        .{ setTo("Env.B", .{ .bool = true }), "g></dict>", "g><key>B</key><true/></dict>" },
+        .{
+            setTo("None.a.b", .{ .int = 1 }),
+            "<dict/>",
+            "<dict>\n    <key>a</key>\n    <dict>\n      <key>b</key>\n      " ++
+                "<integer>1</integer>\n    </dict>\n  </dict>",
+        },
+        .{ setTo("New", .{ .bool = true }), "<dict/>\n", "<dict/>\n  <key>New</key> <true/>\n" },
+        .{
+            .{ .unset = "Label" },
+            "  <key>Label</key>\n  <string>a &amp; b</string> <!-- its name -->\n",
+            "",
+        },
+        .{ .{ .unset = "Args.1" }, "    <!-- last -->\n    <string>y</string>\n", "" },
+        .{ .{ .unset = "Env.A" }, "<key>A</key><string>1</string>", "" },
+    }) |case| try expectReplaced(.plist, source, case[0], case[1], case[2]);
+    // A comment within what would be replaced, and what a property list cannot hold.
+    try expectEdit(.plist, source, setTo("Args", .{ .int = 1 }), null);
+    try expectEdit(.plist, source, setTo("Label", .null), null);
+    try expectEdit(.plist, source, setTo("Args.7", .{ .int = 1 }), null);
+    // The rest of a document may hold what the writer writes as something else.
+    try expectEdit(
+        .plist,
+        "<dict><key>a</key><real>inf</real><key>b</key><true/></dict>",
+        setTo("b", .{ .bool = false }),
+        "<dict><key>a</key><real>inf</real><key>b</key><false/></dict>",
+    );
+}
+
+test "CSV: fields and rows change where they are" {
+    const source = "name,\"note\"\nAda,\"says \"\"hi\"\"\"\n\nBob,x\n";
+    const Case = struct { Edit, []const u8, []const u8 };
+    var row: Value = .empty_table;
+    defer row.table.deinit(testing.allocator);
+    try row.table.put(testing.allocator, "note", .{ .string = "a,b" });
+    try row.table.put(testing.allocator, "name", .{ .int = 7 });
+    for ([_]Case{
+        .{ setTo("0.note", .{ .string = "\"" }), "\"says \"\"hi\"\"\"", "\"\"\"\"" },
+        .{ setTo("1.note", .{ .string = "a\nb" }), "Bob,x", "Bob,\"a\nb\"" },
+        .{ setTo("1.name", .{ .int = 3 }), "Bob", "3" },
+        .{ setTo("1.name", .null), "Bob", "" },
+        .{ setTo("0", row), "Ada,\"says \"\"hi\"\"\"", "7,\"a,b\"" },
+        .{ setTo("2", row), "Bob,x\n", "Bob,x\n7,\"a,b\"\n" },
+        .{ .{ .unset = "1" }, "Bob,x\n", "" },
+    }) |case| try expectReplaced(.csv, source, case[0], case[1], case[2]);
+    try expectEdit(.csv, source, .{ .unset = "0.note" }, null);
+    try expectEdit(.csv, source, setTo("0.new", .{ .int = 1 }), null);
+    try expectEdit(.csv, source, setTo("3", row), null);
+    try expectEdit(.csv, "a\nx", setTo("0.a", .null), "a\n\"\"");
+    const tabbed = setTo("0.b", .{ .string = "x\ty" });
+    try expectEdit(.tsv, "a\tb\n1\t2\n", tabbed, "a\tb\n1\t\"x\ty\"\n");
+}
+
+/// Expects `change` to replace `old`, which `source` has once, with `new`, and no more; and
+/// the same with every line ended by CRLF, and after a byte order mark.
+fn expectReplaced(
+    format: Format,
+    source: []const u8,
+    change: Edit,
+    old: []const u8,
+    new: []const u8,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqual(1, std.mem.count(u8, source, old));
+    const expected = try std.mem.replaceOwned(u8, a, source, old, new);
+    errdefer std.debug.print("{t}: \"{s}\" to \"{s}\"\n", .{ format, old, new });
+    try expectEdit(format, source, change, expected);
+    const bom = "\xEF\xBB\xBF";
+    try expectEdit(
+        format,
+        try std.mem.concat(a, u8, &.{ bom, source }),
+        change,
+        try std.mem.concat(a, u8, &.{ bom, expected }),
+    );
+    // A line break within a CSV field is written as it was given.
+    if (change == .set and change.set.value == .string and
+        std.mem.indexOfScalar(u8, change.set.value.string, '\n') != null) return;
+    try expectEdit(
+        format,
+        try std.mem.replaceOwned(u8, a, source, "\n", "\r\n"),
+        change,
+        try std.mem.replaceOwned(u8, a, expected, "\n", "\r\n"),
+    );
 }
 
 test "edits keep a byte order mark" {

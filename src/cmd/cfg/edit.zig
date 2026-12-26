@@ -117,11 +117,14 @@ pub const Document = struct {
     /// Writes the document with `change`, which `tree` already has, applied: in place when
     /// possible, else the whole tree.
     pub fn save(document: Document, ctx: *cli.Context, change: cfg.edit.Edit) !void {
-        if (document.source.len > 0) {
+        // A new HCL file is written so too: the format has no writer of a whole tree.
+        if (document.source.len > 0 or document.format == .hcl) {
             if (try cfg.edit.apply(ctx.arena, document.format, document.source, change)) |edited| {
                 return load.writeFileAtomic(ctx, document.file, edited);
             }
         }
+        if (document.format == .hcl) return ctx.fail("{s}: hcl cannot make this change: only " ++
+            "literal attributes are set or removed, in place", .{document.file});
         if (hasComments(document.source, document.format)) {
             ctx.warn("{s}: comments are not preserved", .{document.file});
         }

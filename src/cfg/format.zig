@@ -39,8 +39,8 @@ pub const Format = enum {
     ini,
     /// KDL 2.0.
     kdl,
-    /// HCL's native syntax, without expressions; read-only: writing is
-    /// `error.Unrepresentable`.
+    /// HCL's native syntax, without expressions. Writing a tree is
+    /// `error.Unrepresentable`; `cfg.edit` changes a file in place.
     hcl,
     /// Comma-separated values: an array of tables keyed by the header's names.
     csv,
