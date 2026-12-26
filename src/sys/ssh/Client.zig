@@ -1,16 +1,17 @@
 //! An SSH client: connects over a stream, checks the server's host key (with
 //! `known_hosts` or a function of the caller's; nothing is trusted silently), logs in with
-//! an Ed25519 key or a password, and opens sessions: commands with their input, output,
-//! and exit status, or shells on a terminal. It also forwards local connections through the
-//! server (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`).
+//! a key or a password, or both where the server wants both, and opens sessions: commands
+//! with their input, output, and exit status, or shells on a terminal. It also forwards
+//! local connections through the server (`ssh -L`), and reaches further servers through it
+//! (`ssh -J`, `connectThrough`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
-//! them: `identity` and `identities`, then the Ed25519 keys an ssh-agent holds, then
-//! `default_identity`.
+//! them: `identity` and `identities`, then the keys an ssh-agent holds, then
+//! `default_identities`; RSA keys sign with SHA-2 only.
 //!
 //! ```zig
 //! var client = try sys.ssh.Client.connect(gpa, io, stream, .{
 //!     .user = "alice",
-//!     .identity = key,
+//!     .identity = .{ .ed25519 = key },
 //!     .verify_host_key = KnownHosts.Verifier.check,
 //!     .context = &verifier,
 //! });
@@ -68,19 +69,19 @@ pub const Config = struct {
     verify_host_key: *const fn (context: ?*anyopaque, key: keys.PublicKey) bool,
     context: ?*anyopaque = null,
     /// The key to log in with (as `ssh -i`).
-    identity: ?keys.KeyPair = null,
+    identity: ?keys.PrivateKey = null,
     /// More keys to log in with, tried in order after `identity`.
-    identities: []const keys.KeyPair = &.{},
-    /// An ssh-agent whose Ed25519 keys to log in with, after `identity`; other kinds are
-    /// skipped.
+    identities: []const keys.PrivateKey = &.{},
+    /// An ssh-agent whose keys to log in with, after `identities`; those of kinds
+    /// `keys.PublicKey` does not know are skipped.
     agent: ?*Agent = null,
-    /// The key tried after the agent's (as OpenSSH tries `~/.ssh/id_ed25519`).
-    default_identity: ?keys.KeyPair = null,
+    /// The keys tried after the agent's (as OpenSSH tries `~/.ssh/id_rsa` and its kin).
+    default_identities: []const keys.PrivateKey = &.{},
     /// The ssh-agent socket to forward, as `ssh -A` does, for sessions that ask with
     /// `Session.forwardAgent`; null refuses the server's every agent connection. Unix
     /// sockets only (not Windows' agent pipe).
     agent_socket: ?[]const u8 = null,
-    /// The password to log in with, when the key is not enough.
+    /// The password to log in with, when no key does, or not alone.
     password: ?[]const u8 = null,
     /// The version this client says it is.
     version: []const u8 = "SSH-2.0-termancy",
@@ -194,107 +195,184 @@ fn authenticate(c: *Client, config: Config) Error!void {
         try t.send(b.bytes());
     }
     if ((try t.read())[0] != msg.service_accept) return error.ProtocolError;
-    // "none" first: some servers let anyone in, and the others list what they take.
-    if (try c.tryLogin(config.user, .none)) return;
-    if (config.identity) |key| if (try c.tryLogin(config.user, .{ .key = key })) return;
-    for (config.identities) |key| if (try c.tryLogin(config.user, .{ .key = key })) return;
-    if (config.agent) |agent| if (try c.tryAgent(config.user, agent)) return;
-    if (config.default_identity) |key|
-        if (try c.tryLogin(config.user, .{ .key = key })) return;
-    if (config.password) |p| if (try c.tryLogin(config.user, .{ .password = p })) return;
+    var login: Login = .{ .c = c, .config = &config };
+    if (try login.run()) return;
     t.disconnect(.no_more_auth_methods_available, "no way in");
     return error.AuthenticationFailed;
 }
 
-const Method = union(enum) {
-    none,
-    key: keys.KeyPair,
-    agent: struct { agent: *Agent, blob: []const u8 },
-    password: []const u8,
-};
+/// The login: each way in the configuration gives, as long as the server takes it. A server
+/// may want several (a key, then a code): each one it accepts on the way is a step.
+const Login = struct {
+    c: *Client,
+    config: *const Config,
+    /// The methods the server's last refusal named.
+    methods: struct { publickey: bool = false, password: bool = false } = .{},
+    /// The server accepted something, and wants more.
+    stepped: bool = false,
 
-/// Tries each Ed25519 key the agent holds; an agent that fails is passed over.
-fn tryAgent(c: *Client, user: []const u8, agent: *Agent) Error!bool {
-    // Copied out: each request overwrites the agent's reply.
-    var blobs: std.ArrayList([51]u8) = .empty;
-    defer blobs.deinit(c.gpa);
-    var it = agent.identities() catch return false;
-    while (it.next() catch null) |id| {
-        const key = keys.PublicKey.parse(id.blob) catch continue;
-        if (key.kind != .ed25519) continue;
-        try blobs.append(c.gpa, id.blob[0..51].*);
+    /// The most rounds of methods tried, one for each step at most.
+    const max_rounds = 8;
+
+    /// Whether the server let us in.
+    fn run(l: *Login) Error!bool {
+        // "none" first: some servers let anyone in, and the others list what they take.
+        {
+            var b = try l.request("none");
+            defer l.free(&b);
+            try l.c.transport.send(b.bytes());
+            if (try l.answer(null) == msg.userauth_success) return true;
+        }
+        for (0..max_rounds) |_| {
+            l.stepped = false;
+            if (try l.publicKeys()) return true;
+            if (try l.password()) return true;
+            if (!l.stepped) break;
+        }
+        return false;
     }
-    for (blobs.items) |*blob|
-        if (try c.tryLogin(user, .{ .agent = .{ .agent = agent, .blob = blob } })) return true;
-    return false;
-}
 
-fn tryLogin(c: *Client, user: []const u8, method: Method) Error!bool {
-    var b: wire.Builder = .init(c.gpa);
-    defer b.deinit();
-    try b.byte(msg.userauth_request);
-    try b.string(user);
-    try b.string("ssh-connection");
-    switch (method) {
-        .none => try b.string("none"),
-        .password => |p| {
-            try b.string("password");
-            try b.boolean(false);
-            try b.string(p);
-        },
-        .key => |key| {
-            const blob = key.publicBlob();
-            try b.string("publickey");
-            try b.boolean(true);
-            try b.string("ssh-ed25519");
-            try b.string(&blob);
-            const data = try c.signedData(b.bytes());
-            defer c.gpa.free(data);
-            try b.string(&key.sign(data));
-        },
-        .agent => |a| {
-            // Ask first, so that the agent (which may ask its user) signs only for a key
-            // the server takes.
-            const head = b.list.items.len;
-            try b.string("publickey");
-            try b.boolean(false);
-            try b.string("ssh-ed25519");
-            try b.string(a.blob);
-            try c.transport.send(b.bytes());
-            if (try c.awaitAuth(true) != msg.userauth_pk_ok) return false;
-            // The same request, now saying a signature follows.
-            b.list.items[head + 4 + "publickey".len] = 1;
-            const data = try c.signedData(b.bytes());
-            defer c.gpa.free(data);
-            try b.string(a.agent.sign(a.blob, data) catch return false);
-        },
+    /// The start of a login request, to end with the method's own part.
+    fn request(l: *Login, method: []const u8) Error!wire.Builder {
+        var b: wire.Builder = .init(l.c.gpa);
+        errdefer b.deinit();
+        try b.byte(msg.userauth_request);
+        try b.string(l.config.user);
+        try b.string("ssh-connection");
+        try b.string(method);
+        return b;
     }
-    try c.transport.send(b.bytes());
-    return try c.awaitAuth(false) == msg.userauth_success;
-}
 
-/// What a signature covers: the session and the request so far (RFC 4252 7).
-fn signedData(c: *Client, request: []const u8) Error![]u8 {
-    var data: wire.Builder = .init(c.gpa);
-    errdefer data.deinit();
-    try data.string(&c.transport.session_id.?);
-    try data.raw(request);
-    return data.list.toOwnedSlice(c.gpa);
-}
+    /// Frees a message, which may hold a secret.
+    fn free(_: *Login, b: *wire.Builder) void {
+        std.crypto.secureZero(u8, b.list.allocatedSlice());
+        b.deinit();
+    }
 
-/// The server's answer to a login request: success, failure, or (to a key offered
-/// without a signature, when `query`) that it would take the key.
-fn awaitAuth(c: *Client, query: bool) Error!u8 {
-    while (true) {
-        const reply = try c.transport.read();
-        switch (reply[0]) {
-            msg.userauth_banner => continue,
-            msg.userauth_success, msg.userauth_failure => return reply[0],
-            msg.userauth_pk_ok => if (query) return reply[0] else return error.ProtocolError,
-            else => return error.ProtocolError,
+    /// The number of the server's answer: success, failure (which says what it would still
+    /// take), or `other`, a message only some methods get.
+    fn answer(l: *Login, other: ?u8) Error!u8 {
+        while (true) {
+            const reply = try l.c.transport.read();
+            switch (reply[0]) {
+                msg.userauth_banner => continue,
+                msg.userauth_success => return reply[0],
+                msg.userauth_failure => {
+                    var r: wire.Reader = .init(reply[1..]);
+                    const list = try r.string();
+                    l.methods = .{
+                        .publickey = wire.listHas(list, "publickey"),
+                        .password = wire.listHas(list, "password"),
+                    };
+                    if (try r.boolean()) l.stepped = true;
+                    return reply[0];
+                },
+                else => if (reply[0] == other) return reply[0] else return error.ProtocolError,
+            }
         }
     }
-}
+
+    fn password(l: *Login) Error!bool {
+        const given = l.config.password orelse return false;
+        if (!l.methods.password) return false;
+        var b = try l.request("password");
+        defer l.free(&b);
+        try b.boolean(false);
+        // Room for it first: a list that grew would leave a copy behind.
+        try b.list.ensureUnusedCapacity(b.gpa, 4 + given.len);
+        try b.string(given);
+        try l.c.transport.send(b.bytes());
+        return try l.answer(null) == msg.userauth_success;
+    }
+
+    /// What signs: a private key here, or the agent that holds it.
+    const Signer = union(enum) { key: *const keys.PrivateKey, agent: *Agent };
+
+    fn publicKeys(l: *Login) Error!bool {
+        const config = l.config;
+        if (config.identity) |*key| if (try l.privateKey(key)) return true;
+        for (config.identities) |*key| if (try l.privateKey(key)) return true;
+        if (config.agent) |agent| if (try l.agentKeys(agent)) return true;
+        for (config.default_identities) |*key| if (try l.privateKey(key)) return true;
+        return false;
+    }
+
+    fn privateKey(l: *Login, key: *const keys.PrivateKey) Error!bool {
+        const blob = try key.publicBlob(l.c.gpa);
+        defer l.c.gpa.free(blob);
+        return l.publicKey(blob, .{ .key = key });
+    }
+
+    /// Tries each key the agent holds; an agent that fails is passed over.
+    fn agentKeys(l: *Login, agent: *Agent) Error!bool {
+        if (!l.methods.publickey) return false;
+        // Copied out: each request overwrites the agent's reply.
+        var arena_state: std.heap.ArenaAllocator = .init(l.c.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var blobs: std.ArrayList([]const u8) = .empty;
+        var it = agent.identities() catch return false;
+        while (it.next() catch null) |id|
+            try blobs.append(arena, try arena.dupe(u8, id.blob));
+        for (blobs.items) |blob|
+            if (try l.publicKey(blob, .{ .agent = agent })) return true;
+        return false;
+    }
+
+    /// Logs in with the key `blob`, if the server takes public keys, and this one.
+    fn publicKey(l: *Login, blob: []const u8, signer: Signer) Error!bool {
+        const key = keys.PublicKey.parse(blob) catch return false;
+        return l.offer(blob, l.signatureAlgorithm(key) orelse return false, signer);
+    }
+
+    /// What to sign with: the key's own algorithm, or for RSA, which has several, one the
+    /// server says it takes; null when it takes none (SHA-1's `ssh-rsa` is never used).
+    fn signatureAlgorithm(l: *const Login, key: keys.PublicKey) ?[]const u8 {
+        if (key.kind != .rsa) return key.algorithm();
+        // The one RFC 8332 recommends every implementation have.
+        const list = l.c.transport.server_sig_algs orelse return "rsa-sha2-256";
+        for ([_][]const u8{ "rsa-sha2-512", "rsa-sha2-256" }) |name|
+            if (wire.listHas(list, name)) return name;
+        return null;
+    }
+
+    /// Asks first, so that a key is used (and an agent asks its user) only when the server
+    /// would take it.
+    fn offer(l: *Login, blob: []const u8, algorithm: []const u8, signer: Signer) Error!bool {
+        if (!l.methods.publickey) return false;
+        const c = l.c;
+        var b = try l.request("publickey");
+        defer l.free(&b);
+        const flag = b.list.items.len;
+        try b.boolean(false);
+        try b.string(algorithm);
+        try b.string(blob);
+        try c.transport.send(b.bytes());
+        switch (try l.answer(msg.userauth_pk_ok)) {
+            msg.userauth_pk_ok => {},
+            else => |number| return number == msg.userauth_success,
+        }
+        // The same request, now saying a signature follows, which covers the session and
+        // the request so far (RFC 4252 7).
+        b.list.items[flag] = 1;
+        var data: wire.Builder = .init(c.gpa);
+        defer data.deinit();
+        try data.string(&c.transport.session_id.?);
+        try data.raw(b.bytes());
+        switch (signer) {
+            .key => |key| {
+                const signature = key.sign(c.gpa, algorithm, data.bytes()) catch |err|
+                    return if (err == error.OutOfMemory) error.OutOfMemory else false;
+                defer c.gpa.free(signature);
+                try b.string(signature);
+            },
+            .agent => |agent| try b.string(agent.signAs(blob, data.bytes(), algorithm) catch
+                return false),
+        }
+        try c.transport.send(b.bytes());
+        return try l.answer(null) == msg.userauth_success;
+    }
+};
 
 /// Reads the connection until it ends, refusing what the client does not take.
 fn readLoop(c: *Client) void {

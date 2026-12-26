@@ -1,8 +1,9 @@
 //! SSH keys: public keys as the protocol sends them (blobs) and as files write them
 //! (`ssh-ed25519 AAAA... comment`), their SHA-256 fingerprints, signatures checked for
-//! Ed25519, ECDSA P-256, and RSA (SHA-256 and SHA-512); `authorized_keys` files; and
+//! Ed25519, ECDSA (P-256 and P-384), and RSA (SHA-256 and SHA-512); `authorized_keys` files;
 //! Ed25519 key pairs, generated, signed with, and kept in OpenSSH's private key format
-//! (optionally under a passphrase: bcrypt-pbkdf and AES-256-CTR, as `ssh-keygen` does).
+//! (optionally under a passphrase: bcrypt-pbkdf and AES-256-CTR, as `ssh-keygen` does); and
+//! private keys of every kind above read from that format, to log in with (`PrivateKey`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -11,6 +12,9 @@ const Writer = Io.Writer;
 const wire = @import("wire.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 const EcdsaP256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
+const EcdsaP384 = std.crypto.sign.ecdsa.EcdsaP384Sha384;
+const Sha256 = std.crypto.hash.sha2.Sha256;
+const Sha512 = std.crypto.hash.sha2.Sha512;
 const rsa = std.crypto.Certificate.rsa;
 const base64 = std.base64.standard;
 
@@ -21,7 +25,7 @@ pub const PublicKey = struct {
     blob: []const u8,
     kind: Kind,
 
-    pub const Kind = enum { ed25519, ecdsa_p256, rsa };
+    pub const Kind = enum { ed25519, ecdsa_p256, ecdsa_p384, rsa };
 
     /// The key in `blob`, checked enough to know its kind; other kinds are unsupported.
     pub fn parse(blob: []const u8) Error!PublicKey {
@@ -34,6 +38,10 @@ pub const PublicKey = struct {
             if (!std.mem.eql(u8, try r.string(), "nistp256")) return error.InvalidKey;
             _ = EcdsaP256.PublicKey.fromSec1(try r.string()) catch return error.InvalidKey;
             break :kind .ecdsa_p256;
+        } else if (std.mem.eql(u8, name, "ecdsa-sha2-nistp384")) kind: {
+            if (!std.mem.eql(u8, try r.string(), "nistp384")) return error.InvalidKey;
+            _ = EcdsaP384.PublicKey.fromSec1(try r.string()) catch return error.InvalidKey;
+            break :kind .ecdsa_p384;
         } else if (std.mem.eql(u8, name, "ssh-rsa")) kind: {
             _ = try r.mpint();
             _ = try r.mpint();
@@ -48,6 +56,7 @@ pub const PublicKey = struct {
         return switch (key.kind) {
             .ed25519 => "ssh-ed25519",
             .ecdsa_p256 => "ecdsa-sha2-nistp256",
+            .ecdsa_p384 => "ecdsa-sha2-nistp384",
             .rsa => "ssh-rsa",
         };
     }
@@ -82,20 +91,8 @@ pub const PublicKey = struct {
                 const s: Ed25519.Signature = .fromBytes(sig_bytes[0..64].*);
                 s.verify(data, public) catch return error.BadSignature;
             },
-            .ecdsa_p256 => {
-                _ = try k.string();
-                const public = EcdsaP256.PublicKey.fromSec1(try k.string()) catch
-                    return error.InvalidKey;
-                var parts: wire.Reader = .init(sig_bytes);
-                var raw: [64]u8 = @splat(0);
-                const r_part = try parts.mpint();
-                const s_part = try parts.mpint();
-                if (r_part.len > 32 or s_part.len > 32) return error.BadSignature;
-                @memcpy(raw[32 - r_part.len .. 32], r_part);
-                @memcpy(raw[64 - s_part.len ..], s_part);
-                const s: EcdsaP256.Signature = .fromBytes(raw);
-                s.verify(data, public) catch return error.BadSignature;
-            },
+            .ecdsa_p256 => try verifyEcdsa(EcdsaP256, &k, sig_bytes, data),
+            .ecdsa_p384 => try verifyEcdsa(EcdsaP384, &k, sig_bytes, data),
             .rsa => {
                 const e = try k.mpint();
                 const n = try k.mpint();
@@ -128,6 +125,27 @@ pub const PublicKey = struct {
                 }
             },
         }
+    }
+
+    /// `k` is at the curve's name.
+    fn verifyEcdsa(
+        comptime Ecdsa: type,
+        k: *wire.Reader,
+        signature: []const u8,
+        data: []const u8,
+    ) Error!void {
+        _ = try k.string();
+        const public = Ecdsa.PublicKey.fromSec1(try k.string()) catch return error.InvalidKey;
+        const half = Ecdsa.Curve.scalar.encoded_length;
+        var parts: wire.Reader = .init(signature);
+        var raw: [2 * half]u8 = @splat(0);
+        const r_part = try parts.mpint();
+        const s_part = try parts.mpint();
+        if (r_part.len > half or s_part.len > half) return error.BadSignature;
+        @memcpy(raw[half - r_part.len .. half], r_part);
+        @memcpy(raw[2 * half - s_part.len ..], s_part);
+        const s: Ecdsa.Signature = .fromBytes(raw);
+        s.verify(data, public) catch return error.BadSignature;
     }
 
     /// `SHA256:` and the key's SHA-256 hash in unpadded base64, as `ssh-keygen -l` shows.
@@ -312,11 +330,9 @@ pub const KeyPair = struct {
         try w.writeAll("-----END OPENSSH PRIVATE KEY-----\n");
     }
 
-    pub const ReadError = error{ InvalidKey, UnsupportedKey, WrongPassphrase, PassphraseNeeded } ||
-        Allocator.Error;
+    pub const ReadError = PrivateKey.ReadError;
 
-    /// Reads an Ed25519 private key in OpenSSH's format, decrypting it with `passphrase`
-    /// when it is encrypted. The comment, when wanted, is copied into `arena`.
+    /// Reads an Ed25519 private key as `PrivateKey.read` does; other kinds are unsupported.
     pub fn readPrivate(
         gpa: Allocator,
         text: []const u8,
@@ -324,13 +340,112 @@ pub const KeyPair = struct {
         comment: ?*[]const u8,
         arena: Allocator,
     ) ReadError!KeyPair {
+        return switch (try PrivateKey.read(gpa, text, passphrase, comment, arena)) {
+            .ed25519 => |kp| kp,
+            else => error.UnsupportedKey,
+        };
+    }
+};
+
+/// A private key of any kind `PublicKey` checks, to log in with (`Client.Config.identity`).
+pub const PrivateKey = union(PublicKey.Kind) {
+    ed25519: KeyPair,
+    ecdsa_p256: EcdsaP256.KeyPair,
+    ecdsa_p384: EcdsaP384.KeyPair,
+    rsa: Rsa,
+
+    /// Overwrites the key.
+    pub fn wipe(key: *PrivateKey) void {
+        std.crypto.secureZero(u8, std.mem.asBytes(key));
+    }
+
+    /// The public key's blob, in `gpa`.
+    pub fn publicBlob(key: *const PrivateKey, gpa: Allocator) Allocator.Error![]u8 {
+        var b: wire.Builder = .init(gpa);
+        errdefer b.deinit();
+        switch (key.*) {
+            .ed25519 => |kp| try b.raw(&kp.publicBlob()),
+            inline .ecdsa_p256, .ecdsa_p384 => |*kp, kind| {
+                const curve = if (kind == .ecdsa_p256) "nistp256" else "nistp384";
+                try b.string("ecdsa-sha2-" ++ curve);
+                try b.string(curve);
+                try b.string(&kp.public_key.toUncompressedSec1());
+            },
+            .rsa => |*k| {
+                try b.string("ssh-rsa");
+                try b.mpint(&k.e);
+                try b.mpint(k.n[0..k.len]);
+            },
+        }
+        return b.list.toOwnedSlice(gpa);
+    }
+
+    /// Signs `data`; the signature's wire form, in `gpa`. `algorithm` is one the key signs
+    /// with (`PublicKey.signsAs`): `rsa-sha2-256` or `rsa-sha2-512` for RSA, the key's type
+    /// for the others. The signature is checked with the public key before it is returned,
+    /// so that a key file whose halves do not match, or a faulty computation, is
+    /// error.BadSignature rather than something the other side sees.
+    pub fn sign(
+        key: *const PrivateKey,
+        gpa: Allocator,
+        algorithm: []const u8,
+        data: []const u8,
+    ) (Error || Allocator.Error)![]u8 {
+        const blob = try key.publicBlob(gpa);
+        defer gpa.free(blob);
+        const public: PublicKey = try .parse(blob);
+        if (!public.signsAs(algorithm)) return error.UnsupportedKey;
+        var b: wire.Builder = .init(gpa);
+        errdefer b.deinit();
+        try b.string(algorithm);
+        switch (key.*) {
+            .ed25519 => |kp| {
+                b.list.clearRetainingCapacity();
+                try b.raw(&kp.sign(data));
+            },
+            inline .ecdsa_p256, .ecdsa_p384 => |*kp| {
+                const s = (kp.sign(data, null) catch return error.InvalidKey).toBytes();
+                var parts: wire.Builder = .init(gpa);
+                defer parts.deinit();
+                try parts.mpint(s[0 .. s.len / 2]);
+                try parts.mpint(s[s.len / 2 ..]);
+                try b.string(parts.bytes());
+            },
+            .rsa => |*k| {
+                var out: [Rsa.max_len]u8 = undefined;
+                try b.string(if (std.mem.eql(u8, algorithm, "rsa-sha2-512"))
+                    try k.sign(Sha512, data, &out)
+                else
+                    try k.sign(Sha256, data, &out));
+            },
+        }
+        try public.verify(b.bytes(), data);
+        return b.list.toOwnedSlice(gpa);
+    }
+
+    pub const ReadError = error{ InvalidKey, UnsupportedKey, WrongPassphrase, PassphraseNeeded } ||
+        Allocator.Error;
+
+    /// Reads a private key in OpenSSH's format, decrypting it with `passphrase` when it is
+    /// encrypted. The comment, when wanted, is copied into `arena`.
+    pub fn read(
+        gpa: Allocator,
+        text: []const u8,
+        passphrase: []const u8,
+        comment: ?*[]const u8,
+        arena: Allocator,
+    ) ReadError!PrivateKey {
         const begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
         const end = "-----END OPENSSH PRIVATE KEY-----";
         const start = (std.mem.indexOf(u8, text, begin) orelse return error.InvalidKey) + begin.len;
         const stop = std.mem.indexOfPos(u8, text, start, end) orelse return error.InvalidKey;
-        var compact: std.ArrayList(u8) = .empty;
-        defer compact.deinit(gpa);
-        for (text[start..stop]) |c| if (!std.ascii.isWhitespace(c)) try compact.append(gpa, c);
+        // Taken whole at once: a list that grew would leave copies of the key behind.
+        var compact: std.ArrayList(u8) = try .initCapacity(gpa, stop - start);
+        defer {
+            std.crypto.secureZero(u8, compact.items);
+            compact.deinit(gpa);
+        }
+        for (text[start..stop]) |c| if (!std.ascii.isWhitespace(c)) compact.appendAssumeCapacity(c);
         const decoded_len = base64.Decoder.calcSizeForSlice(compact.items) catch
             return error.InvalidKey;
         const decoded = try gpa.alloc(u8, decoded_len);
@@ -353,7 +468,7 @@ pub const KeyPair = struct {
         passphrase: []const u8,
         comment: ?*[]const u8,
         arena: Allocator,
-    ) (ReadError || wire.Error)!KeyPair {
+    ) (ReadError || wire.Error)!PrivateKey {
         const cipher = try r.string();
         const kdf = try r.string();
         const kdf_options = try r.string();
@@ -369,19 +484,107 @@ pub const KeyPair = struct {
             const salt = try options.string();
             const rounds = try options.int();
             var key_iv: [48]u8 = undefined;
+            defer std.crypto.secureZero(u8, &key_iv);
             std.crypto.pwhash.bcrypt.opensshKdf(passphrase, salt, &key_iv, rounds) catch
                 return error.InvalidKey;
             aesCtr(key_iv[0..32].*, key_iv[32..48].*, private);
         } else if (!std.mem.eql(u8, cipher, "none")) return error.UnsupportedKey;
         var p: wire.Reader = .init(private);
         if (try p.int() != try p.int()) return error.WrongPassphrase;
-        if (!std.mem.eql(u8, try p.string(), "ssh-ed25519")) return error.UnsupportedKey;
-        _ = try p.string();
-        const secret = try p.string();
-        if (secret.len != 64) return error.InvalidKey;
+        const name = try p.string();
+        const key: PrivateKey = if (std.mem.eql(u8, name, "ssh-ed25519")) key: {
+            _ = try p.string();
+            const secret = try p.string();
+            if (secret.len != 64) return error.InvalidKey;
+            const sk = Ed25519.SecretKey.fromBytes(secret[0..64].*) catch return error.InvalidKey;
+            const kp = Ed25519.KeyPair.fromSecretKey(sk) catch return error.InvalidKey;
+            break :key .{ .ed25519 = .{ .inner = kp } };
+        } else if (std.mem.eql(u8, name, "ecdsa-sha2-nistp256"))
+            .{ .ecdsa_p256 = try readEcdsa(EcdsaP256, "nistp256", &p) }
+        else if (std.mem.eql(u8, name, "ecdsa-sha2-nistp384"))
+            .{ .ecdsa_p384 = try readEcdsa(EcdsaP384, "nistp384", &p) }
+        else if (std.mem.eql(u8, name, "ssh-rsa"))
+            .{ .rsa = try Rsa.read(&p) }
+        else
+            return error.UnsupportedKey;
         if (comment) |c| c.* = try arena.dupe(u8, try p.string());
-        const sk = Ed25519.SecretKey.fromBytes(secret[0..64].*) catch return error.InvalidKey;
-        return .{ .inner = Ed25519.KeyPair.fromSecretKey(sk) catch return error.InvalidKey };
+        return key;
+    }
+
+    fn readEcdsa(
+        comptime Ecdsa: type,
+        curve: []const u8,
+        p: *wire.Reader,
+    ) (ReadError || wire.Error)!Ecdsa.KeyPair {
+        if (!std.mem.eql(u8, try p.string(), curve)) return error.InvalidKey;
+        const public = try p.string();
+        const secret = try p.mpint();
+        const len = Ecdsa.SecretKey.encoded_length;
+        if (secret.len > len) return error.InvalidKey;
+        var padded: [len]u8 = @splat(0);
+        defer std.crypto.secureZero(u8, &padded);
+        @memcpy(padded[len - secret.len ..], secret);
+        Ecdsa.Curve.scalar.rejectNonCanonical(padded, .big) catch return error.InvalidKey;
+        const sk = Ecdsa.SecretKey.fromBytes(padded) catch return error.InvalidKey;
+        const kp = Ecdsa.KeyPair.fromSecretKey(sk) catch return error.InvalidKey;
+        if (!std.mem.eql(u8, &kp.public_key.toUncompressedSec1(), public)) return error.InvalidKey;
+        return kp;
+    }
+};
+
+/// An RSA private key of 1024, 2048, 3072, or 4096 bits: the sizes `PublicKey.verify` takes.
+/// Only the modulus and the exponents are kept. Signing without the primes (no CRT) is
+/// slower, and cannot give them away when a computation goes wrong.
+const Rsa = struct {
+    /// The modulus's length in bytes.
+    len: usize,
+    n: [max_len]u8,
+    e: [4]u8,
+    /// As long as the modulus, so that how long it is tells nothing.
+    d: [max_len]u8,
+
+    const max_len = 512;
+    const Modulus = std.crypto.ff.Modulus(max_len * 8);
+
+    /// The fields after the key's type in the private section, up to the comment.
+    fn read(p: *wire.Reader) (PrivateKey.ReadError || wire.Error)!Rsa {
+        const n = try p.mpint();
+        const e = try p.mpint();
+        const d = try p.mpint();
+        for (0..3) |_| _ = try p.mpint(); // the inverse of q, p, q
+        switch (n.len) {
+            128, 256, 384, 512 => {},
+            else => return error.UnsupportedKey,
+        }
+        if (e.len > 4 or d.len > n.len) return error.InvalidKey;
+        _ = rsa.PublicKey.fromBytes(e, n) catch return error.InvalidKey;
+        var key: Rsa = .{ .len = n.len, .n = @splat(0), .e = @splat(0), .d = @splat(0) };
+        @memcpy(key.n[0..n.len], n);
+        @memcpy(key.e[4 - e.len ..], e);
+        @memcpy(key.d[n.len - d.len .. n.len], d);
+        return key;
+    }
+
+    /// RSASSA-PKCS1-v1_5 (RFC 8017 8.2.1), not checked yet: see `PrivateKey.sign`. The
+    /// exponentiation is std's constant-time one.
+    fn sign(key: *const Rsa, comptime Hash: type, data: []const u8, out: *[max_len]u8) Error![]u8 {
+        // DigestInfo up to the hash itself: SEQUENCE { SEQUENCE { OID, NULL }, OCTET STRING }.
+        const prefix = [_]u8{ 0x30, 0x11 + Hash.digest_length } ++ "\x30\x0d\x06\x09" ++
+            "\x60\x86\x48\x01\x65\x03\x04\x02" ++
+            [_]u8{ if (Hash == Sha256) 1 else 3, 0x05, 0x00, 0x04, Hash.digest_length };
+        const em = out[0..key.len];
+        const at = em.len - prefix.len - Hash.digest_length;
+        em[0..2].* = .{ 0, 1 };
+        @memset(em[2 .. at - 1], 0xff);
+        em[at - 1] = 0;
+        @memcpy(em[at..][0..prefix.len], prefix);
+        Hash.hash(data, em[at + prefix.len ..][0..Hash.digest_length], .{});
+        const n = Modulus.fromBytes(key.n[0..key.len], .big) catch return error.InvalidKey;
+        const m = Modulus.Fe.fromBytes(n, em, .big) catch return error.InvalidKey;
+        const s = n.powWithEncodedExponent(m, key.d[0..key.len], .big) catch
+            return error.InvalidKey;
+        s.toBytes(em, .big) catch return error.InvalidKey;
+        return em;
     }
 };
 
@@ -606,6 +809,67 @@ test "keys ssh-keygen made, plain and encrypted" {
         const blob = kp.publicBlob();
         try (try PublicKey.parse(&blob)).writeLine(&line.writer, comment);
         try testing.expectEqualStrings(case[2], line.written());
+    }
+}
+
+/// Keys `ssh-keygen` made for these tests, the encrypted ones under "pw"; each `.pub` beside.
+pub const test_keys = [_]struct { private: []const u8, public: []const u8, passphrase: []const u8 }{
+    .{
+        .private = @embedFile("testdata/ecdsa256"),
+        .public = @embedFile("testdata/ecdsa256.pub"),
+        .passphrase = "pw",
+    },
+    .{
+        .private = @embedFile("testdata/ecdsa384"),
+        .public = @embedFile("testdata/ecdsa384.pub"),
+        .passphrase = "",
+    },
+    .{
+        .private = @embedFile("testdata/rsa2048"),
+        .public = @embedFile("testdata/rsa2048.pub"),
+        .passphrase = "pw",
+    },
+};
+
+test "ECDSA and RSA keys ssh-keygen made: read, and signed with" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (test_keys) |file| {
+        var comment: []const u8 = "";
+        var key: PrivateKey =
+            try .read(testing.allocator, file.private, file.passphrase, &comment, arena);
+        defer key.wipe();
+        const public: PublicKey = try .parse(try key.publicBlob(arena));
+        var line: Writer.Allocating = .init(arena);
+        try public.writeLine(&line.writer, comment);
+        try testing.expectEqualStrings(
+            std.mem.trimEnd(u8, file.public, "\n"),
+            line.written(),
+        );
+        const algorithms: []const []const u8 = if (key == .rsa)
+            &.{ "rsa-sha2-256", "rsa-sha2-512" }
+        else
+            &.{public.algorithm()};
+        for (algorithms) |algorithm| {
+            const signature = try key.sign(arena, algorithm, "data");
+            try public.verify(signature, "data");
+            try testing.expectError(error.BadSignature, public.verify(signature, "date"));
+            var r: wire.Reader = .init(signature);
+            try testing.expectEqualStrings(algorithm, try r.string());
+        }
+        // Never SHA-1, and never another kind's.
+        try testing.expectError(error.UnsupportedKey, key.sign(arena, "ssh-ed25519", "data"));
+        if (key == .rsa) {
+            try testing.expectError(error.UnsupportedKey, key.sign(arena, "ssh-rsa", "data"));
+            // A signature gone wrong is caught before it leaves.
+            key.rsa.d[key.rsa.len - 1] ^= 2;
+            try testing.expectError(error.BadSignature, key.sign(arena, "rsa-sha2-256", "data"));
+        }
+        try testing.expectError(
+            error.UnsupportedKey,
+            KeyPair.readPrivate(testing.allocator, file.private, file.passphrase, null, arena),
+        );
     }
 }
 

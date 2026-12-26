@@ -102,8 +102,8 @@ const RunFlags = struct {
     passphrase: []const u8 = "",
 };
 const run_flags = cli.flags(RunFlags, field.Set(.{field.Spec(RunFlags){ .fields = .{
-    .identity = .{ .help = "The Ed25519 private key to log in with, " ++
-        "tried before the agent's (default: ~/.ssh/id_ed25519, after them)" },
+    .identity = .{ .help = "The private key to log in with, tried before the agent's " ++
+        "(default: ~/.ssh/id_rsa, id_ecdsa, and id_ed25519, after them)" },
     .port = .{ .help = "The server's port" },
     .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts)" },
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
@@ -127,12 +127,13 @@ pub const command = cli.command(.{
             .summary = "Run a command on another machine, as ssh host command",
             .description =
             \\Connect to the host, check its key against known_hosts, log in (with -i's key,
-            \\then the Ed25519 keys of the ssh-agent at $SSH_AUTH_SOCK, or on Windows of
-            \\OpenSSH's agent when it is not set, then ~/.ssh/id_ed25519; or as anyone, when
-            \\the server allows it), run the command after --, and show its output; termancy ends
-            \\with the command's exit status (255 when it has none). Standard input is not
-            \\sent (as ssh -n). A host not in known_hosts is refused unless --accept-new,
-            \\which records it; a changed key is always refused.
+            \\then the keys of the ssh-agent at $SSH_AUTH_SOCK, or on Windows of OpenSSH's
+            \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, and id_ed25519; or as
+            \\anyone, when the server allows it), run the command after --, and show its output;
+            \\termancy ends with the command's exit status (255 when it has none). Keys are
+            \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only. Standard
+            \\input is not sent (as ssh -n). A host not in known_hosts is refused unless
+            \\--accept-new, which records it; a changed key is always refused.
             \\
             \\No OpenSSH configuration is read unless -F names it. Nothing in one is ever run: a
             \\host with a ProxyCommand is refused, and options not followed are warned of.
@@ -254,21 +255,35 @@ fn readPrivate(
     comment: ?*[]const u8,
 ) !keys.KeyPair {
     const text = try readFile(ctx, path);
-    return keys.KeyPair.readPrivate(
-        ctx.gpa,
-        text,
-        passphrase,
-        comment,
-        ctx.arena,
-    ) catch |err| switch (err) {
+    return keys.KeyPair.readPrivate(ctx.gpa, text, passphrase, comment, ctx.arena) catch |err|
+        return keyFailed(ctx, path, err, "only Ed25519 private keys are supported");
+}
+
+/// `readPrivate` for a key to log in with, of any kind.
+fn readLoginKey(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
+    const text = try readFile(ctx, path);
+    return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena) catch |err|
+        return keyFailed(ctx, path, err, "a private key of a kind or size not supported");
+}
+
+fn keyFailed(
+    ctx: *cli.Context,
+    path: []const u8,
+    err: keys.PrivateKey.ReadError,
+    unsupported: []const u8,
+) (error{OutOfMemory} || cli.Context.Failure) {
+    return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.PassphraseNeeded => ctx.fail(
             "{s}: encrypted; give the passphrase in $TERMANCY_PASSPHRASE",
             .{path},
         ),
         error.WrongPassphrase => ctx.fail("{s}: wrong passphrase", .{path}),
-        error.UnsupportedKey => ctx.fail("{s}: only Ed25519 private keys are supported", .{path}),
-        error.InvalidKey => ctx.fail("{s}: not an OpenSSH private key", .{path}),
+        error.UnsupportedKey => ctx.fail("{s}: {s}", .{ path, unsupported }),
+        error.InvalidKey => ctx.fail(
+            "{s}: not an OpenSSH private key (ssh-keygen -p -f rewrites an older one as such)",
+            .{path},
+        ),
     };
 }
 
@@ -705,14 +720,16 @@ const Remote = struct {
             if (files.len > 1) ctx.warn("{s}: only {s} is read for its key", .{ host, files[0] });
             break :known files[0];
         };
-        var identities: std.ArrayList(keys.KeyPair) = .empty;
-        var default_identity: ?keys.KeyPair = null;
+        var identities: std.ArrayList(keys.PrivateKey) = .empty;
+        var defaults: std.ArrayList(keys.PrivateKey) = .empty;
+        defer for ([_][]keys.PrivateKey{ identities.items, defaults.items }) |list|
+            for (list) |*key| key.wipe();
         if (flags.identity) |path|
-            try identities.append(ctx.arena, try readPrivate(ctx, path, flags.passphrase, null));
+            try identities.append(ctx.arena, try readLoginKey(ctx, path, flags.passphrase));
         for (hop.identity_files) |path| {
             // As ssh does, one that is not there or will not open is passed over.
             const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
-                error.OutOfMemory => return err,
+                error.OutOfMemory, error.Canceled => |e| return e,
                 error.FileNotFound => continue,
                 else => {
                     ctx.warn("{s}: {t}: not tried", .{ path, err });
@@ -722,15 +739,23 @@ const Remote = struct {
             try identities.append(ctx.arena, key);
         }
         if (identities.items.len == 0 and hop.identity_files.len == 0) {
-            const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "id_ed25519" });
-            if (Io.Dir.cwd().access(ctx.io, path, .{})) |_| {
-                // With an agent (which likely holds it), a key that will not open is skipped.
-                default_identity = if (agent == null)
-                    try readPrivate(ctx, path, flags.passphrase, null)
-                else
-                    tryPrivate(ctx, path, flags.passphrase) catch |err|
-                        if (err == error.OutOfMemory) return error.OutOfMemory else null;
-            } else |_| {}
+            var closed: ?[]const u8 = null;
+            for ([_][]const u8{ "id_rsa", "id_ecdsa", "id_ed25519" }) |name| {
+                const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", name });
+                const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
+                    error.OutOfMemory, error.Canceled => |e| return e,
+                    error.FileNotFound => continue,
+                    else => {
+                        closed = path;
+                        continue;
+                    },
+                };
+                try defaults.append(ctx.arena, key);
+            }
+            // One that will not open is skipped if there are others, or an agent (which
+            // likely holds it); else what is wrong with it is said.
+            if (closed) |path| if (defaults.items.len == 0 and agent == null)
+                try defaults.append(ctx.arena, try readLoginKey(ctx, path, flags.passphrase));
         }
         var verifier: sys.ssh.known_hosts.Verifier = .{
             .gpa = ctx.gpa,
@@ -751,7 +776,7 @@ const Remote = struct {
             .user = hop.user,
             .identities = identities.items,
             .agent = agent,
-            .default_identity = default_identity,
+            .default_identities = defaults.items,
             .verify_host_key = sys.ssh.known_hosts.Verifier.check,
             .context = &verifier,
             .host_key_algorithms = sys.ssh.known_hosts.algorithms(
@@ -800,9 +825,9 @@ const Remote = struct {
 };
 
 /// `readPrivate` for a key that may be done without.
-fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.KeyPair {
+fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
     const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
-    return keys.KeyPair.readPrivate(ctx.gpa, text, passphrase, null, ctx.arena);
+    return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena);
 }
 
 /// `[user@]host:path`, the host in brackets if it is an IPv6 address.

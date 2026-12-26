@@ -1,7 +1,7 @@
 //! SSH's transport layer (RFC 4253), for either side: the version exchange, binary
 //! packets, key exchange, and encryption. Key exchange is `mlkem768x25519-sha256` (post-
 //! quantum hybrid, OpenSSH's default since 10.0) or `curve25519-sha256`; a server's host key
-//! is Ed25519, and a client checks Ed25519, ECDSA P-256, and RSA host keys; ciphers are
+//! is Ed25519, and a client checks Ed25519, ECDSA, and RSA host keys; ciphers are
 //! `chacha20-poly1305@openssh.com` and `aes256-gcm@openssh.com`. Strict key exchange
 //! (`kex-strict-*-v00@openssh.com`, against the Terrapin attack) is on whenever both sides
 //! offer it. Either side may re-key at any time, and this one does after a gigabyte or an
@@ -71,7 +71,7 @@ pub const kex_algorithms = [_][]const u8{
 pub const ciphers = [_][]const u8{ "chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com" };
 /// The host key algorithms a client accepts, in its order of preference.
 pub const host_key_algorithms = [_][]const u8{
-    "ssh-ed25519", "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256",
+    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "rsa-sha2-512", "rsa-sha2-256",
 };
 const strict_server = "kex-strict-s-v00@openssh.com";
 const strict_client = "kex-strict-c-v00@openssh.com";
@@ -156,6 +156,9 @@ pub const Transport = struct {
     strict: bool = false,
     /// The client said it reads `SSH_MSG_EXT_INFO` (`ext-info-c`); servers only.
     ext_info: bool = false,
+    /// The signature algorithms the server says it takes from keys that log in
+    /// (`server-sig-algs`, RFC 8308), comma-separated; null when it did not say. Clients only.
+    server_sig_algs: ?[]u8 = null,
     /// The packet last read.
     packet: std.ArrayList(u8) = .empty,
     /// Sends take turns; while keys change, only the exchange sends.
@@ -214,6 +217,7 @@ pub const Transport = struct {
         t.held.deinit(t.gpa);
         t.our_kexinit.deinit(t.gpa);
         t.peer_host_key.deinit(t.gpa);
+        if (t.server_sig_algs) |list| t.gpa.free(list);
         std.crypto.secureZero(u8, std.mem.asBytes(&t.send_cipher));
         std.crypto.secureZero(u8, std.mem.asBytes(&t.recv_cipher));
     }
@@ -256,7 +260,17 @@ pub const Transport = struct {
             const payload = try t.readPacket();
             if (payload.len == 0) return error.ProtocolError;
             switch (payload[0]) {
-                msg.ignore, msg.debug, msg.unimplemented, msg.ext_info => continue,
+                msg.ignore, msg.debug, msg.unimplemented => continue,
+                msg.ext_info => {
+                    if (t.role == .client) if (serverSigAlgs(payload) catch
+                        return error.ProtocolError) |list|
+                    {
+                        const copy = try t.gpa.dupe(u8, list);
+                        if (t.server_sig_algs) |old| t.gpa.free(old);
+                        t.server_sig_algs = copy;
+                    };
+                    continue;
+                },
                 msg.disconnect => return error.Disconnected,
                 msg.kexinit => {
                     // The other side re-keys; its KEXINIT goes to the exchange.
@@ -603,6 +617,7 @@ pub const Transport = struct {
                 "ssh-ed25519",
                 "ssh-ed25519-cert-v01@openssh.com",
                 "ecdsa-sha2-nistp256",
+                "ecdsa-sha2-nistp384",
                 "rsa-sha2-512",
                 "rsa-sha2-256",
             });
@@ -785,6 +800,18 @@ pub const Transport = struct {
         }
     }
 };
+
+/// The `server-sig-algs` in an `SSH_MSG_EXT_INFO`; null when it holds none.
+pub fn serverSigAlgs(payload: []const u8) wire.Error!?[]const u8 {
+    var r: wire.Reader = .init(payload[1..]);
+    var found: ?[]const u8 = null;
+    for (0..try r.int()) |_| {
+        const name = try r.string();
+        const value = try r.string();
+        if (std.mem.eql(u8, name, "server-sig-algs")) found = value;
+    }
+    return found;
+}
 
 fn incrementIv(iv: *[12]u8) void {
     const counter = std.mem.readInt(u64, iv[4..12], .big);

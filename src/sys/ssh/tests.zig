@@ -130,7 +130,7 @@ test "a command: output, standard error, variables, exit status" {
     defer f.stop();
     const client = try f.connect(.{
         .user = "alice",
-        .identity = .fromSeed(@splat(8)),
+        .identity = .{ .ed25519 = .fromSeed(@splat(8)) },
         .verify_host_key = trust,
     });
     defer client.close();
@@ -587,7 +587,10 @@ test "several keys, tried in order" {
     };
     try f.start();
     defer f.stop();
-    const held: [2]keys.KeyPair = .{ .fromSeed(@splat(1)), .fromSeed(@splat(2)) };
+    const held: [2]keys.PrivateKey = .{
+        .{ .ed25519 = .fromSeed(@splat(1)) },
+        .{ .ed25519 = .fromSeed(@splat(2)) },
+    };
     var config: Client.Config = .{
         .user = "a",
         .verify_host_key = trust,
@@ -681,10 +684,12 @@ test "a server reached through two others (ssh -J), its own host key checked" {
     ));
 }
 
-/// An ssh-agent in the test: it holds an RSA key (which the client must pass over) and the
-/// keys `held`, and signs with them, counting.
+/// An ssh-agent in the test: it holds an RSA key too small to sign with and the keys `held`,
+/// and signs with them, counting.
 const FakeAgent = struct {
-    held: [2]keys.KeyPair,
+    held: [2]keys.PrivateKey,
+    /// Signs with RSA keys as agents did before OpenSSH 7.2, whatever the flags say.
+    old: bool = false,
     listener: Io.net.Server,
     signed: usize = 0,
 
@@ -713,8 +718,10 @@ const FakeAgent = struct {
                 try rsa.mpint(&.{ 0xc5, 0x01 });
                 try b.string(rsa.bytes());
                 try b.string("an rsa key");
-                for (a.held) |kp| {
-                    try b.string(&kp.publicBlob());
+                for (&a.held) |*key| {
+                    const blob = try key.publicBlob(testing.allocator);
+                    defer testing.allocator.free(blob);
+                    try b.string(blob);
                     try b.string("held");
                 }
             },
@@ -722,11 +729,20 @@ const FakeAgent = struct {
                 var req: wire.Reader = .init(body[1..]);
                 const blob = try req.string();
                 const data = try req.string();
-                for (a.held) |kp| {
-                    if (!std.mem.eql(u8, blob, &kp.publicBlob())) continue;
+                const flags = try req.int();
+                for (&a.held) |*key| {
+                    const own = try key.publicBlob(testing.allocator);
+                    defer testing.allocator.free(own);
+                    if (!std.mem.eql(u8, blob, own)) continue;
                     a.signed += 1;
                     try b.byte(Agent.msg.sign_response);
-                    try b.string(&kp.sign(data));
+                    const algorithm = if (key.* != .rsa)
+                        (try keys.PublicKey.parse(own)).algorithm()
+                    else if (flags == 4) "rsa-sha2-512" else "rsa-sha2-256";
+                    const signature = try key.sign(testing.allocator, algorithm, data);
+                    defer testing.allocator.free(signature);
+                    const sha1 = "\x00\x00\x00\x07ssh-rsa\x00\x00\x00\x01x";
+                    try b.string(if (a.old) sha1 else signature);
                     break;
                 } else try b.byte(Agent.msg.failure);
             },
@@ -746,14 +762,14 @@ fn allowAgentKey(_: ?*anyopaque, _: []const u8, key: keys.PublicKey) bool {
     return std.mem.eql(u8, key.blob, &agentKey(22).publicBlob());
 }
 
-test "the agent: its Ed25519 keys offered, signed only once the server takes one" {
+test "the agent: its keys offered, signed only once the server takes one" {
     // shortcut: an abstract socket keeps the test off the file system; Linux only.
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var name: [24]u8 = undefined;
     const sock = try std.fmt.bufPrint(&name, "\x00termancy-agent-{x}", .{testing.random_seed});
     const address: Io.net.UnixAddress = try .init(sock);
     var agent: FakeAgent = .{
-        .held = .{ agentKey(21), agentKey(22) },
+        .held = .{ .{ .ed25519 = agentKey(21) }, .{ .ed25519 = agentKey(22) } },
         .listener = try address.listen(testing.io, .{}),
     };
     defer agent.listener.deinit(testing.io);
@@ -783,6 +799,73 @@ test "the agent: its Ed25519 keys offered, signed only once the server takes one
     try testing.expectEqualStrings("in", result.stdout);
     // Key 21 was queried and refused, never signed with.
     try testing.expectEqual(1, agent.signed);
+}
+
+fn testKey(arena: std.mem.Allocator, i: usize) !keys.PrivateKey {
+    const file = keys.test_keys[i];
+    return .read(testing.allocator, file.private, file.passphrase, null, arena);
+}
+
+/// Lets in only the kind of key `context` points to.
+fn allowKind(context: ?*anyopaque, _: []const u8, key: keys.PublicKey) bool {
+    const kind: *const keys.PublicKey.Kind = @ptrCast(@alignCast(context.?));
+    return key.kind == kind.*;
+}
+
+test "ECDSA and RSA keys log in, from files and from the agent, never with SHA-1" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var held: [keys.test_keys.len]keys.PrivateKey = undefined;
+    for (&held, 0..) |*key, i| key.* = try testKey(arena, i);
+    var kind: keys.PublicKey.Kind = undefined;
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .public_key = allowKind,
+            .context = &kind,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    // Each one accepted after the ones before it were refused, and none of them signed.
+    for (held) |key| {
+        kind = key;
+        const client = try f.connect(.{
+            .user = "gil",
+            .default_identities = &held,
+            .verify_host_key = trust,
+        });
+        defer client.close();
+        try testing.expect(wire.listHas(client.transport.server_sig_algs.?, "rsa-sha2-512"));
+    }
+
+    // shortcut: an abstract socket keeps the test off the file system; Linux only.
+    if (builtin.os.tag != .linux) return;
+    for ([_]bool{ false, true }) |old| {
+        var name: [32]u8 = undefined;
+        const unique = .{ testing.random_seed, old };
+        const sock = try std.fmt.bufPrint(&name, "\x00termancy-rsa-{x}-{}", unique);
+        const address: Io.net.UnixAddress = try .init(sock);
+        var agent: FakeAgent = .{
+            .held = .{ held[1], held[2] },
+            .old = old,
+            .listener = try address.listen(testing.io, .{}),
+        };
+        defer agent.listener.deinit(testing.io);
+        var serving = try testing.io.concurrent(FakeAgent.serve, .{&agent});
+        defer serving.cancel(testing.io);
+        const a = try Agent.connect(testing.allocator, testing.io, sock);
+        defer a.close();
+        kind = .rsa;
+        const connected = f.connect(.{ .user = "gil", .agent = a, .verify_host_key = trust });
+        if (old) {
+            try testing.expectError(error.AuthenticationFailed, connected);
+        } else (try connected).close();
+        try testing.expectEqual(1, agent.signed);
+    }
 }
 
 test "the agent over a Windows named pipe, as OpenSSH's agent listens" {
@@ -823,7 +906,10 @@ test "the agent over a Windows named pipe, as OpenSSH's agent listens" {
     const handle = pipe.CreateNamedPipeW(name_w, 0x3, 0, 1, 4096, 4096, 0, null);
     try testing.expect(handle != windows.INVALID_HANDLE_VALUE);
     defer windows.CloseHandle(handle);
-    var agent: FakeAgent = .{ .held = .{ agentKey(21), agentKey(22) }, .listener = undefined };
+    var agent: FakeAgent = .{
+        .held = .{ .{ .ed25519 = agentKey(21) }, .{ .ed25519 = agentKey(22) } },
+        .listener = undefined,
+    };
     const serving = try std.Thread.spawn(.{}, pipe.serve, .{ &agent, handle });
     defer serving.join();
 
@@ -939,7 +1025,7 @@ test "agent forwarding (ssh -A): refused unless both sides allow it, then carrie
     const sock = try std.fmt.bufPrint(&name, "\x00termancy-fwd-{x}", .{testing.random_seed});
     const address: Io.net.UnixAddress = try .init(sock);
     var agent: FakeAgent = .{
-        .held = .{ agentKey(21), agentKey(22) },
+        .held = .{ .{ .ed25519 = agentKey(21) }, .{ .ed25519 = agentKey(22) } },
         .listener = try address.listen(testing.io, .{}),
     };
     defer agent.listener.deinit(testing.io);
@@ -954,7 +1040,7 @@ test "agent forwarding (ssh -A): refused unless both sides allow it, then carrie
     defer f.stop();
     const login: Client.Config = .{
         .user = "fay",
-        .identity = agentKey(22),
+        .identity = .{ .ed25519 = agentKey(22) },
         .verify_host_key = trust,
         .agent_socket = sock,
     };

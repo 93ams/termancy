@@ -173,16 +173,50 @@ pub fn identities(a: *Agent) Error!Identities {
 }
 
 /// The agent's signature of `data` with the key `blob`, in its wire form (the algorithm,
-/// then the signature); valid until the next request.
+/// then the signature); valid until the next request. An RSA key signs with SHA-1 here, as
+/// the protocol has it: `signAs` asks for better.
 pub fn sign(a: *Agent, blob: []const u8, data: []const u8) Error![]const u8 {
+    return a.signFlags(blob, data, 0);
+}
+
+/// `sign` with `algorithm`: `rsa-sha2-256` or `rsa-sha2-512` for an RSA key, the key's type
+/// for others. error.AgentRefused when the agent (an old one) signs with another.
+pub fn signAs(
+    a: *Agent,
+    blob: []const u8,
+    data: []const u8,
+    algorithm: []const u8,
+) Error![]const u8 {
+    // SSH_AGENT_RSA_SHA2_256 and SSH_AGENT_RSA_SHA2_512.
+    const flags: u32 = if (std.mem.eql(u8, algorithm, "rsa-sha2-256"))
+        2
+    else if (std.mem.eql(u8, algorithm, "rsa-sha2-512")) 4 else 0;
+    const signature = try a.signFlags(blob, data, flags);
+    var r: wire.Reader = .init(signature);
+    if (!std.mem.eql(u8, try r.string(), algorithm)) return error.AgentRefused;
+    return signature;
+}
+
+fn signFlags(a: *Agent, blob: []const u8, data: []const u8, flags: u32) Error![]const u8 {
     var b: wire.Builder = .init(a.gpa);
     defer b.deinit();
     try b.byte(msg.sign_request);
     try b.string(blob);
     try b.string(data);
-    try b.int(0);
+    try b.int(flags);
     var r: wire.Reader = .init(try a.request(b.bytes(), msg.sign_response));
     return r.string();
+}
+
+/// `err`, a cancel hidden in it kept for the next call that can be canceled: a caller who
+/// goes on without the agent must still see it.
+fn readFailed(a: *Agent, err: Io.Reader.Error) Io.Reader.Error {
+    const canceled = switch (a.link) {
+        .socket => |*s| if (s.reader.err) |e| e == error.Canceled else false,
+        .pipe => |*p| if (p.reader.err) |e| e == error.Canceled else false,
+    };
+    if (canceled) a.io.recancel();
+    return err;
 }
 
 /// Sends `body`, and returns the contents of a reply of type `want`.
@@ -194,10 +228,11 @@ fn request(a: *Agent, body: []const u8, want: u8) Error![]const u8 {
     try w.writeInt(u32, @intCast(body.len), .big);
     try w.writeAll(body);
     try w.flush();
-    const len = try r.takeInt(u32, .big);
+    // The agent may be asking its user: this can wait long, and be canceled.
+    const len = r.takeInt(u32, .big) catch |err| return a.readFailed(err);
     if (len == 0 or len > max_reply) return error.Malformed;
     try a.reply.resize(a.gpa, len);
-    try r.readSliceAll(a.reply.items);
+    r.readSliceAll(a.reply.items) catch |err| return a.readFailed(err);
     if (a.reply.items[0] == want) return a.reply.items[1..];
     // FAILURE, or (as old agents send) another refusal.
     return error.AgentRefused;

@@ -180,7 +180,7 @@ fn fuzzPrivateKey(_: void, smith: *testing.Smith) anyerror!void {
     defer arena_state.deinit();
     var comment: []const u8 = undefined;
     const arena = arena_state.allocator();
-    const read = keys.KeyPair.readPrivate(testing.allocator, text, "", &comment, arena);
+    const read = keys.PrivateKey.read(testing.allocator, text, "", &comment, arena);
     _ = read catch |err| switch (err) {
         error.InvalidKey, error.UnsupportedKey, error.WrongPassphrase, error.PassphraseNeeded => {},
         error.OutOfMemory => return err,
@@ -195,8 +195,12 @@ test "fuzz: openssh private keys" {
     var sealed: std.Io.Writer.Allocating = .init(gpa);
     defer sealed.deinit();
     try hostKey().writePrivate(gpa, testing.io, &sealed.writer, "", "secret", 1);
-    try fuzzWith(fuzzPrivateKey, &[_][]const u8{ plain.written(), sealed.written() } ++
-        private_regressions);
+    try fuzzWith(fuzzPrivateKey, &[_][]const u8{
+        plain.written(),
+        sealed.written(),
+        keys.test_keys[1].private,
+        keys.test_keys[2].private,
+    } ++ private_regressions);
 }
 
 /// Inputs that once broke the private key reader.
@@ -257,6 +261,29 @@ fn expectTransportError(err: transport.Error) !void {
         error.OutOfMemory => return err,
         else => {},
     }
+}
+
+/// What `EXT_INFO` says of the server's algorithms lies inside the message.
+fn fuzzExtInfo(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    const list = (transport.serverSigAlgs(bytes) catch return) orelse return;
+    try testing.expect(list.len < bytes.len);
+    _ = wire.listHas(list, "rsa-sha2-512");
+}
+
+test "fuzz: ssh ext-info" {
+    const gpa = testing.allocator;
+    var b: wire.Builder = .init(gpa);
+    defer b.deinit();
+    try b.byte(transport.msg.ext_info);
+    try b.int(2);
+    try b.string("publickey-hostbound@openssh.com");
+    try b.string("0");
+    try b.string("server-sig-algs");
+    try b.names(&.{ "ssh-ed25519", "rsa-sha2-512" });
+    try fuzzWith(fuzzExtInfo, &.{b.bytes()});
 }
 
 /// A plaintext packet carrying `payload`.
