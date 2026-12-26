@@ -154,36 +154,61 @@ pub fn write(writer: *Writer, value: Value, options: WriteOptions) WriteError!vo
         }
         return;
     }
-    // shortcut: at most 256 columns, as the header is gathered without an allocator; take
-    // one once wider tables matter.
-    var names: [256][]const u8 = undefined;
+    if (rows.len == 0) return;
+    if (rows[0] != .table) return error.Unrepresentable;
+    // The first row's columns, any number of them, then those only later rows have.
+    const first = rows[0].table;
+    // shortcut: at most 256 columns the first row lacks, as they are gathered without an
+    // allocator; take one once such tables matter.
+    var more: [256][]const u8 = undefined;
     var count: usize = 0;
-    for (rows) |row| {
+    for (rows[1..]) |row| {
         if (row != .table) return error.Unrepresentable;
         for (row.table.keys()) |key| {
-            for (names[0..count]) |name| {
+            if (first.contains(key)) continue;
+            for (more[0..count]) |name| {
                 if (std.mem.eql(u8, name, key)) break;
             } else {
-                if (count == names.len) return error.Unrepresentable;
-                names[count] = key;
+                if (count == more.len) return error.Unrepresentable;
+                more[count] = key;
                 count += 1;
             }
         }
     }
-    if (count == 0) return;
-    try writeRecord(writer, names[0..count], options.separator);
+    const columns: Columns = .{ .first = first.keys(), .more = more[0..count] };
+    const total = columns.first.len + count;
+    if (total == 0) return;
+    if (total == 1 and columns.name(0).len == 0) {
+        try writer.writeAll(lone_empty);
+    } else {
+        for (0..total) |i| {
+            if (i > 0) try writer.writeAll(options.separator);
+            try writeField(writer, columns.name(i), options.separator);
+        }
+        try writer.writeByte('\n');
+    }
     for (rows) |row| {
-        if (count == 1 and isEmpty(row.table.get(names[0]) orelse .null)) {
+        if (total == 1 and isEmpty(row.table.get(columns.name(0)) orelse .null)) {
             try writer.writeAll(lone_empty);
             continue;
         }
-        for (names[0..count], 0..) |name, i| {
+        for (0..total) |i| {
             if (i > 0) try writer.writeAll(options.separator);
-            if (row.table.get(name)) |v| try writeValue(writer, v, options.separator);
+            if (row.table.get(columns.name(i))) |v| try writeValue(writer, v, options.separator);
         }
         try writer.writeByte('\n');
     }
 }
+
+const Columns = struct {
+    first: []const []const u8,
+    more: []const []const u8,
+
+    fn name(columns: Columns, i: usize) []const u8 {
+        const n = columns.first.len;
+        return if (i < n) columns.first[i] else columns.more[i - n];
+    }
+};
 
 /// A record of one empty field: unquoted it would be a blank line, which readers skip.
 const lone_empty = "\"\"\n";
@@ -385,6 +410,7 @@ pub fn writeField(w: *Writer, f: []const u8, separator: []const u8) Writer.Error
 }
 
 const testing = std.testing;
+const edit = @import("edit.zig");
 
 fn readAll(
     arena: *std.heap.ArenaAllocator,
@@ -393,6 +419,30 @@ fn readAll(
 ) ![]const []const []const u8 {
     var reader = csv;
     return reader.parse(arena.allocator(), text);
+}
+
+test "a table of many columns is read, written, and edited" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.Io.Writer.Allocating = .init(a);
+    for (0..1000) |i| try text.writer.print("{s}c{d}", .{ if (i > 0) "," else "", i });
+    for (0..1000) |i| try text.writer.print("{s}{d}", .{ if (i > 0) "," else "\n", i });
+    try text.writer.writeByte('\n');
+    var tree = try parse(a, text.written(), null);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try write(&out.writer, tree, .{});
+    try testing.expectEqualStrings(text.written(), out.written());
+    const change: edit.Edit = .{ .set = .{ .key = "0.c999", .value = .{ .string = "x" } } };
+    const edited = (try edit.apply(a, .csv, text.written(), change)).?;
+    try testing.expect(std.mem.endsWith(u8, edited, ",998,x\n"));
+    // A column only a later row has goes after them.
+    try tree.array.append(a, .empty_table);
+    try tree.put(a, "1.new", .{ .int = 1 });
+    out.clearRetainingCapacity();
+    try write(&out.writer, tree, .{});
+    try testing.expect(std.mem.indexOf(u8, out.written(), ",c999,new\n") != null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), ",,1\n"));
 }
 
 test "Reader: quotes, line breaks, blank lines, and a byte-order mark" {
