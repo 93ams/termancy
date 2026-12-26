@@ -8,7 +8,7 @@
 //! cache entries; OTLP's variables, and the lines of a log sent with it; the text of
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
 //! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
-//! and errors; and requests to an MCP server.
+//! and errors; requests to an MCP server, and what one says to a client.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -41,6 +41,7 @@ const otlp = @import("observability/otlp.zig");
 const sse = @import("http/sse.zig");
 const Answer = @import("http/Response.zig");
 const McpServer = @import("mcp/Server.zig");
+const McpClient = @import("mcp/Client.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1383,5 +1384,34 @@ test "fuzz: requests to an MCP server" {
             "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," ++
             "\"io.modelcontextprotocol/clientCapabilities\":{}}}}  ",
         "\x01Origin: null\r\nMcp-Session-Id: x\r\nMcp-Session-Id: x\r\n\r\n",
+    });
+}
+
+fn fuzzMcpAnswer(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try McpClient.receiveFrom(testing.allocator, testing.io, bytes, &out.writer);
+    // Nothing that a terminal would obey.
+    var before: u8 = 0;
+    for (out.written()) |b| {
+        try testing.expect((b >= ' ' or b == '\n' or b == '\t') and b != 0x7f);
+        try testing.expect(before != 0xc2 or b >= 0xa0);
+        before = b;
+    }
+}
+
+test "fuzz: what an MCP server says to a client" {
+    try fuzzWith(fuzzMcpAnswer, &.{
+        "npm warn\n[]\n{\"id\":1}\n{\"id\":\"1\",\"result\":{}}\n{\"id\":2,\"error\":{}}",
+        "{\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":1}\"}," ++
+            "{\"type\":\"resource\",\"resource\":{\"uri\":\"a\\u009b\"}},7]}}",
+        "{\"id\":2,\"result\":{\"isError\":true,\"structuredContent\":{\"a\":1e99,\"b\":\"\"}}}",
+        "{\"id\":1,\"result\":{\"inputSchema\":{\"properties\":{\"a\":{\"properties\":{\"b\":" ++
+            "{\"type\":\"integer\",\"x-mcp-header\":\"Ab\"}}}}}}}",
+        "{\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1," ++
+            "\"progress\":0.5,\"total\":2,\"message\":\"\\u001b[2J\"}}",
+        "{\"id\":\"\\u0000\",\"method\":\"ping\"}\n{\"id\":3,\"method\":\"roots/list\"}",
     });
 }

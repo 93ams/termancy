@@ -1,0 +1,1627 @@
+//! A client of an MCP server: starts one as a child process and talks to it over its standard
+//! input and output, or connects to one over Streamable HTTP.
+//!
+//! ```zig
+//! var environ = try sys.mcp.Client.environment(gpa, ctx.environ); // no secrets of yours
+//! defer environ.deinit();
+//! const argv = &.{ "mcp-server-git", "-r", "." };
+//! const client = try sys.mcp.Client.start(gpa, io, argv, &environ, .{});
+//! defer client.close();
+//! for (try client.tools(arena)) |tool| try out.print("{f}\n", .{Client.shown(tool.name)});
+//! const result = client.call(arena, "git_log", .{ .max_count = 5 }, .{}) catch |err|
+//!     return if (client.failure) |f| ctx.fail("{f}", .{f}) else err;
+//! try out.print("{f}", .{result}); // or `try result.as(Log, arena)`
+//!
+//! // Over HTTP, with the credentials and the rules for them of `sys.http.Client`:
+//! const client = try sys.mcp.Client.connect(gpa, .{
+//!     .client = &http_client,
+//!     .base_url = "https://mcp.example.com/mcp",
+//!     .auth = &.{.{ .bearer = .from(&login) }},
+//! }, .{});
+//! ```
+//!
+//! - **Revisions**: 2026-07-28, and with `initialize` those from 2024-11-05 to 2025-11-25.
+//! - **The server is not trusted.** No message may be longer than `Options.max_message`, or
+//!   nest deeper than JSON of any use does; what is not a message, or answers nothing that was
+//!   asked, is skipped. Names, descriptions, results, and errors are the server's words as they
+//!   came: print them with `{f}` of `shown`, `Result`, or `Failure`, which keep escape
+//!   sequences from the terminal, and do not take them for instructions.
+//! - **Schemas** are given as they are. Nothing in one is fetched, and nothing is checked
+//!   against one.
+//! - **Memory**: what a call returns, and `failure`, is in the arena it is given.
+//!
+//! One task at a time.
+// shortcut: a call at a time, and a stream that breaks off is not resumed; have a task read
+// for all calls, by id, if a program needs several at once with one server.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const proctree = @import("proctree");
+const withTimeout = @import("../distribution/download.zig").withTimeout;
+const redact = @import("../http/redact.zig");
+const sse = @import("../http/sse.zig");
+const HttpClient = @import("../http/Client.zig");
+const Response = @import("../http/Response.zig");
+const Server = @import("Server.zig");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Value = std.json.Value;
+const Stringify = std.json.Stringify;
+const Environ = std.process.Environ;
+const Header = std.http.Header;
+
+const Client = @This();
+
+gpa: Allocator,
+io: Io,
+options: Options,
+link: Link,
+/// The revision agreed on.
+version: []const u8 = modern,
+/// Who answers, in its own words.
+server: Info = .{},
+/// Why the last call failed, where there is more to say than the error's name.
+failure: ?Failure = null,
+
+/// Of `server` and the session.
+state: std.heap.ArenaAllocator,
+/// What one message is parsed in to see whether it is of interest.
+scratch: std.heap.ArenaAllocator,
+/// Of `headers`.
+listed: std.heap.ArenaAllocator,
+/// Which arguments of which tool 2026-07-28 wants in HTTP headers too, as of the last list.
+headers: std.StringHashMapUnmanaged([]const Mirrored) = .empty,
+last_id: u64 = 0,
+/// The bytes of the answers so far.
+received: usize = 0,
+
+const modern = "2026-07-28";
+/// The newest first.
+const legacy = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
+const field = struct {
+    const version = "io.modelcontextprotocol/protocolVersion";
+    const client = "io.modelcontextprotocol/clientInfo";
+    const capabilities = "io.modelcontextprotocol/clientCapabilities";
+    const server = "io.modelcontextprotocol/serverInfo";
+};
+
+pub const Options = struct {
+    /// What this program tells the server it is.
+    name: []const u8 = "termancy",
+    version: []const u8 = "0",
+    /// For the server to be started and agree on a revision.
+    connect_timeout: Io.Duration = .fromSeconds(60),
+    /// For an answer, unless a call says otherwise; null for as long as it takes.
+    timeout: ?Io.Duration = .fromSeconds(60),
+    /// The longest message taken from the server, and the longest list, all its pages together.
+    max_message: usize = 16 << 20,
+    /// What becomes of a child's standard error, where servers log.
+    stderr: enum { ignore, inherit } = .ignore,
+};
+
+pub const Info = struct {
+    name: []const u8 = "",
+    version: []const u8 = "",
+    /// For the model that uses the tools.
+    instructions: []const u8 = "",
+};
+
+pub const Failure = struct {
+    /// JSON-RPC's or HTTP's; 0 for neither.
+    code: i32 = 0,
+    message: []const u8,
+    /// An error's `data`.
+    data: ?Value = null,
+
+    pub fn format(f: Failure, w: *Io.Writer) Io.Writer.Error!void {
+        try redact.clean(w, f.message, .one_line);
+        if (f.code != 0) try w.print(" ({d})", .{f.code});
+    }
+};
+
+/// What calls fail with, beside the errors of `sys.http.Client`.
+pub const Error = error{
+    /// The server answered with an error, which `failure` has.
+    Refused,
+    /// The server has ended, or the connection has.
+    Closed,
+    Timeout,
+    /// An answer longer than `max_message`.
+    TooLarge,
+    InvalidResponse,
+    /// None that both speak.
+    UnsupportedVersion,
+    /// The tool wants to ask something first, which this client does not support.
+    InputRequired,
+};
+
+const Link = union(enum) {
+    child: Child,
+    http: Http,
+
+    const Child = struct {
+        tree: proctree.Tree,
+        reader: Io.File.Reader,
+        /// The line being read, so far.
+        line: std.ArrayList(u8) = .empty,
+        /// The last line given out is `line`.
+        taken: bool = false,
+        /// Half a message was written, or too long a one is being read: nothing after it
+        /// would be understood.
+        broken: bool = false,
+        buffer: [16 << 10]u8 = undefined,
+    };
+
+    const Http = struct {
+        api: HttpClient,
+        session: ?[]const u8 = null,
+        /// The status of the last answer that was not a success.
+        status: ?std.http.Status = null,
+    };
+};
+
+/// Starts `argv` and agrees with it on a revision. It gets `environ` and nothing else: see
+/// `environment`. `close` ends it with whatever it started.
+pub fn start(
+    gpa: Allocator,
+    io: Io,
+    argv: []const []const u8,
+    environ: *const Environ.Map,
+    options: Options,
+) anyerror!*Client {
+    var tree: proctree.Tree = try .spawn(io, .{
+        .argv = argv,
+        .environ_map = environ,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = switch (options.stderr) {
+            .ignore => .ignore,
+            .inherit => .inherit,
+        },
+        .create_no_window = true,
+    }, .tree);
+    tree.endWithParent();
+    const c = gpa.create(Client) catch |err| {
+        tree.stop(io);
+        return err;
+    };
+    c.* = .init(gpa, io, .{ .child = .{ .tree = tree, .reader = undefined } }, options);
+    const child = &c.link.child;
+    child.reader = child.tree.child.stdout.?.readerStreaming(io, &child.buffer);
+    errdefer c.close();
+    try c.negotiate();
+    return c;
+}
+
+/// Connects to the server at `api.base_url`, its endpoint's whole URL. `api` says how: with
+/// which credentials, which it sends to that server only, and never over plain http except to
+/// this machine. Its `timeout`, `retry`, and `max_size` are this client's.
+pub fn connect(gpa: Allocator, api: HttpClient, options: Options) anyerror!*Client {
+    const c = try gpa.create(Client);
+    c.* = .init(gpa, api.client.io, .{ .http = .{ .api = api } }, options);
+    const own = &c.link.http.api;
+    own.timeout = null;
+    own.retry = .{ .attempts = 1 };
+    own.max_size = options.max_message;
+    errdefer c.close();
+    try c.negotiate();
+    return c;
+}
+
+fn init(gpa: Allocator, io: Io, link: Link, options: Options) Client {
+    return .{
+        .gpa = gpa,
+        .io = io,
+        .options = options,
+        .link = link,
+        .state = .init(gpa),
+        .scratch = .init(gpa),
+        .listed = .init(gpa),
+    };
+}
+
+/// Ends the session. A child's standard input is closed; when it has not ended two seconds
+/// later, it is stopped with whatever it started.
+pub fn close(c: *Client) void {
+    const io = c.io;
+    var canceled = false;
+    defer if (canceled) io.recancel();
+    switch (c.link) {
+        .child => |*child| {
+            if (child.tree.child.stdin) |in| in.close(c.io);
+            child.tree.child.stdin = null;
+            // Its output ends with it, or it does not matter.
+            withTimeout(io, proctree.grace, drain, .{child}, {}, noDiscard) catch |err| {
+                canceled = err == error.Canceled;
+            };
+            child.tree.stop(c.io);
+            child.line.deinit(c.gpa);
+        },
+        .http => |*http| if (http.session != null) {
+            const limit: Io.Duration = .fromSeconds(2);
+            withTimeout(io, limit, endSession, .{c}, {}, noDiscard) catch |err| {
+                canceled = err == error.Canceled;
+            };
+        },
+    }
+    c.state.deinit();
+    c.scratch.deinit();
+    c.listed.deinit();
+    c.gpa.destroy(c);
+}
+
+fn noDiscard(_: void, _: void) void {}
+
+fn drain(child: *Link.Child) anyerror!void {
+    _ = try child.reader.interface.discardRemaining();
+}
+
+fn endSession(c: *Client) anyerror!void {
+    defer _ = c.scratch.reset(.retain_capacity);
+    const http = &c.link.http;
+    _ = try http.api.fetch(c.scratch.allocator(), .{
+        .method = .DELETE,
+        .path = http.api.base_url,
+        .headers = &.{
+            .{ .name = "mcp-session-id", .value = http.session.? },
+            .{ .name = "mcp-protocol-version", .value = c.version },
+        },
+    });
+}
+
+/// The variables a server needs to run and to find its files, out of `from`, and none that
+/// might be a secret. Put what else it is to have.
+pub fn environment(gpa: Allocator, from: *const Environ.Map) Allocator.Error!Environ.Map {
+    var map: Environ.Map = .init(gpa);
+    errdefer map.deinit();
+    const names: []const []const u8 = if (builtin.os.tag == .windows) &.{
+        "APPDATA",                "COMSPEC",     "HOMEDRIVE",   "HOMEPATH",
+        "LOCALAPPDATA",           "PATH",        "PATHEXT",     "PROGRAMFILES",
+        "PROCESSOR_ARCHITECTURE", "SYSTEMDRIVE", "SYSTEMROOT",  "TEMP",
+        "TMP",                    "USERNAME",    "USERPROFILE",
+    } else &.{ "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER" };
+    for (names) |name| if (from.get(name)) |value| try map.put(name, value);
+    return map;
+}
+
+// -- Calls ---------------------------------------------------------------------------------
+
+pub const Tool = struct {
+    name: []const u8,
+    title: []const u8 = "",
+    description: []const u8 = "",
+    /// JSON Schemas of the arguments and of the structured result.
+    input_schema: Value,
+    output_schema: ?Value = null,
+    /// What the server says the tool does. Hints, from one that is not trusted: ask the user
+    /// all the same.
+    read_only: ?bool = null,
+    destructive: ?bool = null,
+    idempotent: ?bool = null,
+    open_world: ?bool = null,
+};
+
+/// The tools the server has, all pages of them.
+pub fn tools(c: *Client, arena: Allocator) anyerror![]const Tool {
+    var list: std.ArrayList(Tool) = .empty;
+    c.headers = .empty;
+    _ = c.listed.reset(.retain_capacity);
+    var pages: Pages = .{
+        .client = c,
+        .method = "tools/list",
+        .key = "tools",
+        .received = c.received,
+    };
+    while (try pages.next(arena)) |items| for (items) |item| {
+        const tool = object(item) orelse continue;
+        const name = string(tool.get("name")) orelse continue;
+        const schema = tool.get("inputSchema") orelse continue;
+        if (schema != .object) continue;
+        if (c.link == .http and c.isModern()) {
+            const kept = c.listed.allocator();
+            const mirrored = mirroredIn(kept, schema) catch |err| switch (err) {
+                error.OutOfMemory => |e| return e,
+                // Its calls could not have the headers that the transport wants.
+                error.InvalidSchema => continue,
+            };
+            if (mirrored.len > 0) try c.headers.put(kept, try kept.dupe(u8, name), mirrored);
+        }
+        const hints: std.json.ObjectMap = object(tool.get("annotations")) orelse .empty;
+        try list.append(arena, .{
+            .name = name,
+            .title = string(tool.get("title")) orelse string(hints.get("title")) orelse "",
+            .description = string(tool.get("description")) orelse "",
+            .input_schema = schema,
+            .output_schema = tool.get("outputSchema"),
+            .read_only = boolean(hints.get("readOnlyHint")),
+            .destructive = boolean(hints.get("destructiveHint")),
+            .idempotent = boolean(hints.get("idempotentHint")),
+            .open_world = boolean(hints.get("openWorldHint")),
+        });
+    };
+    return list.items;
+}
+
+pub const CallOptions = struct {
+    /// In place of `Options.timeout`.
+    timeout: ?Io.Duration = null,
+    /// Told how far the call is, by a server that says.
+    progress: ?Progress = null,
+};
+
+pub const Progress = struct {
+    context: ?*anyopaque = null,
+    /// `message`, the server's, is valid until it returns.
+    report: *const fn (context: ?*anyopaque, update: Update) void,
+
+    pub const Update = struct { done: f64, total: ?f64 = null, message: []const u8 = "" };
+};
+
+/// What a tool returned.
+pub const Result = struct {
+    /// The tool failed, and `content` says why; the call did not.
+    is_error: bool = false,
+    /// Blocks of `type` text, image, audio, resource, or resource_link.
+    content: []const Value = &.{},
+    structured: ?Value = null,
+
+    /// The structured result as a `T`, or else the text parsed as JSON; fields that `T` does
+    /// not have are ignored.
+    pub fn as(r: Result, comptime T: type, arena: Allocator) anyerror!T {
+        const how: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+        if (r.structured) |value| return std.json.parseFromValueLeaky(T, arena, value, how);
+        for (r.content) |block| if (textOf(block)) |text| {
+            try checkDepth(text);
+            return std.json.parseFromSliceLeaky(T, arena, text, how);
+        };
+        return error.InvalidResponse;
+    }
+
+    /// The text, for a terminal, and a line for each block that is none.
+    pub fn format(r: Result, w: *Io.Writer) Io.Writer.Error!void {
+        for (r.content) |block| {
+            if (textOf(block)) |text| {
+                try redact.clean(w, text, .lines);
+                if (!std.mem.endsWith(u8, text, "\n")) try w.writeByte('\n');
+                continue;
+            }
+            const b = object(block) orelse continue;
+            const inner = object(b.get("resource")) orelse b;
+            try w.writeByte('[');
+            var any = false;
+            for ([_]?[]const u8{
+                string(b.get("type")),
+                string(inner.get("mimeType")),
+                string(inner.get("uri")),
+            }) |part| if (part) |text| {
+                if (any) try w.writeByte(' ');
+                try redact.clean(w, text, .one_line);
+                any = true;
+            };
+            try w.writeAll("]\n");
+        }
+    }
+
+    fn textOf(block: Value) ?[]const u8 {
+        const b = object(block) orelse return null;
+        const kind = string(b.get("type")) orelse return null;
+        return if (std.mem.eql(u8, kind, "text")) string(b.get("text")) else null;
+    }
+};
+
+/// Calls the tool `name` with `arguments`: a struct, whose null fields are left out, or a
+/// `std.json.Value` that is an object. Canceled, or past its time, it tells the server to stop.
+pub fn call(
+    c: *Client,
+    arena: Allocator,
+    name: []const u8,
+    arguments: anytype,
+    options: CallOptions,
+) anyerror!Result {
+    // To std `.{}` is a tuple, and so an array.
+    const none = @TypeOf(arguments) == @TypeOf(.{});
+    const text = if (none) "{}" else try Stringify.valueAlloc(arena, arguments, .{
+        .emit_null_optional_fields = false,
+    });
+    return c.callText(arena, name, text, options);
+}
+
+/// `call` with the arguments as JSON text.
+pub fn callText(
+    c: *Client,
+    arena: Allocator,
+    name: []const u8,
+    arguments: []const u8,
+    options: CallOptions,
+) anyerror!Result {
+    const value = std.json.parseFromSliceLeaky(Value, arena, arguments, .{
+        .parse_numbers = false,
+    }) catch |err| return if (err == error.OutOfMemory) err else error.InvalidArguments;
+    if (value != .object) return error.InvalidArguments;
+    const params = .{ .name = name, .arguments = value };
+    const got = c.request(arena, "tools/call", params, options) catch |err| again: {
+        // The server wants headers that it did not have when the tools were listed, or they
+        // never were.
+        if (err != error.Refused or c.failure.?.code != -32020 or c.link != .http) return err;
+        _ = try c.tools(arena);
+        break :again try c.request(arena, "tools/call", params, options);
+    };
+    return toResult(got);
+}
+
+fn toResult(got: std.json.ObjectMap) error{InvalidResponse}!Result {
+    const structured = got.get("structuredContent");
+    return .{
+        .is_error = boolean(got.get("isError")) orelse false,
+        .content = if (got.get("content")) |content| switch (content) {
+            .array => |array| array.items,
+            else => return error.InvalidResponse,
+        } else &.{},
+        .structured = if (structured) |s| if (s == .null) null else s else null,
+    };
+}
+
+pub const Resource = struct {
+    uri: []const u8,
+    name: []const u8 = "",
+    title: []const u8 = "",
+    description: []const u8 = "",
+    mime_type: []const u8 = "",
+};
+
+/// What there is to read, all pages of it.
+pub fn resources(c: *Client, arena: Allocator) anyerror![]const Resource {
+    var list: std.ArrayList(Resource) = .empty;
+    var pages: Pages = .{
+        .client = c,
+        .method = "resources/list",
+        .key = "resources",
+        .received = c.received,
+    };
+    while (try pages.next(arena)) |items| for (items) |item| {
+        const r = object(item) orelse continue;
+        try list.append(arena, .{
+            .uri = string(r.get("uri")) orelse continue,
+            .name = string(r.get("name")) orelse "",
+            .title = string(r.get("title")) orelse "",
+            .description = string(r.get("description")) orelse "",
+            .mime_type = string(r.get("mimeType")) orelse "",
+        });
+    };
+    return list.items;
+}
+
+/// One part of a resource.
+pub const Contents = struct { uri: []const u8, mime_type: []const u8 = "", bytes: []const u8 };
+
+/// Has the server read `uri`, which is a name of the server's: nothing is fetched here.
+pub fn read(c: *Client, arena: Allocator, uri: []const u8) anyerror![]const Contents {
+    const got = try c.request(arena, "resources/read", .{ .uri = uri }, .{});
+    const items = got.get("contents") orelse return error.InvalidResponse;
+    if (items != .array) return error.InvalidResponse;
+    var list: std.ArrayList(Contents) = .empty;
+    for (items.array.items) |item| {
+        const part = object(item) orelse return error.InvalidResponse;
+        try list.append(arena, .{
+            .uri = string(part.get("uri")) orelse uri,
+            .mime_type = string(part.get("mimeType")) orelse "",
+            .bytes = string(part.get("text")) orelse bytes: {
+                const blob = string(part.get("blob")) orelse return error.InvalidResponse;
+                const decoder = std.base64.standard.Decoder;
+                const size = decoder.calcSizeForSlice(blob) catch return error.InvalidResponse;
+                const out = try arena.alloc(u8, size);
+                decoder.decode(out, blob) catch return error.InvalidResponse;
+                break :bytes out;
+            },
+        });
+    }
+    return list.items;
+}
+
+/// `text`, which came from a server, for `{f}`: without what a terminal would obey.
+pub fn shown(text: []const u8) Shown {
+    return .{ .text = text };
+}
+
+pub const Shown = struct {
+    text: []const u8,
+
+    pub fn format(s: Shown, w: *Io.Writer) Io.Writer.Error!void {
+        return redact.clean(w, s.text, .lines);
+    }
+};
+
+/// The pages of a list, of which a server might have no end.
+const Pages = struct {
+    client: *Client,
+    method: []const u8,
+    key: []const u8,
+    cursor: ?[]const u8 = null,
+    done: bool = false,
+    pages: usize = 0,
+    /// What `Client.received` was at the first.
+    received: usize,
+
+    const max_pages = 1000;
+
+    fn next(p: *Pages, arena: Allocator) anyerror!?[]const Value {
+        if (p.done) return null;
+        p.pages += 1;
+        if (p.pages > max_pages)
+            return p.client.fail(arena, error.InvalidResponse, "the list does not end");
+        const page = try p.client.request(arena, p.method, .{ .cursor = p.cursor }, .{});
+        if (p.client.received - p.received > p.client.options.max_message)
+            return p.client.fail(arena, error.TooLarge, "the list is too long");
+        const items = page.get(p.key) orelse return error.InvalidResponse;
+        if (items != .array) return error.InvalidResponse;
+        const following = string(page.get("nextCursor"));
+        // An empty one is one too.
+        if (following) |cursor| if (p.cursor) |before| if (std.mem.eql(u8, cursor, before))
+            return p.client.fail(arena, error.InvalidResponse, "the list does not go on");
+        p.cursor = following;
+        p.done = following == null;
+        return items.array.items;
+    }
+};
+
+// -- The protocol --------------------------------------------------------------------------
+
+fn isModern(c: *const Client) bool {
+    return std.mem.eql(u8, c.version, modern);
+}
+
+fn fail(c: *Client, arena: Allocator, err: anyerror, message: []const u8) anyerror {
+    c.failure = .{ .message = try redact.line(arena, message, &.{}, 1000) };
+    return err;
+}
+
+/// Finds out which revision to speak: `server/discover` is known only since 2026-07-28.
+fn negotiate(c: *Client) anyerror!void {
+    const arena = c.state.allocator();
+    var probe_time = c.options.connect_timeout;
+    // One of before may well say nothing at all.
+    if (c.link == .child) probe_time.nanoseconds =
+        @min(probe_time.nanoseconds, 5 * std.time.ns_per_s);
+    var late: ?u64 = null;
+    c.version = modern;
+    const probe: CallOptions = .{ .timeout = probe_time };
+    if (c.exchange(arena, "server/discover", .{}, probe, null)) |found| {
+        if (found.result.contains("supportedVersions")) return c.discovered(found.result);
+        // Some of before answer everything.
+    } else |err| switch (err) {
+        error.Refused => if (c.failure.?.code == -32022) {
+            const data = object(c.failure.?.data) orelse return error.UnsupportedVersion;
+            const supported = data.get("supported") orelse return error.UnsupportedVersion;
+            if (lists(supported, modern)) {
+                // The very one that was asked for: once more, and no further.
+                const again = try c.exchange(arena, "server/discover", .{}, probe, null);
+                return c.discovered(again.result);
+            }
+            if (!anyLegacy(supported)) return error.UnsupportedVersion;
+        },
+        error.Timeout => {
+            if (c.link == .http) return err;
+            // It may just be slow to start: what comes yet counts.
+            late = c.last_id;
+        },
+        error.InvalidResponse => {},
+        error.HttpStatus => switch (c.link.http.status.?) {
+            .unauthorized, .forbidden, .proxy_auth_required, .too_many_requests => return err,
+            else => |status| if (status.class() != .client_error) return err,
+        },
+        else => |e| return e,
+    }
+    return c.initialize(arena, late);
+}
+
+fn discovered(c: *Client, result: std.json.ObjectMap) anyerror!void {
+    const supported = result.get("supportedVersions") orelse return error.InvalidResponse;
+    if (!lists(supported, modern)) {
+        if (!anyLegacy(supported)) return error.UnsupportedVersion;
+        return c.initialize(c.state.allocator(), null);
+    }
+    c.failure = null;
+    c.version = modern;
+    const meta: std.json.ObjectMap = object(result.get("_meta")) orelse .empty;
+    c.introduce(meta.get(field.server), result);
+}
+
+fn introduce(c: *Client, info: ?Value, result: std.json.ObjectMap) void {
+    const who: std.json.ObjectMap = object(info) orelse .empty;
+    c.server = .{
+        .name = string(who.get("name")) orelse "",
+        .version = string(who.get("version")) orelse "",
+        .instructions = string(result.get("instructions")) orelse "",
+    };
+}
+
+fn anyLegacy(versions: Value) bool {
+    for (legacy) |known| if (lists(versions, known)) return true;
+    return false;
+}
+
+fn lists(versions: Value, version: []const u8) bool {
+    if (versions != .array) return false;
+    for (versions.array.items) |v|
+        if (v == .string and std.mem.eql(u8, v.string, version)) return true;
+    return false;
+}
+
+/// Opens a session as before 2026-07-28. `late` is the `server/discover` that might still be
+/// answered.
+fn initialize(c: *Client, arena: Allocator, late: ?u64) anyerror!void {
+    c.version = legacy[0];
+    if (c.link == .http) c.link.http.session = null;
+    const found = try c.exchange(arena, "initialize", .{
+        .protocolVersion = legacy[0],
+        .capabilities = struct {}{},
+        .clientInfo = .{ .name = c.options.name, .version = c.options.version },
+    }, .{ .timeout = c.options.connect_timeout }, late);
+    if (found.id == late) return c.discovered(found.result);
+    const agreed = string(found.result.get("protocolVersion")) orelse
+        return error.InvalidResponse;
+    c.version = for (legacy) |known| {
+        if (std.mem.eql(u8, known, agreed)) break known;
+    } else return error.UnsupportedVersion;
+    c.introduce(found.result.get("serverInfo"), found.result);
+    c.failure = null;
+    try c.notify("notifications/initialized", struct {}{});
+}
+
+/// The result of `method`.
+fn request(
+    c: *Client,
+    arena: Allocator,
+    method: []const u8,
+    params: anytype,
+    options: CallOptions,
+) anyerror!std.json.ObjectMap {
+    const found = c.exchange(arena, method, params, options, null) catch |err| again: {
+        // The server has forgotten the session, and so has not done anything.
+        if (err != error.HttpStatus or c.link.http.status != .not_found or
+            c.link.http.session == null) return err;
+        try c.initialize(c.state.allocator(), null);
+        break :again try c.exchange(arena, method, params, options, null);
+    };
+    // Absent before 2026-07-28.
+    if (string(found.result.get("resultType"))) |kind| if (!std.mem.eql(u8, kind, "complete")) {
+        const message = "the server wants more input, which this client cannot give";
+        return c.fail(arena, error.InputRequired, message);
+    };
+    return found.result;
+}
+
+const Found = struct { id: u64, result: std.json.ObjectMap };
+
+/// Whose answer is waited for.
+const Waiting = struct {
+    id: u64,
+    /// Another one that would do, if it is a result.
+    late: ?u64,
+    progress: ?Progress,
+};
+
+/// Sends a request and waits for its answer, within its time.
+fn exchange(
+    c: *Client,
+    arena: Allocator,
+    method: []const u8,
+    params: anytype,
+    options: CallOptions,
+    late: ?u64,
+) anyerror!Found {
+    c.failure = null;
+    c.last_id += 1;
+    const waiting: Waiting = .{ .id = c.last_id, .late = late, .progress = options.progress };
+    const line = try c.encode(arena, method, params, waiting);
+    const headers: []const Header = if (c.link == .http)
+        try c.httpHeaders(arena, method, params)
+    else
+        &.{};
+    const args = .{ c, arena, line, headers, waiting };
+    const answer = answer: {
+        const limit = options.timeout orelse c.options.timeout orelse
+            break :answer @call(.auto, transfer, args);
+        break :answer withTimeout(c.io, limit, transfer, args, {}, struct {
+            fn discard(_: void, _: Value) void {}
+        }.discard);
+    } catch |err| {
+        const handshake = std.mem.eql(u8, method, "initialize") or
+            std.mem.eql(u8, method, "server/discover");
+        if (!handshake and (err == error.Canceled or err == error.Timeout)) c.giveUp(waiting.id);
+        if (c.failure == null) if (err == error.Timeout)
+            return c.fail(arena, err, "the server did not answer in time")
+        else if (err == error.Closed)
+            return c.fail(arena, err, "the server has ended the connection");
+        return err;
+    };
+    const message = answer.object;
+    if (message.get("result")) |result| return .{
+        .id = if (isId(message.get("id"), waiting.id)) waiting.id else late.?,
+        .result = object(result) orelse return error.InvalidResponse,
+    };
+    const problem: std.json.ObjectMap = object(message.get("error")) orelse .empty;
+    c.failure = .{
+        .code = integer(problem.get("code")) orelse 0,
+        .message = try redact.line(
+            arena,
+            string(problem.get("message")) orelse "an error",
+            &.{},
+            1000,
+        ),
+        .data = problem.get("data"),
+    };
+    return error.Refused;
+}
+
+fn transfer(
+    c: *Client,
+    arena: Allocator,
+    line: []const u8,
+    headers: []const Header,
+    waiting: Waiting,
+) anyerror!Value {
+    return switch (c.link) {
+        .child => |*child| c.overPipes(arena, child, line, waiting),
+        .http => |*http| c.overHttp(arena, http, line, headers, waiting),
+    };
+}
+
+/// Tells the server that a request is of no interest any more. Over HTTP, since 2026-07-28,
+/// the connection that was closed says it.
+fn giveUp(c: *Client, id: u64) void {
+    if (c.link == .http and c.isModern()) return;
+    c.notify("notifications/cancelled", .{ .requestId = id }) catch |err|
+        if (err == error.Canceled) c.io.recancel();
+}
+
+/// Sends a notification, for which the server gets a few seconds.
+fn notify(c: *Client, method: []const u8, params: anytype) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const line = try c.encode(arena, method, params, null);
+    const headers: []const Header = if (c.link == .http)
+        try c.httpHeaders(arena, method, params)
+    else
+        &.{};
+    const limit: Io.Duration = .fromSeconds(5);
+    return withTimeout(c.io, limit, sendOnly, .{ c, arena, line, headers }, {}, noDiscard);
+}
+
+fn sendOnly(
+    c: *Client,
+    arena: Allocator,
+    line: []const u8,
+    headers: []const Header,
+) anyerror!void {
+    switch (c.link) {
+        .child => |*child| return write(child, c.io, line),
+        .http => |*http| {
+            // Its answer says nothing, and `http.api` may be reading another.
+            var api = http.api;
+            const stream = api.open(arena, postRequest(&api, line, headers)) catch |err|
+                return if (err == error.HttpStatus) {} else err;
+            stream.close();
+        },
+    }
+}
+
+/// One message, as a line.
+fn encode(
+    c: *const Client,
+    arena: Allocator,
+    method: []const u8,
+    params: anytype,
+    /// Null for a notification.
+    waiting: ?Waiting,
+) Allocator.Error![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    c.writeMessage(&out.writer, method, params, waiting) catch return error.OutOfMemory;
+    return out.written();
+}
+
+fn writeMessage(
+    c: *const Client,
+    w: *Io.Writer,
+    method: []const u8,
+    params: anytype,
+    waiting: ?Waiting,
+) Io.Writer.Error!void {
+    var json: Stringify = .{ .writer = w, .options = .{} };
+    try json.beginObject();
+    try json.objectField("jsonrpc");
+    try json.write("2.0");
+    if (waiting) |request_| {
+        try json.objectField("id");
+        try json.write(request_.id);
+    }
+    try json.objectField("method");
+    try json.write(method);
+    try json.objectField("params");
+    try json.beginObject();
+    inline for (@typeInfo(@TypeOf(params)).@"struct".field_names) |name| {
+        const value = @field(params, name);
+        const absent = @typeInfo(@TypeOf(value)) == .optional and value == null;
+        if (!absent) {
+            try json.objectField(name);
+            try json.write(value);
+        }
+    }
+    const token = if (waiting) |request_| request_.progress != null else false;
+    if (token or c.isModern()) {
+        try json.objectField("_meta");
+        try json.beginObject();
+        if (token) {
+            try json.objectField("progressToken");
+            try json.write(waiting.?.id);
+        }
+        if (c.isModern()) {
+            try json.objectField(field.version);
+            try json.write(modern);
+            try json.objectField(field.client);
+            try json.write(.{ .name = c.options.name, .version = c.options.version });
+            try json.objectField(field.capabilities);
+            try json.write(struct {}{});
+        }
+        try json.endObject();
+    }
+    try json.endObject();
+    try json.endObject();
+    try w.writeByte('\n');
+}
+
+/// What a message from the server is to a request.
+const Taken = union(enum) {
+    /// Its answer, in the arena.
+    answer: Value,
+    /// A request of the server's: what to send back.
+    reply: []const u8,
+    nothing,
+};
+
+/// Looks at one message; progress is reported on the way.
+fn take(c: *Client, arena: Allocator, text: []const u8, waiting: Waiting) Allocator.Error!Taken {
+    checkDepth(text) catch return .nothing;
+    // Parsed apart, so that a server that never stops talking does not fill `arena`.
+    _ = c.scratch.reset(.{ .retain_with_limit = 64 << 10 });
+    const how: std.json.ParseOptions = .{
+        .parse_numbers = false,
+        .duplicate_field_behavior = .use_last,
+        .allocate = .alloc_always,
+    };
+    const apart = c.scratch.allocator();
+    const parsed = std.json.parseFromSliceLeaky(Value, apart, text, how) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else .nothing;
+    const message = object(parsed) orelse return .nothing;
+    const id = message.get("id");
+    if (string(message.get("method"))) |method| {
+        if (id) |theirs| if (theirs == .string or theirs == .number_string) return .{
+            .reply = try replyTo(arena, theirs, method),
+        };
+        if (std.mem.eql(u8, method, "notifications/progress")) report(message, waiting);
+        return .nothing;
+    }
+    const is_error = message.contains("error");
+    if (!is_error and !message.contains("result")) return .nothing;
+    const ours = isId(id, waiting.id) or
+        (!is_error and waiting.late != null and isId(id, waiting.late.?));
+    if (!ours) return .nothing;
+    c.received += text.len;
+    return .{
+        .answer = std.json.parseFromSliceLeaky(Value, arena, text, how) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            else => unreachable, // it was parsed before
+        },
+    };
+}
+
+/// This client offers nothing, so a ping is all it can be asked.
+fn replyTo(arena: Allocator, id: Value, method: []const u8) Allocator.Error![]const u8 {
+    const text = if (std.mem.eql(u8, method, "ping"))
+        try Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = id,
+            .result = struct {}{},
+        }, .{})
+    else
+        try Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = id,
+            .@"error" = .{ .code = -32601, .message = "Method not found" },
+        }, .{});
+    return std.mem.concat(arena, u8, &.{ text, "\n" });
+}
+
+fn report(message: std.json.ObjectMap, waiting: Waiting) void {
+    const progress = waiting.progress orelse return;
+    const params = object(message.get("params")) orelse return;
+    if (!isId(params.get("progressToken"), waiting.id)) return;
+    progress.report(progress.context, .{
+        .done = number(params.get("progress")) orelse return,
+        .total = number(params.get("total")),
+        .message = string(params.get("message")) orelse "",
+    });
+}
+
+/// JSON nested deeper than this is not worth the stack that writing it again takes.
+const max_depth = 128;
+
+fn checkDepth(text: []const u8) error{InvalidResponse}!void {
+    var depth: usize = 0;
+    var i: usize = 0;
+    var quoted = false;
+    while (i < text.len) : (i += 1) switch (text[i]) {
+        '"' => quoted = !quoted,
+        '\\' => if (quoted) {
+            i += 1;
+        },
+        '[', '{' => if (!quoted) {
+            depth += 1;
+            if (depth > max_depth) return error.InvalidResponse;
+        },
+        ']', '}' => if (!quoted) {
+            depth -|= 1;
+        },
+        else => {},
+    };
+}
+
+// -- Pipes ---------------------------------------------------------------------------------
+
+fn write(child: *Link.Child, io: Io, line: []const u8) anyerror!void {
+    if (child.broken) return error.Closed;
+    child.broken = true;
+    const in = child.tree.child.stdin orelse return error.Closed;
+    in.writeStreamingAll(io, line) catch |err|
+        return if (err == error.Canceled) err else error.Closed;
+    child.broken = false;
+}
+
+fn overPipes(
+    c: *Client,
+    arena: Allocator,
+    child: *Link.Child,
+    line: []const u8,
+    waiting: Waiting,
+) anyerror!Value {
+    if (child.broken) return error.Closed;
+    // While reading: a server that is still busy answering would not read a long request.
+    var writing: ?Io.Future(anyerror!void) = try c.io.concurrent(write, .{ child, c.io, line });
+    defer if (writing) |*w| {
+        w.cancel(c.io) catch {};
+    };
+    while (true) {
+        const text = try nextLine(c.gpa, child, c.options.max_message);
+        const taken = try c.take(arena, text, waiting);
+        if (taken == .nothing) continue;
+        if (writing) |*w| {
+            const result = w.await(c.io);
+            writing = null;
+            try result;
+        }
+        switch (taken) {
+            .answer => |answer| return answer,
+            .reply => |reply| try write(child, c.io, reply),
+            .nothing => unreachable,
+        }
+    }
+}
+
+/// The next line, valid until the one after. Canceled, it goes on where it was.
+fn nextLine(gpa: Allocator, child: *Link.Child, max: usize) anyerror![]const u8 {
+    if (child.taken) child.line.clearRetainingCapacity();
+    child.taken = false;
+    const reader = &child.reader.interface;
+    while (true) {
+        const buffered = reader.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => {
+                child.broken = true;
+                return error.Closed;
+            },
+            error.ReadFailed => {
+                const cause: anyerror = child.reader.err orelse error.Closed;
+                return if (cause == error.Canceled) error.Canceled else error.Closed;
+            },
+        };
+        const end = std.mem.indexOfScalar(u8, buffered, '\n');
+        const piece = buffered[0 .. end orelse buffered.len];
+        if (child.line.items.len + piece.len > max) {
+            child.broken = true;
+            return error.TooLarge;
+        }
+        try child.line.appendSlice(gpa, piece);
+        reader.toss(piece.len + @intFromBool(end != null));
+        if (end == null) continue;
+        child.taken = true;
+        return child.line.items;
+    }
+}
+
+// -- HTTP ---------------------------------------------------------------------------------
+
+fn postRequest(
+    api: *const HttpClient,
+    line: []const u8,
+    headers: []const Header,
+) HttpClient.Request {
+    return .{
+        .method = .POST,
+        .path = api.base_url,
+        .headers = headers,
+        .body = .{ .content_type = "application/json", .bytes = std.mem.trimEnd(u8, line, "\n") },
+        .repeatable = false,
+    };
+}
+
+fn overHttp(
+    c: *Client,
+    arena: Allocator,
+    http: *Link.Http,
+    line: []const u8,
+    headers: []const Header,
+    waiting: Waiting,
+) anyerror!Value {
+    http.status = null;
+    const stream = http.api.open(arena, postRequest(&http.api, line, headers)) catch |err| {
+        const failure = http.api.failure orelse return err;
+        http.status = failure.status;
+        if (failure.body.len > 0) switch (try c.take(arena, failure.body, waiting)) {
+            .answer => |answer| return answer,
+            else => {},
+        };
+        c.failure = .{
+            .code = if (failure.status) |status| @backingInt(status) else 0,
+            .message = try std.fmt.allocPrint(arena, "{f}", .{failure}),
+        };
+        return err;
+    };
+    defer stream.close();
+    if (stream.head.header("mcp-session-id")) |session| if (http.session == null and
+        !c.isModern())
+    {
+        // It is sent back: not with whatever a header must not have.
+        for (session) |b| if (b < '!' or b > '~') return error.InvalidResponse;
+        http.session = try c.state.allocator().dupe(u8, session);
+    };
+    const kind = stream.head.header("content-type") orelse "";
+    if (std.ascii.startsWithIgnoreCase(kind, "application/json")) {
+        const limit: Io.Limit = .limited(c.options.max_message);
+        const text = stream.reader.allocRemaining(arena, limit) catch |err| return switch (err) {
+            error.StreamTooLong => error.TooLarge,
+            error.ReadFailed => stream.readError(),
+            error.OutOfMemory => |e| e,
+        };
+        const taken = try c.take(arena, text, waiting);
+        return if (taken == .answer) taken.answer else error.InvalidResponse;
+    }
+    if (!std.ascii.startsWithIgnoreCase(kind, "text/event-stream")) return error.InvalidResponse;
+    var parser: sse.Parser = .init(c.gpa, .{ .max_size = c.options.max_message });
+    defer parser.deinit();
+    while (true) {
+        const buffered = stream.reader.peekGreedy(1) catch |err| return switch (err) {
+            error.EndOfStream => error.Closed,
+            error.ReadFailed => stream.readError(),
+        };
+        // They stay where they are until the next read.
+        stream.reader.toss(buffered.len);
+        var rest: []const u8 = buffered;
+        while (try parser.next(&rest)) |event| switch (try c.take(arena, event.data, waiting)) {
+            .answer => |answer| return answer,
+            .reply => |reply| try c.sendOnly(arena, reply, try c.commonHeaders(arena)),
+            .nothing => {},
+        };
+    }
+}
+
+fn commonHeaders(c: *Client, arena: Allocator) Allocator.Error![]const Header {
+    var list: std.ArrayList(Header) = .empty;
+    try list.append(arena, .{
+        .name = "accept",
+        .value = "application/json, text/event-stream",
+    });
+    try list.append(arena, .{ .name = "mcp-protocol-version", .value = c.version });
+    if (c.link.http.session) |session|
+        try list.append(arena, .{ .name = "mcp-session-id", .value = session });
+    return list.items;
+}
+
+/// The headers that say again what the message says.
+fn httpHeaders(
+    c: *Client,
+    arena: Allocator,
+    method: []const u8,
+    params: anytype,
+) Allocator.Error![]const Header {
+    var list: std.ArrayList(Header) = .empty;
+    try list.appendSlice(arena, try c.commonHeaders(arena));
+    if (!c.isModern()) return list.items;
+    try list.append(arena, .{ .name = "mcp-method", .value = method });
+    const P = @TypeOf(params);
+    const name: ?[]const u8 = if (@hasField(P, "arguments"))
+        params.name
+    else if (@hasField(P, "uri"))
+        params.uri
+    else
+        null;
+    if (name) |text|
+        try list.append(arena, .{ .name = "mcp-name", .value = try encodeHeader(arena, text) });
+    if (@hasField(P, "arguments")) for (c.headers.get(params.name) orelse &.{}) |one| {
+        var value: Value = params.arguments;
+        for (one.path) |step| {
+            const inside: std.json.ObjectMap = object(value) orelse .empty;
+            value = inside.get(step) orelse .null;
+        }
+        const text = switch (value) {
+            .string => |s| try encodeHeader(arena, s),
+            .number_string => |s| s,
+            .bool => |b| if (b) "true" else "false",
+            else => continue,
+        };
+        try list.append(arena, .{ .name = one.header, .value = text });
+    };
+    return list.items;
+}
+
+/// `text` as a header has it; `Server.decodeHeader` is the other way.
+fn encodeHeader(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    const plain = for (text) |c| {
+        if (c < ' ' or c > '~') break false;
+    } else std.mem.trim(u8, text, " ").len == text.len and
+        !(std.mem.startsWith(u8, text, "=?base64?") and std.mem.endsWith(u8, text, "?="));
+    if (plain) return text;
+    const encoder = std.base64.standard.Encoder;
+    const out = try arena.alloc(u8, encoder.calcSize(text.len));
+    return std.mem.concat(arena, u8, &.{ "=?base64?", encoder.encode(out, text), "?=" });
+}
+
+/// An argument that goes into a header too.
+const Mirrored = struct {
+    header: []const u8,
+    /// From the arguments down.
+    path: []const []const u8,
+};
+
+/// What `schema` marks with `x-mcp-header`; a tool whose marks break the rules for them is not
+/// to be offered.
+fn mirroredIn(
+    arena: Allocator,
+    schema: Value,
+) error{ OutOfMemory, InvalidSchema }![]const Mirrored {
+    var list: std.ArrayList(Mirrored) = .empty;
+    try findMirrored(arena, &list, schema, &.{});
+    return list.items;
+}
+
+fn findMirrored(
+    arena: Allocator,
+    list: *std.ArrayList(Mirrored),
+    node: Value,
+    /// Null once it is not by way of `properties` alone.
+    path: ?[]const []const u8,
+) error{ OutOfMemory, InvalidSchema }!void {
+    const map = switch (node) {
+        .object => |map| map,
+        .array => |array| {
+            for (array.items) |item| try findMirrored(arena, list, item, null);
+            return;
+        },
+        else => return,
+    };
+    if (map.get("x-mcp-header")) |mark| {
+        const name = string(mark) orelse return error.InvalidSchema;
+        const way = path orelse return error.InvalidSchema;
+        const kind = string(map.get("type")) orelse return error.InvalidSchema;
+        for ([_][]const u8{ "string", "integer", "boolean" }) |allowed| {
+            if (std.mem.eql(u8, kind, allowed)) break;
+        } else return error.InvalidSchema;
+        if (name.len == 0 or way.len == 0) return error.InvalidSchema;
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and
+            std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) return error.InvalidSchema;
+        const header = try std.mem.concat(arena, u8, &.{ "mcp-param-", name });
+        for (list.items) |other| if (std.ascii.eqlIgnoreCase(other.header, header))
+            return error.InvalidSchema;
+        const steps = try arena.alloc([]const u8, way.len);
+        for (steps, way) |*step, from| step.* = try arena.dupe(u8, from);
+        try list.append(arena, .{ .header = header, .path = steps });
+    }
+    var it = map.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const value = entry.value_ptr.*;
+        if (std.mem.eql(u8, key, "properties") and value == .object) {
+            var properties = value.object.iterator();
+            while (properties.next()) |property| try findMirrored(
+                arena,
+                list,
+                property.value_ptr.*,
+                if (path) |way|
+                    try std.mem.concat(arena, []const u8, &.{ way, &.{property.key_ptr.*} })
+                else
+                    null,
+            );
+            continue;
+        }
+        // These hold data, not schemas.
+        for ([_][]const u8{ "default", "enum", "const", "examples" }) |data| {
+            if (std.mem.eql(u8, key, data)) break;
+        } else try findMirrored(arena, list, value, null);
+    }
+}
+
+// -- Values --------------------------------------------------------------------------------
+
+fn string(value: ?Value) ?[]const u8 {
+    const v = value orelse return null;
+    return if (v == .string) v.string else null;
+}
+
+fn object(value: ?Value) ?std.json.ObjectMap {
+    const v = value orelse return null;
+    return if (v == .object) v.object else null;
+}
+
+fn boolean(value: ?Value) ?bool {
+    const v = value orelse return null;
+    return if (v == .bool) v.bool else null;
+}
+
+fn number(value: ?Value) ?f64 {
+    const v = value orelse return null;
+    if (v != .number_string) return null;
+    const n = std.fmt.parseFloat(f64, v.number_string) catch return null;
+    return if (std.math.isFinite(n)) n else null;
+}
+
+fn integer(value: ?Value) ?i32 {
+    const v = value orelse return null;
+    return if (v == .number_string) std.fmt.parseInt(i32, v.number_string, 10) catch null else null;
+}
+
+fn isId(value: ?Value, id: u64) bool {
+    const v = value orelse return false;
+    return v == .number_string and
+        (std.fmt.parseInt(u64, v.number_string, 10) catch return false) == id;
+}
+
+/// What is made of a server's `lines`, written to `w`: for the fuzzer.
+pub fn receiveFrom(gpa: Allocator, io: Io, lines: []const u8, w: *Io.Writer) anyerror!void {
+    var c: Client = .init(gpa, io, undefined, .{});
+    defer c.scratch.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Told = struct {
+        fn tell(context: ?*anyopaque, update: Progress.Update) void {
+            const to: *Io.Writer = @ptrCast(@alignCast(context.?));
+            to.print("{f}", .{shown(update.message)}) catch {};
+        }
+    };
+    const progress: Progress = .{ .context = w, .report = Told.tell };
+    var it = std.mem.splitScalar(u8, lines, '\n');
+    while (it.next()) |line| {
+        const taken = try c.take(arena, line, .{ .id = 1, .late = 2, .progress = progress });
+        if (taken != .answer) continue;
+        const result = object(taken.answer.object.get("result")) orelse continue;
+        if (toResult(result)) |r| {
+            try w.print("{f}", .{r});
+            _ = r.as(struct { a: ?i64 = null, b: []const u8 = "" }, arena) catch {};
+        } else |_| {}
+        const schema = result.get("inputSchema") orelse continue;
+        for (mirroredIn(arena, schema) catch continue) |one| try w.writeAll(one.header);
+    }
+}
+
+const testing = std.testing;
+
+fn startScript(script: []const u8, options: Options) !*Client {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var environ: Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("PATH", "/usr/bin:/bin");
+    return start(testing.allocator, testing.io, &.{ "/bin/sh", "-c", script }, &environ, options);
+}
+
+const test_server = @embedFile("testdata/server.sh");
+
+test "a server of an earlier revision, and what it says that is no answer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = try startScript(test_server, .{});
+    defer c.close();
+    try testing.expectEqualStrings("2025-06-18", c.version);
+    try testing.expectEqualStrings("Be kind.", c.server.instructions);
+    const list = try c.tools(arena);
+    try testing.expectEqual(2, list.len);
+    try testing.expectEqual(true, list[0].read_only);
+    try testing.expectEqualStrings("two", list[1].name);
+
+    const Heard = struct {
+        done: f64 = 0,
+        n: usize = 0,
+        fn hear(context: ?*anyopaque, update: Progress.Update) void {
+            const h: *@This() = @ptrCast(@alignCast(context.?));
+            h.done = update.done / update.total.?;
+            h.n += 1;
+        }
+    };
+    var heard: Heard = .{};
+    const result = try c.call(arena, "one", .{ .a = @as(?u8, null) }, .{
+        .progress = .{ .context = &heard, .report = Heard.hear },
+    });
+    try testing.expectEqual(Heard{ .done = 0.25, .n = 1 }, heard);
+    const Got = struct { n: u64 };
+    try testing.expectEqual(Got{ .n = 12345678901234567890 }, try result.as(Got, arena));
+    try testing.expectEqualStrings("a [31mb\n[image image/png]\n", try std.fmt.allocPrint(
+        arena,
+        "{f}",
+        .{result},
+    ));
+    try testing.expectError(error.Refused, c.call(arena, "two", .{}, .{}));
+    try testing.expectEqualStrings("no   such (-32602)", try std.fmt.allocPrint(
+        arena,
+        "{f}",
+        .{c.failure.?},
+    ));
+    try testing.expectError(error.InvalidArguments, c.callText(arena, "two", "[]", .{}));
+}
+
+test "a call that takes too long is given up, and the next one works" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = try startScript(test_server, .{});
+    defer c.close();
+    const brief: CallOptions = .{ .timeout = .fromMilliseconds(50) };
+    try testing.expectError(error.Timeout, c.call(arena, "stuck", .{}, brief));
+    try testing.expect((try c.call(arena, "next", .{}, .{})).is_error);
+    for (0..2) |_| try testing.expectError(error.Closed, c.call(arena, "end", .{}, .{}));
+}
+
+test "a server that ends, floods, or never agrees is an error" {
+    try testing.expectError(error.Closed, startScript("exit 3", .{}));
+    const none: Environ.Map = .init(testing.allocator);
+    if (start(testing.allocator, testing.io, &.{"/nonexistent/server"}, &none, .{})) |_|
+        return error.TestUnexpectedResult
+    else |_| {}
+    const forever = "while :; do printf aaaaaaaaaaaaaaaa; done";
+    try testing.expectError(error.TooLarge, startScript(forever, .{ .max_message = 10_000 }));
+    try testing.expectError(error.Timeout, startScript("sleep 60 & wait", .{
+        .connect_timeout = .fromMilliseconds(60),
+    }));
+    const newer =
+        \\read -r line
+        \\printf '%s\n' '{"id":1,"error":{"code":-32022,"data":{"supported":["2099-01-01"]}}}'
+    ;
+    try testing.expectError(error.UnsupportedVersion, startScript(newer, .{}));
+}
+
+test "JSON that nests too deep is not looked at" {
+    try checkDepth("{\"a\":\"[[[\\\"[\",\"b\":[]}");
+    try checkDepth(&@as([128]u8, @splat('[')));
+    try testing.expectError(error.InvalidResponse, checkDepth(&@as([129]u8, @splat('['))));
+}
+
+test mirroredIn {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const good = try std.json.parseFromSliceLeaky(Value, arena,
+        \\{"properties":{
+        \\  "a":{"type":"string","x-mcp-header":"A","default":{"x-mcp-header":1}},
+        \\  "o":{"properties":{"x-mcp-header":{"type":"integer","x-mcp-header":"B-c"}}}}}
+    , .{});
+    const found = try mirroredIn(arena, good);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqualStrings("mcp-param-A", found[0].header);
+    try testing.expectEqualDeep(&[_][]const u8{ "o", "x-mcp-header" }, found[1].path);
+    const it = "{\"type\":\"string\",\"x-mcp-header\":\"A\"}";
+    for ([_][]const u8{
+        "{\"type\":\"number\",\"x-mcp-header\":\"A\"}",
+        "{\"type\":\"string\",\"x-mcp-header\":\"\"}",
+        "{\"type\":\"string\",\"x-mcp-header\":\"a b\"}",
+        "{\"type\":\"string\",\"x-mcp-header\":\"a\\r\\nb\"}",
+        "{\"type\":\"string\",\"x-mcp-header\":7}",
+        "{\"x-mcp-header\":\"A\"}",
+        "{\"items\":" ++ it ++ "}",
+        "{\"anyOf\":[{\"properties\":{\"b\":" ++ it ++ "}}]}",
+        it ++ ",\"b\":{\"type\":\"string\",\"x-mcp-header\":\"a\"}",
+    }) |property| {
+        const text = try std.fmt.allocPrint(arena, "{{\"properties\":{{\"a\":{s}}}}}", .{property});
+        const schema = try std.json.parseFromSliceLeaky(Value, arena, text, .{});
+        try testing.expectError(error.InvalidSchema, mirroredIn(arena, schema));
+    }
+}
+
+test encodeHeader {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The specification's own examples.
+    for ([_][2][]const u8{
+        .{ "us-west1", "us-west1" },
+        .{ "Hello, \u{4e16}\u{754c}", "=?base64?SGVsbG8sIOS4lueVjA==?=" },
+        .{ " padded ", "=?base64?IHBhZGRlZCA=?=" },
+        .{ "line1\nline2", "=?base64?bGluZTEKbGluZTI=?=" },
+        .{ "=?base64?literal?=", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=" },
+    }) |pair| {
+        try testing.expectEqualStrings(pair[1], try encodeHeader(arena, pair[0]));
+        try testing.expectEqualStrings(pair[0], try Server.decodeHeader(arena, pair[1]));
+    }
+}
+
+/// A server over HTTP that gives a script's answers one after the other, and keeps what came.
+const TestServer = struct {
+    listener: Io.net.Server,
+    answers: []const Scripted,
+    /// Heads and bodies.
+    seen: std.ArrayList(u8) = .empty,
+    n: usize = 0,
+
+    const Scripted = struct {
+        status: u16 = 200,
+        headers: []const u8 = "content-type: application/json\r\n",
+        body: []const u8 = "",
+        /// Instead of closing the connection.
+        hold: bool = false,
+    };
+
+    fn serve(s: *TestServer) anyerror!void {
+        const io = testing.io;
+        while (s.n < s.answers.len) : (s.n += 1) {
+            const stream = try s.listener.accept(io);
+            defer stream.close(io);
+            var buffer: [8192]u8 = undefined;
+            var reader = stream.reader(io, &buffer);
+            var http: std.http.Server = .init(&reader.interface, undefined);
+            const head = (try http.receiveHead());
+            const length = head.head.content_length orelse 0;
+            try s.seen.appendSlice(testing.allocator, head.head_buffer);
+            const body = try reader.interface.readAlloc(testing.allocator, length);
+            defer testing.allocator.free(body);
+            try s.seen.appendSlice(testing.allocator, body);
+            const answer = s.answers[s.n];
+            var writer = stream.writer(io, &.{});
+            try writer.interface.print("HTTP/1.1 {d} x\r\nconnection: close\r\n{s}\r\n{s}", .{
+                answer.status, answer.headers, answer.body,
+            });
+            if (answer.hold) _ = try reader.interface.discardRemaining();
+        }
+    }
+};
+
+const HttpFixture = struct {
+    server: TestServer,
+    serving: Io.Future(anyerror!void),
+    http: std.http.Client,
+    url_buffer: [64]u8,
+    arena: std.heap.ArenaAllocator,
+
+    fn start(f: *HttpFixture, answers: []const TestServer.Scripted) !HttpClient {
+        const io = testing.io;
+        const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+        f.server = .{ .listener = try address.listen(io, .{}), .answers = answers };
+        errdefer f.server.listener.deinit(io);
+        f.serving = try io.concurrent(TestServer.serve, .{&f.server});
+        f.http = .{ .allocator = testing.allocator, .io = io };
+        f.arena = .init(testing.allocator);
+        return .{
+            .client = &f.http,
+            .base_url = try std.fmt.bufPrint(&f.url_buffer, "http://{f}/mcp?a=b", .{
+                f.server.listener.socket.address,
+            }),
+            .auth = &.{.{ .token = "s3cret" }},
+        };
+    }
+
+    fn stop(f: *HttpFixture) void {
+        f.serving.cancel(testing.io) catch {};
+        f.server.listener.deinit(testing.io);
+        f.server.seen.deinit(testing.allocator);
+        f.http.deinit();
+        f.arena.deinit();
+    }
+
+    fn expectSeen(f: *HttpFixture, times: usize, text: []const u8) !void {
+        errdefer std.debug.print("{s}\nin\n{s}\n", .{ text, f.server.seen.items });
+        try testing.expectEqual(times, std.mem.count(u8, f.server.seen.items, text));
+    }
+};
+
+const test_events = "content-type: text/event-stream\r\n";
+const test_discovered = "{\"id\":2,\"result\":{\"resultType\":\"complete\"," ++
+    "\"supportedVersions\":[\"2026-07-28\"],\"_meta\":{\"" ++ field.server ++
+    "\":{\"name\":\"s\",\"version\":\"2\"}}}}";
+
+test "over HTTP: what goes into headers, a stream, and headers learned late" {
+    var f: HttpFixture = undefined;
+    const api = try f.start(&.{
+        .{ .status = 400, .body = "{\"id\":1,\"error\":{\"code\":-32022,\"data\":" ++
+            "{\"supported\":[\"2026-07-28\"]}}}" },
+        .{ .body = test_discovered },
+        .{ .status = 400, .body = "{\"id\":3,\"error\":{\"code\":-32020}}" },
+        .{ .body = "{\"id\":4,\"result\":{\"tools\":[" ++
+            "{\"name\":\"t\",\"inputSchema\":{\"properties\":{" ++
+            "\"a\":{\"type\":\"integer\",\"x-mcp-header\":\"Nr\"}," ++
+            "\"b\":{\"type\":\"string\",\"x-mcp-header\":\"B\"}}}}," ++
+            "{\"name\":\"bad\",\"inputSchema\":{\"items\":{\"x-mcp-header\":\"A\"}}}]}}" },
+        .{ .headers = test_events, .hold = true, .body = ": hi\n\n" ++
+            "data: {\"method\":\"notifications/message\"}\n\n" ++
+            "event: message\ndata: {\"id\":5,\"result\":{\"content\":[]}}\n\n" },
+        .{ .headers = test_events, .body = "data: {\"id\":5,\"result\":{}}\n\n" },
+        .{ .status = 401, .headers = "", .body = "no s3cret\x1b" },
+        .{ .headers = test_events, .hold = true },
+        .{ .body = "{\"id\":9,\"result\":{\"resultType\":\"input_required\"}}" },
+    });
+    defer f.stop();
+    const arena = f.arena.allocator();
+    const c = try connect(testing.allocator, api, .{});
+    defer c.close();
+    try testing.expectEqualStrings("s", c.server.name);
+    const args = .{ .a = 7, .b = "\u{e4}" };
+    try testing.expect(!(try c.call(arena, "t", args, .{})).is_error);
+    try f.expectSeen(1, "mcp-param-Nr: 7\r\n");
+    try f.expectSeen(1, "mcp-param-B: =?base64?w6Q=?=\r\n");
+    try f.expectSeen(2, "mcp-method: tools/call\r\nmcp-name: t\r\n");
+    try f.expectSeen(5, "mcp-protocol-version: 2026-07-28\r\n");
+    try f.expectSeen(5, "authorization: Bearer s3cret\r\n");
+    // A stream that ends without an answer, a refusal, no answer in time, and a question.
+    try testing.expectError(error.Closed, c.call(arena, "t", .{}, .{}));
+    try testing.expectError(error.HttpStatus, c.call(arena, "t", .{}, .{}));
+    try testing.expectEqual(401, c.failure.?.code);
+    try testing.expectEqual(null, std.mem.indexOf(u8, c.failure.?.message, "s3cret"));
+    const brief: CallOptions = .{ .timeout = .fromMilliseconds(50) };
+    try testing.expectError(error.Timeout, c.call(arena, "t", .{}, brief));
+    try testing.expectError(error.InputRequired, c.call(arena, "t", .{}, .{}));
+    // Closing the connection said it.
+    try f.expectSeen(0, "notifications/cancelled");
+}
+
+test "over HTTP before 2026-07-28: a session, opened again when it is lost" {
+    const opened: TestServer.Scripted = .{
+        .headers = test_events ++ "mcp-session-id: one\r\n",
+        .body = "data: {\"id\":2,\"result\":{\"protocolVersion\":\"2025-11-25\"}}\n\n",
+    };
+    const accepted: TestServer.Scripted = .{ .status = 202, .headers = "" };
+    var f: HttpFixture = undefined;
+    const api = try f.start(&.{
+        .{ .body = "{\"id\":1,\"result\":{}}" },
+        opened,
+        accepted,
+        .{ .status = 404, .headers = "", .body = "{\"error\":{\"code\":-32001}}" },
+        .{
+            .headers = "content-type: application/json\r\nmcp-session-id: two\r\n",
+            .body = "{\"id\":4,\"result\":{\"protocolVersion\":\"2025-06-18\"}}",
+        },
+        accepted,
+        .{ .body = "{\"id\":5,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[4]\"}]}}" },
+        .{ .headers = test_events, .hold = true },
+        accepted,
+        accepted,
+    });
+    defer f.stop();
+    const arena = f.arena.allocator();
+    const c = try connect(testing.allocator, api, .{});
+    {
+        defer c.close();
+        const result = try c.call(arena, "t", .{}, .{});
+        try testing.expectEqualDeep(&[_]u8{4}, try result.as([]const u8, arena));
+        const brief: CallOptions = .{ .timeout = .fromMilliseconds(50) };
+        try testing.expectError(error.Timeout, c.call(arena, "t", .{}, brief));
+    }
+    try f.expectSeen(1, "\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":6}");
+    try f.expectSeen(2, "mcp-session-id: one\r\n");
+    try f.expectSeen(5, "mcp-session-id: two\r\n");
+    try f.expectSeen(1, "DELETE /mcp?a=b HTTP/1.1\r\n");
+}
+
+test "over HTTP: credentials do not go over plain http" {
+    var http: std.http.Client = .{ .allocator = testing.allocator, .io = testing.io };
+    defer http.deinit();
+    try testing.expectError(error.InsecureUrl, connect(testing.allocator, .{
+        .client = &http,
+        .base_url = "http://mcp.example/mcp",
+        .auth = &.{.{ .token = "s3cret" }},
+    }, .{}));
+}
