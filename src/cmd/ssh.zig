@@ -132,7 +132,8 @@ pub const command = cli.command(.{
             \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, and id_ed25519; or as
             \\anyone, when the server allows it), run the command after --, and show its output;
             \\termancy ends with the command's exit status (255 when it has none). Keys are
-            \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only. Standard
+            \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only; one with
+            \\a certificate beside it (key-cert.pub) is offered with it first. Standard
             \\input is not sent (as ssh -n). At a terminal, what the server asks (a password, a
             \\code) is asked there; without one, such a login fails. A host not in known_hosts is refused unless
             \\--accept-new, which records it; a changed key is always refused.
@@ -726,9 +727,15 @@ const Remote = struct {
         var defaults: std.ArrayList(keys.PrivateKey) = .empty;
         defer for ([_][]keys.PrivateKey{ identities.items, defaults.items }) |list|
             for (list) |*key| key.wipe();
-        if (flags.identity) |path|
+        var certificates: std.ArrayList([]const u8) = .empty;
+        for (hop.certificate_files) |path| if (!try addCertificate(ctx, path, &certificates))
+            ctx.warn("{s}: no certificate in it", .{path});
+        if (flags.identity) |path| {
+            _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
             try identities.append(ctx.arena, try readLoginKey(ctx, path, flags.passphrase));
+        }
         for (hop.identity_files) |path| {
+            _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
             // As ssh does, one that is not there or will not open is passed over.
             const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => |e| return e,
@@ -744,6 +751,7 @@ const Remote = struct {
             var closed: ?[]const u8 = null;
             for ([_][]const u8{ "id_rsa", "id_ecdsa", "id_ed25519" }) |name| {
                 const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", name });
+                _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
                 const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
                     error.OutOfMemory, error.Canceled => |e| return e,
                     error.FileNotFound => continue,
@@ -780,6 +788,7 @@ const Remote = struct {
             .identities = identities.items,
             .agent = agent,
             .default_identities = defaults.items,
+            .certificates = certificates.items,
             .interactive = if (ctx.interactive and ctx.in != null and ctx.terminal != null)
                 .{ .context = &asker, .answer = Asker.answer }
             else
@@ -830,6 +839,28 @@ const Remote = struct {
         return new;
     }
 };
+
+/// The certificate file `ssh-keygen -s` writes for the key in `path`.
+fn besideKey(ctx: *cli.Context, path: []const u8) ![]const u8 {
+    return std.mem.concat(ctx.arena, u8, &.{ path, "-cert.pub" });
+}
+
+/// Adds the certificate in the file `path` to `list`, if there is one.
+fn addCertificate(
+    ctx: *cli.Context,
+    path: []const u8,
+    list: *std.ArrayList([]const u8),
+) error{ OutOfMemory, Canceled }!bool {
+    const limit: Io.Limit = .limited(1 << 20);
+    const text = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, limit) catch |err|
+        switch (err) {
+            error.OutOfMemory, error.Canceled => |e| return e,
+            else => return false,
+        };
+    const blob = try sys.ssh.certificate.parseLine(ctx.arena, text) orelse return false;
+    try list.append(ctx.arena, blob);
+    return true;
+}
 
 /// Asks at the terminal what a server asks.
 const Asker = struct {

@@ -1,12 +1,13 @@
-//! OpenSSH user certificates (PROTOCOL.certkeys): an Ed25519 key signed by a certificate
-//! authority, for some principals (user names), for a time, under some options, as
-//! `ssh-keygen -s ca -I id -n alice -V +1h key.pub` makes them. A server that trusts the CA
-//! (sshd's `TrustedUserCAKeys`) lets the key in as any of its principals.
+//! OpenSSH user certificates (PROTOCOL.certkeys): a key signed by a certificate authority,
+//! for some principals (user names), for a time, under some options, as `ssh-keygen -s ca
+//! -I id -n alice -V +1h key.pub` makes them. A server that trusts the CA (sshd's
+//! `TrustedUserCAKeys`) lets the key in as any of its principals.
 //!
-//! `parse` reads `ssh-ed25519-cert-v01@openssh.com` blobs; `Certificate.check` does every
-//! check sshd does for a user certificate: its type, a trusted CA (any key kind `keys`
-//! verifies, but not itself a certificate), the CA's signature over the whole certificate,
-//! the user among its principals (an empty list is refused), the validity window, and its
+//! `parse` reads certificates of every key kind `keys` knows (Ed25519, ECDSA, RSA), and
+//! `parseLine` the line of a `-cert.pub` file; `Client` logs in with them, and `Server` lets
+//! them in. `Certificate.check` does every check sshd does for a user certificate: its type,
+//! a trusted CA (any key kind `keys` verifies, but not itself a certificate), the CA's
+//! signature over the whole certificate, the user among its principals (an empty list is refused), the validity window, and its
 //! critical options: `force-command` (returned, for the server to run instead) and
 //! `source-address` (checked); any other critical option refuses the certificate. Its
 //! `permit-agent-forwarding`, `permit-port-forwarding`, and `permit-pty` extensions are
@@ -17,16 +18,19 @@ const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
 
-/// The certificate type this module reads.
-pub const ed25519_cert = "ssh-ed25519-cert-v01@openssh.com";
+/// What a certificate's type (and algorithm) adds to its key's.
+pub const suffix = "-cert-v01@openssh.com";
 
 pub const user_type = 1;
 pub const host_type = 2;
 
 /// A parsed certificate; its slices borrow from the blob.
 pub const Certificate = struct {
-    /// The certified key's blob, as `keys.PublicKey` takes it.
-    key_blob: [51]u8,
+    /// The certified key's blob, as `keys.PublicKey` takes it; see `key`. Large enough for
+    /// RSA keys of 8192 bits, the largest `keys` verifies with.
+    key_blob: [1100]u8,
+    key_blob_len: usize,
+    key_kind: keys.PublicKey.Kind,
     serial: u64,
     /// `user_type` or `host_type`.
     type: u32,
@@ -52,7 +56,7 @@ pub const Certificate = struct {
 
     /// The certified key; borrows `c`.
     pub fn key(c: *const Certificate) keys.PublicKey {
-        return .{ .blob = &c.key_blob, .kind = .ed25519 };
+        return .{ .blob = c.key_blob[0..c.key_blob_len], .kind = c.key_kind };
     }
 
     /// Checks the certificate for a login as `user`; see the module's description.
@@ -150,20 +154,25 @@ pub const CheckError = error{
     Malformed,
 };
 
-/// Reads an `ssh-ed25519-cert-v01@openssh.com` blob.
+/// Reads a certificate's blob; an error.UnsupportedKey for a plain key's.
 pub fn parse(blob: []const u8) keys.Error!Certificate {
     var r: wire.Reader = .init(blob);
-    if (!std.mem.eql(u8, try r.string(), ed25519_cert)) return error.UnsupportedKey;
+    const kind = try r.string();
+    if (!std.mem.endsWith(u8, kind, suffix)) return error.UnsupportedKey;
+    const plain = kind[0 .. kind.len - suffix.len];
     _ = try r.string(); // nonce
-    const pk = try r.string();
-    if (pk.len != 32) return error.InvalidKey;
+    // The key: its fields as in its own blob, one string for Ed25519 and two for the rest.
+    const start = r.index;
+    _ = try r.string();
+    if (!std.mem.eql(u8, plain, "ssh-ed25519")) _ = try r.string();
+    const fields = blob[start..r.index];
     var c: Certificate = undefined;
-    var b: [51]u8 = undefined;
-    std.mem.writeInt(u32, b[0..4], 11, .big);
-    @memcpy(b[4..15], "ssh-ed25519");
-    std.mem.writeInt(u32, b[15..19], 32, .big);
-    @memcpy(b[19..51], pk);
-    c.key_blob = b;
+    c.key_blob_len = 4 + plain.len + fields.len;
+    if (c.key_blob_len > c.key_blob.len) return error.UnsupportedKey;
+    std.mem.writeInt(u32, c.key_blob[0..4], @intCast(plain.len), .big);
+    @memcpy(c.key_blob[4..][0..plain.len], plain);
+    @memcpy(c.key_blob[4 + plain.len ..][0..fields.len], fields);
+    c.key_kind = (try keys.PublicKey.parse(c.key_blob[0..c.key_blob_len])).kind;
     c.serial = try int64(&r);
     c.type = try r.int();
     c.key_id = try r.string();
@@ -178,6 +187,21 @@ pub fn parse(blob: []const u8) keys.Error!Certificate {
     c.signature = try r.string();
     if (!r.done()) return error.InvalidKey;
     return c;
+}
+
+/// The certificate in `line` (`type base64 [comment]`, as `ssh-keygen -s` writes a
+/// `-cert.pub` file), as the blob `parse` takes; null when there is none.
+pub fn parseLine(arena: std.mem.Allocator, line: []const u8) std.mem.Allocator.Error!?[]u8 {
+    var fields = std.mem.tokenizeAny(u8, line, " \t\r\n");
+    const kind = fields.next() orelse return null;
+    const data = fields.next() orelse return null;
+    const base64 = std.base64.standard.Decoder;
+    const blob = try arena.alloc(u8, base64.calcSizeForSlice(data) catch return null);
+    base64.decode(blob, data) catch return null;
+    _ = parse(blob) catch return null;
+    var r: wire.Reader = .init(blob);
+    if (!std.mem.eql(u8, r.string() catch return null, kind)) return null;
+    return blob;
 }
 
 fn int64(r: *wire.Reader) wire.Error!u64 {
@@ -254,7 +278,7 @@ pub fn buildForTest(
 ) ![]u8 {
     var b: wire.Builder = .init(gpa);
     errdefer b.deinit();
-    try b.string(ed25519_cert);
+    try b.string("ssh-ed25519" ++ suffix);
     try b.string("nonce-nonce-nonce-nonce-nonce-32");
     const blob = subject.publicBlob();
     try b.string(blob[19..51]);
@@ -294,6 +318,33 @@ fn testKey(seed: u8) keys.KeyPair {
     return .fromSeed(@splat(seed));
 }
 
+/// User certificates `ssh-keygen -s testdata/ecdsa256 -I id -n gil` made for the keys in
+/// `keys.test_keys`, in its order. For tests.
+pub const test_certificates = [_][]const u8{
+    @embedFile("testdata/ecdsa256-cert.pub"),
+    @embedFile("testdata/ecdsa384-cert.pub"),
+    @embedFile("testdata/rsa2048-cert.pub"),
+};
+
+test "certificates ssh-keygen made for ECDSA and RSA keys" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
+    for (keys.test_keys, test_certificates) |pair, line| {
+        const blob = (try parseLine(arena, line)).?;
+        const c = try parse(blob);
+        const public = (try keys.parseLine(arena, pair.public)).?.key;
+        try testing.expect(c.key().eql(public));
+        try testing.expectEqual(public.kind, c.key_kind);
+        _ = try c.check(.{ .trusted_cas = &.{authority}, .user = "gil", .now = 1 });
+        // Cut short, it is no certificate.
+        try testing.expectError(error.Malformed, parse(blob[0 .. blob.len - 1]));
+        try testing.expectError(error.UnsupportedKey, parse(public.blob));
+        try testing.expectEqual(null, try parseLine(arena, pair.public));
+    }
+}
+
 test "a user certificate: accepted for its principals, in its window, from its CA" {
     const gpa = testing.allocator;
     const authority = testKey(1);
@@ -309,7 +360,7 @@ test "a user certificate: accepted for its principals, in its window, from its C
     });
     defer gpa.free(blob);
     const c = try parse(blob);
-    try testing.expectEqualSlices(u8, &user_key.publicBlob(), &c.key_blob);
+    try testing.expectEqualSlices(u8, &user_key.publicBlob(), c.key().blob);
     try testing.expectEqualStrings("test-id", c.key_id);
     try testing.expectEqual(7, c.serial);
     const checked = try c.check(.{ .trusted_cas = &trusted, .user = "alice", .now = 150 });

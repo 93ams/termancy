@@ -370,7 +370,8 @@ const Connection = struct {
         const blob = try r.string();
         var cert: ?certificate.Certificate = null;
         var checked: certificate.Checked = .{};
-        if (std.mem.eql(u8, algorithm, certificate.ed25519_cert)) {
+        const certified = std.mem.endsWith(u8, algorithm, certificate.suffix);
+        if (certified) {
             if (conn.config.trusted_user_cas.len == 0) return false;
             cert = certificate.parse(blob) catch return false;
             checked = cert.?.check(.{
@@ -383,7 +384,8 @@ const Connection = struct {
         const check = conn.config.public_key;
         if (cert == null and check == null) return false;
         const key = if (cert) |*c| c.key() else keys.PublicKey.parse(blob) catch return false;
-        if (cert == null and !key.signsAs(algorithm)) return false;
+        const suffix_len = if (certified) certificate.suffix.len else 0;
+        if (!key.signsAs(algorithm[0 .. algorithm.len - suffix_len])) return false;
         if (!signed) {
             if (cert == null and !check.?(conn.config.context, user, key)) return false;
             var b: wire.Builder = .init(conn.gpa);

@@ -6,7 +6,8 @@
 //! (`ssh -L`), and reaches further servers through it (`ssh -J`, `connectThrough`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
-//! `default_identities`; RSA keys sign with SHA-2 only.
+//! `default_identities`; RSA keys sign with SHA-2 only. A key with a certificate among
+//! `certificates` is offered with it first.
 //!
 //! ```zig
 //! var client = try sys.ssh.Client.connect(gpa, io, stream, .{
@@ -26,6 +27,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
+const certificate = @import("certificate.zig");
 const transport_layer = @import("transport.zig");
 const connection = @import("connection.zig");
 const Agent = @import("Agent.zig");
@@ -77,6 +79,10 @@ pub const Config = struct {
     agent: ?*Agent = null,
     /// The keys tried after the agent's (as OpenSSH tries `~/.ssh/id_rsa` and its kin).
     default_identities: []const keys.PrivateKey = &.{},
+    /// User certificates (blobs, as `certificate.parse` takes them) for the keys above and
+    /// below and the agent's: each is offered with the key it is for, before the plain key.
+    /// Those the agent holds itself are offered too.
+    certificates: []const []const u8 = &.{},
     /// The ssh-agent socket to forward, as `ssh -A` does, for sessions that ask with
     /// `Session.forwardAgent`; null refuses the server's every agent connection. Unix
     /// sockets only (not Windows' agent pipe).
@@ -411,7 +417,10 @@ const Login = struct {
     }
 
     /// What signs: a private key here, or the agent that holds it.
-    const Signer = union(enum) { key: *const keys.PrivateKey, agent: *Agent };
+    const Signer = union(enum) {
+        key: *const keys.PrivateKey,
+        agent: struct { agent: *Agent, blob: []const u8 },
+    };
 
     fn publicKeys(l: *Login) Error!bool {
         const config = l.config;
@@ -425,7 +434,7 @@ const Login = struct {
     fn privateKey(l: *Login, key: *const keys.PrivateKey) Error!bool {
         const blob = try key.publicBlob(l.c.gpa);
         defer l.c.gpa.free(blob);
-        return l.publicKey(blob, .{ .key = key });
+        return l.withCertificates(blob, .{ .key = key });
     }
 
     /// Tries each key the agent holds; an agent that fails is passed over.
@@ -440,14 +449,19 @@ const Login = struct {
         while (it.next() catch null) |id|
             try blobs.append(arena, try arena.dupe(u8, id.blob));
         for (blobs.items) |blob|
-            if (try l.publicKey(blob, .{ .agent = agent })) return true;
+            if (try l.withCertificates(blob, .{ .agent = .{ .agent = agent, .blob = blob } }))
+                return true;
         return false;
     }
 
-    /// Logs in with the key `blob`, if the server takes public keys, and this one.
-    fn publicKey(l: *Login, blob: []const u8, signer: Signer) Error!bool {
-        const key = keys.PublicKey.parse(blob) catch return false;
-        return l.offer(blob, l.signatureAlgorithm(key) orelse return false, signer);
+    /// Logs in with the key `blob`, or first with a certificate for it.
+    fn withCertificates(l: *Login, blob: []const u8, signer: Signer) Error!bool {
+        for (l.config.certificates) |cert_blob| {
+            const cert = certificate.parse(cert_blob) catch continue;
+            if (!std.mem.eql(u8, cert.key().blob, blob)) continue;
+            if (try l.offer(cert_blob, signer)) return true;
+        }
+        return l.offer(blob, signer);
     }
 
     /// What to sign with: the key's own algorithm, or for RSA, which has several, one the
@@ -461,16 +475,26 @@ const Login = struct {
         return null;
     }
 
-    /// Asks first, so that a key is used (and an agent asks its user) only when the server
+    /// Logs in with `blob`, a key or a user certificate, if the server takes public keys, and
+    /// this one. Asks first, so that a key is used (and an agent asks its user) only when the server
     /// would take it.
-    fn offer(l: *Login, blob: []const u8, algorithm: []const u8, signer: Signer) Error!bool {
+    fn offer(l: *Login, blob: []const u8, signer: Signer) Error!bool {
         if (!l.methods.publickey) return false;
         const c = l.c;
+        const cert = certificate.parse(blob) catch null;
+        if (cert) |*parsed| if (parsed.type != certificate.user_type) return false;
+        const public = if (cert) |*parsed|
+            parsed.key()
+        else
+            keys.PublicKey.parse(blob) catch return false;
+        const algorithm = l.signatureAlgorithm(public) orelse return false;
         var b = try l.request("publickey");
         defer l.free(&b);
         const flag = b.list.items.len;
         try b.boolean(false);
-        try b.string(algorithm);
+        try b.int(@intCast(algorithm.len + if (cert != null) certificate.suffix.len else 0));
+        try b.raw(algorithm);
+        if (cert != null) try b.raw(certificate.suffix);
         try b.string(blob);
         try c.transport.send(b.bytes());
         switch ((try l.answer(msg.userauth_pk_ok))[0]) {
@@ -491,7 +515,7 @@ const Login = struct {
                 defer c.gpa.free(signature);
                 try b.string(signature);
             },
-            .agent => |agent| try b.string(agent.signAs(blob, data.bytes(), algorithm) catch
+            .agent => |a| try b.string(a.agent.signAs(a.blob, data.bytes(), algorithm) catch
                 return false),
         }
         try c.transport.send(b.bytes());

@@ -12,9 +12,9 @@
 //!
 //! Followed: `Host` patterns with `!`, `Match` (`all`, `host`, `originalhost`, `user`,
 //! `localuser`, `canonical`, each with `!`), `Include`, `HostName`, `User`, `Port`,
-//! `IdentityFile`, `IdentitiesOnly`, `UserKnownHostsFile`, `StrictHostKeyChecking`, and
-//! `ProxyJump`; the first value given wins, except that every `IdentityFile` counts. The
-//! tokens `%h %n %p %r %u %d %%` are expanded, and a leading `~/`.
+//! `IdentityFile`, `CertificateFile`, `IdentitiesOnly`, `UserKnownHostsFile`,
+//! `StrictHostKeyChecking`, and `ProxyJump`; the first value given wins, except that every
+//! `IdentityFile` and `CertificateFile` counts. The tokens `%h %n %p %r %u %d %%` are expanded, and a leading `~/`.
 //!
 //! What would send the connection another way and cannot be followed is `error.Unsupported`,
 //! with `Query.problem` saying what and where: `ProxyCommand`, `CanonicalizeHostname`, a
@@ -72,6 +72,8 @@ pub const Host = struct {
     user: []const u8,
     /// The keys to log in with, in order; empty when the file names none.
     identity_files: []const []const u8,
+    /// The certificates (`-cert.pub` files) to log in with, for keys here or of the agent's.
+    certificate_files: []const []const u8 = &.{},
     /// Use no key of the agent's that is not in `identity_files`.
     identities_only: bool,
     /// The `known_hosts` files; null when the file does not say, empty for `none`.
@@ -185,6 +187,7 @@ const Parser = struct {
     user: ?[]const u8 = null,
     port: ?u16 = null,
     identity_files: std.ArrayList(Placed) = .empty,
+    certificate_files: std.ArrayList(Placed) = .empty,
     identities_only: ?bool = null,
     known_hosts_files: ?[]const []const u8 = null,
     known_hosts_at: Problem = .{},
@@ -290,6 +293,7 @@ const Parser = struct {
             user,
             port,
             identityfile,
+            certificatefile,
             identitiesonly,
             userknownhostsfile,
             stricthostkeychecking,
@@ -314,10 +318,12 @@ const Parser = struct {
                 if (n == 0) return p.fail(error.InvalidConfig, spelled);
                 if (p.port == null) p.port = n;
             },
-            .identityfile => {
+            .identityfile, .certificatefile => {
                 const v = try p.word(spelled, rest);
-                for (p.identity_files.items) |have| if (std.mem.eql(u8, have.path, v)) return;
-                try p.identity_files.append(p.arena, .{ .path = v, .at = p.here(spelled) });
+                const list =
+                    if (known == .identityfile) &p.identity_files else &p.certificate_files;
+                for (list.items) |have| if (std.mem.eql(u8, have.path, v)) return;
+                try list.append(p.arena, .{ .path = v, .at = p.here(spelled) });
             },
             .identitiesonly => {
                 const v = parseBool(try p.word(spelled, rest)) orelse
@@ -519,6 +525,18 @@ const Parser = struct {
         return out.items;
     }
 
+    fn expandFiles(p: *Parser, files: []const Placed, tokens: Tokens) Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (files) |entry| {
+            if (std.ascii.eqlIgnoreCase(entry.path, "none")) continue;
+            p.path = entry.at.path;
+            p.line = entry.at.line;
+            const path = try p.tilde(entry.at.option, entry.path);
+            try out.append(p.arena, try p.expand(entry.at.option, path, tokens));
+        }
+        return out.items;
+    }
+
     fn finish(p: *Parser) Error!Host {
         const q = p.query;
         const hostname = try std.ascii.allocLowerString(p.arena, p.hostname orelse q.host);
@@ -535,14 +553,8 @@ const Parser = struct {
         else
             q.local_user;
         tokens.r = user;
-        var identities: std.ArrayList([]const u8) = .empty;
-        for (p.identity_files.items) |entry| {
-            if (std.ascii.eqlIgnoreCase(entry.path, "none")) continue;
-            p.path = entry.at.path;
-            p.line = entry.at.line;
-            const path = try p.tilde(entry.at.option, entry.path);
-            try identities.append(p.arena, try p.expand(entry.at.option, path, tokens));
-        }
+        const identities = try p.expandFiles(p.identity_files.items, tokens);
+        const certificates = try p.expandFiles(p.certificate_files.items, tokens);
         var known: ?[]const []const u8 = null;
         if (p.known_hosts_files) |list| {
             const at = p.known_hosts_at;
@@ -563,7 +575,8 @@ const Parser = struct {
             .hostname = hostname,
             .port = port,
             .user = user,
-            .identity_files = identities.items,
+            .identity_files = identities,
+            .certificate_files = certificates,
             .identities_only = p.identities_only orelse false,
             .known_hosts_files = known,
             .strict_host_key_checking = p.strict orelse .ask,
@@ -725,7 +738,6 @@ const harmless = [_][]const u8{
 
 /// Options that change nothing when they are off (`no`, `none`).
 const harmless_off = [_][]const u8{
-    "certificatefile",
     "forwardagent",
     "localcommand",
     "nohostauthenticationforlocalhost",
@@ -751,6 +763,8 @@ test "blocks, the first value, tokens, and what is not followed" {
         \\  User=ops # trailing
         \\  IdentityFile ~/.ssh/%h-%p-%r
         \\  IdentityFile "%d/a key"
+        \\  CertificateFile ~/%h-cert.pub
+        \\  CertificateFile none
         \\  IdentitiesOnly yes
         \\  UserKnownHostsFile ~/.ssh/kh /etc/%u%%
         \\  StrictHostKeyChecking accept-new
@@ -771,6 +785,8 @@ test "blocks, the first value, tokens, and what is not followed" {
     try testing.expectEqual(3, h.identity_files.len);
     try testing.expectEqualStrings("/home/ann/.ssh/db-1.internal-2200-ops", h.identity_files[0]);
     try testing.expectEqualStrings("/home/ann/a key", h.identity_files[1]);
+    try testing.expectEqual(1, h.certificate_files.len);
+    try testing.expectEqualStrings("/home/ann/db-1.internal-cert.pub", h.certificate_files[0]);
     try testing.expect(h.identities_only);
     try testing.expectEqualStrings("/etc/ann%", h.known_hosts_files.?[1]);
     try testing.expectEqual(.accept_new, h.strict_host_key_checking);
@@ -781,7 +797,7 @@ test "blocks, the first value, tokens, and what is not followed" {
     try testing.expectEqual(2, h.ignored.len);
     var buffer: [64]u8 = undefined;
     try testing.expectEqualStrings(
-        "config:11: HostKeyAlias",
+        "config:13: HostKeyAlias",
         try std.fmt.bufPrint(&buffer, "{f}", .{h.ignored[0]}),
     );
     const old = try resolveText(arena, text, testQuery("db-old"));

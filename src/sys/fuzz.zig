@@ -700,6 +700,7 @@ fn fuzzCertificate(_: void, smith: *testing.Smith) anyerror!void {
     defer testing.allocator.free(blob);
     const cert = certificate.parse(blob) catch return;
     try testing.expect(cert.signed.len <= blob.len);
+    try testing.expect(cert.key().blob.len <= blob.len);
     var principals = cert.principals();
     while (principals.next() catch null) |_| {}
 }
@@ -711,7 +712,9 @@ test "fuzz: OpenSSH certificates" {
     const seed = try certificate.buildForTest(a, hostKey(), .fromSeed(@splat(4)), .{
         .critical = &.{.{ "force-command", "true" }},
     });
-    try fuzzWith(fuzzCertificate, &.{seed});
+    const rsa = (try certificate.parseLine(a, certificate.test_certificates[2])).?;
+    const ecdsa = (try certificate.parseLine(a, certificate.test_certificates[1])).?;
+    try fuzzWith(fuzzCertificate, &.{ seed, rsa, ecdsa });
 }
 
 /// The old file every patch below is applied to.

@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const testing = std.testing;
 const keys = @import("keys.zig");
+const certificate = @import("certificate.zig");
 const known_hosts = @import("known_hosts.zig");
 const Server = @import("Server.zig");
 const Client = @import("Client.zig");
@@ -690,13 +691,15 @@ const FakeAgent = struct {
     held: [2]keys.PrivateKey,
     /// Signs with RSA keys as agents did before OpenSSH 7.2, whatever the flags say.
     old: bool = false,
+    /// A certificate it holds for the first key.
+    certificate: ?[]const u8 = null,
     listener: Io.net.Server,
     signed: usize = 0,
 
     fn serve(a: *FakeAgent) void {
         const stream = a.listener.accept(testing.io) catch return;
         defer stream.close(testing.io);
-        var in_buffer: [1024]u8 = undefined;
+        var in_buffer: [4096]u8 = undefined;
         var out_buffer: [1024]u8 = undefined;
         var r = stream.reader(testing.io, &in_buffer);
         var w = stream.writer(testing.io, &out_buffer);
@@ -710,7 +713,11 @@ const FakeAgent = struct {
         switch (body[0]) {
             Agent.msg.request_identities => {
                 try b.byte(Agent.msg.identities_answer);
-                try b.int(1 + a.held.len);
+                try b.int(@intCast(1 + a.held.len + @intFromBool(a.certificate != null)));
+                if (a.certificate) |blob| {
+                    try b.string(blob);
+                    try b.string("a certificate");
+                }
                 var rsa: wire.Builder = .init(testing.allocator);
                 defer rsa.deinit();
                 try rsa.string("ssh-rsa");
@@ -733,7 +740,8 @@ const FakeAgent = struct {
                 for (&a.held) |*key| {
                     const own = try key.publicBlob(testing.allocator);
                     defer testing.allocator.free(own);
-                    if (!std.mem.eql(u8, blob, own)) continue;
+                    const certified = if (a.certificate) |c| std.mem.eql(u8, blob, c) else false;
+                    if (!certified and !std.mem.eql(u8, blob, own)) continue;
                     a.signed += 1;
                     try b.byte(Agent.msg.sign_response);
                     const algorithm = if (key.* != .rsa)
@@ -864,6 +872,64 @@ test "ECDSA and RSA keys log in, from files and from the agent, never with SHA-1
         if (old) {
             try testing.expectError(error.AuthenticationFailed, connected);
         } else (try connected).close();
+        try testing.expectEqual(1, agent.signed);
+    }
+}
+
+test "user certificates log in: for the keys of files and of the agent, and the agent's own" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
+    // No plain key gets in here.
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .trusted_user_cas = &.{authority},
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    var certificates: [certificate.test_certificates.len][]const u8 = undefined;
+    for (&certificates, certificate.test_certificates) |*blob, line|
+        blob.* = (try certificate.parseLine(arena, line)).?;
+    for (certificates, 0..) |_, i| {
+        const key = try testKey(arena, i);
+        const alone: Client.Config =
+            .{ .user = "gil", .identity = key, .verify_host_key = trust };
+        try testing.expectError(error.AuthenticationFailed, f.connect(alone));
+        var certified = alone;
+        certified.certificates = &certificates;
+        (try f.connect(certified)).close();
+        certified.user = "eve"; // not a principal
+        try testing.expectError(error.AuthenticationFailed, f.connect(certified));
+    }
+
+    // shortcut: an abstract socket keeps the test off the file system; Linux only.
+    if (builtin.os.tag != .linux) return;
+    for ([_]bool{ false, true }) |held| {
+        var name: [32]u8 = undefined;
+        const unique = .{ testing.random_seed, held };
+        const sock = try std.fmt.bufPrint(&name, "\x00termancy-cert-{x}-{}", unique);
+        const address: Io.net.UnixAddress = try .init(sock);
+        var agent: FakeAgent = .{
+            .held = .{ try testKey(arena, 2), .{ .ed25519 = agentKey(22) } },
+            .certificate = if (held) certificates[2] else null,
+            .listener = try address.listen(testing.io, .{}),
+        };
+        defer agent.listener.deinit(testing.io);
+        var serving = try testing.io.concurrent(FakeAgent.serve, .{&agent});
+        defer serving.cancel(testing.io);
+        const a = try Agent.connect(testing.allocator, testing.io, sock);
+        defer a.close();
+        (try f.connect(.{
+            .user = "gil",
+            .agent = a,
+            .certificates = if (held) &.{} else &certificates,
+            .verify_host_key = trust,
+        })).close();
         try testing.expectEqual(1, agent.signed);
     }
 }
