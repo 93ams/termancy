@@ -546,19 +546,23 @@ pub fn build(b: *std.Build) void {
         .dependOn(&install_coverage.step);
 
     // The fuzzer's coverage instrumentation needs LLVM; without --fuzz this replays the
-    // corpora like `unit` does. The fuzz tests are in each library's `fuzz.zig`; `cli`'s and
-    // the tape parser's are test roots of their own, which `unit` runs too. ReleaseSafe: many
-    // more runs a second than Debug, with the same safety checks.
+    // corpora like `unit` does. The fuzz tests are in each library's `fuzz.zig`; `cli`'s, the
+    // tape parser's, and those of `termancy trace` are test roots of their own, which `unit`
+    // runs too. ReleaseSafe: many more runs a second than Debug, with the same safety checks.
     const fuzz = b.step("fuzz", "Fuzz the parsers of untrusted input (--fuzz, or --fuzz=100K)");
-    const tape_test_root: std.Build.Module.CreateOptions = .{
-        .root_source_file = b.path("src/cmd/record/fuzz.zig"),
-        .target = target,
-        .optimize = optimize,
-    };
-    const tape_tests = b.addTest(.{ .root_module = b.createModule(tape_test_root) });
-    unit.dependOn(&b.addRunArtifact(tape_tests).step);
-    var tape_fuzz_root = tape_test_root;
-    tape_fuzz_root.optimize = .ReleaseSafe;
+    var program_fuzz: [2]*std.Build.Module = undefined;
+    const program_roots = [_][]const u8{ "src/cmd/record/fuzz.zig", "src/cmd/trace/fuzz.zig" };
+    for (program_roots, &program_fuzz) |path, *module| {
+        var root: std.Build.Module.CreateOptions = .{
+            .root_source_file = b.path(path),
+            .target = target,
+            .optimize = optimize,
+        };
+        const tests = b.addTest(.{ .root_module = b.createModule(root) });
+        unit.dependOn(&b.addRunArtifact(tests).step);
+        root.optimize = .ReleaseSafe;
+        module.* = b.createModule(root);
+    }
     const safe = modules(b, target, .ReleaseSafe, false, build_options);
     const mcp_tests = b.addTest(.{ .root_module = cliFuzz(b, host, target, optimize) });
     unit.dependOn(&b.addRunArtifact(mcp_tests).step);
@@ -566,7 +570,8 @@ pub fn build(b: *std.Build) void {
         safe.libs[library("term")],
         safe.libs[library("cfg")],
         safe.libs[library("sys")],
-        b.createModule(tape_fuzz_root),
+        program_fuzz[0],
+        program_fuzz[1],
         cliFuzz(b, safe, target, .ReleaseSafe),
     }) |module| {
         const fuzz_tests = b.addTest(.{ .root_module = module, .use_llvm = true });

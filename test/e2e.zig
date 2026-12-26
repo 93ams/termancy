@@ -1673,6 +1673,40 @@ const cases = [_]Case{
         .status = 3,
     },
 
+    // trace
+    .{
+        .name = "trace prints a file's spans as a tree",
+        .args = &.{ "trace", "-" },
+        .stdin = trace_line ++ "\n",
+        .stdout = trace_text,
+    },
+    .{
+        .name = "trace -o jsonl writes what it read, safe to print",
+        .args = &.{ "trace", "-o", "jsonl", "-" },
+        .stdin = trace_line ++ "\nnot json\n",
+        .stdout = trace_line ++ "\n",
+        .stderr = "termancy: warning: -: lines that are not OTLP in JSON left out: 1\n",
+    },
+    .{
+        .name = "trace of a file without spans",
+        .args = &.{ "trace", "termancy.toml" },
+        .stderr = "termancy: termancy.toml: no spans of OTLP's JSON form in it\n",
+        .status = 1,
+    },
+    .{
+        .name = "trace of nothing",
+        .args = &.{"trace"},
+        .stderr = "termancy: give a file, or the command to run after --\n" ++
+            "Run 'termancy trace --help' for usage.\n",
+        .status = 2,
+    },
+    .{
+        .name = "trace of a command that is not there",
+        .args = &.{ "trace", "--", "termancy-e2e-none" },
+        .stderr = "termancy: termancy-e2e-none: command not found\n",
+        .status = 127,
+    },
+
     // dirs, info, update, release, passkey
     .{
         .name = "dirs on any OS",
@@ -1801,6 +1835,7 @@ const cases = [_]Case{
             "freeze\tMake images of code and terminal output (freeze)\n" ++
             "record\tRecord terminal sessions from tapes, as GIFs and more (vhs, asciinema)\n" ++
             "explain\tExplain the escape sequences in a program's output\n" ++
+            "trace\tShow where a run spent its time, from its OpenTelemetry spans\n" ++
             "serve\tServe a terminal program over SSH (wish) or the web (ttyd)\n" ++
             "ssh\tSSH: run commands remotely; keys: make, show, back up as words, sign, verify\n" ++
             "passkey\tSign in with a passkey or security key, or create one, from a script\n" ++
@@ -1970,6 +2005,30 @@ const linux_cases = [_]Case{
     },
 };
 
+/// Two spans as `termancy trace -o jsonl` writes them, and as it prints them.
+const trace_line =
+    \\{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":
+++
+    \\{"stringValue":"app"}}]},"scopeSpans":[{"spans":[
+++
+    \\{"traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203332",
+++
+    \\"parentSpanId":"b7ad6b7169203331","name":"in\u001b[2J","startTimeUnixNano":"1005000000",
+++
+    \\"endTimeUnixNano":"1010000000","status":{"code":2,"message":"no"}},
+++
+    \\{"traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331",
+++
+    \\"name":"whole","startTimeUnixNano":"1000000000","endTimeUnixNano":"1010000000"}]}]}]}
+;
+const trace_text =
+    \\trace 0af7651916cd43dd8448eb211c80319c: 2 spans, 1 failed, 10.0ms
+    \\   TOTAL     SELF
+    \\  10.0ms   5.00ms |████████████████████████| whole [app]
+    \\  5.00ms   5.00ms |            ████████████|   in�[2J failed: no
+    \\
+;
+
 /// Cases naming POSIX paths.
 const posix_cases = [_]Case{
     .{
@@ -1992,6 +2051,7 @@ pub fn addCases(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.St
     addShellCompletion(b, exe, step);
     addServiceChecks(b, exe, step);
     addDocumentTests(b, exe, step);
+    addTraceCheck(b, exe, step);
 }
 
 /// The `console` blocks of docs/termancy.md, and termancy's own command line compared with
@@ -2022,6 +2082,31 @@ fn addDocumentTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Buil
     compat.expectStdOutEqual("0 breaking, 0 warnings, 0 added\n");
     compat.expectExitCode(0);
     step.dependOn(&compat.step);
+}
+
+/// `termancy trace` with a command that sends its spans, by curl: they are on standard
+/// output alone, and the command's status is the status.
+fn addTraceCheck(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step) void {
+    if (builtin.os.tag == .windows) return;
+    const sh = b.findProgram(.{ .names = &.{"sh"} }) orelse return;
+    const curl = b.findProgram(.{ .names = &.{"curl"} }) orelse return;
+    const run = std.Build.Step.Run.create(b, "e2e: trace runs a command");
+    run.addArgs(&.{
+        sh,   "-c",
+        \\curl=$2 spans=$3 "$1" trace -- sh -c 'echo hello
+        \\"$curl" -sS --data-binary "$spans" -H "content-type: application/json" \
+        \\    "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/traces"
+        \\exit 3'
+        \\echo "status $?"
+        ,
+        "sh",
+    });
+    run.addArtifactArg(exe);
+    run.addArgs(&.{ curl, trace_line });
+    run.expectStdOutEqual(trace_text ++ "status 3\n");
+    run.expectStdErrEqual("hello\n{}");
+    run.expectExitCode(0);
+    step.dependOn(&run.step);
 }
 
 /// The definitions `termancy service show` writes, checked by the tools that read them:

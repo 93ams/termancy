@@ -158,7 +158,8 @@ fn startJob(ctx: *cli.Context, caught: bool, size: tui.Size) !Job {
     const keys = try Io.File.stdin().isTty(io);
     if (comptime builtin.os.tag != .windows and Pty.supported) pty: {
         if (try unrunnable(ctx.arena, io, ctx.environ, ctx.args[0])) |status| {
-            return spawnFailed(ctx, if (status == 127) error.FileNotFound else error.AccessDenied);
+            const why = if (status == 127) error.FileNotFound else error.AccessDenied;
+            return spawnFailed(ctx, ctx.args[0], why);
         }
         const stdin: ?Io.File = if (!keys)
             Io.File.stdin()
@@ -174,7 +175,7 @@ fn startJob(ctx: *cli.Context, caught: bool, size: tui.Size) !Job {
             .pipe_stderr = true,
         }) catch |err| switch (err) {
             error.PtyUnavailable => break :pty,
-            error.SpawnFailed => return spawnFailed(ctx, error.AccessDenied),
+            error.SpawnFailed => return spawnFailed(ctx, ctx.args[0], error.AccessDenied),
             error.OutOfMemory => return error.OutOfMemory,
         };
     }
@@ -182,7 +183,7 @@ fn startJob(ctx: *cli.Context, caught: bool, size: tui.Size) !Job {
         .stdin = if (keys) .ignore else .inherit,
         .stdout = if (caught) .pipe else .inherit,
         .stderr = .pipe,
-    }) catch |err| return spawnFailed(ctx, err);
+    }) catch |err| return spawnFailed(ctx, ctx.args[0], err);
 }
 
 /// Why a shell could not run `name`, before trying: 127 when it is missing, 126 when it
@@ -203,7 +204,8 @@ fn unrunnable(
 /// stopping it.
 fn runPlain(ctx: *cli.Context, flags: Flags) !void {
     const io = ctx.io;
-    var job = Job.spawn(ctx.gpa, io, ctx.args, .{}) catch |err| return spawnFailed(ctx, err);
+    var job = Job.spawn(ctx.gpa, io, ctx.args, .{}) catch |err|
+        return spawnFailed(ctx, ctx.args[0], err);
     defer job.deinit();
     const child = &job.process.child;
     if (flags.timeout.ns == 0) return exitWith(ctx, try waitStatus(child, io));
@@ -241,14 +243,18 @@ const SpawnFailure = cli.Context.Exit || std.process.SpawnError || Io.Writer.Err
 
 /// Reports a command that could not start: 127 when it is not found, 126 when it cannot
 /// run, as sh(1) does.
-fn spawnFailed(ctx: *cli.Context, err: std.process.SpawnError) SpawnFailure {
+pub fn spawnFailed(
+    ctx: *cli.Context,
+    name: []const u8,
+    err: std.process.SpawnError,
+) SpawnFailure {
     switch (err) {
         error.FileNotFound => {
-            try ctx.err.print("{s}: {s}: command not found\n", .{ ctx.app_name, ctx.args[0] });
+            try ctx.err.print("{s}: {s}: command not found\n", .{ ctx.app_name, name });
             return ctx.exit(127);
         },
         error.AccessDenied, error.PermissionDenied => {
-            try ctx.err.print("{s}: {s}: permission denied\n", .{ ctx.app_name, ctx.args[0] });
+            try ctx.err.print("{s}: {s}: permission denied\n", .{ ctx.app_name, name });
             return ctx.exit(126);
         },
         else => |e| return e,
@@ -256,7 +262,7 @@ fn spawnFailed(ctx: *cli.Context, err: std.process.SpawnError) SpawnFailure {
 }
 
 /// Ends with the command's `status`.
-fn exitWith(ctx: *cli.Context, status: u8) !void {
+pub fn exitWith(ctx: *cli.Context, status: u8) !void {
     switch (status) {
         0 => {},
         1 => return error.CommandFailed,
