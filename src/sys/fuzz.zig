@@ -1097,7 +1097,11 @@ fn fuzzRuns(_: void, smith: *testing.Smith) anyerror!void {
     const text = try take(smith);
     defer testing.allocator.free(text);
     for ([_]service.Os{ .linux, .macos, .windows }) |os| {
-        _ = service.parseRuns(os, .{ .term = .{ .exited = 0 }, .stdout = @constCast(text), .stderr = &.{} });
+        _ = service.parseRuns(os, .{
+            .term = .{ .exited = 0 },
+            .stdout = @constCast(text),
+            .stderr = &.{},
+        });
     }
 }
 

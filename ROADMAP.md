@@ -106,8 +106,8 @@ coverage-guided fuzzing of the `cfg` parsers, in-place edits, reformatting, and 
 (`zig build fuzz --fuzz`, with the corpus and regressions replayed by every test run; it
 has found a dotenv bug and two in YAML reformatting, and the decode property found strict
 decoding rejecting renamed keys), the release
-pipeline (`.github/workflows/release.yml` with `termancy release` for signatures and
-manifests), the API stability policy ([docs/stability.md](docs/stability.md)) and
+pipeline (`.github/workflows/release.yml` with `termancy release` for signatures, manifests,
+`.deb` and `.rpm` packages, and a bill of materials, and GitHub's build provenance), the API stability policy ([docs/stability.md](docs/stability.md)) and
 [CHANGELOG.md](CHANGELOG.md), `examples/` (run by `zig build test`), generated reference
 docs (`zig build docs`, and the site, `zig build site`, published by
 `.github/workflows/site.yml`), and the Zig upgrade

@@ -27,7 +27,8 @@ processes with what they started, `src/proctree` (`sys.process.Tree`); both impo
 
 Each [release](https://github.com/93ams/termancy/releases) has an archive per system
 (`termancy-<os>-<cpu>.tar.gz`, `.zip` on Windows; `linux`, `macos`, `windows` on `x86_64` and
-`aarch64`), each with an Ed25519 signature beside it and all in `SHA256SUMS`.
+`aarch64`), each with an Ed25519 signature beside it and all in `SHA256SUMS`. For Linux there are
+also a `.deb` and an `.rpm`, with the man pages and completions:
 
 ```sh
 curl -fsSL https://github.com/93ams/termancy/releases/latest/download/termancy-linux-x86_64.tar.gz \
@@ -35,6 +36,16 @@ curl -fsSL https://github.com/93ams/termancy/releases/latest/download/termancy-l
 scoop install https://github.com/93ams/termancy/releases/latest/download/termancy.json  # Windows
 termancy update  # later: checks the signature, then swaps
 ```
+
+```sh
+base=https://github.com/93ams/termancy/releases/latest/download
+curl -fLO $base/termancy-amd64.deb && sudo apt install ./termancy-amd64.deb    # or arm64
+curl -fLO $base/termancy-x86_64.rpm && sudo dnf install ./termancy-x86_64.rpm  # or aarch64
+```
+
+Update those the same way: `termancy update` would replace a file the package manager owns.
+`gh attestation verify termancy-amd64.deb --repo 93ams/termancy` checks that the release workflow
+built a file, from this repository; `termancy.cdx.json` is the bill of materials (CycloneDX).
 
 The release also carries Homebrew (`termancy.rb`) and winget (`termancy.yaml`; `winget install
 --manifest termancy.yaml`) manifests. To build it instead: `zig build -Doptimize=ReleaseSafe`

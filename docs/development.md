@@ -30,7 +30,7 @@ docs/                                         these pages
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
 | `zig build coverage` | line coverage of the unit tests with kcov, into `zig-out/coverage` |
-| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, and transport, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, and MCP and language-server messages (`--fuzz=200K` stops) |
+| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, and transport, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, what goes into packages, and MCP and language-server messages (`--fuzz=200K` stops) |
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, `--help`'s startup time, and the bytes `tui` writes per frame for a spinner tick, a table scroll, and a keystroke (`bench/frames.zig`) |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`) |
@@ -164,8 +164,8 @@ macOS, say too which version it is and whether it asked for a permission.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `zig build test` on Linux, macOS, and Windows (x86_64 and
-ARM64), with coverage and a bounded fuzzing run. `release.yml` publishes signed archives and
-manifests for a version tag (started by hand, it does all of that but publish, and keeps the
+ARM64), with coverage and a bounded fuzzing run. `release.yml` publishes signed archives,
+packages, manifests, and a bill of materials for a version tag (started by hand, it does all of that but publish, and keeps the
 files as an artifact), and `site.yml` the documentation site (`zig build site-gifs`) to
 GitHub Pages.
 
@@ -173,13 +173,22 @@ GitHub Pages.
 
 1. Push `master` and wait for `ci` to pass.
 2. Rehearse: Actions, `release`, **Run workflow**. It does everything but publish, and keeps the
-   archives, signatures, and manifests as the artifact `release-rehearsal`.
+   archives, packages, signatures, and manifests as the artifact `release-rehearsal`. It attests
+   nothing either: that goes into a public log for good, so the `Provenance` step first runs for
+   a tag.
 3. Set `.version` in `build.zig.zon`, turn `## Unreleased` in the CHANGELOG into
    `## <version> - <date>` under a new empty one, commit, and push.
 4. `git tag v<version> && git push origin v<version>`. The workflow refuses a tag that is not
    the version termancy reports, and a tag with a hyphen (`v0.2.0-rc.1`) makes a pre-release.
-5. Try what the README says: the `curl` line, `scoop install`, and, from the second release on,
+5. Try what the README says: the `curl` line, `scoop install`, `apt install` and `dnf install`,
+   `gh attestation verify <file> --repo 93ams/termancy`, and, from the second release on,
    `termancy update` with the version before.
+
+After a change to `src/sys/distribution/packages.zig`, let the real tools judge, in throwaway
+containers: `lintian`, `apt install ./x.deb`, `dpkg -V`, and `apt remove` in `debian`; `rpm -K`,
+`rpm -qip`, `dnf install ./x.rpm`, `rpm -V`, and `dnf remove` in `fedora`; and an upgrade from a
+pre-release in both. After one to `sbom.zig`, check a document against
+[the schema](https://github.com/CycloneDX/specification/tree/master/schema).
 
 The secret half of the signing key exists as the secret `TERMANCY_SIGNING_KEY` and wherever its
 owner keeps a copy. Without it no installed termancy accepts an update again, so keep one offline.
