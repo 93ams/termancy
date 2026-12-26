@@ -197,12 +197,55 @@ An app offers the same for its own settings with a command of its own
 | command | |
 |---|---|
 | `cli init <name>`, `cli add <path...>` (`--flow`) | generate a project, and commands (or flows) in it |
+| `cli init <name> --from <description>`, `cli generate` | a program from an OpenAPI document or `.proto` files, and again when they change ([below](#a-program-from-a-web-api)) |
 | `cli docs` (`--format markdown\|man\|html\|json`, `--dir`, `--stylesheet`), `cli completion <shell>` | documentation and shell completion |
 | `cli compat <old.json> (<new.json> \| -- command...)` | what a new version of a command line breaks, from its `docs --format json`; exit 1 if anything ([how](cli.md#breaking-changes)) |
 | `cli test <file>... --program <path>` (`--shell`, `--update`, `--timeout`) | run the commands a document shows, and compare what they print ([how](cli.md#documentation-that-is-tested)) |
 | `cli repl` | termancy's commands as an interactive shell, or a script on stdin |
 | `tui init`, `add <component>...`, `list`, `diff <component>` | copy components into a project (any subdirectory of it; `init` wires the nearest `build.zig`), and keep them current; `ui demo [component]` tries them first |
 | `tui dev [component]` | run the project's program, or one component, rebuilt and restarted in place as its source is edited, build errors in a pane under it ([tui.md](tui.md#components)) |
+
+### A program from a web API
+
+```sh
+termancy cli init shop --from openapi.yaml --module-path /path/to/termancy
+cd shop && zig build
+export SHOP_TOKEN=...                       # `--help` of a command names what it needs
+zig-out/bin/shop items list --limit 5 -o json
+zig-out/bin/shop items create --name lamp --price 12.5
+echo '{"name": "lamp", "price": 12.5}' | zig-out/bin/shop items create --body -
+zig-out/bin/shop mcp                        # the commands as tools of a language model
+```
+
+The description is an OpenAPI 3.0 or 3.1 document, as JSON or YAML, a `.proto` file, or a
+directory of those. Each operation is a command, in a group for its tag or service, with a flag
+for each parameter and each field of the body, two levels deep; `--body` takes all of it, as
+text, `@file`, or `-`. Lists that come in pages have `--all`. What cannot be written is named on
+standard error with why, and the rest is written.
+
+| in the project | |
+|---|---|
+| `src/api/` | written by `termancy cli generate`, again whenever the description changes. `api.zon` there has where that is, and a hash of each file: one that was edited is not replaced without `--force` |
+| `src/client.zig` | yours, written once: other credentials, such as a [login](sys.md), headers, the timeout |
+| `src/cmd/`, `src/main.zig` | yours: `termancy cli add` puts commands beside the API's. `src/api/types.zig` has the API's types for them, to use with [`sys.http.Client`](sys.md#web-apis) |
+
+- **Where it goes:** the address in the description, or `--server`, or `SHOP_SERVER`.
+  Credentials come from the environment only, so none are in the shell's history. A command
+  called as a tool can neither send files nor choose the server, whatever the model was told.
+- **The description is data.** Nothing in it becomes code in the files written. References are
+  followed within its directory, and imports within the roots given; none is ever fetched.
+- **`.proto` files** (proto2, proto3, edition 2023): `--proto-path` (`-I`) has the files that
+  others import; the well-known types are built in. Methods are called by the
+  [Connect protocol](https://connectrpc.com/docs/protocol), one answer or a stream of them, or by
+  their `google.api.http` rules, the first of each: `--protocol connect|http`, by default the
+  rules if there are any. Bodies and answers are protobuf's JSON. A stream by a rule is shown
+  once it has ended; one by Connect as it comes, and it is not a tool.
+- **Native gRPC is not spoken.** It needs HTTP/2, which Zig's standard library does not have, so
+  a server that speaks only gRPC cannot be called; one that also speaks Connect, as those built
+  with connect-go do, or one behind a gateway for `google.api.http`, can. Methods that take a
+  stream are left out, as is gRPC-Web.
+- **Not supported in OpenAPI:** Swagger 2.0, remote references, callbacks and webhooks, and
+  signing in by OAuth, whose token goes into the variable or `src/client.zig`.
 
 ## `ui`: shell-script widgets
 

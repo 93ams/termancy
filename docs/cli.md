@@ -327,7 +327,7 @@ Spec fields, each adding only what it names:
 | `.dry_run = true` | `--dry-run` and `ctx.dry_run` |
 | `.resumable = true` | `--resume`, for a flow run with `runResumable`. See [Resuming a flow](#resuming-a-flow) |
 | `.watch = .args` | `--watch`, which runs the command again when files change. See [Watching files](#watching-files) |
-| `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. `ctx.rows(Row)` does it [for rows as they come](#rows-as-they-come). Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
+| `.output = true` | `-o`/`--output text\|json\|yaml\|jsonl` and `ctx.render(value)`: a table for a list of structs (columns picked and named by the struct's `pub const text_columns`), JSON, YAML, or one JSON object per line. A `std.json.Value` is shown as what it holds. `ctx.rows(Row)` does it [for rows as they come](#rows-as-they-come). Under `-o json` errors are JSON too, `{"error": ..., "hint": ...}` on standard error |
 | `.columns = Row` | with `.output = true`, when what `ctx.render` gets is a list of the struct `Row` (or one): `--fields name,size`, `--sort size` or `-size`, and `-o csv`. See [Choosing columns](#choosing-columns) |
 | `.reads_stdin = true` | says the command reads standard input itself, so `--token -` ([above](#secrets-off-the-command-line)) is refused with it |
 | `.mcp = .{}` | the command is a tool of `cli.mcp.command`, with hints such as `.read_only = true`. See [MCP](#mcp) |
@@ -368,7 +368,9 @@ left out is not sent, and clients then assume the worst.
   without a terminal.
 - **A call is a process**, the app's own executable: a panic, a `chdir`, or a write around
   `ctx.out` stays in it, and canceling a call can end it. Values are passed as
-  `--name=value` and after `--`, so none can become another flag. Standard input is empty.
+  `--name=value` and after `--`, so none can become another flag. Standard input is empty, and
+  `CLI_MCP` (`cli.mcp.variable`) is in the environment, for what a command should not do for a
+  model, such as send a file that it names.
 - **The result** is standard output, then standard error when there is any, as text without
   escape sequences. A command with `.output` runs with `-o json`, and its result is also the
   call's structured content (for clients of older revisions only when it is an object, not a

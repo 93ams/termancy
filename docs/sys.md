@@ -136,6 +136,7 @@ network.
 |---|---|
 | `http.Client` | on your `std.http.Client`, which may go through a `sys.Proxy`: `json` (the answer as a Zig type), `send` (any 2xx answer), `fetch` (any answer), `pages` (`Link: rel="next"`), `open` (the body as it arrives, any bytes), `events` (server-sent events). Bearer tokens, renewed once on a 401, basic, and keys in a header or the query; they stay with the scheme, host, and port of `base_url`, whatever it redirects to, and never go over plain http except to this machine. Retries of what is safe to repeat, honoring `Retry-After` and rate limit headers; a timeout per attempt; `failure` says what went wrong, in the server's words and without a secret |
 | `http.path`, `query`, `joined` | `path(arena, "/shops/{shop}", .{ .shop = s })` and `query(arena, .{ .page = 2, .tag = tags })`, escaped; a value that would be another path (empty, `.`, `..`) is refused, and a field that is null is left out |
+| `http.expand` | a path template known only at run time: `expand(arena, "/v1/{+name}", params)`, where `{+name}` may hold several segments; escaped and refused as by `path` |
 | `http.Body` | `.json`, `.form`, `.multipart`, or any bytes with their type |
 | `http.Response` | status, headers, body; `json`, `link`, `rateLimit` (`RateLimit`, `X-RateLimit-*`). `Failure` reads problem+json (RFC 9457), OAuth's errors, and the common shapes of `message`, `error`, and `errors` |
 | `http.Revalidation` | `.cache = .in(cache)`: answers with an `ETag` or `Last-Modified` kept in a `sys.Cache` and asked for again conditionally, apart for each user |

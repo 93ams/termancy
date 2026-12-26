@@ -164,6 +164,9 @@ termancy cli add config get --flag 'key:string,required'
 zig build run -- serve -p 9000
 ```
 
+`termancy cli init shop --from openapi.yaml` starts from the description of a web API, `.proto`
+files included, with [a command for each operation](docs/termancy.md#a-program-from-a-web-api).
+
 - `init` writes `build.zig`, `build.zig.zon`, `src/main.zig` (the entry point and the command
   tree), an example `hello` command in `src/cmd/hello.zig`, and `src/settings.zig`, whose
   `Settings` struct is what the configuration file holds.
