@@ -93,7 +93,7 @@ sessions, drops silent tabs, and moves its token into a cookie. Left:
 
 | Item | Size | Notes |
 |---|---|---|
-| **Dogfooding leftovers** | S | From building `examples/repos`: `Keymap` modes were judged unnecessary (two keymaps chosen in `view` do it); `testing.Driver` frees a model only when its `deinit` is `pub fn (*M) void`, which is documented, not checked at compile time; `cfg` places its configuration directory by hand to match `sys.dirs`, since it imports only std, so the two must be kept in step; `help`, `paginator`, `stopwatch`, `timer`, and `shell` have no `termancy ui demo`, so the site shows no GIF for them. |
+| **Dogfooding leftovers** | S | From building `examples/repos`: `Keymap` modes were judged unnecessary (two keymaps chosen in `view` do it); `cfg` places its configuration directory by hand to match `sys.dirs`, since it imports only std, so the two must be kept in step; a model's `deinit` that is not `pub` cannot be seen by `testing.Driver`, which skips it (one of another shape is a compile error). |
 | **CTAP2 on a real key** | S | The protocol layers, ClientPIN included, are tested against a simulated authenticator (and AES-CBC against NIST's vectors); no hardware key has been through `Hidraw` yet, and macOS's `IoHid` has never run but against fakes of the frameworks. What to try: [docs/development.md](docs/development.md#trying-a-security-key). |
 
 ---
@@ -152,7 +152,7 @@ melt). Left from that list:
 | Item | Size | Notes |
 |---|---|---|
 | **More of SSH** | S | Done: sessions, port forwarding (`ssh -L` from both sides, `ssh -R` in the server), agent forwarding, SFTP client and server, user certificates in the server, and in the client `known_hosts`, `~/.ssh/config` when asked, jump hosts, and logins with a password, an Ed25519 key, or the ssh-agent's (Unix sockets; Windows' named pipe is in [docs/windows.md](docs/windows.md)). Not done: in the client, keyboard-interactive logins, RSA and ECDSA keys and certificates to log in with, the hosts' certificates (`@cert-authority`), `ProxyCommand`, and `ssh -R`. |
-| **Rarer JPEGs** | S | `term.image` reads baseline and progressive JPEGs; arithmetic-coded, lossless, and 12-bit ones are not read. |
+| **Rarer JPEGs** | S | `term.image` reads baseline, progressive, 12-bit, arithmetic-coded, and lossless JPEGs. Not read: hierarchical ones, a height left to a DNL marker, and lossless ones coded arithmetically or with subsampled colors, which libjpeg-turbo does not write, so there is nothing to check them against. |
 
 A second pass over `backup/` brought over what was still worth having: secrets never
 shown by `cli` and scrubbed from logs by value, positional help, flag defaults from `cfg`,

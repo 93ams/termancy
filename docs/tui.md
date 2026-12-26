@@ -253,7 +253,8 @@ session's size:
 ## Testing
 
 `tui.testing.Driver` runs a model in memory with a virtual clock and screen. Unlike `Program`,
-it owns its model.
+it owns its model, and frees it with the model's `deinit` when there is one: a `pub fn` of the
+model, or of the model and an allocator. One of any other shape does not compile.
 
 - It compares screens and output with golden files, and moves the clock until something
   shows (`advanceUntil`), as teatest does. `TERMANCY_UPDATE_GOLDEN=1` rewrites the files
