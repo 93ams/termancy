@@ -138,7 +138,6 @@ What the first native run found, and what changed:
 | A cached example that crashes with no output | once, `zig build examples` ran `first-app.exe` and `tasks.exe` from the cache, and they crashed silently (status 5, or an access violation) on every run, while byte-identical copies, even in the same folder, ran fine. Windows was mapping a stale image of those files; copying the same bytes over each fixed it. Not termancy's code. If it comes back, replace the file, or delete that `o/` folder |
 | Installing with Scoop | the README's `scoop install .../termancy.json` waits for a release to exist; the manifest is generated and its fields tested |
 
-## Upstream reports
+## Zig problems
 
-The Zig problems met on the way, written up as issues with reproductions, are in
-[zig-issues.md](zig-issues.md). None is filed yet.
+The Zig problems met on the way, with reproductions, are in [zig-issues.md](zig-issues.md).

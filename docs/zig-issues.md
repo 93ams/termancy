@@ -2,9 +2,12 @@
 
 Ten problems in Zig 0.17.0's standard library: six met while making termancy run on
 Windows, one (issue 7) found by fuzzing, and three (issues 8 to 10) in `std.http.Client`, on
-every platform. Each is written up as an issue for
-[Zig's tracker](https://codeberg.org/ziglang/zig/issues), ready to file. We have filed none;
-others reported issues 7 and 10, and part of issue 8, before us.
+every platform. They are kept to say why termancy works around them, and when a workaround can go.
+
+**Do not file these with Zig, as they are or reworded.** They were found and written with an AI
+assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither on its
+[tracker](https://codeberg.org/ziglang/zig/issues). Others have reported issues 7 and 10, and
+part of issue 8.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
 10 on 2026-12-25 on Linux) with:
@@ -16,17 +19,17 @@ All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
 The Linux comparisons use the same Zig 0.17.0 on `x86_64-linux` (WSL 2). Line numbers refer
 to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 
-| # | Title | Filing | Severity |
+| # | Title | Upstream | Severity |
 |---|---|---|---|
-| 1 | `Io.Batch` is corrupted when `awaitConcurrent` returns `ConcurrencyUnavailable` on Windows | new issue | panic in safe modes; illegal behaviour in `ReleaseFast` |
-| 2 | Reading a socket after its own `shutdown` returns `error.Unexpected` on Windows | comment on [#31956](https://codeberg.org/ziglang/zig/issues/31956) | wrong error, stack trace in Debug |
-| 3 | Writing to a reset connection returns `error.Unexpected` on Windows | comment on [#31956](https://codeberg.org/ziglang/zig/issues/31956) | wrong error, stack trace in Debug |
-| 4 | `Stream.shutdown` does not wake a read blocked on the same socket on Windows | new issue | hang |
-| 5 | `Dir.setTimestamps` panics on Windows | new issue | panic |
-| 6 | `Dir.rename` cannot move a running executable on Windows | new issue | wrong error, after 5 s of retries |
+| 1 | `Io.Batch` is corrupted when `awaitConcurrent` returns `ConcurrencyUnavailable` on Windows | not reported | panic in safe modes; illegal behaviour in `ReleaseFast` |
+| 2 | Reading a socket after its own `shutdown` returns `error.Unexpected` on Windows | related: [#31956](https://codeberg.org/ziglang/zig/issues/31956) | wrong error, stack trace in Debug |
+| 3 | Writing to a reset connection returns `error.Unexpected` on Windows | related: [#31956](https://codeberg.org/ziglang/zig/issues/31956) | wrong error, stack trace in Debug |
+| 4 | `Stream.shutdown` does not wake a read blocked on the same socket on Windows | not reported | hang |
+| 5 | `Dir.setTimestamps` panics on Windows | not reported | panic |
+| 6 | `Dir.rename` cannot move a running executable on Windows | not reported | wrong error, after 5 s of retries |
 | 7 | `parseCharLiteral` reads past a literal cut inside a UTF-8 sequence | already open: [#38044](https://codeberg.org/ziglang/zig/issues/38044) | panic in safe modes; out-of-bounds read in `ReleaseFast` |
-| 8 | `std.http.Client` sends https requests to a proxy unencrypted | comment on [#35294](https://codeberg.org/ziglang/zig/issues/35294) | requests and credentials in the clear |
-| 9 | `std.http.Client` panics when redirected from http to https | new issue | panic in safe modes; illegal behaviour in `ReleaseFast` |
+| 8 | `std.http.Client` sends https requests to a proxy unencrypted | related: [#35294](https://codeberg.org/ziglang/zig/issues/35294) | requests and credentials in the clear |
+| 9 | `std.http.Client` panics when redirected from http to https | not reported | panic in safe modes; illegal behaviour in `ReleaseFast` |
 | 10 | `std.http.Client` never sends `privileged_headers` | already open: [#37024](https://codeberg.org/ziglang/zig/issues/37024) | requests without their credentials |
 
 Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
