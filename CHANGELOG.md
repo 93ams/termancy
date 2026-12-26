@@ -42,14 +42,15 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   and an MCP client; secure memory, sandboxed paths, WebAuthn, USB security keys, and OAuth
   logins; an SSH server and client with SFTP and forwarding, a browser terminal, and signed
   self-updates with patches.
-- **`termancy`:** `cli init` and `tui add` to start a project; `tui dev` to run it, or one
-  component, rebuilt as you edit it; `cli compat` to say what a new version of a command line
-  breaks, and `cli test` to run a document's examples as tests; `cfg` to read, edit, check, and
-  compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
-  (scripted sessions as GIF, SVG, video, or `.cast`), and `explain`; `trace`, which shows where
-  a program spent its time; `mcp`, to call an MCP server's tools from a script; `serve` and
-  `ssh`; `release` to sign, make `.deb` and `.rpm` packages and a bill of materials, and
-  publish.
+- **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
+  generate` to write a program for a web API from its OpenAPI document or `.proto` files
+  (Connect, or its `google.api.http` rules); `tui dev` to run it, or one component, rebuilt as
+  you edit it; `cli compat` to say what a new version of a command line breaks, and `cli test`
+  to run a document's examples as tests; `cfg` to read, edit, check, and compare configuration;
+  `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record` (scripted sessions as
+  GIF, SVG, video, or `.cast`), and `explain`; `trace`, which shows where a program spent its
+  time; `mcp`, to call an MCP server's tools from a script; `serve` and `ssh`; `release` to
+  sign, make `.deb` and `.rpm` packages and a bill of materials, and publish.
 
 ### Known limits
 
