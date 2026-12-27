@@ -30,7 +30,7 @@ docs/                                         these pages
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
 | `zig build coverage` | line coverage of the unit tests with kcov, into `zig-out/coverage` |
-| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, transport, SOCKS requests, and `-L`/`-R`/`-D` arguments, server-sent events, what `sys.http` reads in an answer, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, OpenTelemetry traces and log lines, what goes into packages, MCP messages, requests, answers, and logins, language-server messages, exports of command trees, and documents whose commands are tests (`--fuzz=200K` stops) |
+| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, transport, SOCKS requests, and `-L`/`-R`/`-D` arguments, server-sent events, what `sys.http` reads in an answer, HTTP/2 and gRPC, protobuf messages, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, OpenTelemetry traces and log lines, what goes into packages, MCP messages, requests, answers, and logins, language-server messages, exports of command trees, and documents whose commands are tests (`--fuzz=200K` stops) |
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, `--help`'s startup time, and the bytes `tui` writes per frame for a spinner tick, a table scroll, and a keystroke (`bench/frames.zig`) |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`, where every component has a tape, or a reason for none in `tools/site.zig`) |
@@ -120,6 +120,24 @@ log names the test); a plain `zig build fuzz` (or `zig build unit`) then replays
 fails until the parser is fixed. A target that draws more after the document (a seed, in
 some of `src/cfg/fuzz.zig`) replays a regression with nothing after it; if the document
 alone does not crash, write the test by hand from what the log shows.
+
+## Trying gRPC
+
+The tests of `sys.http2` and `sys.grpc` talk to servers of their own, on the loopback. When one
+of the two changes, and after an upgrade of Zig, try them against others:
+
+- grpc-go's interop server, `go install google.golang.org/grpc/interop/server@latest`, with
+  `--port 0`, and again with `--use_tls --tls_cert_file --tls_key_file`: grpc-go refuses TLS
+  without ALPN. `termancy cli init interop --protocol grpc --from test.proto -I .` with
+  [its protos](https://github.com/grpc/grpc/tree/master/src/proto/grpc/testing) makes a client for
+  it: `test unary-call`, `streaming-output-call`, `streaming-input-call`, `full-duplex-call`.
+  The [cases](https://github.com/grpc/grpc/blob/master/doc/interop-test-descriptions.md) say what
+  each must do.
+- a proxy such as Envoy or nghttpx in between, which is another HTTP/2.
+- for `sys.protobuf`, the
+  [conformance suite](https://github.com/protocolbuffers/protobuf/tree/main/conformance), whose
+  runner starts a program that answers `conformance.proto`'s messages on standard output. With
+  37.0 all of binary and JSON passes but extensions, message sets, and unknown fields kept.
 
 ## Trying a security key
 

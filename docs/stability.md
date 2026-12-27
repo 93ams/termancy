@@ -44,7 +44,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`, `sys.listen`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
-  (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.package_owner`,
+  (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.http2`,
+  `sys.grpc`, `sys.protobuf`, `sys.package_owner`,
   `sys.files.replace` and `hold`, `sys.update_notice.Options.wait`,
   `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
   `term.Regex.max_nesting`,

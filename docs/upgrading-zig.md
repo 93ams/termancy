@@ -5,6 +5,27 @@ termancy builds with exactly one Zig release at a time, named in `build.zig.zon`
 a section here: what moved in the language and standard library, and what that means for
 code built on termancy. Newest first.
 
+## The copy of std's TLS client
+
+`src/sys/tls/Client.zig` is `lib/std/crypto/tls/Client.zig` of the release that its first line
+names, changed only to ask for HTTP/2 (ALPN) and say whether the server agreed, and after the
+handshake to answer a server that asks for new keys (`KeyUpdate`) and to refuse malformed
+messages, over which std's loses the connection or panics. `src/sys/tls/root.zig` has the changes
+as data. Its tests undo them and compare the hash of what is left with the original's, and fail
+when Zig is another version. Then, for security fixes to arrive too:
+
+1. If the new std can do all of that, delete the copy, `third-party/Zig-MIT.txt`, and its lines
+   in `NOTICE`, and use std's in `src/sys/grpc/tls.zig`.
+2. Otherwise read what changed between the two releases' `Client.zig`. If nothing did, only the
+   version in the first line and in `origin` changes.
+3. Take the new file, put the copy's first comment before it, and make each of `changes` in it
+   again, adapted where std's own lines moved. Set `origin` to the new version and to the
+   `sha256sum` of the new original.
+4. Run `zig build unit`, and try it against a server ([development.md](development.md#trying-grpc)):
+   a wrong host, an expired certificate, an unknown authority, and a server without HTTP/2 must
+   all be refused, and one that calls OpenSSL's `SSL_key_update` with `SSL_KEY_UPDATE_REQUESTED`
+   between answers must notice nothing.
+
 ## 0.16 → 0.17
 
 **For code using termancy:** nothing in the `cli` or `cfg` API changed shape for the bump. Your

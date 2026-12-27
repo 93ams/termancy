@@ -257,14 +257,19 @@ and make one with `.{ .known = .NEW }`.
 - **`.proto` files** (proto2, proto3, edition 2023): `--proto-path` (`-I`) has the files that
   others import; the well-known types are built in. Methods are called by the
   [Connect protocol](https://connectrpc.com/docs/protocol), one answer or a stream of them, or by
-  their `google.api.http` rules: `--protocol connect|http`, by default the rules if there are
-  any. Each of a rule's `additional_bindings` that takes other parameters is a command too,
-  called after the ones it takes (`list-items-by-shelf`). Bodies and answers are protobuf's
-  JSON. A stream is shown as it comes, and is not a tool.
-- **Native gRPC is not spoken.** It needs HTTP/2, which Zig's standard library does not have, so
-  a server that speaks only gRPC cannot be called; one that also speaks Connect, as those built
-  with connect-go do, or one behind a gateway for `google.api.http`, can. Methods that take a
-  stream are left out, as is gRPC-Web.
+  their `google.api.http` rules: `--protocol connect|http|grpc`, by default the rules
+  if there are any. Each of a rule's `additional_bindings` that takes other parameters is a
+  command too, called after the ones it takes (`list-items-by-shelf`). Bodies and answers are
+  protobuf's JSON. A stream is shown as it comes, and is not a tool.
+- **Native gRPC** is `--protocol grpc`, with TLS for an `https://` server and without it for
+  `http://`. Flags and output are the same. Methods that take a stream of messages are there too:
+  they read a line of JSON for each from `--body @file` or standard input, and show answers as
+  they come. The program is on [`sys.grpc`](sys.md#grpc), and `src/client.zig` has its client:
+  `client.channel.ca_file` names authorities of your own. gRPC-Web and server reflection are not
+  supported. A `.proto` file says nothing of logging in: a token is the variable's
+  (`SHOP_TOKEN`), or one that `src/client.zig` gives, `client.auth = &.{.{ .bearer =
+  session.source() }}`. Generating a program anew with another protocol changes which client
+  `configure` there gets, which `cli generate` says.
 - **Not supported in OpenAPI:** remote references, callbacks and webhooks, and OAuth's implicit
   and password flows, whose token goes into the variable or `src/client.zig`.
 
