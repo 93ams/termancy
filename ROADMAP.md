@@ -69,7 +69,7 @@ Shipped: `cfg diff` (of files or layers), `cfg env`, key and profile completion,
 `cli repl`. Since then: projects from `cli init` have a `Settings` struct and a
 `zig build schema` step, so `termancy cfg init --schema zig-out/schema.json` writes a starter
 file from the struct; and `cfg edit`'s edit-again loop is tested in a pseudo-terminal.
-`cli init --from` and `cli generate` write a program from an OpenAPI document or `.proto` files.
+`cli init --from` and `cli generate` write a program from an OpenAPI or Swagger document or `.proto` files.
 Nothing is left.
 
 ---

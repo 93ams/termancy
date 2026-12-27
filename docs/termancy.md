@@ -197,7 +197,7 @@ An app offers the same for its own settings with a command of its own
 | command | |
 |---|---|
 | `cli init <name>`, `cli add <path...>` (`--flow`) | generate a project, and commands (or flows) in it |
-| `cli init <name> --from <description>`, `cli generate` | a program from an OpenAPI document or `.proto` files, and again when they change ([below](#a-program-from-a-web-api)) |
+| `cli init <name> --from <description>`, `cli generate` | a program from an OpenAPI or Swagger document or `.proto` files, and again when they change ([below](#a-program-from-a-web-api)) |
 | `cli docs` (`--format markdown\|man\|html\|json`, `--dir`, `--stylesheet`), `cli completion <shell>` | documentation and shell completion |
 | `cli compat <old.json> (<new.json> \| -- command...)` | what a new version of a command line breaks, from its `docs --format json`; exit 1 if anything ([how](cli.md#breaking-changes)) |
 | `cli test <file>... --program <path>` (`--shell`, `--update`, `--timeout`) | run the commands a document shows, and compare what they print ([how](cli.md#documentation-that-is-tested)) |
@@ -217,7 +217,7 @@ echo '{"name": "lamp", "price": 12.5}' | zig-out/bin/shop items create --body -
 zig-out/bin/shop mcp                        # the commands as tools of a language model
 ```
 
-The description is an OpenAPI 3.0 or 3.1 document, as JSON or YAML, a `.proto` file, or a
+The description is an OpenAPI 3 or Swagger 2.0 document, as JSON or YAML, a `.proto` file, or a
 directory of those. Each operation is a command, in a group for its tag or service, with a flag
 for each parameter and each field of the body, two levels deep; `--body` takes all of it, as
 text, `@file`, or `-`. Lists that come in pages have `--all`. What cannot be written is named on
@@ -226,8 +226,25 @@ standard error with why, and the rest is written.
 | in the project | |
 |---|---|
 | `src/api/` | written by `termancy cli generate`, again whenever the description changes. `api.zon` there has where that is, and a hash of each file: one that was edited is not replaced without `--force` |
-| `src/client.zig` | yours, written once: other credentials, such as a [login](cookbook.md#logging-users-in), headers, the timeout |
+| `src/client.zig` | yours, written once: other credentials, headers, the timeout, and the client ID of a [login](#logging-in-to-the-api). A project that has a file of that name for something else gets `src/api_client.zig` |
 | `src/cmd/`, `src/main.zig` | yours: `termancy cli add` puts commands beside the API's. `src/api/types.zig` has the API's types for them, to use with [`sys.http.Client`](sys.md#web-apis) |
+
+**In a project that is there**, `termancy cli generate --from openapi.yaml` lists the commands in
+`src/main.zig` and imports what they need in `build.zig`, and running it again changes nothing.
+It edits only what `termancy cli init` writes there, however that was added to since; for any
+other it shows the lines to add. A command of yours that has the name of one of the API's is an
+error that names both: rename it, or have the API's under a group with `--group api`.
+
+**Some of the operations:** `--include` and `--exclude` take a tag, a service, an operationId, a
+method's full name, or a command, with `*` for anything, or a path, where `**` crosses the `/`:
+
+```sh
+termancy cli generate --from openapi.yaml --list      # what there is; -o json, for scripts
+termancy cli generate --include items --include '/v1/orders/**' --exclude 'DELETE /**'
+```
+
+They are kept in `api.zon` until they are given again (`--include ''` is for all), and types that
+no operation needs are left out. A pattern that is of no operation is an error.
 
 - **Where it goes:** the address in the description, or `--server`, or `SHOP_SERVER`.
   Credentials come from the environment only, so none are in the shell's history. A command
@@ -237,15 +254,54 @@ standard error with why, and the rest is written.
 - **`.proto` files** (proto2, proto3, edition 2023): `--proto-path` (`-I`) has the files that
   others import; the well-known types are built in. Methods are called by the
   [Connect protocol](https://connectrpc.com/docs/protocol), one answer or a stream of them, or by
-  their `google.api.http` rules, the first of each: `--protocol connect|http`, by default the
-  rules if there are any. Bodies and answers are protobuf's JSON. A stream by a rule is shown
-  once it has ended; one by Connect as it comes, and it is not a tool.
+  their `google.api.http` rules: `--protocol connect|http`, by default the rules if there are
+  any. Each of a rule's `additional_bindings` that takes other parameters is a command too,
+  called after the ones it takes (`list-items-by-shelf`). Bodies and answers are protobuf's
+  JSON. A stream is shown as it comes, and is not a tool.
 - **Native gRPC is not spoken.** It needs HTTP/2, which Zig's standard library does not have, so
   a server that speaks only gRPC cannot be called; one that also speaks Connect, as those built
   with connect-go do, or one behind a gateway for `google.api.http`, can. Methods that take a
   stream are left out, as is gRPC-Web.
-- **Not supported in OpenAPI:** Swagger 2.0, remote references, callbacks and webhooks, and
-  signing in by OAuth, whose token goes into the variable or `src/client.zig`.
+- **Not supported in OpenAPI:** remote references, callbacks and webhooks, and OAuth's implicit
+  and password flows, whose token goes into the variable or `src/client.zig`.
+
+#### Logging in to the API
+
+Where the operations take a token of `oauth2` (`authorizationCode`, `deviceAuthorization`,
+`clientCredentials`) or `openIdConnect`, the program has `src/api/login.zig`: `shop login` opens
+the browser, or shows a code for another device, and the other commands use the token, renewed
+when it is due, until `shop logout`. The tokens are [in the keychain](cookbook.md#logging-users-in).
+`SHOP_TOKEN` still goes before them.
+
+- **Register the program** with the service, as a public client whose redirect URI is
+  `http://127.0.0.1/callback` for any port, and put its ID into `src/client.zig` as `client_id`,
+  or into `SHOP_CLIENT_ID`.
+- **A machine's own account** has `SHOP_CLIENT_ID` and `SHOP_CLIENT_SECRET`, and no login; a token
+  is got for each run.
+- **The scopes** asked for are those that the chosen operations need. `pub fn configureLogin(ctx,
+  login)` in `src/client.zig` can change them, and what else a service wants, before each use:
+
+  ```zig
+  pub fn configureLogin(_: *cli.Context, login: *@import("api/login.zig").Login) !void {
+      login.provider.extra = &.{.{ .name = "audience", .value = "https://api.example.com" }};
+  }
+  ```
+
+  Some issue a token that can be renewed only with `prompt=consent`, or `access_type=offline`.
+
+**Who decides where the secrets go.** The description names the addresses, and it is somebody
+else's:
+
+| | |
+|---|---|
+| `cli generate` | takes only `https` addresses, without a user or a fragment, and shows them all, the API's servers too: seeing that they are the service's is up to you |
+| `cli generate`, again | refuses a description that has any other address than `api.zon`, until you say `--force` |
+| `shop login` | shows the address that it opens. Of OpenID Connect, only the issuer is in the description; its other addresses are asked of it once, at `login`, and it must answer with its own name |
+| the tokens | are kept for the address they came from and the client they are for, so that a program made of another description does not find them |
+| a tool's call | cannot log in or out, and no flag or variable has a say in these addresses |
+
+A program has one login, for the first such scheme; others stay variables. Without such a scheme
+nothing of this is written.
 
 ## `ui`: shell-script widgets
 

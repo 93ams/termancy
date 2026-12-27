@@ -170,7 +170,7 @@ Examples: [`ask`](../examples/ask/main.zig) (a streamed answer, as Markdown),
 
 ## A client of an API you have the description of
 
-An OpenAPI document or `.proto` files are enough for a program with a command for each
+An OpenAPI or Swagger document or `.proto` files are enough for a program with a command for each
 operation:
 
 ```sh
@@ -188,6 +188,17 @@ pub fn configure(ctx: *cli.Context, client: *sys.http.Client) !void {
     if (ctx.environ.get("ACME_TOKEN")) |token|
         client.auth = try ctx.arena.dupe(sys.http.Client.Auth, &.{.{ .token = token }});
 }
+```
+
+If the API has users who log in with OAuth or OpenID Connect, `shop login` is there already, and
+wants only the program's client ID
+([more](termancy.md#logging-in-to-the-api)).
+
+A program that you have gets the commands the same way, at its root or in a group, all of them or
+some:
+
+```sh
+termancy cli generate --from openapi.yaml --group api --include items --include orders
 ```
 
 A command of your own goes beside the API's, and may use its types from `src/api/types.zig`:
