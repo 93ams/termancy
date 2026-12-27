@@ -36,28 +36,31 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   changed, with mouse, clipboard, selection, themes, screen-reader mode, and headless tests that
   press random keys. Over forty components, copied into your project with
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
-- **`sys`:** directories, files replaced whole with their links and permissions kept, ports that
-  no other program has, processes stopped with what they started, retries, caches, rotating
-  logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and proxies; a
-  client for web APIs (retries, paging, caching, server-sent events, uploads that are not held
-  in memory); an MCP server over HTTP, and an MCP client with OAuth logins; secure memory,
-  sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH server and client with
-  SFTP and forwarding, a browser terminal, and signed self-updates with patches.
+- **`sys`:** directories, files replaced whole with their links and permissions kept, ports
+  that no other program has, processes stopped with what they started, retries, caches,
+  rotating logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and
+  proxies; a client for web APIs (retries, paging, caching, server-sent events, uploads that
+  are not held in memory); a gRPC client, plain or over TLS, with HTTP/2 and protobuf; an MCP
+  server over HTTP, and an MCP client with OAuth logins; secure memory, sandboxed paths,
+  WebAuthn, USB security keys, and OAuth logins; an SSH server and client with SFTP and
+  forwarding, a browser terminal, and signed self-updates with patches.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
   generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
-  `.proto` files (Connect, or its `google.api.http` rules), all of it or the operations you
-  choose, with its OAuth login, in a new project or one you have; `tui dev` to run it, or one
-  component, rebuilt as you edit it; `cli compat` to say what a new version of a command line
-  breaks, and `cli test` to run a document's examples as tests; `cfg` to read, edit, check, and
-  compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
-  (scripted sessions as GIF, SVG, video, or `.cast`), and `explain`; `trace`, which shows where
-  a program spent its time; `mcp`, to log in to an MCP server and call its tools from a script;
-  `serve` and `ssh` (with port forwarding and a SOCKS proxy); `update`, which leaves what a
-  package manager installed alone; `release` to sign, make `.deb` and `.rpm` packages and a
-  bill of materials, and publish.
+  `.proto` files (native gRPC with streams both ways, Connect, or its `google.api.http` rules),
+  all of it or the operations you choose, with its OAuth login, in a new project or one you
+  have; `tui dev` to run it, or one component, rebuilt as you edit it; `cli compat` to say what
+  a new version of a command line breaks, and `cli test` to run a document's examples as tests;
+  `cfg` to read, edit, check, and compare configuration; `ui` for prompts in shell scripts;
+  `md`, `image`, `freeze`, `record` (scripted sessions as GIF, SVG, video, or `.cast`), and
+  `explain`; `trace`, which shows where a program spent its time; `mcp`, to log in to an MCP
+  server and call its tools from a script; `serve` and `ssh` (with port forwarding and a SOCKS
+  proxy); `update`, which leaves what a package manager installed alone; `release` to sign,
+  make `.deb` and `.rpm` packages and a bill of materials, and publish.
 
 ### Known limits
 
+- `sys.http` uses Zig's own TLS client, which ends an HTTPS connection when the server asks for
+  new keys in the middle of it. `sys.grpc` does not.
 - The SSH protocol, the browser terminal, and the update chain are tested against OpenSSH,
   real browsers, and fuzzers, but nobody outside has audited them ([SECURITY.md](SECURITY.md)).
 - `termancy.exe` is not Authenticode-signed, so Windows may warn at its first run.
