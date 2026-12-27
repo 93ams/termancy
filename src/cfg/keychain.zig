@@ -24,7 +24,9 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 /// What the keychain can fail with: `KeychainUnavailable` when there is none on this
-/// system (or its command is not installed), `KeychainFailed` when it refused.
+/// system (or its command is not installed), `KeychainFailed` when it refused, and
+/// `InvalidSecret` when it could not give back what it was given: on macOS a secret longer
+/// than about 4000 characters, or of others than printable ASCII.
 pub const Error = error{ KeychainUnavailable, KeychainFailed, InvalidSecret } ||
     Allocator.Error || Io.Cancelable;
 
@@ -102,18 +104,7 @@ pub const Keychain = struct {
             .macos => {
                 // Given to `security -i` on its standard input rather than in `argv`, which
                 // any user may read with `ps`.
-                // shortcut: a secret, service, or account holding `"`, `\`, or a line break
-                // is refused, as `-i`'s quoting of them is unchecked; escape them once
-                // tested on a Mac.
-                for ([_][]const u8{ secret, service, account }) |text| {
-                    const special = std.mem.indexOfAny(u8, text, "\"\\\r\n") != null;
-                    if (special) return error.InvalidSecret;
-                }
-                const line = try std.fmt.allocPrint(
-                    arena,
-                    "add-generic-password -U -s \"{s}\" -a \"{s}\" -w \"{s}\"\n",
-                    .{ service, account, secret },
-                );
+                const line = try securityLine(arena, service, account, secret);
                 defer std.crypto.secureZero(u8, line);
                 const out = try k.call(io, arena, &.{ "security", "-i" }, line);
                 if (out.status != 0) return error.KeychainFailed;
@@ -193,6 +184,39 @@ pub fn splitName(name: []const u8) ?[2][]const u8 {
     const slash = std.mem.lastIndexOfScalar(u8, name, '/') orelse return null;
     if (slash == 0 or slash + 1 == name.len) return null;
     return .{ name[0..slash], name[slash + 1 ..] };
+}
+
+/// The longest line `security -i` reads (`MAX_LINE_LEN`, less its end): it takes the rest of
+/// a longer one for a command, and names it on standard error.
+const max_security_line = 4095;
+
+/// The line that has `security -i` keep `secret`, quoted as its `split_line` reads it: a
+/// backslash gives the character after it. Refused is what would come back as something
+/// else: `find-generic-password -w` prints a secret with a byte that is not printable ASCII
+/// as hex, which a secret may also be.
+fn securityLine(
+    arena: Allocator,
+    service: []const u8,
+    account: []const u8,
+    secret: []const u8,
+) error{ InvalidSecret, OutOfMemory }![]u8 {
+    for (secret) |c| if (!std.ascii.isPrint(c)) return error.InvalidSecret;
+    // At once as long as it can get, so that no copy of the secret is left behind.
+    var line: std.ArrayList(u8) = try .initCapacity(arena, max_security_line);
+    errdefer std.crypto.secureZero(u8, line.items);
+    const flags = [_][]const u8{ "add-generic-password -U -s ", " -a ", " -w " };
+    for (flags, [_][]const u8{ service, account, secret }) |flag, text| {
+        line.appendSliceBounded(flag) catch return error.InvalidSecret;
+        line.appendBounded('"') catch return error.InvalidSecret;
+        for (text) |c| {
+            if (c == '\n' or c == 0) return error.InvalidSecret;
+            if (c == '"' or c == '\\') line.appendBounded('\\') catch return error.InvalidSecret;
+            line.appendBounded(c) catch return error.InvalidSecret;
+        }
+        line.appendBounded('"') catch return error.InvalidSecret;
+    }
+    line.appendBounded('\n') catch return error.InvalidSecret;
+    return line.items;
 }
 
 const can_spawn = switch (builtin.os.tag) {
@@ -402,7 +426,19 @@ test "macOS: security, with the new secret on standard input" {
         fake.inputs.items[2],
     );
     try testing.expect(!try k.delete(testing.io, a, "app", "alice"));
-    try testing.expectError(error.InvalidSecret, k.set(testing.io, a, "app", "alice", "a\"b"));
+}
+
+test "macOS: what security reads otherwise than it is written is escaped, or refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings(
+        \\add-generic-password -U -s "it's" -a "a\\b" -w "{\"k\": 1}"
+        \\
+    , try securityLine(a, "it's", "a\\b", "{\"k\": 1}"));
+    // Printed back as hex; a line of its own; more than it reads of a line.
+    for ([_][]const u8{ "pässword", "a\nb", &@as([4096]u8, @splat('x')) }) |secret|
+        try testing.expectError(error.InvalidSecret, securityLine(a, "app", "alice", secret));
 }
 
 test "a keychain whose command is missing is unavailable" {

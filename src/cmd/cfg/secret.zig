@@ -95,7 +95,8 @@ fn failed(ctx: *cli.Context, err: cfg.keychain.Error) !void {
         ),
         error.KeychainFailed => ctx.fail("the keychain refused", .{}),
         error.InvalidSecret => ctx.fail(
-            "the keychain cannot keep that service, account, or secret",
+            "the keychain cannot keep that service, account, or secret (macOS: one line of " ++
+                "at most 4000 printable ASCII characters)",
             .{},
         ),
     };
