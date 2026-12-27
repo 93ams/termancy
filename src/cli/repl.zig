@@ -40,7 +40,9 @@ pub const Options = struct {
     /// edits one at a terminal (when the run is interactive), or reads one from `env.in`.
     read_line: ?*const fn (repl: *Repl) anyerror!?[]const u8 = null,
     /// A file holding the history, one line each: read at the start, written at the end
-    /// (keeping `history_limit` lines). Null keeps the history for this run only.
+    /// (keeping `history_limit` lines). A line that went on to others is a tab and then all of
+    /// it, with `\n` for each break and `\\` for a backslash; no other line starts with a tab,
+    /// and in those a backslash is only that. Null keeps the history for this run only.
     history_path: ?[]const u8 = null,
     /// Lines that end the shell.
     exit_words: []const []const u8 = &.{ "exit", "quit" },
@@ -179,7 +181,9 @@ pub const Repl = struct {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
             const trimmed = std.mem.trimEnd(u8, line, "\r");
-            if (trimmed.len > 0) repl.remember(trimmed) catch return;
+            const entry = unescape(gpa, trimmed) catch return;
+            defer gpa.free(entry);
+            if (entry.len > 0) repl.remember(entry) catch return;
         }
         repl.fresh = 0;
     }
@@ -204,10 +208,8 @@ pub const Repl = struct {
         var kept: std.ArrayList([]const u8) = .empty;
         var lines = std.mem.tokenizeAny(u8, old, "\r\n");
         while (lines.next()) |line| kept.append(a, line) catch return;
-        for (run_here) |line| {
-            // shortcut: a line that went on to others is not saved, since the file keeps
-            // one per line; escape the breaks if multi-line history should last.
-            if (std.mem.indexOfScalar(u8, line, '\n') != null) continue;
+        for (run_here) |entry| {
+            const line = escape(a, entry) catch return;
             if (kept.getLastOrNull()) |last| if (std.mem.eql(u8, last, line)) continue;
             kept.append(a, line) catch return;
         }
@@ -239,6 +241,45 @@ pub const Repl = struct {
         if (repl.terminal) |*terminal| terminal.close();
     }
 };
+
+/// `entry` as the history file has it (see `Options.history_path`).
+fn escape(gpa: Allocator, entry: []const u8) Allocator.Error![]u8 {
+    if (std.mem.indexOfAny(u8, entry, "\r\n") == null) return gpa.dupe(u8, entry);
+    var line: std.ArrayList(u8) = .empty;
+    errdefer line.deinit(gpa);
+    // `run` trims what it reads, so no line typed, or saved before this, starts with a tab.
+    try line.append(gpa, '\t');
+    for (entry) |c| switch (c) {
+        '\n' => try line.appendSlice(gpa, "\\n"),
+        '\r' => try line.appendSlice(gpa, "\\r"),
+        '\\' => try line.appendSlice(gpa, "\\\\"),
+        else => try line.append(gpa, c),
+    };
+    return line.toOwnedSlice(gpa);
+}
+
+/// The entry `line` of the history file stands for.
+fn unescape(gpa: Allocator, line: []const u8) Allocator.Error![]u8 {
+    if (!std.mem.startsWith(u8, line, "\t")) return gpa.dupe(u8, line);
+    var entry: std.ArrayList(u8) = .empty;
+    errdefer entry.deinit(gpa);
+    var i: usize = 1;
+    while (i < line.len) : (i += 1) {
+        const next = if (line[i] == '\\' and i + 1 < line.len) line[i + 1] else 0;
+        const c: u8 = switch (next) {
+            'n' => '\n',
+            'r' => '\r',
+            '\\' => '\\',
+            else => {
+                try entry.append(gpa, line[i]);
+                continue;
+            },
+        };
+        try entry.append(gpa, c);
+        i += 1;
+    }
+    return entry.toOwnedSlice(gpa);
+}
 
 /// Runs the shell until an exit word or the end of input, and returns the status of the
 /// last line run (0 when none ran).
@@ -490,6 +531,66 @@ test "history_path keeps the history between runs" {
     const saved = try tmp.dir.readFileAlloc(testing.io, "state/history", gpa, .unlimited);
     defer gpa.free(saved);
     try testing.expectEqualStrings("hello a\nhello b\nhello c\n", saved);
+}
+
+test "a line that went on to others is kept too, and an older file reads as it did" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(file);
+    const path = try std.fs.path.join(gpa, &.{ file, "history" });
+    defer gpa.free(path);
+    const old = "hello a\\nb\\\\\nhello 'c:\\new'\n";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "history", .data = old });
+    var environ: std.process.Environ.Map = .init(gpa);
+    defer environ.deinit();
+    var sink: Io.Writer.Discarding = .init(&.{});
+    const env: App.Environment = .{
+        .io = testing.io,
+        .gpa = gpa,
+        .environ = &environ,
+        .out = &sink.writer,
+        .err = &sink.writer,
+    };
+    const app: App = .{ .root = &root };
+    for (0..2) |_| {
+        var in: Io.Reader = .fixed("hello 'a\nb\\n'\n");
+        var with_input = env;
+        with_input.in = &in;
+        _ = run(app, with_input, .{ .history_path = path });
+    }
+    const saved = try tmp.dir.readFileAlloc(testing.io, "history", gpa, .unlimited);
+    defer gpa.free(saved);
+    try testing.expectEqualStrings(old ++ "\thello 'a\\nb\\\\n'\n", saved);
+    var repl: Repl = .{ .app = app, .env = env, .options = .{} };
+    defer repl.deinit();
+    repl.load(path);
+    try testing.expectEqual(3, repl.history.items.len);
+    try testing.expectEqualStrings("hello a\\nb\\\\", repl.history.items[0]);
+    try testing.expectEqualStrings("hello 'c:\\new'", repl.history.items[1]);
+    try testing.expectEqualStrings("hello 'a\nb\\n'", repl.history.items[2]);
+}
+
+test "any line reads back from the history file as it was" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..1000) |_| {
+        var bytes: [12]u8 = undefined;
+        const entry = bytes[0..random.uintLessThan(usize, bytes.len)];
+        for (entry) |*c| c.* = "\\\\nr\n\r a\t"[random.uintLessThan(usize, 10)];
+        // As `run` remembers them.
+        const typed = std.mem.trim(u8, entry, " \t\r");
+        const line = try escape(gpa, typed);
+        defer gpa.free(line);
+        try testing.expectEqual(null, std.mem.indexOfAny(u8, line, "\r\n"));
+        const back = try unescape(gpa, line);
+        defer gpa.free(back);
+        try testing.expectEqualStrings(typed, back);
+        // What this did not write is some line all the same.
+        gpa.free(try unescape(gpa, entry));
+    }
 }
 
 test "shells that run at once keep each other's history, readable by its user alone" {
