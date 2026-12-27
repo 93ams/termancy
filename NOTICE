@@ -20,5 +20,5 @@ This product includes a changed copy of code from:
 
 This product includes unchanged copies of:
 
-- xterm.js 5.5.0 and its fit addon 0.10.0 (https://xtermjs.org), Copyright (c) The xterm.js
+- xterm.js 6.0.0 and its fit addon 0.11.0 (https://xtermjs.org), Copyright (c) The xterm.js
   authors and others, under the MIT License (third-party/xterm.js-MIT.txt): src/sys/web/xterm.

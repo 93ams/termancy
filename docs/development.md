@@ -152,6 +152,16 @@ in `src/sys/tls/testdata` against others too:
 - for client certificates, a grpc-go server with `tls.RequireAndVerifyClientCert`: each kind of
   key gets in, and no certificate, or a stranger's, is refused in words.
 
+## Trying the browser terminal
+
+`src/sys/web/xterm` has xterm.js as npm has it: `lib/xterm.mjs` and `css/xterm.css` of
+`@xterm/xterm`, and `lib/addon-fit.mjs` of the `@xterm/addon-fit` that came out with it. To take
+another version, check the packages against the `dist.integrity` of npm's registry, copy the three
+files and `LICENSE` (`third-party/xterm.js-MIT.txt`), and change the versions in `NOTICE` and
+`src/sys/web/Server.zig`. Then open `termancy serve --web -- bash` in Chromium and in Firefox:
+type, paste many lines, change the window's size, run a full-screen program, and leave with
+`exit 3`, whose status the page shows.
+
 ## Trying a security key
 
 `sys.ctap` has only met a simulated key, and its macOS side no Mac: CI's looks up IOKit's

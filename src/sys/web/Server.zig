@@ -41,15 +41,15 @@ const Io = std.Io;
 const http = std.http;
 const WebSocket = http.Server.WebSocket;
 
-/// The page served at `/`. It loads xterm.js 5.5.0 and its fit addon 0.10.0 from this server
+/// The page served at `/`. It loads xterm.js 6.0.0 and its fit addon 0.11.0 from this server
 /// (`assets`), so a visitor's browser contacts no other host.
 pub const page = @embedFile("terminal.html");
 
 /// What the page loads, served next to it and behind the same token.
 const assets = [_]struct { path: []const u8, type: []const u8, data: []const u8 }{
     .{ .path = "/xterm.css", .type = "text/css; charset=utf-8", .data = @embedFile("xterm/xterm.css") },
-    .{ .path = "/xterm.js", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/xterm.js") },
-    .{ .path = "/addon-fit.js", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/addon-fit.js") },
+    .{ .path = "/xterm.mjs", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/xterm.mjs") },
+    .{ .path = "/addon-fit.mjs", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/addon-fit.mjs") },
 };
 
 /// What `serve` serves, and to whom.
@@ -66,7 +66,7 @@ pub const Config = struct {
     /// listener, `Host` must then be `localhost` or an address, so a site whose name resolves
     /// here (DNS rebinding) cannot open sessions: a proxy in front must keep such a `Host`.
     anyone: bool = false,
-    /// The page served at `/`. It may load `xterm.css`, `xterm.js`, and `addon-fit.js`, which
+    /// The page served at `/`. It may load `xterm.css`, `xterm.mjs`, and `addon-fit.mjs`, which
     /// are served next to it.
     page: []const u8 = page,
     /// The browser tab's title, in place of the page's `<title>terminal</title>` (escaped
@@ -886,14 +886,14 @@ test "the page and the socket want the token and this server's origin" {
     var page_buffer: [64]u8 = undefined;
     const page_target = try std.fmt.bufPrint(&page_buffer, "/?token={s}", .{&token});
     var asset_buffer: [64]u8 = undefined;
-    const asset_target = try std.fmt.bufPrint(&asset_buffer, "/xterm.js?token={s}", .{&token});
+    const asset_target = try std.fmt.bufPrint(&asset_buffer, "/xterm.mjs?token={s}", .{&token});
     const Case = struct { target: []const u8, origin: ?[]const u8, status: u16 };
     const cases = [_]Case{
         .{ .target = "/", .origin = null, .status = 401 },
         .{ .target = "/?token=nope", .origin = null, .status = 401 },
         .{ .target = page_target, .origin = null, .status = 303 },
         .{ .target = "/elsewhere", .origin = null, .status = 404 },
-        .{ .target = "/xterm.js", .origin = null, .status = 401 },
+        .{ .target = "/xterm.mjs", .origin = null, .status = 401 },
         .{ .target = asset_target, .origin = null, .status = 200 },
         .{ .target = "/ws", .origin = origin, .status = 401 },
         .{ .target = ws_target, .origin = "http://evil.example", .status = 403 },

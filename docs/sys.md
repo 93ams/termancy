@@ -125,8 +125,9 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 ## Web
 
 `web.Server`: a terminal over a browser's WebSocket, with the SSH session's surface, a token,
-an origin check, and an xterm.js page with a `title`, which loads nothing from another host. `handlerFor` makes a typed handler,
-`link` the address to print; `web.Client` is for tests.
+an origin check, and an xterm.js page with a `title`, which loads nothing from another host (it
+adds 360 KB to the program). `handlerFor` makes a typed handler, `link` the address to print;
+`web.Client` is for tests.
 
 Set `tls` in its `Config` for HTTPS, and the link it prints is `https://` with the certificate's
 name.
