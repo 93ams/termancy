@@ -432,7 +432,9 @@ pub const Options = struct {
     timeout: ?Io.Duration = null,
     /// For a model with `useTheme`: given `theme.dark` at `start` (`Theme.base` when the
     /// output has no colors), then the light or dark one once the terminal answers the
-    /// background query this adds to `queries`. Null leaves the model's styles alone.
+    /// background query this adds to `queries`. When the two differ, a full-screen program's
+    /// first frame waits for that answer, at most 100 ms (`run` and `runSession`), so it does
+    /// not flash dark on a light terminal. Null leaves the model's styles alone.
     theme: ?Theme.Pair = null,
     /// For a model with `useMessages`: given at `start`, for the words its components
     /// show. Null leaves them as they are (English, unless set by hand).
@@ -665,6 +667,8 @@ pub fn Program(comptime Model: type) type {
         paste_deadline: ?Io.Timestamp = null,
         paste_replies: u8 = 0,
         paste_system: bool = false,
+        /// Until when the first frame waits for the terminal's background (`awaitTheme`).
+        theme_deadline: ?Io.Timestamp = null,
         /// The clock `Model.frameDrawn` is timed with: `run`'s and `runSession`'s `Io`.
         clock: ?Io = null,
 
@@ -696,6 +700,10 @@ pub fn Program(comptime Model: type) type {
         /// How long `Cmd.paste` waits for the terminal's clipboard, which it may first
         /// ask the user to allow.
         const paste_wait: Io.Duration = .fromSeconds(5);
+        /// How long the first frame waits for the terminal's background: as long as a start
+        /// still feels immediate. Terminals answer in a few milliseconds, or by the device
+        /// attributes that they do not know the question; only a silent one costs it all.
+        const theme_wait: Io.Duration = .fromMilliseconds(100);
         /// Why the terminal is lent out.
         pub const Release = union(enum) { handoff: u32, suspend_process };
         const State = enum { ready, running, quitting, done };
@@ -767,8 +775,6 @@ pub fn Program(comptime Model: type) type {
             assert(p.state == .ready);
             p.state = .running;
             if (p.options.timeout) |timeout| p.timeout_at = p.now.addDuration(timeout);
-            // shortcut: the first frame is drawn in the dark theme before the terminal's
-            // reply; ask synchronously before `start` (or read COLORFGBG) if the flash shows.
             const themed = @hasDecl(Model, "useTheme") and p.options.theme != null;
             const colored = p.options.capability.color != .none;
             if (@hasDecl(Model, "useMessages")) {
@@ -780,10 +786,25 @@ pub fn Program(comptime Model: type) type {
                 var queries = p.options.queries;
                 if (themed and colored) queries.background = true;
                 try queries.write(p.out);
+                // Nothing is drawn, so nothing else sends the question.
+                if (p.theme_deadline != null) try p.out.flush();
             }
             if (@hasDecl(Model, "start")) try p.execute(p.model.start());
             try p.apply(.{ .resize = p.size });
             try p.settle();
+        }
+
+        /// Holds the first frame of a full-screen program back until `start`'s background
+        /// query is answered, or `theme_wait`, so that one on a light terminal does not
+        /// flash dark. Not when the theme is the same on either background. For whoever
+        /// feeds the program the terminal's replies and the time; `start` alone draws at once.
+        fn awaitTheme(p: *Self) void {
+            if (!@hasDecl(Model, "useTheme")) return;
+            const pair = p.options.theme orelse return;
+            const cap = p.options.capability;
+            if (!p.alt_screen or !cap.escapes or cap.color == .none) return;
+            if (std.meta.eql(pair.dark, pair.light)) return;
+            p.theme_deadline = p.now.addDuration(theme_wait);
         }
 
         fn writeModesOn(p: *Self) Io.Writer.Error!void {
@@ -947,6 +968,9 @@ pub fn Program(comptime Model: type) type {
                 p.paste_deadline = null;
                 p.paste_replies = 0;
             };
+            if (p.theme_deadline) |at| {
+                if (at.nanoseconds <= now.nanoseconds) p.theme_deadline = null;
+            }
             if (p.escapeDeadline()) |deadline| {
                 if (deadline.nanoseconds <= now.nanoseconds) {
                     while (p.state == .running) try p.dispatch(p.decoder.flush() orelse break);
@@ -1036,6 +1060,9 @@ pub fn Program(comptime Model: type) type {
             if (p.paste_deadline) |at| {
                 if (best == null or at.nanoseconds < best.?.nanoseconds) best = at;
             }
+            if (p.theme_deadline) |at| {
+                if (best == null or at.nanoseconds < best.?.nanoseconds) best = at;
+            }
             for (p.timers.items) |timer| {
                 if (best == null or timer.deadline.nanoseconds < best.?.nanoseconds) {
                     best = timer.deadline;
@@ -1095,6 +1122,10 @@ pub fn Program(comptime Model: type) type {
                     try p.apply(.{ .focus = false });
                 },
                 .report => |report| {
+                    // The background, or word that it is not coming.
+                    if (report == .background or report == .device_attributes) {
+                        p.theme_deadline = null;
+                    }
                     // The answers to `probeReflow` and `Cmd.paste` are the program's; any
                     // other, the model's.
                     if (report == .cursor and p.reflow_asked) {
@@ -1374,6 +1405,7 @@ pub fn Program(comptime Model: type) type {
             if (p.state == .ready or p.state == .done or p.released) return;
             // How far up the redraw starts waits on the terminal's answer.
             if (p.reflow_probe != null and p.state == .running) return;
+            if (p.theme_deadline != null and p.state == .running) return;
             try p.render();
             if (p.state == .quitting) try p.finish();
         }
@@ -1684,6 +1716,7 @@ pub fn Program(comptime Model: type) type {
             defer terminal.restore();
             p.size = terminal.size() catch p.size;
             p.now = .now(io, .awake);
+            p.awaitTheme();
             // Recorded before they go on, so a first frame that fails still turns them off.
             terminal.recordModes(p.modes());
             try p.start();
@@ -1829,6 +1862,7 @@ pub fn Program(comptime Model: type) type {
         ) (Error || Io.Cancelable || Io.ConcurrentError)!Outcome {
             p.now = .now(io, .awake);
             p.clock = io;
+            p.awaitTheme();
             try p.start();
             var jobs: Jobs = .{ .gpa = p.gpa, .io = io };
             defer jobs.cancelAll(p);
@@ -2026,12 +2060,17 @@ pub fn Program(comptime Model: type) type {
         }
 
         /// Waits for input or the next deadline, whichever comes first.
-        fn wait(p: *Self, io: Io, batch: *Io.Batch, working: bool) Io.Cancelable!void {
+        fn wait(p: *Self, io: Io, batch: *Io.Batch, working: bool) (Error || Io.Cancelable)!void {
             const timeout: Io.Timeout = .{ .deadline = .{ .raw = p.waitDeadline(working), .clock = .awake } };
             batch.awaitConcurrent(io, timeout) catch |err| switch (err) {
                 error.Timeout => {},
                 error.Canceled => return error.Canceled,
-                error.ConcurrencyUnavailable => try batch.awaitAsync(io),
+                error.ConcurrencyUnavailable => {
+                    // No clock to end the wait for the theme: without it, then.
+                    p.theme_deadline = null;
+                    try p.settle();
+                    try batch.awaitAsync(io);
+                },
             };
         }
     };
@@ -2866,4 +2905,86 @@ test "Options.theme: the dark theme at start, then the one for the background re
     defer plain.deinit();
     try plain.send(.{ .report = .{ .background = white } });
     try std.testing.expectEqual(Theme.base.title, plain.model().theme.?.title);
+}
+
+test "a full-screen program's first frame waits for the background, shortly" {
+    const Named = struct {
+        dark: bool = false,
+        pub fn update(_: *@This(), _: Msg) Cmd {
+            return .none;
+        }
+        pub fn view(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll(if (m.dark) "DARK" else "LIGHT");
+        }
+        pub fn useTheme(m: *@This(), theme: Theme) void {
+            m.dark = std.meta.eql(theme, Theme.charm_dark);
+        }
+    };
+    // Hands out `reply` once, then the time asked to wait; notes what was on the
+    // terminal at the first call and whether a frame had come.
+    const Session = struct {
+        out: *Io.Writer.Allocating,
+        reply: []const u8,
+        calls: usize = 0,
+        drawn_at_start: bool = false,
+        waited: Io.Duration = .zero,
+        pub fn next(s: *@This(), timeout: Io.Timeout) Io.Cancelable!union(enum) {
+            data: []const u8,
+            resize: Size,
+            signal: []const u8,
+            eof,
+            timeout,
+            closed,
+        } {
+            const now: Io.Timestamp = .now(testing.io, .awake);
+            const drawn = std.mem.indexOf(u8, s.out.written(), "DARK") != null or
+                std.mem.indexOf(u8, s.out.written(), "LIGHT") != null;
+            s.calls += 1;
+            if (s.calls == 1) {
+                s.drawn_at_start = drawn;
+                const asked = std.mem.indexOf(u8, s.out.written(), "\x1b]11;?") != null;
+                if (asked and s.reply.len > 0) return .{ .data = s.reply };
+            }
+            if (drawn) return .closed;
+            const left = now.durationTo(timeout.deadline.raw);
+            s.waited = .fromNanoseconds(s.waited.nanoseconds + left.nanoseconds);
+            try testing.io.sleep(left, .awake);
+            return .timeout;
+        }
+    };
+    const attributes = "\x1b[?62;22c";
+    const white = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\" ++ attributes;
+    const Case = struct {
+        reply: []const u8 = "",
+        theme: Theme.Pair = .charm,
+        alt_screen: bool = true,
+        held: bool = true,
+        shows: []const u8 = "DARK",
+        never: []const u8 = "LIGHT",
+    };
+    for ([_]Case{
+        .{ .reply = white, .shows = "LIGHT", .never = "DARK" },
+        .{ .reply = attributes }, // it does not know the question
+        .{}, // it says nothing
+        .{ .theme = .of(.charm_dark), .held = false },
+        .{ .alt_screen = false, .held = false },
+    }) |case| {
+        var out: Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        var model: Named = .{};
+        // Buffered, as a terminal's writer is: a question not flushed was not asked.
+        var buffer: [1024]u8 = undefined;
+        var terminal: ansi.Downsampler = .init(&out.writer, .full, &buffer);
+        var p: Program(Named) = .init(testing.allocator, &model, &terminal.interface, .{
+            .theme = case.theme,
+            .alt_screen = case.alt_screen,
+        });
+        defer p.deinit();
+        var session: Session = .{ .out = &out, .reply = case.reply };
+        _ = try p.runSession(testing.io, &session);
+        try testing.expectEqual(!case.held, session.drawn_at_start);
+        try testing.expect(std.mem.indexOf(u8, out.written(), case.shows) != null);
+        try testing.expect(std.mem.indexOf(u8, out.written(), case.never) == null);
+        try testing.expect(session.waited.nanoseconds <= Program(Named).theme_wait.nanoseconds);
+    }
 }

@@ -147,8 +147,9 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   `Styles.fromTheme(theme)` maps them onto its parts, and its `useTheme(theme)` sets them,
   on the components inside it too. `Options.theme = .charm` (a `Theme.Pair`) gives a model
   with `useTheme` the dark theme at start, `base` without colors (`NO_COLOR`), and the light
-  one if the terminal reports a light background; a model of your own forwards `useTheme`
-  to its components. Without `Options.theme`, styles stay as set.
+  one if the terminal reports a light background (a full-screen program's first frame waits
+  for the report, at most 100 ms, unless both themes are the same: `Theme.Pair.of`); a model
+  of your own forwards `useTheme` to its components. Without `Options.theme`, styles stay as set.
 - `tui.Messages` holds every sentence the components and `tui.plain` show ("enter for
   none", Yes and No, the filter's placeholder, form's reasons and key hints, ...), English
   by default, as `cli.Messages` does for `cli`; `tui.messages.german` is another.
