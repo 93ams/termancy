@@ -916,6 +916,60 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     _ = try client.forwardRemote("localhost", 0, "127.0.0.1", target_port);
 }
 
+fn pour(s: Client.Session, total: usize) void {
+    const chunk: [32768]u8 = @splat('y');
+    var sent: usize = 0;
+    while (sent < total) : (sent += chunk.len) s.write(&chunk) catch return;
+    s.closeInput();
+}
+
+/// Has `socket` buffer little, as a slow connection does.
+fn shrink(socket: Io.net.Socket) !void {
+    const size: c_int = 64 * 1024;
+    const posix = std.posix;
+    for ([_]u32{ posix.SO.SNDBUF, posix.SO.RCVBUF }) |option|
+        try posix.setsockopt(socket.handle, posix.SOL.SOCKET, option, std.mem.asBytes(&size));
+}
+
+test "re-keys while megabytes go both ways at once, over a slow connection" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const total = 4 << 20;
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .rekey = .{ .bytes = 1 << 20 },
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    try shrink(f.listener.socket);
+    const client = try f.connect(.{
+        .user = "carol",
+        .verify_host_key = trust,
+        .rekey = .{ .bytes = 1 << 20 },
+    });
+    defer client.close();
+    try shrink(client.link.stream.stream.socket);
+    const s = try client.session();
+    defer s.close();
+    try s.exec("echo");
+    var pouring = try testing.io.concurrent(pour, .{ s, total });
+    defer pouring.cancel(testing.io);
+    var got: usize = 0;
+    const limit: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } };
+    while (true) switch (try s.read(limit)) {
+        .data => |d| got += d.len,
+        .closed => break,
+        .timeout => return error.Stalled,
+        else => {},
+    };
+    try testing.expectEqual(total, got);
+    try testing.expect(client.transport.exchanges > 2);
+}
+
 test "waiting for the end, and hanging up on a server that stopped answering" {
     var f: Fixture = .{
         .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
