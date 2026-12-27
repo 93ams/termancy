@@ -92,6 +92,8 @@ pub const max_packet = 256 * 1024;
 /// The most a `READ` returns.
 pub const max_read = 64 * 1024;
 const max_handles = 64;
+/// How far into a file systems count.
+const max_offset: u64 = std.math.maxInt(i64);
 /// Entries per `READDIR` answer.
 const dir_batch = 64;
 
@@ -116,15 +118,18 @@ pub fn serve(gpa: Allocator, io: Io, session: anytype, config: Config) !void {
             .eof, .closed => return,
             else => continue,
         }
-        while (in.items.len >= 4) {
-            const len = std.mem.readInt(u32, in.items[0..4], .big);
+        var rest = in.items;
+        while (rest.len >= 4) {
+            const len = std.mem.readInt(u32, rest[0..4], .big);
             if (len == 0 or len > max_packet) return error.ProtocolError;
-            if (in.items.len < 4 + len) break;
+            if (rest.len < 4 + len) break;
             s.out.list.clearRetainingCapacity();
-            try s.handle(in.items[4 .. 4 + len]);
+            try s.handle(rest[4 .. 4 + len]);
             if (s.out.list.items.len > 0) try session.write(s.out.list.items);
-            in.replaceRangeAssumeCapacity(0, 4 + len, &.{});
+            rest = rest[4 + len ..];
         }
+        // Once for all of them: there may be thousands of small ones.
+        in.replaceRangeAssumeCapacity(0, in.items.len - rest.len, &.{});
     }
 }
 
@@ -225,6 +230,7 @@ const State = struct {
                 const f = try s.fileAt(try r.string());
                 const offset = try int64(r);
                 const len = @min(try r.int(), max_read);
+                if (offset > max_offset - len) return s.status(id, .eof, "end of file");
                 const b = try s.begin(fxp.data);
                 try b.int(id);
                 try b.int(0);
@@ -241,6 +247,7 @@ const State = struct {
                 var offset = try int64(r);
                 const data = try r.string();
                 if (f.append) offset = (try f.file.stat(s.io)).size;
+                if (offset > max_offset - data.len) return error.FileTooBig;
                 try f.file.writePositionalAll(s.io, data, offset);
                 try s.status(id, .ok, "");
             },
@@ -525,7 +532,10 @@ fn readAttrs(r: *wire.Reader) wire.Error!Attrs {
 }
 
 fn setFile(io: Io, f: Io.File, a: Attrs, permissions: bool) !void {
-    if (a.size) |size| try f.setLength(io, size);
+    if (a.size) |size| {
+        if (size > max_offset) return error.FileTooBig;
+        try f.setLength(io, size);
+    }
     if (permissions) if (a.permissions) |p| try f.setPermissions(io, p);
     if (a.times) |t| try f.setTimestamps(io, .{
         .access_timestamp = .{ .new = .fromNanoseconds(@as(i96, t.atime) * std.time.ns_per_s) },
@@ -855,4 +865,37 @@ test "a dangling symbolic link out of the root is not followed to make a file" {
     for ([_][]const u8{ "new", "made", "dir" }) |name| {
         try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, name, .{}));
     }
+}
+
+test "offsets and sizes past what a file can have are refused" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buffer: [sandbox.max_path_bytes]u8 = undefined;
+    const root = root_buffer[0..try tmp.dir.realPath(testing.io, &root_buffer)];
+    const f = try str("/f");
+    defer gpa.free(f);
+    const handle = try str(&u32be(0));
+    defer gpa.free(handle);
+    const data = try str("data");
+    defer gpa.free(data);
+    const flags = open_flags.read | open_flags.write | open_flags.creat;
+    var q: Requests = .{};
+    defer q.b.deinit();
+    try q.add(fxp.open, &.{ f, &u32be(flags), &u32be(0) });
+    for ([_]u64{ max_offset - 3, max_offset + 1, std.math.maxInt(u64) }) |offset| {
+        try q.add(fxp.write, &.{ handle, &u64be(offset), data });
+        try q.add(fxp.read, &.{ handle, &u64be(offset), &u32be(4) });
+    }
+    try q.add(fxp.fsetstat, &.{ handle, &u32be(attr_size), &u64be(max_offset + 1) });
+    var session: FakeSession = .{ .input = q.b.bytes() };
+    defer session.output.deinit(gpa);
+    try serve(gpa, testing.io, &session, .{ .root = root });
+    const got = try answers(session.output.items);
+    defer gpa.free(got);
+    try testing.expectEqual(8, got.len);
+    for ([_]usize{ 1, 3, 5, 7 }) |i|
+        try testing.expectEqual(@backingInt(Status.failure), got[i].code);
+    for ([_]usize{ 2, 4, 6 }) |i| try testing.expectEqual(@backingInt(Status.eof), got[i].code);
+    try testing.expectEqual(0, (try tmp.dir.statFile(testing.io, "f", .{})).size);
 }

@@ -75,9 +75,20 @@ pub const Reason = enum(u32) {
     _,
 };
 
-pub const kex_algorithms = [_][]const u8{
-    "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org",
+/// The key exchanges, in order of preference. What the first one protects stays secret even
+/// from who records it now and has a quantum computer later; the others are for servers and
+/// clients without it.
+pub const kex_algorithms = post_quantum_kex ++ [_][]const u8{
+    "curve25519-sha256", "curve25519-sha256@libssh.org",
 };
+/// Only those that a quantum computer does not break: ML-KEM-768 with X25519.
+pub const post_quantum_kex = [_][]const u8{"mlkem768x25519-sha256"};
+
+/// Whether `kex` is one of `post_quantum_kex`.
+pub fn isPostQuantum(kex: []const u8) bool {
+    for (post_quantum_kex) |name| if (std.mem.eql(u8, name, kex)) return true;
+    return false;
+}
 pub const ciphers = [_][]const u8{ "chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com" };
 /// What a client offers, in its order of preference.
 pub const client_ciphers = ciphers ++ [_][]const u8{ "aes128-gcm@openssh.com", "aes256-ctr" };
@@ -94,6 +105,9 @@ const strict_client = "kex-strict-c-v00@openssh.com";
 pub const max_packet = 256 * 1024;
 /// How much of a packet is read, and its buffer grown, at a time.
 const packet_piece = 16 * 1024;
+/// The most that is held while keys change, as `Outbox.max`: the other side asks and asks, and
+/// does not go on with the exchange.
+const max_held = 8 << 20;
 
 /// When this side starts a new key exchange (RFC 4253 section 9 suggests after a gigabyte
 /// or an hour, whichever comes first).
@@ -195,6 +209,10 @@ pub const Transport = struct {
     /// The host certificate it came in, when the algorithm agreed on is a certificate's;
     /// `peer_host_key` is then the key it certifies. Not checked here either.
     peer_certificate: std.ArrayList(u8) = .empty,
+    /// The key exchanges to agree to, best first; of `kex_algorithms`.
+    kex_preference: []const []const u8 = &kex_algorithms,
+    /// The one last agreed on, of `kex_algorithms`; empty before.
+    kex: []const u8 = "",
     /// The host key algorithms a client offers, best first.
     host_key_preference: []const []const u8 = &host_key_algorithms,
     send_seq: u32 = 0,
@@ -468,6 +486,7 @@ pub const Transport = struct {
         try t.startIfDue();
         if (!t.exchanging) return t.sendLocked(payload);
         if (payload.len > max_packet) return error.PacketTooLarge;
+        if (t.held.items.len + payload.len > max_held) return error.ProtocolError;
         try t.held.ensureUnusedCapacity(t.gpa, 4 + payload.len);
         var length: [4]u8 = undefined;
         std.mem.writeInt(u32, &length, @intCast(payload.len), .big);
@@ -593,12 +612,14 @@ pub const Transport = struct {
         var cookie: [16]u8 = undefined;
         t.io.random(&cookie);
         try ours.raw(&cookie);
-        if (!first)
-            try ours.names(&kex_algorithms)
-        else if (server)
-            try ours.names(&(kex_algorithms ++ .{ strict_server, "ext-info-s" }))
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(t.gpa);
+        try names.appendSlice(t.gpa, t.kex_preference);
+        if (first) try names.appendSlice(t.gpa, if (server)
+            &.{ strict_server, "ext-info-s" }
         else
-            try ours.names(&(kex_algorithms ++ .{ strict_client, "ext-info-c" }));
+            &.{ strict_client, "ext-info-c" });
+        try ours.names(names.items);
         try ours.names(t.hostAlgorithms());
         for (0..2) |_| try ours.names(t.cipherNames());
         for (0..2) |_| try ours.names(&.{mac_algorithm});
@@ -663,7 +684,7 @@ pub const Transport = struct {
         // Strict: their KEXINIT must have been their first packet (sequence number 0).
         if (first and t.strict and t.recv_seq != 1) return error.ProtocolError;
         if (first and server and wire.listHas(lists[0], "ext-info-c")) t.ext_info = true;
-        const kex = t.pick(lists[0], &kex_algorithms) orelse return error.KeyExchangeFailed;
+        const kex = t.pick(lists[0], t.kex_preference) orelse return error.KeyExchangeFailed;
         const host_algorithm = t.pick(lists[1], host_algorithms) orelse
             return error.KeyExchangeFailed;
         const c2s = t.pick(lists[2], t.cipherNames()) orelse return error.KeyExchangeFailed;
@@ -683,10 +704,11 @@ pub const Transport = struct {
         const kex_init: Kex = .{ .ours = ours, .theirs = theirs, .first = first };
         var shared: wire.Builder = .init(t.gpa);
         defer {
-            std.crypto.secureZero(u8, shared.list.items);
+            std.crypto.secureZero(u8, shared.list.allocatedSlice());
             shared.deinit();
         }
-        const hybrid = std.mem.eql(u8, kex, "mlkem768x25519-sha256");
+        const hybrid = isPostQuantum(kex);
+        t.kex = kex;
         const h = if (server)
             try t.serverExchange(kex_init, hybrid, host_algorithm, &shared)
         else
@@ -775,10 +797,11 @@ pub const Transport = struct {
         try exchange.string(host_blob);
         try exchange.string(q_c);
         try exchange.string(q_s);
-        try exchange.raw(shared);
-        var h: [32]u8 = undefined;
-        Sha256.hash(exchange.bytes(), &h, .{});
-        return h;
+        // Not into the buffer: it is a secret.
+        var hash: Sha256 = .init(.{});
+        hash.update(exchange.bytes());
+        hash.update(shared);
+        return hash.finalResult();
     }
 
     /// The server's half: answers the client's key with ours, signed by the host key.
@@ -795,26 +818,29 @@ pub const Transport = struct {
         defer t.gpa.free(q_c);
         var q_s: std.ArrayList(u8) = .empty;
         defer q_s.deinit(t.gpa);
-        const ephemeral: X25519.KeyPair = .generate(t.io);
+        var ephemeral: X25519.KeyPair = .generate(t.io);
+        defer std.crypto.secureZero(u8, &ephemeral.secret_key);
+        // A list that grew would leave a copy of it behind.
+        try shared.list.ensureTotalCapacity(t.gpa, max_shared);
         if (hybrid) {
             if (q_c.len != MlKem768.PublicKey.encoded_length + 32) return error.KeyExchangeFailed;
             const pk = MlKem768.PublicKey.fromBytes(q_c[0..MlKem768.PublicKey.encoded_length]) catch
                 return error.KeyExchangeFailed;
-            const encapsulated = pk.encaps(t.io);
-            const x = X25519.scalarmult(
+            var encapsulated = pk.encaps(t.io);
+            defer std.crypto.secureZero(u8, &encapsulated.shared_secret);
+            var x = X25519.scalarmult(
                 ephemeral.secret_key,
                 q_c[MlKem768.PublicKey.encoded_length..][0..32].*,
             ) catch return error.KeyExchangeFailed;
-            var h = Sha256.init(.{});
-            h.update(&encapsulated.shared_secret);
-            h.update(&x);
-            try shared.string(&h.finalResult());
+            defer std.crypto.secureZero(u8, &x);
+            try hybridSecret(shared, &encapsulated.shared_secret, &x);
             try q_s.appendSlice(t.gpa, &encapsulated.ciphertext);
             try q_s.appendSlice(t.gpa, &ephemeral.public_key);
         } else {
             if (q_c.len != 32) return error.KeyExchangeFailed;
-            const x = X25519.scalarmult(ephemeral.secret_key, q_c[0..32].*) catch
+            var x = X25519.scalarmult(ephemeral.secret_key, q_c[0..32].*) catch
                 return error.KeyExchangeFailed;
+            defer std.crypto.secureZero(u8, &x);
             try shared.mpint(&x);
             try q_s.appendSlice(t.gpa, &ephemeral.public_key);
         }
@@ -842,7 +868,9 @@ pub const Transport = struct {
         host_algorithm: []const u8,
         shared: *wire.Builder,
     ) Error![32]u8 {
-        const ephemeral: X25519.KeyPair = .generate(t.io);
+        var ephemeral: X25519.KeyPair = .generate(t.io);
+        defer std.crypto.secureZero(u8, &ephemeral.secret_key);
+        try shared.list.ensureTotalCapacity(t.gpa, max_shared);
         var kem: MlKem768.KeyPair = undefined;
         defer std.crypto.secureZero(u8, std.mem.asBytes(&kem));
         var q_c: std.ArrayList(u8) = .empty;
@@ -877,23 +905,21 @@ pub const Transport = struct {
         else
             keys.PublicKey.parse(host_blob) catch return error.KeyExchangeFailed;
         const suffix_len = if (certified) certificate.suffix.len else 0;
-        if (!host.signsAs(host_algorithm[0 .. host_algorithm.len - suffix_len]))
-            return error.KeyExchangeFailed;
+        const plain = host_algorithm[0 .. host_algorithm.len - suffix_len];
+        if (!host.signsAs(plain)) return error.KeyExchangeFailed;
         const ct_len = MlKem768.ciphertext_length;
         if (q_s.len != @as(usize, if (hybrid) ct_len + 32 else 32)) return error.KeyExchangeFailed;
-        const x = X25519.scalarmult(ephemeral.secret_key, q_s[q_s.len - 32 ..][0..32].*) catch
+        var x = X25519.scalarmult(ephemeral.secret_key, q_s[q_s.len - 32 ..][0..32].*) catch
             return error.KeyExchangeFailed;
+        defer std.crypto.secureZero(u8, &x);
         if (hybrid) {
             var secret = kem.secret_key.decaps(q_s[0..ct_len]) catch
                 return error.KeyExchangeFailed;
             defer std.crypto.secureZero(u8, &secret);
-            var h = Sha256.init(.{});
-            h.update(&secret);
-            h.update(&x);
-            try shared.string(&h.finalResult());
+            try hybridSecret(shared, &secret, &x);
         } else try shared.mpint(&x);
         const h = try t.exchangeHash(k, host_blob, q_c.items, q_s, shared.bytes());
-        host.verify(signature, &h) catch return error.KeyExchangeFailed;
+        host.verifyAs(plain, signature, &h) catch return error.KeyExchangeFailed;
         if (k.first) {
             try t.peer_host_key.appendSlice(t.gpa, host.blob);
             if (certified) try t.peer_certificate.appendSlice(t.gpa, host_blob);
@@ -935,6 +961,19 @@ pub fn serverSigAlgs(payload: []const u8) wire.Error!?[]const u8 {
     return found;
 }
 
+/// Room for a shared secret of 32 bytes, as a string or a number.
+const max_shared = 4 + 1 + 32;
+
+/// The shared secret of `mlkem768x25519-sha256`, from its two halves.
+fn hybridSecret(shared: *wire.Builder, kem: *const [32]u8, x: *const [32]u8) Allocator.Error!void {
+    var hash: Sha256 = .init(.{});
+    hash.update(kem);
+    hash.update(x);
+    var secret = hash.finalResult();
+    defer std.crypto.secureZero(u8, &secret);
+    try shared.string(&secret);
+}
+
 fn incrementIv(iv: *[12]u8) void {
     const counter = std.mem.readInt(u64, iv[4..12], .big);
     std.mem.writeInt(u64, iv[4..12], counter +% 1, .big);
@@ -952,11 +991,13 @@ fn deriveCipher(
 ) Cipher {
     if (std.mem.eql(u8, name, "chacha20-poly1305@openssh.com")) {
         var key: [64]u8 = undefined;
+        defer std.crypto.secureZero(u8, &key);
         derive(shared, h, session_id, letters[1], &key);
         return .{ .chacha = .{ .main = key[0..32].*, .header = key[32..64].* } };
     }
     // Shorter keys and IVs are the start of longer ones.
     var key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &key);
     var iv: [16]u8 = undefined;
     derive(shared, h, session_id, letters[1], &key);
     derive(shared, h, session_id, letters[0], &iv);
@@ -965,6 +1006,7 @@ fn deriveCipher(
     if (std.mem.eql(u8, name, "aes128-gcm@openssh.com"))
         return .{ .gcm128 = .{ .key = key[0..16].*, .iv = iv[0..12].* } };
     var mac_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &mac_key);
     derive(shared, h, session_id, letters[2], &mac_key);
     return .{ .ctr = .{ .key = key, .counter = iv, .mac_key = mac_key } };
 }
@@ -977,6 +1019,7 @@ fn derive(
     out: []u8,
 ) void {
     var produced: [128]u8 = undefined;
+    defer std.crypto.secureZero(u8, &produced);
     var len: usize = 0;
     var hasher = Sha256.init(.{});
     hasher.update(shared);
@@ -1191,4 +1234,18 @@ test "strict key exchange: nothing may come before the KEXINIT" {
             server.handshake(),
         );
     }
+}
+
+test "what is held while keys change is bounded" {
+    var sink: Io.Writer.Discarding = .init(&.{});
+    var dummy: Io.Reader = .fixed("");
+    var t: Transport =
+        .init(testing.allocator, testing.io, &dummy, &sink.writer, .fromSeed(@splat(1)), "SSH-2.0-test");
+    defer t.deinit();
+    t.exchanging = true;
+    const piece: [64 * 1024]u8 = @splat('x');
+    for (0..max_held / piece.len + 1) |_| {
+        t.write(&piece) catch |err| return testing.expectEqual(error.ProtocolError, err);
+    }
+    return error.TestUnexpectedResult;
 }

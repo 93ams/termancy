@@ -31,7 +31,7 @@ const keygen_flags = cli.flags(KeygenFlags, field.Set(.{field.Spec(KeygenFlags){
     .file = .{ .help = "Where to write the private key (the public one gets .pub)" },
     .comment = .{ .help = "The key's comment (default: user@host)" },
     .passphrase = passphrase_spec,
-    .rounds = .{ .help = "bcrypt rounds for the passphrase", .checks = &.{.min(1)} },
+    .rounds = .{ .help = "bcrypt rounds for the passphrase", .checks = &.{ .min(1), .max(1024) } },
     .force = .{ .help = "Replace a key already there" },
 } }}), .{ .fields = .{
     .file = .{ .short = 'f' },

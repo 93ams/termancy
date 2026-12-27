@@ -46,6 +46,13 @@ pub const Config = struct {
     /// The certificate authorities whose user certificates (`ssh-keygen -s`) log in as any
     /// of their principals, as sshd's `TrustedUserCAKeys`; see `certificate`.
     trusted_user_cas: []const keys.PublicKey = &.{},
+    /// The last word on a certificate that is otherwise good, for `user`: to refuse a key, a
+    /// serial number, or an authority that was revoked. `public_key` is not asked about them.
+    certificate: ?*const fn (
+        context: ?*anyopaque,
+        user: []const u8,
+        cert: *const certificate.Certificate,
+    ) bool = null,
     /// Whether `user` may log in with `password`; null for no password logins.
     password: ?*const fn (context: ?*anyopaque, user: []const u8, password: []const u8) bool = null,
     /// Whether `user` may have the server connect to `host`:`port` for them (`ssh -L`,
@@ -82,6 +89,12 @@ pub const Config = struct {
     max_auth_tries: u8 = 6,
     /// Connections at once; more are turned away.
     max_connections: usize = 256,
+    /// Of those, the ones that have not logged in yet, which cost whoever makes them nothing
+    /// (as sshd's `MaxStartups`).
+    max_logging_in: usize = 100,
+    /// Of these, the ones from one address (for IPv6, one /64), so that one machine cannot
+    /// keep everybody out.
+    max_logging_in_each: usize = 20,
     /// Channels at once on a connection: its sessions, at most `max_sessions`, and forwarded
     /// connections, each of which may hold some 3 MiB when nobody takes what the client sends.
     max_channels: u32 = connection.default_max_channels,
@@ -89,6 +102,9 @@ pub const Config = struct {
     login_timeout: Io.Duration = .fromSeconds(60),
     /// When to exchange new keys.
     rekey: transport.Rekey = .{},
+    /// The key exchanges to agree to, best first; `&transport.post_quantum_kex` turns away
+    /// clients without one that a quantum computer does not break.
+    kex_algorithms: []const []const u8 = &transport.kex_algorithms,
 };
 
 /// A terminal's size, in cells.
@@ -124,6 +140,8 @@ pub const Session = struct {
     original_command: ?[]const u8 = null,
     /// The address they connect from.
     remote: Io.net.IpAddress,
+    /// The key exchange that protects the connection; see `transport.isPostQuantum`.
+    kex: []const u8 = "",
     /// The command they gave (`ssh host command`), or null for a shell.
     command: ?[]const u8 = null,
     /// Their terminal, when they asked for one (`pty-req`).
@@ -268,6 +286,8 @@ const Connection = struct {
     leaving: ?*Channel = null,
     forwards: [max_forwards]?*Forward = @splat(null),
     agent: ?*AgentSocket = null,
+    /// Among those that have not logged in.
+    place: ?Waiting.Place = null,
 
     fn run(conn: *Connection) !void {
         // A connection that has not logged in by the timeout is given up on. The login is
@@ -282,6 +302,8 @@ const Connection = struct {
         event.waitSet(&login.done, io, deadline) catch {};
         logging_in.cancel(io);
         try (login.result orelse return error.Timeout);
+        if (conn.place) |place| place.leave();
+        conn.place = null;
         try conn.serve();
     }
 
@@ -320,6 +342,8 @@ const Connection = struct {
             try t.send(b.bytes());
         }
         var tries: u8 = 0;
+        // The first "none" is free: it asks which ways in there are.
+        var asked_ways = false;
         var bannered = conn.config.banner.len == 0;
         while (true) {
             const payload = try t.read();
@@ -338,6 +362,7 @@ const Connection = struct {
             const service = try ar.string();
             const method = try ar.string();
             if (!std.mem.eql(u8, service, "ssh-connection")) return error.ProtocolError;
+            if (!isText(user)) return error.ProtocolError;
             const ok = if (std.mem.eql(u8, method, "none"))
                 conn.config.anyone
             else if (std.mem.eql(u8, method, "publickey"))
@@ -352,7 +377,7 @@ const Connection = struct {
                 try t.send(&.{msg.userauth_success});
                 return;
             }
-            if (!std.mem.eql(u8, method, "none")) tries += 1;
+            if (asked_ways or !std.mem.eql(u8, method, "none")) tries += 1 else asked_ways = true;
             if (tries >= conn.config.max_auth_tries) {
                 t.disconnect(.no_more_auth_methods_available, "too many tries");
                 return error.AuthenticationFailed;
@@ -394,12 +419,16 @@ const Connection = struct {
                 .now = Io.Timestamp.now(conn.io, .real).toSeconds(),
                 .remote = conn.remote,
             }) catch return false;
+            if (!isText(cert.?.key_id) or !isText(checked.force_command orelse "")) return false;
+            if (conn.config.certificate) |ask|
+                if (!ask(conn.config.context, user, &cert.?)) return false;
         }
         const check = conn.config.public_key;
         if (cert == null and check == null) return false;
         const key = if (cert) |*c| c.key() else keys.PublicKey.parse(blob) catch return false;
         const suffix_len = if (certified) certificate.suffix.len else 0;
-        if (!key.signsAs(algorithm[0 .. algorithm.len - suffix_len])) return false;
+        const plain = algorithm[0 .. algorithm.len - suffix_len];
+        if (!key.signsAs(plain)) return false;
         if (!signed) {
             if (cert == null and !check.?(conn.config.context, user, key)) return false;
             var b: wire.Builder = .init(conn.gpa);
@@ -421,7 +450,7 @@ const Connection = struct {
         try data.boolean(true);
         try data.string(algorithm);
         try data.string(blob);
-        key.verify(signature, data.bytes()) catch return false;
+        key.verifyAs(plain, signature, data.bytes()) catch return false;
         if (cert == null and !check.?(conn.config.context, user, key)) return false;
         const kept = try conn.arena.dupe(u8, key.blob);
         conn.public_key = .{ .blob = kept, .kind = key.kind };
@@ -495,6 +524,7 @@ const Connection = struct {
                 .public_key = conn.public_key,
                 .certificate_id = conn.certificate_id,
                 .remote = conn.remote,
+                .kex = conn.transport.kex,
                 .channel = undefined,
             },
             .forward = forward,
@@ -631,23 +661,30 @@ const Connection = struct {
         var ok = true;
         // Kept with the channel, and bounded: a client cannot grow it without end.
         const arena = s.arena.allocator();
+        // Once it is started, the session is its handler's: nothing of it changes any more.
+        const setting = !s.started and !s.forward;
         if (s.forward) {
             ok = false;
-        } else if (std.mem.eql(u8, kind, "pty-req") and s.session.pty == null and
+        } else if (std.mem.eql(u8, kind, "pty-req") and setting and s.session.pty == null and
             conn.permits.pty)
         {
-            const term_name = try arena.dupe(u8, try r.string());
+            const asked = try r.string();
+            if (!isText(asked)) return error.ProtocolError;
+            const term_name = try arena.dupe(u8, asked);
             const width = try r.int();
             const height = try r.int();
             s.session.pty = .{ .term = term_name, .size = sizeOf(width, height) };
-        } else if (std.mem.eql(u8, kind, "env")) {
+        } else if (std.mem.eql(u8, kind, "env") and setting) {
             const name = try r.string();
             const value = try r.string();
-            if (s.session.env.items.len < max_env and name.len + value.len < max_env_len) {
+            // Handlers put them in an environment, which takes no others.
+            if (std.process.Environ.Map.validateKeyForPut(name) and isText(value) and
+                s.session.env.items.len < max_env and name.len + value.len < max_env_len)
+            {
                 const pair = try std.fmt.allocPrint(arena, "{s}={s}", .{ name, value });
                 try s.session.env.append(arena, pair);
             } else ok = false;
-        } else if (std.mem.eql(u8, kind, "auth-agent-req@openssh.com")) {
+        } else if (std.mem.eql(u8, kind, "auth-agent-req@openssh.com") and setting) {
             ok = conn.config.agent_forwarding and conn.permits.agent_forwarding and
                 conn.startAgent();
             if (ok) s.session.agent_path = conn.agent.?.path;
@@ -655,7 +692,9 @@ const Connection = struct {
             const size = sizeOf(try r.int(), try r.int());
             try conn.mux.lock.lock(conn.io);
             defer conn.mux.lock.unlock(conn.io);
-            if (s.session.pty) |*pty| pty.size = size;
+            if (setting) if (s.session.pty) |*pty| {
+                pty.size = size;
+            };
             c.resize = size;
             c.changed.broadcast(conn.io);
         } else if (std.mem.eql(u8, kind, "signal")) {
@@ -682,8 +721,11 @@ const Connection = struct {
                 if (conn.force_command == null) s.subsystem = true;
                 s.session.command = try arena.dupe(u8, name);
             }
-            if (std.mem.eql(u8, kind, "exec"))
-                s.session.command = try arena.dupe(u8, try r.string());
+            if (std.mem.eql(u8, kind, "exec")) {
+                const command = try r.string();
+                if (!isText(command)) return error.ProtocolError;
+                s.session.command = try arena.dupe(u8, command);
+            }
             if (conn.force_command) |forced| {
                 s.session.original_command = s.session.command;
                 s.session.command = forced;
@@ -964,6 +1006,13 @@ const Connection = struct {
     }
 };
 
+/// Whether `bytes` may be a variable's value or an argument: handlers pass on what the client
+/// sends as such, and a NUL would cut it short there, or worse.
+fn isText(bytes: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, bytes, 0) != null) return false;
+    return @import("builtin").os.tag != .windows or std.unicode.wtf8ValidateSlice(bytes);
+}
+
 /// A terminal size as the client sends it; 0 (unknown) means 80 by 24.
 fn sizeOf(width: u32, height: u32) Size {
     return .{
@@ -979,6 +1028,17 @@ pub fn serveConnection(
     stream: Io.net.Stream,
     remote: Io.net.IpAddress,
     config: *const Config,
+) void {
+    serveOne(gpa, io, stream, remote, config, null);
+}
+
+fn serveOne(
+    gpa: Allocator,
+    io: Io,
+    stream: Io.net.Stream,
+    remote: Io.net.IpAddress,
+    config: *const Config,
+    place: ?Waiting.Place,
 ) void {
     defer stream.close(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -1008,10 +1068,13 @@ pub fn serveConnection(
             .max_channels = config.max_channels,
         },
         .outbox = .{ .gpa = gpa, .io = io, .to = &writer.interface },
+        .place = place,
     };
+    defer if (conn.place) |p| p.leave();
     conn.transport.socket_err = &reader.err;
     conn.transport.socket_write_err = &writer.err;
     conn.transport.rekey = config.rekey;
+    conn.transport.kex_preference = config.kex_algorithms;
     conn.mux.transport = &conn.transport;
     defer conn.transport.deinit();
     defer conn.mux.deinit();
@@ -1040,21 +1103,77 @@ pub fn listen(gpa: Allocator, io: Io, address: Io.net.IpAddress, config: Config)
 /// does not end it.
 pub fn serve(gpa: Allocator, io: Io, server: *Io.net.Server, config: *const Config) !void {
     var group: Io.Group = .init;
-    defer group.cancel(io);
     var active: std.atomic.Value(usize) = .init(0);
+    var waiting: Waiting = .{
+        .io = io,
+        .each = config.max_logging_in_each,
+        .places = try gpa.alloc(?Waiting.Origin, config.max_logging_in),
+    };
+    // After the group, whose connections leave it.
+    defer gpa.free(waiting.places);
+    defer group.cancel(io);
+    @memset(waiting.places, null);
     while (true) {
         const stream = try connection.accept(io, server);
-        if (active.fetchAdd(1, .monotonic) >= config.max_connections) {
-            _ = active.fetchSub(1, .monotonic);
+        if (active.load(.monotonic) >= config.max_connections) {
             stream.close(io);
             continue;
         }
-        group.concurrent(io, serveCounted, .{ gpa, io, stream, config, &active }) catch {
+        const place = waiting.enter(stream.socket.address) orelse {
+            stream.close(io);
+            continue;
+        };
+        _ = active.fetchAdd(1, .monotonic);
+        group.concurrent(io, serveCounted, .{ gpa, io, stream, config, &active, place }) catch {
             _ = active.fetchSub(1, .monotonic);
+            place.leave();
             stream.close(io);
         };
     }
 }
+
+/// The connections that have not logged in yet, by where they come from.
+const Waiting = struct {
+    io: Io,
+    lock: Io.Mutex = .init,
+    each: usize,
+    places: []?Origin,
+
+    /// An IPv4 address, or the first half of an IPv6 one: the rest is for its owner to choose.
+    const Origin = union(enum) { ip4: [4]u8, ip6: [8]u8 };
+
+    const Place = struct {
+        waiting: *Waiting,
+        index: usize,
+
+        fn leave(p: Place) void {
+            p.waiting.lock.lockUncancelable(p.waiting.io);
+            defer p.waiting.lock.unlock(p.waiting.io);
+            p.waiting.places[p.index] = null;
+        }
+    };
+
+    /// Null when there are too many, in all or from there.
+    fn enter(w: *Waiting, address: Io.net.IpAddress) ?Place {
+        const origin: Origin = switch (certificate.unmapped(address)) {
+            .ip4 => |a| .{ .ip4 = a.bytes },
+            .ip6 => |a| .{ .ip6 = a.bytes[0..8].* },
+        };
+        w.lock.lockUncancelable(w.io);
+        defer w.lock.unlock(w.io);
+        var same: usize = 0;
+        var free: ?usize = null;
+        for (w.places, 0..) |place, i| if (place) |have| {
+            if (std.meta.eql(have, origin)) same += 1;
+        } else {
+            free = i;
+        };
+        if (same >= w.each) return null;
+        const index = free orelse return null;
+        w.places[index] = origin;
+        return .{ .waiting = w, .index = index };
+    }
+};
 
 fn serveCounted(
     gpa: Allocator,
@@ -1062,7 +1181,8 @@ fn serveCounted(
     stream: Io.net.Stream,
     config: *const Config,
     active: *std.atomic.Value(usize),
+    place: Waiting.Place,
 ) void {
     defer _ = active.fetchSub(1, .monotonic);
-    serveConnection(gpa, io, stream, stream.socket.address, config);
+    serveOne(gpa, io, stream, stream.socket.address, config, place);
 }

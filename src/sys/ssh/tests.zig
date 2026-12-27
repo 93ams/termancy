@@ -2259,3 +2259,176 @@ test "a handler that goes on after its session was closed holds up nothing else"
     while (Slow.ended.load(.monotonic) < 8) try io.sleep(.fromMilliseconds(1), .awake);
     try testing.expectEqual(0, (try client.run(testing.allocator, "quick")).status);
 }
+
+test "what no environment takes is refused, and so are changes to a started session" {
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .agent_forwarding = true,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const client = try f.connect(.{ .user = "gus", .verify_host_key = trust });
+    defer client.close();
+    const s = try client.session();
+    defer s.close();
+    var b: wire.Builder = .init(testing.allocator);
+    defer b.deinit();
+    for ([_][2][]const u8{
+        .{ "LC_\x00", "x" }, .{ "", "x" }, .{ "A=B", "x" }, .{ "LC_ALL", "C\x00" },
+    }) |pair| {
+        b.list.clearRetainingCapacity();
+        for (pair) |text| try b.string(text);
+        try testing.expect(!try s.channel.request("env", true, b.bytes()));
+    }
+    try s.exec("echo");
+    b.list.clearRetainingCapacity();
+    for ([_][]const u8{ "LC_ALL", "C" }) |text| try b.string(text);
+    try testing.expect(!try s.channel.request("env", true, b.bytes()));
+    try testing.expectError(error.Refused, s.pty("xterm", .{ .width = 80, .height = 24 }));
+    try testing.expect(!try s.channel.request("auth-agent-req@openssh.com", true, ""));
+    // The session goes on.
+    try s.write("still");
+    try testing.expectEqualStrings("still", (try s.read(.none)).data);
+
+    // A NUL in the command, the terminal's type, or the name ends the connection.
+    const other = try f.connect(.{ .user = "gus", .verify_host_key = trust });
+    defer other.close();
+    const t = try other.session();
+    defer t.close();
+    try testing.expect(std.meta.isError(t.exec("a\x00b")));
+    try testing.expect(std.meta.isError(f.connect(.{ .user = "g\x00", .verify_host_key = trust })));
+}
+
+test "one address cannot take every place before the login" {
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .max_logging_in_each = 2,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    // Those that are in do not count.
+    var in: [3]*Client = undefined;
+    for (&in) |*client| client.* = try f.connect(.{ .user = "gus", .verify_host_key = trust });
+    defer for (in) |client| client.close();
+    const address = try Io.net.IpAddress.parse("127.0.0.1", f.port());
+    var waiting: [2]Io.net.Stream = undefined;
+    for (&waiting) |*stream| {
+        stream.* = try address.connect(testing.io, .{ .mode = .stream });
+        var buffer: [256]u8 = undefined;
+        var r = stream.reader(testing.io, &buffer);
+        _ = try r.interface.takeDelimiterInclusive('\n');
+    }
+    {
+        const third = try address.connect(testing.io, .{ .mode = .stream });
+        defer third.close(testing.io);
+        const got = try untilHangUp(third);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings("", got);
+    }
+    // A place that is left is free again.
+    for (waiting) |stream| stream.close(testing.io);
+    const again = for (0..200) |_| {
+        break f.connect(.{ .user = "gus", .verify_host_key = trust }) catch {
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+            continue;
+        };
+    } else return error.TestUnexpectedResult;
+    again.close();
+}
+
+test "a server that says nothing, or only greets, is given up on" {
+    const limits: Client.Config = .{
+        .user = "gus",
+        .verify_host_key = trust,
+        .login_timeout = .fromMilliseconds(200),
+    };
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var silent = try address.listen(testing.io, .{});
+    defer silent.deinit(testing.io);
+    const stream = try silent.socket.address.connect(testing.io, .{ .mode = .stream });
+    try testing.expectError(
+        error.Timeout,
+        Client.connect(testing.allocator, testing.io, stream, limits),
+    );
+
+    const Script = struct {
+        fn greet(t: *transport.Transport) anyerror!void {
+            _ = try Scripted.expectRequest(t, "none");
+            while (true) try Scripted.say(t, .{ transport.msg.userauth_banner, "hello", "" });
+        }
+    };
+    for ([_]bool{ false, true }) |one_task| {
+        var s: Scripted = .{ .listener = undefined, .script = Script.greet };
+        try s.start();
+        defer s.listener.deinit(testing.io);
+        defer _ = s.future.cancel(testing.io) catch {};
+        var config = limits;
+        config.one_task = one_task;
+        try testing.expectError(error.Timeout, s.connect(config));
+    }
+}
+
+test "key exchanges: post-quantum first, only those if asked, and which it was" {
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const classical: []const []const u8 = &.{"curve25519-sha256"};
+    const strong: []const []const u8 = &transport.post_quantum_kex;
+    var config: Client.Config = .{ .user = "gus", .verify_host_key = trust };
+    for ([_][]const []const u8{ &transport.kex_algorithms, strong, classical }) |offer| {
+        config.kex_algorithms = offer;
+        const client = try f.connect(config);
+        defer client.close();
+        try testing.expectEqual(offer.ptr != classical.ptr, client.postQuantum());
+    }
+    var g: Fixture = .{ .config = f.config, .listener = undefined };
+    g.config.kex_algorithms = strong;
+    try g.start();
+    defer g.stop();
+    try testing.expect(std.meta.isError(g.connect(config)));
+    config.kex_algorithms = strong;
+    (try g.connect(config)).close();
+}
+
+test "a login that asks for the ways in again and again is cut off" {
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = handler, .public_key = allowAll },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const address = try Io.net.IpAddress.parse("127.0.0.1", f.port());
+    const stream = try address.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    var in_buffer: [4096]u8 = undefined;
+    var out_buffer: [4096]u8 = undefined;
+    var r = stream.reader(testing.io, &in_buffer);
+    var w = stream.writer(testing.io, &out_buffer);
+    var t: transport.Transport =
+        .initClient(testing.allocator, testing.io, &r.interface, &w.interface, "SSH-2.0-test");
+    defer t.deinit();
+    try t.handshake();
+    try Scripted.say(&t, .{ transport.msg.service_request, "ssh-userauth" });
+    _ = try t.read();
+    for (0..7) |i| {
+        const none = .{ transport.msg.userauth_request, "gus", "ssh-connection", "none" };
+        try Scripted.say(&t, none);
+        if (i < 6)
+            try testing.expectEqual(transport.msg.userauth_failure, (try t.read())[0])
+        else
+            try testing.expectError(error.Disconnected, t.read());
+    }
+}

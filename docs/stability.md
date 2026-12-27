@@ -49,9 +49,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `sys.files.replace` and `hold`, `sys.update_notice.Options.wait`,
   `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
   `term.Regex.max_nesting`,
-  `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
-  `connectCommand`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
-  `Interactive`, `max_channels`, and the fields of `Config` for keys and certificates,
+  `sys.ssh.config`, `sys.ssh.SftpClient` (`ReadAhead` and `File.stat` among it), `sys.login`,
+  in `sys.ssh.Client` `connectThrough`, `connectCommand`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
+  `Interactive`, `max_channels`, `one_task`, and the fields of `Config` for keys and certificates,
   `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`, `sys.ssh.forwarding`,
   `sys.ssh.socks`, `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and
   `more_paths`,

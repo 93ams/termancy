@@ -43,7 +43,7 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   are not held in memory); a gRPC client, plain or over TLS (with a client certificate if
   asked), with HTTP/2 and protobuf; an MCP server over HTTP, and an MCP client with OAuth
   logins; secure memory, sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH
-  server and client with SFTP and forwarding, a browser terminal, and signed self-updates with
+  server and client (which needs no concurrency if asked) with SFTP and forwarding, a browser terminal, and signed self-updates with
   patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3) with a certificate of
   yours.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli

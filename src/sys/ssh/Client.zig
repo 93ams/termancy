@@ -132,6 +132,15 @@ pub const Config = struct {
     /// host first, as `KnownHosts.algorithms` gives). Not copied: it is read again whenever
     /// the keys are changed.
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
+    /// The key exchanges to offer, best first, not copied either;
+    /// `&transport.post_quantum_kex` turns away servers without one that a quantum computer
+    /// does not break. `postQuantum` says which kind it came to.
+    kex_algorithms: []const []const u8 = &transport_layer.kex_algorithms,
+    /// How long the server may take to exchange keys, and for each of its answers during the
+    /// login: then it is error.Timeout. What people are asked meanwhile does not count. With
+    /// `one_task` a server that says nothing at all is waited for all the same: there is no task
+    /// to stop.
+    login_timeout: Io.Duration = .fromSeconds(120),
     /// When to exchange new keys.
     rekey: transport_layer.Rekey = .{},
     /// The channels at once: sessions, SFTP, and forwarded connections, each of which may hold
@@ -225,7 +234,7 @@ pub const Answers = struct {
 };
 
 pub const Error = error{ HostKeyRejected, AuthenticationFailed } || transport_layer.Error ||
-    wire.Error || Io.ConcurrentError;
+    wire.Error || Io.ConcurrentError || error{Timeout};
 
 /// Connects over `stream` (which the client then owns): the key exchange, the host key
 /// check, and the login.
@@ -308,6 +317,7 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.io = io;
     c.transport.host_key_preference = config.host_key_algorithms;
     c.transport.rekey = config.rekey;
+    c.transport.kex_preference = config.kex_algorithms;
     c.mux = .{
         .gpa = gpa,
         .io = io,
@@ -325,7 +335,7 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.agent_socket = config.agent_socket;
     c.forward_failure = config.forward_failure;
     errdefer c.close();
-    try c.transport.handshake();
+    try c.timed(&config, Transport.handshake, .{&c.transport});
     const cert_blob = c.transport.peer_certificate.items;
     const trusted = if (cert_blob.len > 0) trusted: {
         const cert = certificate.parse(cert_blob) catch unreachable;
@@ -396,6 +406,26 @@ pub fn close(c: *Client) void {
     c.gpa.destroy(c);
 }
 
+/// `function`, given up on after `login_timeout`.
+fn timed(
+    c: *Client,
+    config: *const Config,
+    comptime function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+) Error!@typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union.payload {
+    if (config.one_task) return @call(.auto, function, args);
+    const T = @typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union.payload;
+    const dropNone = struct {
+        fn f(_: void, _: T) void {}
+    }.f;
+    return withTimeout(c.io, config.login_timeout, function, args, {}, dropNone);
+}
+
+/// Whether the connection is safe from who records it now and has a quantum computer later.
+pub fn postQuantum(c: *const Client) bool {
+    return transport_layer.isPostQuantum(c.transport.kex);
+}
+
 /// The server's host key, as checked (the one certified, if it showed a certificate).
 pub fn hostKey(c: *const Client) keys.PublicKey {
     return keys.PublicKey.parse(c.transport.peer_host_key.items) catch unreachable;
@@ -410,7 +440,8 @@ fn authenticate(c: *Client, config: Config) Error!void {
         try b.string("ssh-userauth");
         try t.send(b.bytes());
     }
-    if ((try t.read())[0] != msg.service_accept) return error.ProtocolError;
+    if ((try c.timed(&config, Transport.read, .{t}))[0] != msg.service_accept)
+        return error.ProtocolError;
     var login: Login = .{ .c = c, .config = &config };
     if (try login.run()) return;
     t.disconnect(.no_more_auth_methods_available, "no way in");
@@ -475,8 +506,16 @@ const Login = struct {
     /// The server's answer: success, failure (which says what it would still take), or
     /// `other`, a message only some methods get. Valid until the next one.
     fn answer(l: *Login, other: ?u8) Error![]const u8 {
+        return l.c.timed(l.config, untimedAnswer, .{ l, other });
+    }
+
+    fn untimedAnswer(l: *Login, other: ?u8) Error![]const u8 {
+        const started = Io.Timestamp.now(l.c.io, .awake);
         while (true) {
             const reply = try l.c.transport.read();
+            // Banner after banner, and only one task.
+            if (started.untilNow(l.c.io, .awake).nanoseconds > l.config.login_timeout.nanoseconds)
+                return error.Timeout;
             switch (reply[0]) {
                 msg.userauth_banner => continue,
                 msg.userauth_success => return reply,

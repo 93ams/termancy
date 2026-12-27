@@ -286,8 +286,8 @@ fn prefixEql(a: []const u8, b: []const u8, bits: usize) bool {
     return a[whole] & mask == b[whole] & mask;
 }
 
-/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as the IPv4 address.
-fn unmapped(address: Io.net.IpAddress) Io.net.IpAddress {
+/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as the IPv4 address. Internal.
+pub fn unmapped(address: Io.net.IpAddress) Io.net.IpAddress {
     switch (address) {
         .ip4 => return address,
         .ip6 => |a| {

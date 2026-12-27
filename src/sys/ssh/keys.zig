@@ -80,6 +80,19 @@ pub const PublicKey = struct {
         };
     }
 
+    /// `verify`, and that the signature was made with `sig_algorithm`, the one agreed on: an RSA
+    /// key has several.
+    pub fn verifyAs(
+        key: PublicKey,
+        sig_algorithm: []const u8,
+        signature: []const u8,
+        data: []const u8,
+    ) Error!void {
+        var sig: wire.Reader = .init(signature);
+        if (!std.mem.eql(u8, try sig.string(), sig_algorithm)) return error.BadSignature;
+        return key.verify(signature, data);
+    }
+
     /// Checks `signature` (its wire form: the algorithm, then the signature) over `data`.
     pub fn verify(key: PublicKey, signature: []const u8, data: []const u8) Error!void {
         var sig: wire.Reader = .init(signature);
@@ -785,8 +798,8 @@ pub const test_keys = [_]struct { private: []const u8, public: []const u8, passp
         .passphrase = "pw",
     },
     .{ // a length that is no multiple of 1024 bits
-        .private = @embedFile("testdata/rsa1032"),
-        .public = @embedFile("testdata/rsa1032.pub"),
+        .private = @embedFile("testdata/rsa2056"),
+        .public = @embedFile("testdata/rsa2056.pub"),
         .passphrase = "",
     },
 };
@@ -815,6 +828,11 @@ test "ECDSA and RSA keys ssh-keygen made: read, and signed with" {
             const signature = try key.sign(arena, algorithm, "data");
             try public.verify(signature, "data");
             try testing.expectError(error.BadSignature, public.verify(signature, "date"));
+            // Not with the other of its algorithms than was agreed on.
+            for (algorithms) |other| try testing.expectEqual(
+                std.mem.eql(u8, other, algorithm),
+                !std.meta.isError(public.verifyAs(other, signature, "data")),
+            );
             var r: wire.Reader = .init(signature);
             try testing.expectEqualStrings(algorithm, try r.string());
         }

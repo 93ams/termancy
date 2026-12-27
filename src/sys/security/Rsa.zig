@@ -1,4 +1,4 @@
-//! An RSA private key of 1024 to 8192 bits, and its signatures; and others' signatures checked.
+//! An RSA private key of 2048 to 8192 bits, and its signatures; and others' signatures checked.
 //! Only the modulus and the exponents are kept. Signing without the primes (no CRT) is
 //! slower, and cannot give them away when a computation goes wrong. The exponentiation is
 //! std's constant-time one. A signature made here is not checked: whoever gives it out does that
@@ -33,7 +33,7 @@ pub fn init(n: []const u8, e: []const u8, d: []const u8) error{ InvalidKey, Unsu
 /// The modulus `n`, once it and the exponent `e` are found fit for use.
 fn modulus(n: []const u8, e: []const u8) error{ InvalidKey, UnsupportedKey }!Modulus {
     if (n.len == 0 or n[0] == 0) return error.InvalidKey;
-    if (n.len > max_len or n.len * 8 - @clz(n[0]) < 1024) return error.UnsupportedKey;
+    if (n.len > max_len or n.len * 8 - @clz(n[0]) < 2048) return error.UnsupportedKey;
     // A short one that is odd, and more than 1.
     if (e.len == 0 or e.len > 4 or e[e.len - 1] & 1 == 0) return error.InvalidKey;
     if (std.mem.readVarInt(u32, e, .big) < 3) return error.InvalidKey;
