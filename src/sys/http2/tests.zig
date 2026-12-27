@@ -443,6 +443,74 @@ test "more than the windows hold, both ways at once, on several streams" {
     try result;
 }
 
+test "a server that reads nothing until all that it has to say is taken" {
+    // More than the system keeps for a connection, so that the server's writes wait for our reads
+    // while ours wait for the server's.
+    const size = 15 << 20;
+    const piece = 1 << 14;
+    var p: Peer = try .init(struct {
+        fn script(r: *Io.Reader, w: *Io.Writer) !void {
+            _ = try Peer.next(r, 1);
+            const large = "\x3f\xff\xff\xff";
+            try w.writeAll(frame(4, 0, 0, "\x00\x04" ++ large) ++ frame(8, 0, 0, large));
+            try w.writeAll(frame(1, end_headers, 1, ok));
+            var bytes: [piece]u8 = @splat('d');
+            for (0..size / piece) |i| {
+                try w.writeAll(&(Session.Head{
+                    .len = piece,
+                    .type = .data,
+                    .id = 1,
+                }).write());
+                try w.writeAll(&bytes);
+                // Each wants an answer.
+                if (i % 2 == 0) try w.writeAll(frame(6, 0, 0, "12345678"));
+            }
+            try w.flush();
+            var got: usize = 0;
+            var pongs: usize = 0;
+            while (got < size) {
+                const head: Session.Head = .parse(try r.takeArray(9));
+                const payload = try r.take(head.len);
+                switch (head.type) {
+                    .data => {
+                        got += payload.len;
+                        // Slowly.
+                        if (got % (1 << 20) < payload.len)
+                            try testing.io.sleep(.fromMilliseconds(2), .awake);
+                    },
+                    .ping => pongs += 1,
+                    else => {},
+                }
+            }
+            while (pongs < size / piece / 2) : (pongs += 1) _ = try Peer.next(r, 6);
+            try w.writeAll(frame(0, end_stream, 1, ""));
+        }
+    }.script, .{ .session = .{ .window = 1 << 24 } });
+    defer p.deinit();
+    const c = p.connection;
+    const s = try c.open(post, second);
+    defer c.close(s);
+    var why: [100]u8 = undefined;
+    errdefer std.debug.print("{?s}\n", .{c.failure(&why)});
+    var giving = try testing.io.concurrent(struct {
+        fn give(connection: *Connection, stream: *Session.Stream) anyerror!void {
+            var bytes: [piece]u8 = @splat('u');
+            for (0..size / piece) |_|
+                if (!try connection.send(stream, &bytes, false, second)) return error.NotSent;
+        }
+    }.give, .{ c, s });
+    defer giving.cancel(testing.io) catch {};
+    var buffer: [piece]u8 = undefined;
+    var total: usize = 0;
+    while (true) {
+        const len = try c.read(s, &buffer, second);
+        if (len == 0) break;
+        total += len;
+    }
+    try testing.expectEqual(size, total);
+    try giving.await(testing.io);
+}
+
 test "a deadline, a cancellation, and a server that goes" {
     var p: Peer = try .init(struct {
         fn script(r: *Io.Reader, w: *Io.Writer) !void {

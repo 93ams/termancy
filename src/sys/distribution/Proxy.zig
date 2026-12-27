@@ -1163,7 +1163,44 @@ test "HTTP/2 without TLS goes through a tunnel to the proxy for http" {
     var out = stream.writer(c.proxy.io(), &.{});
     try out.interface.writeAll("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
     try serving.await(testing.io);
-    try server.expectSeen("CONNECT a.test:50051 HTTP/1.1\r\nHost: a.test:50051\r\n\r\nPRI * HTTP/2.0");
+    try server.expectSeen("CONNECT a.test:50051 HTTP/1.1\r\nHost: a.test:50051\r\n\r\n" ++
+        "PRI * HTTP/2.0");
+}
+
+test "HTTP/2 goes only where `allows` lets it, through a proxy and without one" {
+    var server: TestServer = undefined;
+    var serving = try server.start(&.{TestServer.tunnel_ok});
+    defer server.listener.deinit(testing.io);
+    defer serving.cancel(testing.io) catch {};
+    var buffer: [64]u8 = undefined;
+    const here = try proxyUrl(&buffer, "", &server);
+    // Without a proxy for it, the machine itself would look up a name.
+    for ([_][]const [2][]const u8{ &.{}, &.{.{ "HTTPS_PROXY", here }}, &.{
+        .{ "HTTP_PROXY", here },
+    } }, 0..) |variables, i| {
+        var c: TestClient = undefined;
+        try c.start(variables);
+        defer c.stop();
+        c.proxy.allows = isPublic;
+        const through = c.proxy.io();
+        for ([_][]const u8{ "10.0.0.1", "127.0.0.1", "localhost", "a.test" }) |name| {
+            const is_tunneled = i == 2 and std.mem.eql(u8, name, "a.test");
+            const host: net.HostName = try .init(name);
+            const connected = host.connect(through, server.port(), .{ .mode = .stream });
+            const sent = if (connected) |stream| sent: {
+                defer stream.close(through);
+                var out = stream.writer(through, &.{});
+                break :sent out.interface.writeAll("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+            } else |err| err;
+            if (is_tunneled) try sent else {
+                try testing.expect(std.meta.isError(sent));
+                try testing.expect(c.proxy.failure() != null);
+            }
+        }
+    }
+    try serving.await(testing.io);
+    try testing.expectEqual(1, server.connections);
+    try server.expectSeen("CONNECT a.test:");
 }
 
 test "http is forwarded in the absolute form, over a kept connection" {
