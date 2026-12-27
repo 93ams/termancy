@@ -1,0 +1,38 @@
+$ grpc get-item --name shelves/1/items/2
+{ "name": "shelves/1/items/2", "stock": "-9223372036854775808", "sold": "18446744073709551615", "picture": "AP/+gA==", "state": "error", "madeAt": "2026-01-02T03:04:05.000006Z", "shelfLife": "-1.500s", "weight": "0", "extra": { "a": [ 1, null, "x" ] }, "labels": { "k": "v" }, "partsBySlot": { "-1": { "name": "part" } }, "price": { "currencyCode": "EUR", "units": "3" }, "inside": {}, "ratio": 0.1, "help": false, "past": [ "-1", "0", "9223372036854775807" ] } [0]
+$ grpc get-item --name shelves/1/items/gone
+{"error":"<server>/depot.v1.DepotService/GetItem: NOT_FOUND: no such item: ünïcode, 100%"} [1]
+$ grpc list-items --parent shelves/1 --all
+[ { "name": "after-" }, { "name": "after-two" } ] [0]
+$ grpc update-item --item-name x --item-stock 9007199254740993 --item-labels a=b
+{ "name": "x", "stock": "9007199254740993", "labels": { "a": "b" } } [0]
+$ grpc move-item --name x --to-shelf y
+{ "name": "y", "message": "x" } [0]
+$ grpc watch-items --parent p
+{"name":"p"} {"name":"p","stock":"1"} {"name":"p","stock":"2"} [0]
+$ connect get-item --name shelves/1/items/2
+{ "name": "shelves/1/items/2", "stock": "-9223372036854775808", "sold": "18446744073709551615", "picture": "AP/+gA==", "state": "error", "madeAt": "2026-01-02T03:04:05.000006Z", "shelfLife": "-1.500s", "weight": "0", "extra": { "a": [ 1, null, "x" ] }, "labels": { "k": "v" }, "partsBySlot": { "-1": { "name": "part" } }, "price": { "currencyCode": "EUR", "units": "3" }, "inside": {}, "ratio": 0.1, "help": false, "past": [ "-1", "0", "9223372036854775807" ] } [0]
+$ connect get-item --name shelves/1/items/gone
+{"error":"POST <server>/depot.v1.DepotService/GetItem: 404 Not Found: no such item: ünïcode, 100%"} [1]
+$ connect list-items --parent shelves/1 --all
+[ { "name": "after-" }, { "name": "after-two" } ] [0]
+$ connect update-item --item-name x --item-stock 9007199254740993 --item-labels a=b
+{ "name": "x", "stock": "9007199254740993", "labels": { "a": "b" } } [0]
+$ connect move-item --name x --to-shelf y
+{ "name": "y", "message": "x" } [0]
+$ connect watch-items --parent p
+{"name":"p"} {"name":"p","stock":"1"} {"name":"p","stock":"2"} [0]
+$ grpc put-items
+{"stock":"2"} [0]
+$ grpc swap-items
+{"name":"a","stock":"9007199254740993"} {"name":"b","labels":{"ü":"\n"}} [0]
+$ http get-item shelves/1/items/2
+{ "name": "shelves/1/items/2", "stock": "-9223372036854775808", "sold": "18446744073709551615", "picture": "AP/+gA==", "state": "error", "madeAt": "2026-01-02T03:04:05.000006Z", "shelfLife": "-1.500s", "weight": "0", "extra": { "a": [ 1, null, "x" ] }, "labels": { "k": "v" }, "partsBySlot": { "-1": { "name": "part" } }, "price": { "currencyCode": "EUR", "units": "3" }, "inside": {}, "ratio": 0.1, "help": false, "past": [ "-1", "0", "9223372036854775807" ] } [0]
+$ http get-item shelves/1/items/gone
+{"error":"GET <server>/v1/shelves/1/items/gone: 404 Not Found: no such item: ünïcode, 100%"} [1]
+$ http list-items shelves/1 --all
+[ { "name": "after-" }, { "name": "after-two" } ] [0]
+$ http update-item shelves/1/items/3 --stock 9007199254740993 --labels a=b
+{ "name": "shelves/1/items/3", "stock": "9007199254740993", "labels": { "a": "b" } } [0]
+$ http move-item shelves/1/items/3 --to-shelf shelves/9
+{ "name": "shelves/9", "message": "shelves/1/items/3" } [0]

@@ -1,0 +1,60 @@
+# A long run of the fuzzer every week. What it finds of interest (inputs that reach new code) is
+# kept for the next run, which goes on from there; ci.yml has a short run for each push.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "23 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time: two would each keep only their own findings.
+concurrency:
+  group: fuzz
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      # Zig keeps the inputs under `f` in the local cache, in a directory per test by its name.
+      # A cache cannot be changed, so each run saves one of its own and starts from the newest.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: corpus/f
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      # Until the time is up, which is no failure. As in ci.yml, the log decides.
+      - name: Fuzz
+        shell: bash
+        run: |
+          set -o pipefail
+          status=0
+          timeout --signal=INT --kill-after=60 300m \
+            zig build fuzz --fuzz=2M --cache-dir corpus --summary failures 2>&1 |
+            tee fuzz.log || status=$?
+          saved=$(sed -n "s/.*input saved to '\(.*\)'.*/\1/p" fuzz.log | tail -n 1)
+          if [ -n "$saved" ]; then
+            mkdir -p fuzz-crash && cp "$saved" fuzz-crash/crash && cp fuzz.log fuzz-crash/
+            echo "::error::the fuzzer found a crash; the input is in the fuzz-crash artifact"
+            exit 1
+          fi
+          case $status in 0 | 124) ;; *) exit "$status" ;; esac
+          du -sh corpus/f
+      - if: always()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: corpus/f
+          key: fuzz-corpus-${{ github.run_id }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-crash
+          path: fuzz-crash
+          if-no-files-found: warn

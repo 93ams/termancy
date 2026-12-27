@@ -941,6 +941,25 @@ pub fn build(b: *std.Build) void {
         }) });
         budget_run.addPrefixedArtifactArg(name ++ "=", app);
     }
+    for ([_][]const u8{
+        "none", "http",     "web",        "ssh_client", "ssh_server",
+        "grpc", "grpc_tls", "mcp_client", "markdown",   "highlight",
+    }) |name| {
+        const feature = b.addOptions();
+        feature.addOption([]const u8, "name", name);
+        const app = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/budget/feature.zig"),
+            .target = target,
+            .optimize = .ReleaseSmall,
+            .strip = true,
+            .imports = &.{
+                .{ .name = "sys", .module = small.libs[library("sys")] },
+                .{ .name = "term", .module = small.libs[library("term")] },
+                .{ .name = "feature", .module = feature.createModule() },
+            },
+        }) });
+        budget_run.addPrefixedArtifactArg(b.fmt("{s}=", .{name}), app);
+    }
     budget_run.has_side_effects = true;
     // The bytes a frame writes, which the code alone decides.
     const frames_exe = b.addExecutable(.{ .name = "frames", .root_module = b.createModule(.{

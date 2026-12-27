@@ -122,3 +122,30 @@ jobs:
           name: fuzz-crash
           path: fuzz-crash
           if-no-files-found: warn
+
+  # The pages and protocols that others speak: `termancy serve --web` in Chrome, over HTTPS with
+  # a certificate it trusts, and the clients `termancy cli init --from` writes (gRPC, Connect,
+  # REST) with a server built on connect-go.
+  others:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: test/interop/go.mod
+          cache-dependency-path: test/interop/go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - run: zig build --summary failures
+      - name: In a browser
+        run: |
+          sudo apt-get update && sudo apt-get install -y libnss3-tools
+          # A scratch HOME: a certificate authority goes into the browser's store there.
+          HOME=$(mktemp -d) node test/browser/check.mjs zig-out/bin/termancy "$(command -v google-chrome)"
+      - name: With a server of connect-go
+        run: sh test/interop/run.sh zig-out/bin/termancy

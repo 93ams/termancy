@@ -100,7 +100,8 @@ everything in `src/term/fuzz.zig`, `src/sys/fuzz.zig`, and `src/cli/fuzz.zig` (t
 Each parser is also a target for Zig's coverage-guided fuzzer; its seed corpus, and every
 input that once broke a parser, run with the unit tests. CI's `fuzz` job runs
 `zig build fuzz --fuzz=30K` (30 thousand runs per target, then it stops) on pushes to
-`master` and on pull requests.
+`master` and on pull requests. The `fuzz` workflow runs it for hours every week, starting from the
+inputs the week before found: they are kept in GitHub's cache.
 
 When the fuzzer crashes a test, Zig saves the input to `f/crash` in the local cache
 (`.zig-cache/f/crash`, or under `--cache-dir`) and prints `test '...' terminated with
@@ -122,6 +123,10 @@ some of `src/cfg/fuzz.zig`) replays a regression with nothing after it; if the d
 alone does not crash, write the test by hand from what the log shows.
 
 ## Trying gRPC
+
+`sh test/interop/run.sh zig-out/bin/termancy` has the clients that `termancy cli init --from`
+writes for gRPC, Connect, and REST talk to a server made with connect-go and vanguard, and compares
+what they print; CI does the same. It needs Go. What it leaves out is below.
 
 The tests of `sys.http2` and `sys.grpc` talk to servers of their own, on the loopback. When one
 of the two changes, and after an upgrade of Zig, try them against others:
@@ -153,6 +158,10 @@ in `src/sys/tls/testdata` against others too:
   key gets in, and no certificate, or a stranger's, is refused in words.
 
 ## Trying the browser terminal
+
+`test/browser/check.mjs`, which CI runs, does this in Chrome over HTTPS: output, keys, the window's
+size, the exit status, and the refusal without a token. A person still looks at Firefox, pasting,
+and full-screen programs.
 
 `src/sys/web/xterm` has xterm.js as npm has it: `lib/xterm.mjs` and `css/xterm.css` of
 `@xterm/xterm`, and `lib/addon-fit.mjs` of the `@xterm/addon-fit` that came out with it. To take
@@ -205,7 +214,9 @@ macOS, say too which version it is and whether it asked for a permission.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `zig build test` on Linux, macOS, and Windows (x86_64 and
-ARM64), with coverage and a bounded fuzzing run. `release.yml` publishes signed archives,
+ARM64), with coverage, a bounded fuzzing run, and what others speak: `test/browser` opens
+`termancy serve --web` in Chrome, and `test/interop` has the generated clients talk to a server of
+connect-go. `fuzz.yml` fuzzes for five hours every week. `release.yml` publishes signed archives,
 packages, manifests, and a bill of materials for a version tag (started by hand, it does all of that but publish, and keeps the
 files as an artifact), and `site.yml` the documentation site (`zig build site-gifs`) to
 GitHub Pages.

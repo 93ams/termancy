@@ -15,6 +15,17 @@ const budgets = [_]struct { []const u8, u64 }{
     .{ "cli", 416 * 1024 },
     .{ "cfg", 512 * 1024 },
     .{ "tui", 272 * 1024 },
+    // One part of `term` or `sys` each, in a program that does nothing (`none`).
+    .{ "none", 8 * 1024 },
+    .{ "http", 484 * 1024 },
+    .{ "web", 540 * 1024 },
+    .{ "ssh_client", 336 * 1024 },
+    .{ "ssh_server", 376 * 1024 },
+    .{ "grpc", 156 * 1024 },
+    .{ "grpc_tls", 528 * 1024 },
+    .{ "mcp_client", 600 * 1024 },
+    .{ "markdown", 188 * 1024 },
+    .{ "highlight", 52 * 1024 },
 };
 
 /// How many times `--help` is run; the median counts.
@@ -46,7 +57,7 @@ pub fn main(init: std.process.Init) !u8 {
         const size = (try std.Io.Dir.cwd().statFile(io, path, .{})).size;
         const over = size > budget;
         failed = failed or over;
-        try out.print("{s:<4} {d:>7} bytes  budget {d:>7}  {s}\n", .{
+        try out.print("{s:<10} {d:>7} bytes  budget {d:>7}  {s}\n", .{
             name, size, budget, if (over) "OVER BUDGET" else "ok",
         });
     }
