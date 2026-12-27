@@ -114,11 +114,12 @@ pub const AtomicWriteError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Erro
     Io.File.SyncError || Io.File.Atomic.ReplaceError || SyncDirError;
 
 /// Errors from `create`.
-pub const CreateError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
-    Io.File.SyncError || Io.File.Atomic.LinkError || SyncDirError;
+pub const CreateError = Io.Dir.CreateDirPathError || Io.File.OpenError || Io.File.Writer.Error ||
+    Io.File.SyncError || SyncDirError;
 
-/// Makes `sub_path` in `dir` with `bytes`, whole or not at all: on failure there is no file under
-/// that name, nor was there ever part of one. One that exists is kept: `PathAlreadyExists`.
+/// Makes `sub_path` in `dir` with `bytes`; one that exists is kept: `PathAlreadyExists`. On
+/// failure what was made is deleted. A file under that name may be seen before all is in it:
+/// a rename that replaces nothing is not to be had on every file system (WSL's `/mnt/c`).
 pub fn create(
     io: Io,
     dir: Io.Dir,
@@ -126,14 +127,18 @@ pub fn create(
     bytes: []const u8,
     options: WriteOptions,
 ) CreateError!void {
-    var atomic = try dir.createFileAtomic(io, sub_path, .{
+    if (options.make_path) if (std.fs.path.dirname(sub_path)) |parent|
+        try dir.createDirPath(io, parent);
+    const file = try dir.createFile(io, sub_path, .{
+        .exclusive = true,
         .permissions = options.permissions,
-        .make_path = options.make_path,
     });
-    defer atomic.deinit(io);
-    try atomic.file.writeStreamingAll(io, bytes);
-    if (options.sync) try atomic.file.sync(io);
-    try atomic.link(io);
+    {
+        errdefer dir.deleteFile(io, sub_path) catch {};
+        defer file.close(io); // before the deletion, which Windows needs
+        try file.writeStreamingAll(io, bytes);
+        if (options.sync) try file.sync(io);
+    }
     if (options.sync) try syncDir(io, dir, sub_path);
 }
 

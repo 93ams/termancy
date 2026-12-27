@@ -264,6 +264,12 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         return ctx.usageError("--tls-cert and --tls-key go together", .{});
     var identity: ?sys.tls.Identity = null;
     defer if (identity) |*i| i.deinit();
+    // A warning only: root's own files in a container often look so.
+    if (flags.tls_key) |path| if (sys.files.readPrivate(ctx.gpa, ctx.io, .cwd(), path)) |text| {
+        std.crypto.secureZero(u8, text);
+        ctx.gpa.free(text);
+    } else |err| if (err == error.ReadableByOthers)
+        ctx.warn("{s}: others can read this private key, and pass for this server", .{path});
     if (flags.tls_cert) |cert| identity = sys.tls.Identity.load(
         ctx.gpa,
         ctx.io,
@@ -326,9 +332,9 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
 }
 
-/// The environment for the command, less termancy's own secrets (its signing key, a passphrase,
-/// a token): the command does not need them, and whoever connects could print them.
-fn withoutSecrets(ctx: *cli.Context) !std.process.Environ.Map {
+/// The environment for a program, less termancy's own secrets (its signing key, a passphrase, a
+/// token): the program does not need them, and whoever has it could print them.
+pub fn withoutSecrets(ctx: *cli.Context) !std.process.Environ.Map {
     var environ = try ctx.environ.clone(ctx.arena);
     _ = environ.swapRemove(@import("release.zig").key_variable);
     removeSecrets(ctx.path[0], &environ);
@@ -629,6 +635,7 @@ fn feed(io: Io, input: Io.File, session: anytype, bytes: []const u8) Io.Cancelab
         input, io, bytes,
     }, {}, Wait.nothing) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
+        error.ConcurrencyUnavailable => input.writeStreamingAll(io, bytes) catch {},
         // It ended, or closed its input: its output says when it is over.
         else => {},
     };

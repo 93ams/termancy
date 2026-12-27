@@ -508,3 +508,27 @@ test addressListed {
     try testing.expect(addressListed("fe80::/10", ip("fe80::1")));
     try testing.expect(!addressListed("fe80::/10, junk, 1.2.3.4/40", ip("fec0::1")));
 }
+
+test withoutSuffix {
+    try testing.expectEqualStrings("ssh-rsa", withoutSuffix("ssh-rsa" ++ suffix).?);
+    const name = keys.MldsaEd25519.name;
+    try testing.expectEqualStrings(name, withoutSuffix(name ++ short_suffix).?);
+    for ([_][]const u8{ name ++ suffix, "ssh-rsa" ++ short_suffix, name, "ssh-rsa" }) |other|
+        try testing.expectEqual(null, withoutSuffix(other));
+}
+
+test "a certificate for another encoding of a key, which would not be the revoked one" {
+    var b: wire.Builder = .init(testing.allocator);
+    defer b.deinit();
+    for ([_][]const u8{ "\x00\x81", "\x00\x00\x81" }) |modulus| {
+        b.list.clearRetainingCapacity();
+        for ([_][]const u8{ "ssh-rsa" ++ suffix, "nonce", "\x03", modulus }) |s| try b.string(s);
+        try b.raw(&@as([8]u8, @splat(0)));
+        try b.int(user_type);
+        for ([_][]const u8{ "id", "" }) |s| try b.string(s);
+        try b.raw(&@as([16]u8, @splat(0)));
+        for ([_][]const u8{ "", "", "", "ca", "signature" }) |s| try b.string(s);
+        const parsed = parse(b.bytes());
+        if (modulus.len == 2) _ = try parsed else try testing.expectError(error.InvalidKey, parsed);
+    }
+}

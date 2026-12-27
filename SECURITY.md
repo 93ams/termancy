@@ -58,6 +58,6 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   `termancy mcp` bound what it sends, keep its escape sequences off your terminal, and send
   credentials nowhere but to it. They cannot tell whether what it says is true, or safe to give
   to a language model. One started as a command runs as you do, and `termancy mcp` gives it your
-  environment.
+  environment, less termancy's own secrets.
 - **Updates are signed.** `termancy update` installs only archives whose Ed25519
   signature matches the key compiled into termancy.

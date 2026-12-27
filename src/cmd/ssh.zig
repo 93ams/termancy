@@ -344,7 +344,7 @@ fn readLoginKey(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !ke
     return openKey(ctx, path, passphrase, null, unsupported);
 }
 
-/// The key in `path`. One that needs a passphrase nobody gave is asked for at the terminal.
+/// The key in `path`, or why not, said.
 fn openKey(
     ctx: *cli.Context,
     path: []const u8,
@@ -354,22 +354,40 @@ fn openKey(
 ) !keys.PrivateKey {
     const text = try readKeyFile(ctx, path);
     defer std.crypto.secureZero(u8, text);
+    return unlock(ctx, path, text, passphrase, comment) catch |err| switch (err) {
+        error.OutOfMemory,
+        error.PassphraseNeeded,
+        error.WrongPassphrase,
+        error.UnsupportedKey,
+        error.InvalidKey,
+        => |e| keyFailed(ctx, path, e, unsupported),
+        else => err,
+    };
+}
+
+/// The key in `text`, the contents of `path`. One that needs a passphrase nobody gave is asked
+/// for at the terminal.
+fn unlock(
+    ctx: *cli.Context,
+    path: []const u8,
+    text: []const u8,
+    passphrase: []const u8,
+    comment: ?*[]const u8,
+) !keys.PrivateKey {
     if (keys.PrivateKey.read(ctx.gpa, text, passphrase, comment, ctx.arena)) |key|
         return key
-    else |err| if (err != error.PassphraseNeeded or !canAsk(ctx))
-        return keyFailed(ctx, path, err, unsupported);
+    else |err| if (err != error.PassphraseNeeded or !canAsk(ctx)) return err;
     for (0..3) |_| {
         try ctx.err.print("Passphrase for {s}: ", .{path});
-        const answer = try readHidden(ctx) orelse
-            return keyFailed(ctx, path, error.PassphraseNeeded, unsupported);
+        const answer = try readHidden(ctx) orelse return error.PassphraseNeeded;
         defer std.crypto.secureZero(u8, answer);
         return keys.PrivateKey.read(ctx.gpa, text, answer, comment, ctx.arena) catch |err|
             switch (err) {
                 error.WrongPassphrase, error.PassphraseNeeded => continue,
-                else => keyFailed(ctx, path, err, unsupported),
+                else => err,
             };
     }
-    return keyFailed(ctx, path, error.WrongPassphrase, unsupported);
+    return error.WrongPassphrase;
 }
 
 pub fn canAsk(ctx: *const cli.Context) bool {
@@ -890,14 +908,10 @@ const Remote = struct {
         for (hop.identity_files) |path| {
             _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
             // As ssh does, one that is not there or will not open is passed over.
-            const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
+            // An agent likely holds one with a passphrase: that is not asked for then.
+            const ask = agent == null;
+            const key = tryPrivate(ctx, path, flags.passphrase, ask) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => |e| return e,
-                error.PassphraseNeeded => if (agent == null and canAsk(ctx))
-                    try readLoginKey(ctx, path, flags.passphrase)
-                else {
-                    ctx.warn("{s}: {t}: not tried", .{ path, err });
-                    continue;
-                },
                 error.FileNotFound => continue,
                 error.ReadableByOthers => continue,
                 else => {
@@ -914,7 +928,7 @@ const Remote = struct {
             }) |name| {
                 const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", name });
                 _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
-                const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
+                const key = tryPrivate(ctx, path, flags.passphrase, false) catch |err| switch (err) {
                     error.OutOfMemory, error.Canceled => |e| return e,
                     error.FileNotFound => continue,
                     else => {
@@ -1144,13 +1158,19 @@ test Plain {
 }
 
 /// `readPrivate` for a key that may be done without.
-fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
+fn tryPrivate(
+    ctx: *cli.Context,
+    path: []const u8,
+    passphrase: []const u8,
+    ask: bool,
+) !keys.PrivateKey {
     const text = sys.files.readPrivate(ctx.arena, ctx.io, .cwd(), path) catch |err| {
         if (err == error.ReadableByOthers)
             ctx.warn("{s}: others can read this private key: not used", .{path});
         return err;
     };
     defer std.crypto.secureZero(u8, text);
+    if (ask) return unlock(ctx, path, text, passphrase, null);
     return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena);
 }
 

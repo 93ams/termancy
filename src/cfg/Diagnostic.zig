@@ -103,8 +103,11 @@ pub fn writeSnippet(
     var digits: [10]u8 = undefined;
     const label = std.fmt.bufPrint(&digits, "{d}", .{d.line}) catch unreachable;
     try writer.print("  {s} | ", .{label});
+    var last: u8 = 0;
     for (text) |c| { // one column each, for the caret
-        try writer.writeByte(if (std.ascii.isControl(c) and c != '\t') '?' else c);
+        const c1 = c >= 0x80 and c < 0xa0 and last == 0xc2;
+        last = c;
+        try writer.writeByte(if ((std.ascii.isControl(c) and c != '\t') or c1) '?' else c);
     }
     try writer.writeAll("\n  ");
     try writer.splatByteAll(' ', label.len);

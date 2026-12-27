@@ -191,7 +191,7 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
         };
     defer ctx.gpa.free(file.bytes);
     if (file.stale) {
-        ctx.warn("{s}: cannot be fetched; using the copy cached earlier", .{url});
+        ctx.warn("{s}: cannot be fetched; using the copy cached earlier", .{shown});
         proxies.explain(ctx, &proxy);
     }
     var diag: cfg.Diagnostic = .{};

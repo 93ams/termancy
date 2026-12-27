@@ -704,17 +704,8 @@ pub const Transport = struct {
                 return error.KeyExchangeFailed;
         if (t.pick(lists[6], &.{"none"}) == null or t.pick(lists[7], &.{"none"}) == null)
             return error.KeyExchangeFailed;
-        // A guessed first exchange packet is right only if both sides like the same method and
-        // host key best (RFC 4253, section 7); another is dropped.
-        if (guessed) for (
-            lists[0..2],
-            [_][]const []const u8{ t.kex_preference, host_algorithms },
-        ) |names, preferred| {
-            var it = std.mem.splitScalar(u8, names, ',');
-            if (std.mem.eql(u8, it.first(), preferred[0])) continue;
+        if (guessed and !guessedRight(lists[0..2].*, .{ t.kex_preference[0], host_algorithms[0] }))
             _ = try t.readPacket();
-            break;
-        };
 
         // The exchange.
         const kex_init: Kex = .{ .ours = ours, .theirs = theirs, .first = first };
@@ -1275,4 +1266,21 @@ test "what is held while keys change is bounded" {
         t.write(&piece) catch |err| return testing.expectEqual(error.ProtocolError, err);
     }
     return error.TestUnexpectedResult;
+}
+
+/// Whether a first exchange packet sent on a guess is the one agreed on: only if both sides like
+/// the same method and the same host key best (RFC 4253, section 7). Another is dropped.
+fn guessedRight(theirs: [2][]const u8, ours: [2][]const u8) bool {
+    for (theirs, ours) |names, best| {
+        var it = std.mem.splitScalar(u8, names, ',');
+        if (!std.mem.eql(u8, it.first(), best)) return false;
+    }
+    return true;
+}
+
+test guessedRight {
+    const ours = [_][]const u8{ "mlkem", "ssh-ed25519" };
+    try std.testing.expect(guessedRight(.{ "mlkem,curve", "ssh-ed25519,rsa" }, ours));
+    try std.testing.expect(!guessedRight(.{ "curve,mlkem", "ssh-ed25519" }, ours));
+    try std.testing.expect(!guessedRight(.{ "mlkem", "rsa,ssh-ed25519" }, ours));
 }

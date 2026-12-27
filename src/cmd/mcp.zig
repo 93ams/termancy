@@ -50,7 +50,8 @@ const logout_flags = cli.flags(LogoutFlags, field.Set(.{field.Spec(LogoutFlags){
 
 const about_server =
     \\
-    \\The server is the command after --, started with this environment, spoken to over its
+    \\The server is the command after --, started with this environment (less
+    \\termancy's own secrets), spoken to over its
     \\standard input and output, and stopped after; what it logs goes to standard error. Or it
     \\is one at a --url, with the login of 'termancy mcp login' or a --token, which goes there
     \\over https alone, or to this machine. What a server says is printed without the escape
@@ -340,7 +341,9 @@ fn with(
     };
     if (flags.url == null) {
         const argv = ctx.passthrough;
-        const client = Client.start(ctx.gpa, ctx.io, argv, ctx.environ, options) catch |err|
+        // Somebody else's program.
+        const environ = try @import("serve.zig").withoutSecrets(ctx);
+        const client = Client.start(ctx.gpa, ctx.io, argv, &environ, options) catch |err|
             return switch (err) {
                 error.FileNotFound => spin.spawnFailed(ctx, argv[0], error.FileNotFound),
                 error.OutOfMemory, error.Canceled => err,
