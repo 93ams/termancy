@@ -661,7 +661,7 @@ const Record = struct {
 };
 
 /// The value of `name` in a form or query, decoded; null without it.
-fn formValue(arena: Allocator, text: []const u8, name: []const u8) Allocator.Error!?[]const u8 {
+pub fn formValue(arena: Allocator, text: []const u8, name: []const u8) Allocator.Error!?[]const u8 {
     var pairs = std.mem.splitScalar(u8, text, '&');
     while (pairs.next()) |pair| {
         const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;

@@ -307,6 +307,9 @@ fn matches(entry: []const u8, name: []const u8, ip: ?net.IpAddress, port: u16) b
     return pattern.len > 0 and ip == null and isWithin(name, pattern);
 }
 
+/// How `failure` ends for what `public_only` keeps from.
+pub const not_public = " is not a public address";
+
 /// Whether `address` is one of the Internet's, by the registries of RFC 6890, and not of this
 /// machine, of a network of its own, or of nothing.
 pub fn isPublic(address: net.IpAddress) bool {
@@ -679,7 +682,7 @@ const overrides = struct {
         if (p.public_only) if (net.IpAddress.parse(host.bytes, 0)) |address| {
             if (!isPublic(address)) {
                 resolved.close(p.inner);
-                p.note("{s} is not a public address", .{host.bytes});
+                p.note("{s}" ++ not_public, .{host.bytes});
                 return error.UnknownHostName;
             }
         } else |_| {};
@@ -711,7 +714,7 @@ const overrides = struct {
         const p = self(userdata);
         const target = try p.targetOf(address) orelse {
             if (p.public_only and !isPublic(address.*)) {
-                p.note("{f} is not a public address", .{address.*});
+                p.note("{f}" ++ not_public, .{address.*});
                 return error.HostUnreachable;
             }
             return p.inner.vtable.netConnectIp(p.inner.userdata, address, options);
