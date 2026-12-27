@@ -11,6 +11,7 @@ Nothing starts a thread or touches the network unless the function called says s
 |---|---|
 | `dirs` | XDG, macOS, and Windows known folders |
 | `exe` | |
+| `listen` | a TCP port that no other program has, on every OS: std shares a taken one in silence on Windows |
 | `env` | CI detection, `DO_NOT_TRACK`, elevation |
 | `process` | capture, stream, `which`, `$EDITOR`, open a URL; a canceled or timed-out child gets `SIGTERM`, then `SIGKILL` after two seconds, and with `Options.reach = .tree`, or as a `Tree` of your own (`spawn`, `wait`, `stop`, `stopWithin` a time of your own, `endWithParent` for Windows, where a job outlives its maker unless asked), so does what it started: a process group on POSIX, a job object on Windows (ended at once). A group of its own cuts a child off from the terminal (Ctrl-C, password prompts at `/dev/tty`), so `.tree` is not the default |
 | `signal` | Ctrl-C as a flag, exit 130 |

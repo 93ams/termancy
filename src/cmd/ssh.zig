@@ -1179,7 +1179,7 @@ const Tunnel = struct {
 fn listenFor(ctx: *cli.Context, flag: []const u8, listen: forwarding.Listen) !Io.net.Server {
     const address = listen.address() orelse
         return ctx.usageError("{s} {s}: not an address to listen on", .{ flag, listen.bind.? });
-    return listenAlone(ctx.io, address) catch |err| switch (err) {
+    return sys.listen(ctx.io, address) catch |err| switch (err) {
         error.Canceled => |e| e,
         error.AddressInUse => ctx.fail("{f}: the port is in use", .{address}),
         error.AccessDenied => ctx.fail(
@@ -1267,29 +1267,6 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
     cli.interrupt.install();
     defer cli.interrupt.uninstall();
     return cli.interrupt.runUntil(ctx.io, &tunnel, Tunnel.run, cli.interrupt.interrupted);
-}
-
-/// Listens on `address`, if no other program does.
-fn listenAlone(io: Io, address: Io.net.IpAddress) !Io.net.Server {
-    if (@import("builtin").os.tag == .windows) return address.listen(io, .{});
-    // A port whose last connections were closed a moment ago, as when a tunnel is started
-    // again, takes `reuse_address`, then and now. But with the SO_REUSEPORT std.Io sets for it,
-    // it would share a port that is in use too: so whether one is, is found out first.
-    if (address.listen(io, .{})) |free| {
-        if (address.getPort() == 0) return free;
-        var probe = free;
-        probe.deinit(io);
-    } else |err| {
-        if (err != error.AddressInUse) return err;
-        const all = std.meta.eql(address, .{ .ip4 = .unspecified(address.getPort()) });
-        const loopback: Io.net.IpAddress = .{ .ip4 = .loopback(address.getPort()) };
-        const asked = if (all) loopback else address;
-        if (asked.connect(io, .{ .mode = .stream })) |stream| {
-            stream.close(io);
-            return err;
-        } else |refused| if (refused != error.ConnectionRefused) return err;
-    }
-    return address.listen(io, .{ .reuse_address = true });
 }
 
 /// Runs `command`, shows its output, and exits with its status; `writing` is held for that.

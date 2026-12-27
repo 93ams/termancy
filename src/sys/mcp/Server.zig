@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const download = @import("../distribution/download.zig");
+const alone = @import("../system/listen.zig");
 const web = @import("../web/Server.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -101,7 +102,7 @@ pub fn listen(
         for (options.auth.token) |c| if (c <= ' ' or c > '~') return error.InvalidToken;
     }
     return .{
-        .listener = try options.address.listen(io, .{}),
+        .listener = try alone.listen(io, options.address),
         .options = options,
         .made = if (options.auth == .new_token) web.newToken(io) else null,
     };

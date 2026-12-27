@@ -16,6 +16,8 @@ pub const dirs = @import("dirs.zig");
 pub const process = @import("process.zig");
 /// The path of the running executable.
 pub const exe = @import("exe.zig");
+/// Listens on a port that no other program has, on every OS.
+pub const listen = @import("listen.zig").listen;
 /// CI detection, `DO_NOT_TRACK`, elevated privileges, host name, user name, shell.
 pub const env = @import("env.zig");
 /// Ctrl-C and termination requests (and opt-in hangup and quit) as a polled flag; exit
@@ -60,6 +62,7 @@ test {
     std.testing.refAllDecls(walk);
     std.testing.refAllDecls(gitignore);
     std.testing.refAllDecls(exe);
+    std.testing.refAllDecls(@import("listen.zig"));
     std.testing.refAllDecls(env);
     std.testing.refAllDecls(signal);
     std.testing.refAllDecls(files);

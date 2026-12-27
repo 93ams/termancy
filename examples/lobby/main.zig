@@ -238,7 +238,7 @@ fn serve(ctx: *cli.Context, flags: ServeFlags) !void {
     if (flags.web) |text| {
         const web_address = Io.net.IpAddress.parseLiteral(text) catch
             return ctx.usageError("--web {s}: give host:port", .{text});
-        web_listener = web_address.listen(ctx.io, .{ .reuse_address = true }) catch |err|
+        web_listener = sys.listen(ctx.io, web_address) catch |err|
             return ctx.fail("{s}: {s}", .{ text, @errorName(err) });
         const listener = &web_listener.?;
         try ctx.err.print("and to browsers: {f}\n", .{

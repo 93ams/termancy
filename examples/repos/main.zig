@@ -871,7 +871,7 @@ const Served = struct {
 fn serveWeb(ctx: *cli.Context, entries: []const Entry, text: []const u8) !void {
     const address = Io.net.IpAddress.parseLiteral(text) catch
         return ctx.usageError("--web {s}: give host:port, such as 127.0.0.1:7681", .{text});
-    var listener = address.listen(ctx.io, .{ .reuse_address = true }) catch |err|
+    var listener = sys.listen(ctx.io, address) catch |err|
         return ctx.fail("--web {s}: {t}", .{ text, err });
     defer listener.deinit(ctx.io);
     var served: Served = .{ .gpa = ctx.gpa, .io = ctx.io, .entries = entries };

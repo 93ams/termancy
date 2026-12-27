@@ -17,6 +17,7 @@ const std = @import("std");
 const event = @import("../system/event.zig");
 const files = @import("../system/files.zig");
 const Allocator = std.mem.Allocator;
+const alone = @import("../system/listen.zig");
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
@@ -766,7 +767,7 @@ const Connection = struct {
         f.* = .{
             .address = try conn.arena.dupe(u8, address),
             .port = 0,
-            .listener = ip.listen(conn.io, .{ .reuse_address = true }) catch {
+            .listener = alone.listen(conn.io, ip) catch {
                 conn.gpa.destroy(f);
                 return false;
             },
@@ -1009,7 +1010,7 @@ pub fn serveConnection(
 
 /// Listens on `address` and serves every connection on its own task, until canceled.
 pub fn listen(gpa: Allocator, io: Io, address: Io.net.IpAddress, config: Config) !void {
-    var server = try address.listen(io, .{ .reuse_address = true });
+    var server = try alone.listen(io, address);
     defer server.deinit(io);
     try serve(gpa, io, &server, &config);
 }

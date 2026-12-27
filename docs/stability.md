@@ -42,7 +42,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   operating-system support grow. A minor release may break them, and lists how in the
   CHANGELOG under **Breaking**; a patch release does not. New there, and so the likeliest to
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
-  `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`,
+  `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`, `sys.listen`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
   (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.package_owner`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,

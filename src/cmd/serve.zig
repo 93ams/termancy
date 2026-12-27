@@ -169,7 +169,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         .allowed = allowed,
         .ctx = ctx,
     };
-    var listener = address.listen(ctx.io, .{ .reuse_address = true }) catch |err|
+    var listener = sys.listen(ctx.io, address) catch |err|
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
     defer listener.deinit(ctx.io);
     var fp_buffer: [50]u8 = undefined;
@@ -218,7 +218,7 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         .allowed = &.{},
         .ctx = ctx,
     };
-    var listener = address.listen(ctx.io, .{ .reuse_address = true }) catch |err|
+    var listener = sys.listen(ctx.io, address) catch |err|
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
     defer listener.deinit(ctx.io);
     const bound = listener.socket.address;

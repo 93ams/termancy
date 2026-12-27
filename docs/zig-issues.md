@@ -1,7 +1,7 @@
 # Zig issues found while building termancy
 
-Thirteen problems in Zig 0.17.0's standard library: seven met while making termancy run on
-Windows (issues 1 to 6, and 13), two found by fuzzing (7 and 12), and four (8 to 11) in
+Fourteen problems in Zig 0.17.0's standard library: eight met while making termancy run on
+Windows (issues 1 to 6, 13, and 14), two found by fuzzing (7 and 12), and four (8 to 11) in
 `std.http.Client`, on every platform. They are kept to say why termancy works around them, and when a workaround can go.
 
 **Do not file these with Zig, as they are or reworded.** They were found and written with an AI
@@ -10,7 +10,7 @@ assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither
 part of issue 8.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
-10 on 2026-12-25 and issues 11 and 12 on 2026-12-26, on Linux, and issue 13 on 2026-12-27) with:
+10 on 2026-12-25 and issues 11 and 12 on 2026-12-26, on Linux, and issues 13 and 14 on 2026-12-27) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -34,6 +34,7 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 11 | `std.http.Client` waits for the body of a 204 or 304, which has none | not searched for | hang until the server closes the connection |
 | 12 | `std.http` panics on a head that ends in `\r\n\n\r\n` | not searched for | panic in safe modes; illegal behaviour in `ReleaseFast` |
 | 13 | `process.spawn` with `.stdout = .{ .file = f }` fails on Windows unless `f` is on a disk | not searched for | wrong error; nothing starts |
+| 14 | `IpAddress.listen` shares a port that is in use on Windows | not searched for | two servers on one port, with no error |
 
 Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -727,3 +728,26 @@ var child = try std.process.spawn(io, .{
 ```
 
 termancy sets the standard output that `.inherit` passes on instead (`src/cmd/trace.zig`).
+
+## 14. `IpAddress.listen` shares a port that is in use on Windows
+
+**Labels:** bug, security, lib/std, os-windows
+
+Two sockets listen on one address and port, in one program or two, with `reuse_address` or
+without, and neither gets `error.AddressInUse`. `bindSocketIpAfd` passes
+`AFD.BIND_INFO.MODE.Passive`, which is 1; what Winsock passes for a plain `bind` is 0, and 1
+is what it passes with `SO_REUSEADDR`. (3 is `SO_EXCLUSIVEADDRUSE`.) Winsock itself does see
+the port as taken.
+
+To reproduce, listen twice:
+
+```zig
+const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+var first = try any.listen(io, .{});
+defer first.deinit(io);
+var second = try first.socket.address.listen(io, .{}); // should fail
+defer second.deinit(io);
+```
+
+termancy asks Winsock whether the port is taken before it listens
+(`src/sys/system/listen.zig`).
