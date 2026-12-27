@@ -365,13 +365,22 @@ pub const Verifier = struct {
     fn append(v: *const Verifier, key: keys.PublicKey) !void {
         var buffer: [1200]u8 = undefined;
         var w: Io.Writer = .fixed(&buffer);
+        w.writeByte('\n') catch unreachable;
         try writeLine(&w, v.host, v.port, key);
         const cwd = Io.Dir.cwd();
         if (std.fs.path.dirname(v.path)) |dir| try cwd.createDirPath(v.io, dir);
-        const file = try cwd.createFile(v.io, v.path, .{ .truncate = false });
+        const file = try cwd.createFile(v.io, v.path, .{
+            .read = true,
+            .truncate = false,
+            .lock = .exclusive, // or another that adds one at once writes over it
+        });
         defer file.close(v.io);
         const end = try file.length(v.io);
-        try file.writePositionalAll(v.io, w.buffered(), end);
+        // The last line may lack its end.
+        var last: [1]u8 = .{'\n'};
+        if (end > 0) _ = try file.readPositionalAll(v.io, &last, end - 1);
+        const start: usize = if (last[0] == '\n') 1 else 0;
+        try file.writePositionalAll(v.io, w.buffered()[start..], end);
     }
 };
 

@@ -313,6 +313,12 @@ test "host keys: refused by the check, and known_hosts" {
     verifier.policy = .accept_new;
     (try f.connect(config)).close();
     try testing.expect(verifier.added);
+    // Added on a line of its own to a file whose last one lacks its end.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "ssh/known_hosts", .data = "# mine" });
+    (try f.connect(config)).close();
+    var kept: [16]u8 = undefined;
+    const file = try tmp.dir.readFile(testing.io, "ssh/known_hosts", &kept);
+    try testing.expectStringStartsWith(file, "# mine\n[127.");
     // Strict again: known.
     verifier.policy = .strict;
     (try f.connect(config)).close();
