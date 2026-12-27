@@ -233,7 +233,7 @@ pub const Report = union(enum) {
     /// Where the cursor is, counting from 0 (DECXCPR), from `ansi.queryCursorPosition`.
     cursor: struct { row: u16, column: u16 },
     /// The clipboard's contents in base64, as the terminal sent them (OSC 52), from
-    /// `ansi.queryClipboard`. Points into the decoder's buffer: valid until the next `feed`.
+    /// `ansi.queryClipboard`; one of more than 4 MiB is dropped. Points into the decoder's buffer: valid until the next `feed`.
     clipboard: []const u8,
 
     /// What DECRPM says about a mode.
@@ -272,6 +272,8 @@ pub const Decoder = struct {
     pasting: bool = false,
     /// Bytes of the paste, from `start`, already searched for the end marker.
     paste_scanned: usize = 0,
+    /// Inside a clipboard reply longer than is read: its bytes are dropped up to its end.
+    discarding: bool = false,
 
     /// An empty decoder; buffers grow with `gpa`.
     pub fn init(gpa: Allocator) Decoder {
@@ -317,12 +319,24 @@ pub const Decoder = struct {
     /// Whether a paste or a clipboard reply is still arriving: long, and maybe in many
     /// reads, so a quiet moment does not end it as the escape timeout ends a sequence.
     pub fn receiving(d: *const Decoder) bool {
-        return d.pasting or std.mem.startsWith(u8, d.buffer.items[d.start..], clipboard_reply);
+        return d.pasting or d.discarding or std.mem.startsWith(u8, d.buffer.items[d.start..], clipboard_reply);
     }
 
     fn decode(d: *Decoder, final: bool) ?Event {
         while (d.start < d.buffer.items.len) {
             const rest = d.buffer.items[d.start..];
+            if (d.discarding) {
+                const end = std.mem.indexOfAny(u8, rest, "\x07\x1b") orelse {
+                    d.start += rest.len;
+                    return null;
+                };
+                d.start += end;
+                // The rest of `ESC \` is still to come.
+                if (rest[end] == 0x1b and end + 1 == rest.len) return null;
+                d.discarding = false;
+                if (rest[end] == 0x07) d.start += 1 else if (rest[end + 1] == '\\') d.start += 2;
+                continue;
+            }
             if (d.pasting) {
                 // From where the last search stopped, less a marker split across reads:
                 // a paste arriving in many reads is searched once, not once per read.
@@ -350,6 +364,10 @@ pub const Decoder = struct {
             switch (decodeOne(rest, final, true)) {
                 .incomplete => return null,
                 .skip => |n| d.start += n,
+                .discard => |n| {
+                    d.start += n;
+                    d.discarding = true;
+                },
                 .paste => |n| {
                     d.start += n;
                     d.pasting = true;
@@ -369,6 +387,8 @@ const Decoded = union(enum) {
     incomplete,
     /// Bytes that mean nothing, consumed silently.
     skip: usize,
+    /// So many of a reply that is too long, and all that follow up to its end.
+    discard: usize,
     /// The bracketed-paste start marker.
     paste: usize,
     event: struct { event: Event, len: usize },
@@ -436,7 +456,7 @@ fn decodeEscape(bytes: []const u8, final: bool, allow_alt: bool) Decoded {
             },
             else => keyEvent(.escape, .{}, 1),
         },
-        .skip, .paste => keyEvent(.escape, .{}, 1),
+        .skip, .paste, .discard => keyEvent(.escape, .{}, 1),
     };
 }
 
@@ -468,10 +488,9 @@ const max_clipboard = 4 << 20;
 /// An OSC reply (`ESC ] ... BEL` or `ESC ] ... ESC \`): a color report, the clipboard, or
 /// skipped. Null when the bytes cannot be one, so `ESC ]` is Alt+]: the reply has not
 /// arrived whole by `final`, or it runs past `max_osc`. A clipboard reply waits for its
-/// end even at `final` (see `Decoder.receiving`), up to `max_clipboard`.
+/// end even at `final` (see `Decoder.receiving`); past `max_clipboard` it is dropped, as its
+/// bytes must not be read as keys.
 fn decodeOsc(bytes: []const u8, final: bool) ?Decoded {
-    // shortcut: a clipboard reply past `max_clipboard` is read as keys; drop it unread
-    // instead if terminals ever send one that long.
     const clipboard = std.mem.startsWith(u8, bytes, clipboard_reply);
     const limit: usize = if (clipboard) max_clipboard else max_osc;
     var i: usize = 2;
@@ -485,6 +504,7 @@ fn decodeOsc(bytes: []const u8, final: bool) ?Decoded {
             if (bytes[i + 1] == '\\') break .{ i + 2, i };
             return null;
         }
+        if (clipboard and i >= limit) return .{ .discard = i };
         if (bytes[i] < 0x20 or i >= limit) return null;
     } else {
         if (final and !clipboard) return null;
@@ -1019,6 +1039,33 @@ test "Decoder: a long clipboard reply arriving in pieces waits, even past a flus
     try testing.expectEqualStrings(&data, decoder.next().?.report.clipboard);
     try testing.expect(!decoder.receiving());
     try testing.expect(decoder.next().?.key.matches("x"));
+}
+
+test "Decoder: a clipboard reply too long to read is dropped, not typed" {
+    const gpa = testing.allocator;
+    const piece = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(piece);
+    @memset(piece, 'q');
+    for ([_][]const []const u8{ &.{"\x07"}, &.{ "\x1b", "\\" }, &.{"\x1b\\"} }) |end| {
+        var decoder: Decoder = .init(gpa);
+        defer decoder.deinit();
+        try decoder.feed("\x1b]52;c;");
+        for (0..6) |_| {
+            try decoder.feed(piece);
+            try testing.expectEqual(null, decoder.next());
+            try testing.expectEqual(null, decoder.flush());
+            try testing.expect(decoder.receiving());
+        }
+        for (end) |bytes| {
+            try decoder.feed(bytes);
+            try testing.expectEqual(null, decoder.next());
+        }
+        try testing.expect(!decoder.receiving());
+        try decoder.feed("x");
+        try testing.expect(decoder.next().?.key.matches("x"));
+        // What was kept of it is a piece at most.
+        try testing.expect(decoder.buffer.items.len <= piece.len);
+    }
 }
 
 test "Decoder: partial sequences wait for more bytes, or for flush" {
