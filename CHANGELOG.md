@@ -26,7 +26,7 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   where a value came from and which line is wrong, edits files in place and keeps their
   comments, brings files from earlier versions up to date, reads secrets from the keychain or a
   password manager, encrypts files, reloads on change, merges three ways, and checks against
-  JSON Schemas; `cfg.lsp` is a language server.
+  JSON Schemas (it says what of a schema it does not check); `cfg.lsp` is a language server.
 - **`field`:** what a setting means (help, secret, bounds, checks), said once for flags and
   configuration.
 - **`term`:** styles, layout, Unicode widths and right-to-left text, a terminal emulator and
@@ -36,7 +36,8 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   changed, with mouse, clipboard, selection, themes, screen-reader mode, and headless tests that
   press random keys. Over forty components, copied into your project with
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
-- **`sys`:** directories, processes stopped with what they started, retries, caches, rotating
+- **`sys`:** directories, files replaced whole with their links and permissions kept, ports that
+  no other program has, processes stopped with what they started, retries, caches, rotating
   logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and proxies; a
   client for web APIs (retries, paging, caching, server-sent events, uploads that are not held
   in memory); an MCP server over HTTP, and an MCP client with OAuth logins; secure memory,
