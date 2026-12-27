@@ -120,6 +120,11 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     const w = if (flags.file) |path| blk: {
         const file = std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = false }) catch |err|
             return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
+        // Added at the end one at a time: another program's record would be written over.
+        file.lock(ctx.io, .exclusive) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => {}, // a file system without locks
+        };
         file_writer = file.writer(ctx.io, &file_buffer);
         const end = file.length(ctx.io) catch 0;
         file_writer.?.seekTo(end) catch {};
@@ -298,6 +303,37 @@ test "the ways to write a record" {
     try expectLog(&.{ "log", "-l", "fatal", "x" }, &.{}, 1, "FATAL x\n");
     try expectLog(&.{ "log", "-f", "%q", "x" }, &.{}, 2, "termancy: --format: use %s, %d, %v, " ++
         "or %%\nRun 'termancy log --help' for usage.\n");
+}
+
+test "a record waits for the program that is adding one to the file" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const path = try std.fs.path.join(gpa, &.{ dir, "log" });
+    defer gpa.free(path);
+    const Program = struct {
+        fn run(file: []const u8) anyerror!void {
+            try expectLog(&.{ "log", "--file", file, "second" }, &.{}, 0, "");
+        }
+    };
+    const other = tmp.dir.createFile(io, "log", .{ .lock = .exclusive }) catch
+        return error.SkipZigTest;
+    var program = io.concurrent(Program.run, .{path}) catch |err| {
+        other.close(io);
+        return err;
+    };
+    defer program.cancel(io) catch {};
+    {
+        defer other.close(io);
+        try io.sleep(.fromMilliseconds(100), .awake);
+        try other.writeStreamingAll(io, "first\n");
+    }
+    try program.await(io);
+    var buffer: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("first\nsecond\n", try tmp.dir.readFile(io, "log", &buffer));
 }
 
 test "TERMANCY_LOG_LEVEL is the least level written, and not --level's" {
