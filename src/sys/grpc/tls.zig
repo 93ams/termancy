@@ -77,7 +77,7 @@ pub fn connect(
         error.WriteFailed => s.socket_writer.err orelse err,
         error.TlsAlert => switch (alert.description) {
             .no_application_protocol => error.Http2NotAgreed,
-            else => err,
+            else => aboutCertificate(alert.description) orelse err,
         },
         else => err,
     };
@@ -90,6 +90,22 @@ pub fn connect(
         .cause = Secure.cause,
         .deinit = Secure.deinit,
     } };
+}
+
+/// What a server's alert says of the client's own certificate.
+fn aboutCertificate(alert: std.crypto.tls.Alert.Description) ?anyerror {
+    return switch (alert) {
+        .certificate_required => error.ClientCertificateRequired,
+        .bad_certificate,
+        .unsupported_certificate,
+        .certificate_revoked,
+        .certificate_expired,
+        .certificate_unknown,
+        .unknown_ca,
+        .access_denied,
+        => error.ClientCertificateRefused,
+        else => null,
+    };
 }
 
 /// Whether `err` says what is wrong inside the files, not that they cannot be read.
@@ -167,7 +183,11 @@ const Secure = struct {
 
     fn cause(context: *anyopaque) ?anyerror {
         const s = from(context);
-        if (s.client.read_err) |err| return err;
+        if (s.client.read_err) |err| {
+            // With TLS 1.3, the client is in before the server has looked at its certificate.
+            if (err != error.TlsAlert) return err;
+            return aboutCertificate(s.client.alert.?.description) orelse err;
+        }
         return s.socket_reader.err orelse s.socket_writer.err;
     }
 

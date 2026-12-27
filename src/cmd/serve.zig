@@ -232,6 +232,8 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         error.EncryptedKey => "the private key has a passphrase (openssl pkey takes it off)",
         error.UnsupportedKey => "the private key is not P-256, P-384, or RSA of 2048 to 4096 bits",
         error.KeyMismatch => "the private key is not the certificate's",
+        error.FileNotFound => "one of them does not exist",
+        error.AccessDenied, error.PermissionDenied => "one of them may not be read by this user",
         else => @errorName(err),
     } });
     const listen = flags.listen orelse "127.0.0.1:7681";

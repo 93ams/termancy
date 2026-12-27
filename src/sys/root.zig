@@ -1,6 +1,6 @@
 //! `sys` - the operating system, as a command-line program needs it, grouped by concern:
-//! `system`, `security`, `observability`, `distribution`, `http`, `http2`, `grpc`, `protobuf`,
-//! `mcp`. Every file is also re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
+//! `system`, `security`, `observability`, `distribution`, `tls`, `http`, `http2`, `grpc`,
+//! `protobuf`, `mcp`. Every file is also re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
 //! The module imports only `std`, `watch`, the file watcher it shares with `cfg` and
 //! `tui` (`sys.watch`), `proctree`, which it shares with `tui` (`sys.process.Tree`), and

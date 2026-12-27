@@ -1,8 +1,8 @@
 # Zig issues found while building termancy
 
-Fourteen problems in Zig 0.17.0's standard library: eight met while making termancy run on
-Windows (issues 1 to 6, 13, and 14), two found by fuzzing (7 and 12), and four (8 to 11) in
-`std.http.Client`, on every platform. They are kept to say why termancy works around them, and when a workaround can go.
+Fifteen problems in Zig 0.17.0's standard library: eight met while making termancy run on
+Windows (issues 1 to 6, 13, and 14), two found by fuzzing (7 and 12), four (8 to 11) in
+`std.http.Client`, and one (15) in the TLS client, on every platform. They are kept to say why termancy works around them, and when a workaround can go.
 
 **Do not file these with Zig, as they are or reworded.** They were found and written with an AI
 assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither on its
@@ -10,7 +10,7 @@ assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither
 part of issue 8.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
-10 on 2026-12-25 and issues 11 and 12 on 2026-12-26, on Linux, and issues 13 and 14 on 2026-12-27) with:
+10 on 2026-12-25 and issues 11 and 12 on 2026-12-26, on Linux, and issues 13 to 15 on 2026-12-27) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -35,6 +35,7 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 12 | `std.http` panics on a head that ends in `\r\n\n\r\n` | not searched for | panic in safe modes; illegal behaviour in `ReleaseFast` |
 | 13 | `process.spawn` with `.stdout = .{ .file = f }` fails on Windows unless `f` is on a disk | not searched for | wrong error; nothing starts |
 | 14 | `IpAddress.listen` shares a port that is in use on Windows | not searched for | two servers on one port, with no error |
+| 15 | The TLS client loses its place when a handshake message goes on in another record | not searched for | hang, or a failed handshake |
 
 Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -751,3 +752,21 @@ defer second.deinit(io);
 
 termancy asks Winsock whether the port is taken before it listens
 (`src/sys/system/listen.zig`).
+
+## 15. The TLS client loses its place when a handshake message goes on in another record
+
+**Labels:** bug, lib/std
+
+`crypto.tls.Client.init` keeps what it has decrypted from `cleartext_fragment_start` on, and
+decodes a slice that begins there. After each whole message it sets `cleartext_fragment_start =
+ctd.idx`, which counts from the start of the slice and not of the buffer. That is the same the
+first time only: when a record that began in the middle of a message has the end of one and the
+start of another, the client goes back to bytes that it has read, and then waits for a message
+that has come, or refuses it. RFC 8446, section 5.1, lets a server cut its messages where it
+likes.
+
+To reproduce, connect to a TLS 1.3 server that sends EncryptedExtensions, Certificate,
+CertificateVerify, and Finished as one stream cut into records of 200 bytes.
+
+`cleartext_fragment_end - (ctd.buf.len - ctd.idx)` is the place. termancy's copy of the client
+has that (`src/sys/tls/Client.zig`); `sys.http`, which is on `std.http.Client`, does not.

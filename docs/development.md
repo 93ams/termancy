@@ -30,7 +30,7 @@ docs/                                         these pages
 | `zig build examples` | builds, tests, and runs the apps in `examples/` (part of `test`) |
 | `zig build check` | compiles everything for Linux, macOS, and Windows, and `cli`/`cfg` for WASI |
 | `zig build coverage` | line coverage of the unit tests with kcov, into `zig-out/coverage` |
-| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, transport, SOCKS requests, and `-L`/`-R`/`-D` arguments, server-sent events, what `sys.http` reads in an answer, HTTP/2 and gRPC, protobuf messages, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, OpenTelemetry traces and log lines, what goes into packages, MCP messages, requests, answers, and logins, language-server messages, exports of command trees, and documents whose commands are tests (`--fuzz=200K` stops) |
+| `zig build fuzz --fuzz` | coverage-guided fuzzing of every parser of untrusted input: `cfg`'s formats, SSH keys, signatures, certificates, `known_hosts`, login questions, transport, SOCKS requests, and `-L`/`-R`/`-D` arguments, server-sent events, what `sys.http` reads in an answer, HTTP/2 and gRPC, protobuf messages, what a TLS client says first, private keys' PEM files, CBOR, `.gitignore` files, escape sequences and the input decoder, Markdown, PNG, GIF, JPEG, and WebP, TrueType and OpenType fonts, highlighting, regexes, tapes, terminal recordings, OpenTelemetry traces and log lines, what goes into packages, MCP messages, requests, answers, and logins, language-server messages, exports of command trees, and documents whose commands are tests (`--fuzz=200K` stops) |
 | `zig build budget` | the smallest `cli`, `cfg`, and `tui` apps (ReleaseSmall, stripped) against size budgets, `--help`'s startup time, and the bytes `tui` writes per frame for a spinner tick, a table scroll, and a keystroke (`bench/frames.zig`) |
 | `zig build docs` | the libraries' API reference and termancy's command reference, into `zig-out/docs` |
 | `zig build site` | the documentation site, into `zig-out/site`: the guide, a page per library, the component gallery, the command and API reference (`zig build site-gifs` also records each component's GIF from `docs/tapes`, where every component has a tape, or a reason for none in `tools/site.zig`) |
@@ -138,6 +138,19 @@ of the two changes, and after an upgrade of Zig, try them against others:
   [conformance suite](https://github.com/protocolbuffers/protobuf/tree/main/conformance), whose
   runner starts a program that answers `conformance.proto`'s messages on standard output. With
   37.0 all of binary and JSON passes but extensions, message sets, and unknown fields kept.
+
+## Trying TLS
+
+The tests of `sys.tls` have our own client and, for client certificates, OpenSSL. When it changes,
+and after an upgrade of Zig, try `termancy serve --web --tls-cert --tls-key` with each kind of key
+in `src/sys/tls/testdata` against others too:
+
+- `curl --cacert ca.pem`, and a browser with a certificate of mkcert's.
+- `openssl s_client -CAfile ca.pem -verify_return_error`: with each of `-ciphersuites`, with
+  `-groups P-256:X25519` (asked again) and `-record_padding 512`, and `K` and `k` typed (new
+  keys) must work; `-tls1_2` and `-groups P-256` must be refused with an alert.
+- for client certificates, a grpc-go server with `tls.RequireAndVerifyClientCert`: each kind of
+  key gets in, and no certificate, or a stranger's, is refused in words.
 
 ## Trying a security key
 

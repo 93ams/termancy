@@ -25,26 +25,27 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
 
 ## Before you rely on it
 
-- **Not audited.** The SSH protocol, the browser terminal, and the update chain are reviewed
-  and tested (against OpenSSH, real browsers, and fuzzers), but no independent party has
+- **Not audited.** The SSH protocol, the TLS server, the browser terminal, and the update chain
+  are reviewed and tested (against OpenSSH, OpenSSL, real browsers, and fuzzers), but no independent party has
   audited them.
 - **Cryptography.** Every primitive (SHA-2, HMAC, HKDF, Ed25519, ECDSA, RSA verification,
   X25519, ML-KEM, AES, ChaCha20, Poly1305, bcrypt-pbkdf) is Zig's standard library's. This
   repository only composes them, as the protocols specify: SSH's packet protection
-  (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files.
+  (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files, and TLS 1.3's server side: its handshake and records.
 - **`serve` runs a command for whoever connects.** Over SSH, only keys in
   `--authorized-keys` get in; with `--web`, only holders of the printed token. `--anyone`
   turns both off: it is for demos on trusted networks. With `--web --anyone` off the
   loopback, a web page that someone on that network visits can also reach it.
-- **`--web` has no TLS.** It listens on loopback by default; anywhere else, put it behind a
-  reverse proxy that adds TLS.
+- **`--web` is plain HTTP unless you give it a certificate.** It listens on loopback by
+  default; anywhere else, give it `--tls-cert` and `--tls-key`, or put it behind a reverse
+  proxy that adds TLS. The token is in the link either way.
 - **An MCP server runs commands for whoever calls.** With `sys.mcp.Server` that is whoever has
   the token, and they have every command with `.mcp`, as the user the server runs as, with its
   environment and files. It listens on the loopback unless you say otherwise, and refuses
   requests whose `Host` or `Origin` is not its own, before it looks at the token. On a machine
-  you share, the loopback is everyone's: the token is what keeps them out. It has no TLS and no
-  rate limit beyond its number of connections and calls: off the loopback, put a reverse proxy
-  in front, and name its host in `.hosts`. [What each part of a request can
+  you share, the loopback is everyone's: the token is what keeps them out. It has no
+  rate limit beyond its number of connections and calls. Off the loopback, set `.tls`, or put a
+  reverse proxy in front and name its host in `.hosts`. [What each part of a request can
   do](docs/sys.md#serving-over-http).
 - **An MCP server you call is somebody else's program or site.** `sys.mcp.Client` and
   `termancy mcp` bound what it sends, keep its escape sequences off your terminal, and send

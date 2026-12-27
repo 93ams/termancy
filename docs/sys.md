@@ -128,6 +128,32 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 an origin check, and an xterm.js page with a `title`. `handlerFor` makes a typed handler,
 `link` the address to print; `web.Client` is for tests.
 
+Set `tls` in its `Config` for HTTPS, and the link it prints is `https://` with the certificate's
+name.
+
+## TLS
+
+`tls.https` is what the `tls` of `web.Server` and `mcp.Server` takes: a certificate, and TLS 1.3
+from Zig's own cryptography.
+
+```zig
+var identity: sys.tls.Identity = try .load(gpa, io, .cwd(), "fullchain.pem", "privkey.pem");
+defer identity.deinit();
+const config: sys.web.Server.Config = .{ .tls = sys.tls.https(&identity), ... };
+```
+
+| | |
+|---|---|
+| `tls.Identity` | a certificate with those between it and its authority, and its private key, in PEM: P-256, P-384, or RSA of 2048 to 4096 bits, without a passphrase. A key that is another certificate's is refused when it is loaded, not when the first client comes |
+| `tls.https` | for the servers here. A client that speaks plain HTTP is told to use `https://` |
+| `tls.Server` | the protocol over any `Io.Reader` and `Io.Writer`, for a server of your own |
+
+For a machine of your own, [mkcert](https://github.com/FiloSottile/mkcert) makes a certificate
+that its browsers trust. A renewed one is served after a restart. Every client of the last years
+speaks TLS 1.3; older ones are refused. Not there: TLS 1.2, resuming sessions, HTTP/2, asking a
+client for a certificate, and getting certificates (ACME): for those, a reverse proxy is the
+place. A program that does not name `tls.https` has no byte of it.
+
 ## Web APIs
 
 `sys.http` is for programs that are front ends to a web API
@@ -197,8 +223,8 @@ const answer = client.unary(ctx.arena, .{ .path = "/shop.v1.Shop/GetItem" }, mes
 | | |
 |---|---|
 | `grpc.Client` | `unary`, and `open` for a stream either way: `Call.send`, `receive`, `finish`, `close`, which cancels. Metadata, `-bin` included; deadlines, which the server is told; `failure` with the status, its message, and its details. Credentials as `http.Client` has them: never over plain http except to this machine, and never in `trace`. Retries what the server says it did not process, and `UNAVAILABLE` of a request that is `.repeatable`. Messages of 4 MiB at most (`max_message`); `.compression = &sys.grpc.gzip` for gzip. One task at a time, each with its own copy of the client: they share the channel. Of a call, one task may send while another receives |
-| `grpc.Channel` | the connection, which is made when needed, shared by all calls, and replaced when lost; `io` may be a `sys.Proxy`'s, `ca_file` has other authorities than the system's |
-| `grpc.tls` | HTTP/2 over TLS: Zig's TLS client, and its checks of certificates, taught to ask for HTTP/2, to refuse a server that does not agree, and to go on when a server asks for new keys, as some do of long connections. Zig's limits are its limits: servers are known by name and not by address, TLS 1.2 only with RSA certificates, and no client certificates |
+| `grpc.Channel` | the connection, which is made when needed, shared by all calls, and replaced when lost; `io` may be a `sys.Proxy`'s, `ca_file` has other authorities than the system's, and `cert_file` and `key_file` the certificate that a server may ask for (mutual TLS, over TLS 1.3) |
+| `grpc.tls` | HTTP/2 over TLS: Zig's TLS client, and its checks of certificates, taught to ask for HTTP/2, to refuse a server that does not agree, and to go on when a server asks for new keys, as some do of long connections. Zig's limits are its limits: servers are known by name and not by address, and TLS 1.2 only with RSA certificates |
 | `protobuf.Codec` | `decode` and `encode` between a message's bytes and its JSON (as `std.json.Value`), by a `Schema`, which is data: proto2, proto3, and editions, with the well-known types. Fields that the schema does not have are left out; extensions are not supported |
 | `http2` | what `grpc` stands on: a client's side of a connection, without server push and priorities, and with limits on all that a server can send |
 
@@ -233,9 +259,10 @@ What it serves starts processes. What each part of a request lets a caller do:
 | hanging up | cancels the call, for every revision |
 | anything else | nothing: `Mcp-Param-*` (no command's schema asks for one), `Last-Event-ID`, cookies, and what proxies say of the client (`X-Forwarded-For`) are not read |
 
-There is no TLS: anywhere but on the loopback the token would cross the network as it is. Put a
-reverse proxy that adds TLS in front, leave the server on the loopback, and name the public host
-in `.hosts` when the proxy passes it on. The proxy must not buffer answers, or progress comes
+Anywhere but on the loopback, the token crosses the network as it is, unless you set `.tls`
+([TLS](#tls)); the names of the certificate are then good in `Host` too. Or put a reverse proxy
+that adds TLS in front, leave the server on the loopback, and name the public host in `.hosts`
+when the proxy passes it on. The proxy must not buffer answers, or progress comes
 late.
 
 Not there: the GET stream and resuming one (405, as the protocol allows), subscriptions, and

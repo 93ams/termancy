@@ -215,7 +215,9 @@ pub fn failure(c: *Connection, buffer: []u8) ?[]const u8 {
     const cause = c.cause orelse return null;
     return switch (cause) {
         error.EndOfStream => "the server closed the connection",
-        error.ConnectionResetByPeer => "the server broke off the connection",
+        error.ConnectionResetByPeer, error.SocketUnconnected => "the server broke off the connection",
+        error.ClientCertificateRequired => "the server wants a client certificate",
+        error.ClientCertificateRefused => "the server refused the client's certificate",
         else => std.fmt.bufPrint(buffer, "the connection failed ({t})", .{cause}) catch null,
     };
 }

@@ -8,9 +8,11 @@ code built on termancy. Newest first.
 ## The copy of std's TLS client
 
 `src/sys/tls/Client.zig` is `lib/std/crypto/tls/Client.zig` of the release that its first line
-names, changed only to ask for HTTP/2 (ALPN) and say whether the server agreed, and after the
-handshake to answer a server that asks for new keys (`KeyUpdate`) and to refuse malformed
-messages, over which std's loses the connection or panics. `src/sys/tls/root.zig` has the changes
+names, changed only to ask for HTTP/2 (ALPN) and say whether the server agreed; to show a
+certificate to a server that asks for one (TLS 1.3); to follow a handshake message that goes on in
+another record after others ([issue 15](zig-issues.md)); and after the handshake to answer a
+server that asks for new keys (`KeyUpdate`) and to refuse malformed messages, over which std's
+loses the connection or panics. `src/sys/tls/root.zig` has the changes
 as data. Its tests undo them and compare the hash of what is left with the original's, and fail
 when Zig is another version. Then, for security fixes to arrive too:
 
@@ -24,7 +26,7 @@ when Zig is another version. Then, for security fixes to arrive too:
 4. Run `zig build unit`, and try it against a server ([development.md](development.md#trying-grpc)):
    a wrong host, an expired certificate, an unknown authority, and a server without HTTP/2 must
    all be refused, and one that calls OpenSSL's `SSL_key_update` with `SSL_KEY_UPDATE_REQUESTED`
-   between answers must notice nothing.
+   between answers must notice nothing. Then [try TLS](development.md#trying-tls).
 
 ## 0.16 → 0.17
 

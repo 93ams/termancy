@@ -40,10 +40,12 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   that no other program has, processes stopped with what they started, retries, caches,
   rotating logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and
   proxies; a client for web APIs (retries, paging, caching, server-sent events, uploads that
-  are not held in memory); a gRPC client, plain or over TLS, with HTTP/2 and protobuf; an MCP
-  server over HTTP, and an MCP client with OAuth logins; secure memory, sandboxed paths,
-  WebAuthn, USB security keys, and OAuth logins; an SSH server and client with SFTP and
-  forwarding, a browser terminal, and signed self-updates with patches.
+  are not held in memory); a gRPC client, plain or over TLS (with a client certificate if
+  asked), with HTTP/2 and protobuf; an MCP server over HTTP, and an MCP client with OAuth
+  logins; secure memory, sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH
+  server and client with SFTP and forwarding, a browser terminal, and signed self-updates with
+  patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3) with a certificate of
+  yours.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
   generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
   `.proto` files (native gRPC with streams both ways, Connect, or its `google.api.http` rules),
@@ -60,9 +62,10 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
 ### Known limits
 
 - `sys.http` uses Zig's own TLS client, which ends an HTTPS connection when the server asks for
-  new keys in the middle of it. `sys.grpc` does not.
-- The SSH protocol, the browser terminal, and the update chain are tested against OpenSSH,
-  real browsers, and fuzzers, but nobody outside has audited them ([SECURITY.md](SECURITY.md)).
+  new keys in the middle of it, and cannot show a client certificate. `sys.grpc` has neither limit.
+- The SSH protocol, the TLS server, the browser terminal, and the update chain are tested
+  against OpenSSH, OpenSSL, real browsers, and fuzzers, but nobody outside has audited them
+  ([SECURITY.md](SECURITY.md)).
 - `termancy.exe` is not Authenticode-signed, so Windows may warn at its first run.
 - What is stable from here on, and what may still change, is in
   [docs/stability.md](docs/stability.md).

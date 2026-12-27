@@ -265,7 +265,8 @@ and make one with `.{ .known = .NEW }`.
   `http://`. Flags and output are the same. Methods that take a stream of messages are there too:
   they read a line of JSON for each from `--body @file` or standard input, and show answers as
   they come. The program is on [`sys.grpc`](sys.md#grpc), and `src/client.zig` has its client:
-  `client.channel.ca_file` names authorities of your own. gRPC-Web and server reflection are not
+  `client.channel.ca_file` names authorities of your own, and `cert_file` and `key_file` a client
+  certificate. gRPC-Web and server reflection are not
   supported. A `.proto` file says nothing of logging in: a token is the variable's
   (`SHOP_TOKEN`), or one that `src/client.zig` gives, `client.auth = &.{.{ .bearer =
   session.source() }}`. Generating a program anew with another protocol changes which client
@@ -504,7 +505,7 @@ by itself needs a `--client-id`, and one with a secret (`$TERMANCY_MCP_CLIENT_SE
 
 | command | |
 |---|---|
-| `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
+| `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions; HTTPS with `--tls-cert` and `--tls-key`); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
 | `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
 | `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
