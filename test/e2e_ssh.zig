@@ -35,11 +35,10 @@ fn setupServingAfter(comptime before: []const u8, comptime serve: []const u8) []
     \\trap 'exec 2>/dev/null; [ -n "$pid" ] && kill "$pid"; rm -rf "$dir"' EXIT
     \\cd "$dir" || exit 91
     \\export HOME="$dir"
-    \\port=$((20000 + $$ % 20000))
     \\"$termancy" ssh keygen -f client -C e2e >/dev/null || exit 92
     \\
     ++ before ++
-        \\"$termancy" serve -l 127.0.0.1:$port --host-key host -k client.pub
+        \\"$termancy" serve -l 127.0.0.1:0 --host-key host -k client.pub
     ++ serve ++ " 2>serve.log &\n" ++
         \\pid=$!
         \\i=0
@@ -47,6 +46,7 @@ fn setupServingAfter(comptime before: []const u8, comptime serve: []const u8) []
         \\    i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 93; }
         \\    sleep 0.05
         \\done
+        \\port=$(sed -n 's/^serving .* on [^ ]*:\([0-9]*\) .*/\1/p' serve.log)
         \\
     ;
 }
@@ -242,7 +242,7 @@ const sftp_case = setupServingAfter(
     \\kill "$pid"
     \\# Else the wait below can find the first server's line, before the second truncates it.
     \\rm serve.log
-    \\"$termancy" serve -l 127.0.0.1:$((port + 1)) --host-key host -k client.pub \
+    \\"$termancy" serve -l 127.0.0.1:0 --host-key host -k client.pub \
     \\    --sftp root --sftp-read-only 2>serve.log &
     \\pid=$!
     \\i=0
@@ -250,8 +250,9 @@ const sftp_case = setupServingAfter(
     \\    i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 93; }
     \\    sleep 0.05
     \\done
+    \\port=$(sed -n 's/^serving .* on [^ ]*:\([0-9]*\) .*/\1/p' serve.log)
     \\printf 'get copied again\nput big nope\n' >batch
-    \\sftp -q -b batch -i client -P $((port + 1))
+    \\sftp -q -b batch -i client -P $port
 ++ " " ++ ssh_options ++ " " ++
     \\alice@127.0.0.1 >/dev/null 2>&1
     \\echo "read-only $?"

@@ -175,9 +175,9 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     var fp_buffer: [50]u8 = undefined;
     const host_blob = host_key.publicBlob();
     const fp = (ssh.keys.PublicKey.parse(&host_blob) catch unreachable).fingerprint(&fp_buffer);
-    try ctx.err.print("serving {s} on {s} (host key {s}){s}\n", .{
+    try ctx.err.print("serving {s} on {f} (host key {s}){s}\n", .{
         if (argv.len > 0) argv[0] else "sftp",
-        listen,
+        listener.socket.address, // `listen` may leave the port to the system, as 0
         fp,
         if (flags.anyone) ", open to anyone" else "",
     });
