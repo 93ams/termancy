@@ -23,7 +23,6 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ansi = @import("term").ansi;
 const input = @import("term").input;
-const width = @import("term").width;
 const golden = @import("term").golden;
 const program_zig = @import("Program.zig");
 const Size = program_zig.Size;
@@ -653,7 +652,10 @@ fn monkeyCheck(comptime Model: type, d: *Driver(Model), size: Size, options: any
     var lines = std.mem.splitScalar(u8, text, '\n');
     var count: usize = 0;
     while (lines.next()) |line| : (count += 1) {
-        if (width.of(line) > size.width) return "a line of the frame is wider than the terminal";
+        // As the terminal shows it, where a tab takes columns too.
+        if (program_zig.rowsOf(line, size.width) > 1) {
+            return "a line of the frame is wider than the terminal";
+        }
     }
     const high = size.height >= options.fit_size.height;
     if (high and d.program.alt_screen and count > size.height) {

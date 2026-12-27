@@ -22,7 +22,8 @@
 //! widths, and search see only the visible text. Lines are word-wrapped to the terminal
 //! width (again on every resize); with `soft_wrap` off, each line is one row cut at the
 //! width, and left/right (h/l) scroll sideways. With `line_numbers`, a gutter numbers the
-//! lines, blank on the rows a line wraps onto and `~` past the end. Tabs are not expanded: expand them first.
+//! lines, blank on the rows a line wraps onto and `~` past the end. A tab is four columns
+//! wherever it stands: expand the tabs first where they align columns.
 
 const std = @import("std");
 const tui = @import("tui");

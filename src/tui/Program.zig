@@ -2185,8 +2185,8 @@ pub fn rowsOf(text: []const u8, columns: u16) usize {
             rows += 1;
             column = 0;
         } else if (cluster.bytes[0] == '\t') {
-            // As `term.Buffer.layout`: to the next stop of 8, and no further than the edge.
-            column = @min(column / 8 * 8 + 8, columns);
+            // As `term.Buffer.layout`: no further than the edge.
+            column = @min(column + cluster.width, columns);
         } else if (cluster.width > 0) {
             if (column + cluster.width > columns) {
                 rows += 1;
@@ -2208,8 +2208,10 @@ test rowsOf {
     try testing.expectEqual(2, rowsOf("\x1b[1m0123456789\x1b[0m\n", 10));
     try testing.expectEqual(2, rowsOf("012345678中", 10)); // the wide char wraps whole
     try testing.expectEqual(3, rowsOf("0123456789012345678901", 10));
-    try testing.expectEqual(2, rowsOf("\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 40)); // the tab takes 8 columns
-    try testing.expectEqual(1, rowsOf("\t\t\t\t\t\t", 40)); // and stops at the edge
+    // A tab takes 4 columns, and stops at the edge.
+    try testing.expectEqual(1, rowsOf("\t" ++ &@as([36]u8, @splat('x')), 40));
+    try testing.expectEqual(2, rowsOf("\t" ++ &@as([37]u8, @splat('x')), 40));
+    try testing.expectEqual(1, rowsOf("\t\t\t\t\t\t\t\t\t\t\t", 40));
 }
 
 test "Cmd: constructors and batch" {

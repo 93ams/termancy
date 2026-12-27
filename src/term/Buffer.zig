@@ -257,10 +257,12 @@ const TextWriter = struct {
                 tw.closeParts();
                 try tw.newline();
             } else if (cluster.bytes[0] == '\t') {
-                const next_stop = (tw.c - tw.left) / 8 * 8 + 8 + tw.left;
-                while (tw.c < next_stop and tw.c < tw.right) try tw.put(" ", 1);
+                for (0..cluster.width) |_| if (tw.c < tw.right) try tw.put(" ", 1);
             } else if (cluster.width > 0) {
-                try tw.put(cluster.bytes, cluster.width);
+                // A byte that is not UTF-8 stands alone; raw, it may be a C1 control (0x9b).
+                const invalid = cluster.bytes.len == 1 and cluster.bytes[0] >= 0x80;
+                const bytes = if (invalid) "\u{fffd}" else cluster.bytes;
+                try tw.put(bytes, @intCast(cluster.width));
             }
         }
         tw.closeParts();
@@ -560,7 +562,9 @@ test "layout wraps as a terminal does and expands tabs" {
     try b.layout("hello world", .{ .width = 6 });
     try expectRows(&b, &.{ "hello ", "world" });
     try b.layout("\tx\nab\tc", .{ .width = 12 });
-    try expectRows(&b, &.{ "        x", "ab      c" });
+    try expectRows(&b, &.{ "    x", "ab    c" });
+    try b.layout("a\x9b2J", .{ .width = 12 }); // not UTF-8, and a control to some terminals
+    try expectRows(&b, &.{"a\u{fffd}2J"});
     try b.layout("12345中", .{ .width = 6 });
     try expectRows(&b, &.{ "12345", "中" });
     try b.layout("abcdefgh", .{ .width = 3, .clip = true });

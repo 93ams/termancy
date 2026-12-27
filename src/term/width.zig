@@ -12,8 +12,12 @@
 //! marks, format characters, default-ignorable codepoints, Hangul medial and final jamo; 2
 //! for East Asian Wide and Fullwidth and for emoji presented as emoji; 1 otherwise, East
 //! Asian Ambiguous included), widened to 2 by VS16 (U+FE0F); a flag (two regional
-//! indicators) is 2. Tabs are controls (0 columns); expand them before measuring. A byte
-//! that is not valid UTF-8 is one cluster of 1 column (terminals draw U+FFFD).
+//! indicators) is 2. A byte that is not valid UTF-8 is one cluster of 1 column (terminals
+//! draw U+FFFD).
+//!
+//! A tab is `tab_width` columns wherever it stands, as `Buffer` draws it (so a `tui` frame),
+//! not the way to the terminal's next stop, which depends on what is left of the text.
+//! Expand the tabs of text that is written to a terminal without either.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -26,6 +30,9 @@ const tables = @import("unicode_tables.zig");
 
 /// The Unicode version the tables follow.
 pub const unicode_version = tables.version;
+
+/// The columns of a tab, everywhere text is measured, cut, wrapped, or drawn in cells.
+pub const tab_width = 4;
 
 /// The Grapheme_Cluster_Break property (UAX #29).
 pub const Break = enum(u4) {
@@ -135,7 +142,8 @@ pub const Segmenter = struct {
 /// valid UTF-8.
 pub const Cluster = struct {
     bytes: []const u8,
-    width: u2,
+    /// At most 2, but for a tab.
+    width: u3,
     /// An escape sequence, which takes no columns but must be kept in place.
     escape: bool = false,
 };
@@ -165,7 +173,10 @@ pub const Iterator = struct {
         it.index += first.len;
         const props = properties(first.cp);
         // A control is a cluster alone, CR before LF included (see the file header).
-        if (isControl(props)) return .{ .bytes = it.bytes[start..it.index], .width = 0 };
+        if (isControl(props)) return .{
+            .bytes = it.bytes[start..it.index],
+            .width = if (first.cp == '\t') tab_width else 0,
+        };
         var seg: Segmenter = .{};
         _ = seg.breaksBefore(props);
         var width: u2 = props.width;
@@ -620,6 +631,7 @@ test "of: plain, wide, combining, and escaped text" {
     try testing.expectEqual(5, of("\x1b[1;31mhello\x1b[0m"));
     try testing.expectEqual(4, of("\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"));
     try testing.expectEqual(5, of("ab\ncdefg\nh"));
+    try testing.expectEqual(6, of("a\tb")); // a tab: `tab_width`, wherever it stands
     try testing.expectEqual(3, of("a\xffb")); // invalid byte: one column
     try testing.expectEqual(2, of("\xe4\xb8")); // truncated sequence: a column per byte
 }
