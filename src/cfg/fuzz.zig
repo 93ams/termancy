@@ -845,14 +845,27 @@ fn expectEdit(format: Format, doc: []const u8, random: std.Random, seed: u64) !b
         },
         .unset => |k| try testing.expect(tree.remove(k)),
     }
-    const expected = if (written_whole)
-        try format.parse(arena, try writeAlloc(arena, format, tree), null)
-    else
-        tree;
-    const actual = format.parse(arena, edited, null) catch |err| {
+    const whole = if (written_whole) writeAlloc(arena, format, tree) catch |err| {
+        // `A_-__B`, whose `-` becomes a `_` too many: `apply` alone checks that.
+        if (format != .dotenv or err != error.Unrepresentable) return err;
+        return true;
+    } else "";
+    const expected = if (written_whole) try format.parse(arena, whole, null) else tree;
+    var actual = format.parse(arena, edited, null) catch |err| {
         report(format, seed, "the edited document does not parse", edited);
         return err;
     };
+    if (format == .dotenv) {
+        // Written whole, `LOG-LEVEL` is `LOG_LEVEL`, but no edit of another key does that.
+        for (leaves.items) |leaf| {
+            if (std.mem.startsWith(u8, leaf, key)) continue;
+            const kept = actual.lookup(leaf) orelse Value.null;
+            if (sameValue(kept, tree.lookup(leaf) orelse .null)) continue;
+            report(format, seed, "the edit changed another variable", edited);
+            return error.TestUnexpectedResult;
+        }
+        actual = try format.parse(arena, try writeAlloc(arena, format, actual), null);
+    }
     if (!sameValue(actual, expected)) {
         report(format, seed, "the edited document reads back differently", edited);
         return error.TestUnexpectedResult;
@@ -951,7 +964,7 @@ fn expectMigrate(format: Format, doc: []const u8, random: std.Random, seed: u64)
         // Nothing to do, but for the version, which `run` always writes.
         if (tree.lookup("schema_version") == null) _ = expected.remove("schema_version");
     }
-    const read = try edit.asStored(arena, format, expected) orelse expected;
+    const read = try edit.asStored(arena, format, tree, expected) orelse expected;
     const actual = format.parse(arena, text, null) catch |err| {
         report(format, seed, "the migrated document does not parse", text);
         return err;
@@ -1290,12 +1303,24 @@ test "fuzz: yaml read a piece at a time" {
     try testing.fuzz({}, fuzzYamlStream, .{ .corpus = fuzzInputs(.yaml) });
 }
 
+const dashed = "ME=api\nP-ME=api\nA=9&\xc1\x9dn\xe7\xa5\xe9-ME=api\nPTAGS__A=9&\xc1\x9dn\xe7\xa5" ++
+    "\xe9-S=a,b\nTIRVICE_NAME=api\nPORT=8081\nON=1\nTAGS=a,b\nTIMEOUT=";
+
+test "a dotenv document with a dash in a name is migrated as its tree is" {
+    for (0..201) |i| {
+        const seed: u64 = if (i == 0) 10377718135431556286 else i;
+        var prng: std.Random.DefaultPrng = .init(seed);
+        _ = try expectMigrate(.dotenv, dashed, prng.random(), seed);
+    }
+}
+
 /// Inputs the fuzzer once broke a parser with, replayed by every test run.
 fn regressions(format: Format) []const []const u8 {
     return switch (format) {
         // A key ending in `_` holding a table was written as a name that read back as
         // another path, clashing with its neighbour.
-        .dotenv => &.{"_=\n__.__=\n_=\n"},
+        // Migrating wrote a `LOG-LEVEL` that no step touched as `LOG_LEVEL`.
+        .dotenv => &.{ "_=\n__.__=\n_=\n", dashed, "_-__=" },
         // Reformatting wrote `- -4`, then took the `-` of `-4` for an indicator; and it
         // could not find the end of a key quoted with escapes; and reading a piece at a
         // time cut before `\x9d:\x0c`, which is not a key; and it took a first piece that

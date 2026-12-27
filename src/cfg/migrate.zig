@@ -393,7 +393,8 @@ fn inPlace(
     wanted: Value,
     moves: []const [2][]const u8,
 ) (error{SyntaxError} || Allocator.Error)!?[]const u8 {
-    const goal = try edit.asStored(arena, format, wanted) orelse return null;
+    const before = try format.parse(arena, source, null);
+    const goal = try edit.asStored(arena, format, before, wanted) orelse return null;
     var text = source;
     // For the comments' sake. One declined here is a removal and an addition below.
     for (moves) |move| {
@@ -921,6 +922,24 @@ test "a document keeps its comments and layout" {
         \\mode:   fast # really
         \\
     );
+}
+
+test "a variable whose name has a dash keeps it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const done = try document(arena.allocator(), .dotenv,
+        \\# How much is said.
+        \\LOG-LEVEL=info # not debug
+        \\PORT=1
+        \\
+    , &.{.{ .to = 2, .steps = &.{.{ .rename = .{ .from = "port", .to = "listen" } }} }}, .{}, false);
+    try testing.expectEqualStrings(
+        \\# How much is said.
+        \\LOG-LEVEL=info # not debug
+        \\LISTEN=1
+        \\SCHEMA_VERSION=2
+        \\
+    , done.text.?);
 }
 
 test "a document that no step changes is not given a version" {

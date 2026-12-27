@@ -60,10 +60,11 @@ pub fn apply(
     source: []const u8,
     change: Edit,
 ) Allocator.Error!?[]const u8 {
-    var expected = format.parse(arena, source, null) catch |err| switch (err) {
+    const before = format.parse(arena, source, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return null,
     };
+    var expected = try before.clone(arena);
     switch (change) {
         .set => |set| {
             const read = try asRead(arena, format, set.value);
@@ -85,7 +86,7 @@ pub fn apply(
         // `asRead` did it for the value that is new. The rest of the document may be what
         // its writer refuses, and HCL has none.
         .kdl, .hcl, .csv, .tsv, .plist => expected,
-        else => try readBack(arena, format, expected) orelse return null,
+        else => try asStored(arena, format, before, expected) orelse return null,
     };
     const actual = format.parse(arena, edited, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -184,13 +185,51 @@ pub fn pruneEmptied(old: Value, new: *Value) void {
     }
 }
 
-/// `value` as `format` reads it back after `apply` puts it in a document; null when the
-/// format cannot hold it.
-pub fn asStored(arena: Allocator, format: Format, value: Value) Allocator.Error!?Value {
+/// `value` as `format` reads it back after `apply` puts it in a document that read as
+/// `before`; null when the format cannot hold it.
+pub fn asStored(
+    arena: Allocator,
+    format: Format,
+    before: Value,
+    value: Value,
+) Allocator.Error!?Value {
     return switch (format) {
+        .dotenv => dotenvAsStored(arena, before, value),
         .kdl, .hcl, .csv, .tsv, .plist => try asRead(arena, format, value),
         else => readBack(arena, format, value),
     };
+}
+
+/// A variable is written with `_` for what a shell takes in no name, but one that is there
+/// under a name such as `LOG-LEVEL` keeps it.
+fn dotenvAsStored(arena: Allocator, before: Value, value: Value) Allocator.Error!?Value {
+    var keys: std.ArrayList([]const u8) = .empty;
+    try before.leafPaths(arena, "", &keys);
+    var written = try value.clone(arena);
+    var kept: Value = .empty_table;
+    for (keys.items) |key| {
+        if (std.mem.indexOfScalar(u8, key, '-') == null) continue;
+        const leaf = written.lookup(key) orelse continue;
+        if (leaf == .table or leaf == .null) continue;
+        var alone: Value = .empty_table;
+        try alone.table.put(arena, "x", leaf);
+        const read = try readBack(arena, .dotenv, alone) orelse return null;
+        kept.put(arena, key, read.table.get("x").?) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
+        _ = written.remove(key);
+    }
+    var stored = try readBack(arena, .dotenv, written) orelse return null;
+    keys.clearRetainingCapacity();
+    try kept.leafPaths(arena, "", &keys);
+    for (keys.items) |key| {
+        stored.put(arena, key, kept.lookup(key).?) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
+    }
+    return stored;
 }
 
 /// `Value.eql`, except that NaN equals NaN: an edit elsewhere in a file holding `nan`
@@ -3225,6 +3264,9 @@ test "dotenv: set and unset in place" {
 
 test "dotenv: what cannot be done in place returns null" {
     // A later value expands the one being changed.
+    // A name no shell takes stays as it is; a new one is written as a shell takes it.
+    try expectEdit(.dotenv, "X-Y=1\n", setTo("a-b", .{ .int = 2 }), "X-Y=1\nA_B=2\n");
+    try expectEdit(.dotenv, "X-Y=1\nX_Y=2\n", setTo("x-y", .{ .int = 3 }), "X-Y=3\nX_Y=2\n");
     try expectEdit(.dotenv, "A=1\nB=${A}\n", setTo("a", .{ .int = 2 }), null);
     try expectEdit(.dotenv, "A=1\n", setTo("x.\"y.z\"", .{ .int = 2 }), null);
 }
