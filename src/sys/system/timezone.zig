@@ -295,7 +295,7 @@ fn isLeap(year: i64) bool {
     return @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
 }
 
-fn daysInMonth(year: i64, month: u8) i64 {
+pub fn daysInMonth(year: i64, month: u8) i64 {
     if (month == 12) return 31;
     return daysFromCivil(year, month + 1, 1) - daysFromCivil(year, month, 1);
 }

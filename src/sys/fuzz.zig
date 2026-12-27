@@ -9,7 +9,7 @@
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
 //! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
 //! and errors; requests to an MCP server, and what one says to a client; HTTP/2's frames and
-//! headers, and a gRPC server's answers.
+//! headers, a gRPC server's answers, and protobuf messages.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -49,6 +49,8 @@ const mcp_login = @import("mcp/login.zig");
 const McpResponse = @import("http/Response.zig");
 const http2 = @import("http2/root.zig");
 const grpc = @import("grpc/root.zig");
+const protobuf = @import("protobuf/root.zig");
+const protobuf_tests = @import("protobuf/tests.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1709,4 +1711,44 @@ test "fuzz: a gRPC server's answers" {
         head ++ "\x00\x00\x07\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x02hi",
         http2_start ++ "\x00\x00\x10\x01\x05\x00\x00\x00\x01\x88\x00\x0bgrpc-status\x015",
     });
+}
+
+/// A message that is read from bytes is written, and read again, as the same.
+fn fuzzProtobuf(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var codec: protobuf.Codec = .{ .schema = &protobuf_tests.schema, .arena = arena };
+    const of: protobuf.Schema.Type = .{ .message = 0 };
+    const value = codec.decode(of, bytes) catch |err|
+        return if (err == error.OutOfMemory) err else {};
+    const text = try std.json.Stringify.valueAlloc(arena, value, .{});
+    // As it is after a journey as JSON.
+    const read = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+    const again = codec.encode(of, read) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        // An `Any` of a type that the schema does not have cannot be written.
+        if (std.mem.find(u8, codec.problem, "a type that is not known here") != null) return;
+        std.debug.print("{s}: {s}\n", .{ text, codec.problem });
+        return err;
+    };
+    const back = try codec.decode(of, again);
+    try testing.expectEqualStrings(text, try std.json.Stringify.valueAlloc(arena, back, .{}));
+}
+
+/// The path of a field with characters that no field has.
+const protobuf_regressions = [_][]const u8{"\xb2\x01\x03\x0a\x01\x02"};
+
+test "fuzz: protobuf messages" {
+    try fuzzWith(fuzzProtobuf, &[_][]const u8{
+        "\x08\x96\x01\x12\x01a\x1a\x05\x08\x01\x1a\x01\x00\x22\x02\x01\x02\x2a\x00\x48\x01\x50\x01",
+        "\x32\x06\x08\x07\x12\x02\x08\x01\x3a\x00\x42\x00\xda\x01\x04\x08\x01\x10\x01",
+        "\x5d\xcd\xcc\xcc\x3d\x61\x00\x00\x00\x00\x00\x00\xf8\x3f" ++
+            "\x6a\x01a\x70\x03\x79\x01\x01\x01\x01\x01\x01\x01\x01",
+        "\x83\x01\x08\x01\x84\x01\xa2\x01\x02\x08\x01\xaa\x01\x02\x10\x02\xb2\x01\x03\x0a\x01a",
+        "\xba\x01\x11\x0a\x0bx.y/t.Inner\x12\x02\x08\x01\xca\x01\x02\x08\x05\xd2\x01\x00",
+        "\xc2\x01\x13\x2a\x11\x0a\x0f\x0a\x01k\x12\x0a\x32\x08\x0a\x02\x08\x00\x0a\x02\x20\x01",
+    } ++ protobuf_regressions);
 }

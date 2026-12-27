@@ -1,5 +1,5 @@
 //! `sys` - the operating system, as a command-line program needs it, grouped by concern:
-//! `system`, `security`, `observability`, `distribution`, `http`, `http2`, `grpc`,
+//! `system`, `security`, `observability`, `distribution`, `http`, `http2`, `grpc`, `protobuf`,
 //! `mcp`. Every file is also re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
 //! The module imports only `std`, `watch`, the file watcher it shares with `cfg` and
@@ -58,6 +58,9 @@ pub const http2 = @import("http2/root.zig");
 /// A client for gRPC services: credentials, deadlines, streams both ways.
 pub const grpc = @import("grpc/root.zig");
 
+/// Messages between protobuf's binary form and its JSON.
+pub const protobuf = @import("protobuf/root.zig");
+
 /// The Model Context Protocol over HTTP, for the tools of `cli.mcp`.
 pub const mcp = @import("mcp/root.zig");
 
@@ -99,6 +102,7 @@ test {
     std.testing.refAllDecls(http);
     std.testing.refAllDecls(http2);
     std.testing.refAllDecls(grpc);
+    std.testing.refAllDecls(protobuf);
     std.testing.refAllDecls(mcp);
     _ = @import("fuzz.zig");
 }
