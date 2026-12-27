@@ -1092,9 +1092,6 @@ pub fn loadText(
     try config.rebuildFiles();
 }
 
-/// Deprecated: use `loadText`.
-pub const loadSource = loadText;
-
 fn parseSource(
     config: *Config,
     a: Allocator,
@@ -1748,9 +1745,6 @@ pub fn useEnvPrefix(config: *Config, prefix: []const u8) Allocator.Error!void {
     config.invalidate();
 }
 
-/// Deprecated: use `useEnvPrefix`.
-pub const automaticEnv = useEnvPrefix;
-
 /// Reads `key_path` from the environment variable `env_name`. Takes precedence over the
 /// automatic name.
 pub fn bindEnv(config: *Config, key_path: []const u8, env_name: []const u8) Allocator.Error!void {
@@ -2024,9 +2018,6 @@ pub fn useCaseInsensitiveKeys(config: *Config) void {
     config.case_insensitive = true;
     config.invalidate();
 }
-
-/// Deprecated: use `useCaseInsensitiveKeys`.
-pub const ignoreKeyCase = useCaseInsensitiveKeys;
 
 /// `key_path` as the effective tree spells it: lower-cased when keys ignore case. In the
 /// cache arena, so call it after `resolve`.
@@ -2895,9 +2886,6 @@ fn joinPath(gpa: Allocator, base: []const u8, name: []const u8) Allocator.Error!
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
-
-/// Deprecated: use `cfg.DecodeError`, which this is.
-pub const GetError = decoding.Error;
 
 /// The part of the configuration below `prefix`, read with keys relative to it, so a
 /// component can be handed its own section: `config.view("db").getString("host")` reads
@@ -4480,14 +4468,6 @@ test "reload re-reads files and reports what changed" {
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = \n" });
     try testing.expectError(error.SyntaxError, config.reload(io, a, null));
     try testing.expectEqual(2, (try config.get("port")).?.int);
-}
-
-test "deprecated names are the new ones" {
-    try testing.expectEqual(&loadText, &loadSource);
-    try testing.expectEqual(&useEnvPrefix, &automaticEnv);
-    try testing.expectEqual(&useCaseInsensitiveKeys, &ignoreKeyCase);
-    try testing.expect(GetError == decoding.Error);
-    try testing.expect(Merge == settings_.Merge);
 }
 
 test "useCaseInsensitiveKeys makes keys from every source one key" {

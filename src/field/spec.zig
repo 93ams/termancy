@@ -48,8 +48,6 @@ pub fn Spec(comptime T: type) type {
     return struct {
         /// The struct or choice the spec is for.
         pub const Type = T;
-        /// Deprecated: use `Type`.
-        pub const Target = T;
         fields: Fields(T) = .{},
         /// Checks on the whole value, across its fields.
         checks: []const Check(T) = &.{},
@@ -319,11 +317,6 @@ const Collect = struct {
         try r.out.print(" {s}\n", .{reason.text()});
     }
 };
-
-test "Target is Type" {
-    const S = Spec(struct { a: u8 });
-    try testing.expect(S.Target == S.Type);
-}
 
 test "every failure, wherever the type occurs, then the checks across fields" {
     var buffer: [512]u8 = undefined;

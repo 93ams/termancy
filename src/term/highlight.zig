@@ -96,18 +96,6 @@ pub fn write(
     }
 }
 
-/// `write` for the language named `name` (or with that extension), or as plain text when
-/// no language has that name.
-pub fn writeNamed(
-    w: *Writer,
-    source: []const u8,
-    name: []const u8,
-    theme: Theme,
-) Writer.Error!void {
-    if (language(name)) |lang| return write(w, source, lang, theme);
-    try theme.styleOf(.text).paint(w, source);
-}
-
 /// What source is highlighted by: a built-in language or a loaded grammar.
 pub const Syntax = union(enum) {
     language: *const Language,

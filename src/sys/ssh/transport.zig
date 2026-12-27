@@ -605,7 +605,7 @@ pub const Transport = struct {
         b.string("") catch return;
         // Allowed mid-exchange, so not held.
         t.sendDuringKex(b.bytes()) catch return;
-        t.flushDuringKex() catch {};
+        t.flush() catch {};
     }
 
     /// Sends our KEXINIT, which starts an exchange; the send lock is held.
@@ -722,7 +722,7 @@ pub const Transport = struct {
             try t.clientExchange(kex_init, hybrid, host_algorithm, &shared);
         if (first) t.session_id = h;
         try t.sendDuringKex(&.{msg.newkeys});
-        try t.flushDuringKex();
+        try t.flush();
         const send_letters = if (server) "BDF" else "ACE";
         const recv_letters = if (server) "ACE" else "BDF";
         const s = shared.bytes();
@@ -904,7 +904,7 @@ pub const Transport = struct {
             try b.byte(msg.kex_init);
             try b.string(q_c.items);
             try t.sendDuringKex(b.bytes());
-            try t.flushDuringKex();
+            try t.flush();
         }
         const reply = try t.gpa.dupe(u8, try t.expect(msg.kex_reply, k.first));
         defer t.gpa.free(reply);
@@ -944,12 +944,6 @@ pub const Transport = struct {
         } else if (!std.mem.eql(u8, t.peer_host_key.items, host.blob))
             return error.KeyExchangeFailed;
         return h;
-    }
-
-    fn flushDuringKex(t: *Transport) Error!void {
-        try t.send_lock.lock(t.io);
-        defer t.send_lock.unlock(t.io);
-        try t.out.flush();
     }
 
     /// The next packet, which must be `number`; in a strict first exchange nothing else

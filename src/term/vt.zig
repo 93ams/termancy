@@ -1145,9 +1145,6 @@ pub const Screen = struct {
         }
     }
 
-    /// Deprecated: use `text`.
-    pub const textAlloc = text;
-
     /// The scrollback and the screen as text (`writeText`), in memory the caller owns.
     pub fn text(s: *Screen, gpa: Allocator) Allocator.Error![]u8 {
         var out: Io.Writer.Allocating = .init(gpa);
@@ -1428,10 +1425,6 @@ fn screenOf(width_: u16, height: u16, bytes: []const u8) !Screen {
     var screen: Screen = try .init(testing.allocator, .{ .width = width_, .height = height });
     screen.write(bytes);
     return screen;
-}
-
-test "textAlloc is text" {
-    try testing.expectEqual(&Screen.text, &Screen.textAlloc);
 }
 
 test "printing, autowrap, and the pending-wrap column" {

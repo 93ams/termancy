@@ -67,8 +67,6 @@ data: ?*anyopaque = null,
 /// Maps a handler's error to an exit status. Errors it returns null for are reported by
 /// name with status 1.
 error_status: ?*const fn (err: anyerror) ?u8 = null,
-/// Deprecated: use `error_status`. Read when `error_status` is null.
-exit_status: ?*const fn (err: anyerror) ?u8 = null,
 /// What the app's own statuses (from `error_status` or `ctx.exit`) mean, for the "Exit
 /// status" section `docs.command` writes after the runner's own 0, 1, 2, 126 (with
 /// `plugin_prefix`), and 130. Meanings are translated as `ctx.tr` translates.
@@ -99,8 +97,6 @@ help_sections: help.Sections = .{},
 /// command, as git runs `git-<name>`: `"app-"` makes `app deploy` run `app-deploy`. Root
 /// help lists the plugins found and completion offers them. See `plugins.zig`.
 plugin_prefix: ?[]const u8 = null,
-/// Deprecated: use `plugin_prefix`. Read when `plugin_prefix` is null.
-plugins: ?[]const u8 = null,
 /// Every sentence the library shows the user; replace it to translate them. See
 /// `Messages.zig`.
 messages: *const Messages = &Messages.english,
@@ -168,8 +164,6 @@ pub const Environment = struct {
     err: *Io.Writer,
     /// The columns help wraps to.
     columns: u16 = help.default_width,
-    /// Deprecated: use `columns`. When set, it wins over `columns`.
-    width: ?u16 = null,
     /// How many colors standard output takes, for help and `ctx.color`.
     color: Level = .none,
     /// How many colors standard error takes, for messages and `ctx.err_color`.
@@ -388,7 +382,6 @@ fn executeIn(
     translation: ?*const i18n.Translation,
 ) InternalError!u8 {
     var env = detected;
-    if (env.width) |w| env.columns = w;
     const root = try app.effectiveRoot(arena, env.environ);
     const aliased = app.expandAlias(arena, root, args) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -450,7 +443,7 @@ fn executeIn(
                 if (!std.mem.startsWith(u8, alias[0], args[1])) continue;
                 try env.out.print("{s}\t{s}\n", .{ alias[0], alias[1] });
             };
-            if (app.pluginPrefix()) |prefix| if (args.len == 2) {
+            if (app.plugin_prefix) |prefix| if (args.len == 2) {
                 const names = plugin.list(arena, env.io, env.environ, prefix) catch |err| {
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     return exit_success;
@@ -479,7 +472,7 @@ fn executeIn(
         }
     }
 
-    if (app.pluginPrefix()) |prefix| {
+    if (app.plugin_prefix) |prefix| {
         if (try app.runPlugin(arena, env, root, prefix, effective)) |status| return status;
     }
 
@@ -567,7 +560,7 @@ fn executeIn(
                 .value_name = positional.value_name,
                 .choices = positional.choices,
                 .prompt = positional.prompt,
-                .accepts = positional.accepts orelse positional.check orelse anyText,
+                .accepts = positional.accepts orelse anyText,
             };
             const value = try app.ask(arena, env, &stand_in, positional) orelse {
                 const m = app.messages;
@@ -601,7 +594,7 @@ fn executeIn(
         // CI log, even one that takes color.
         .render_text = if (env.rows != null) app.markdown_help else null,
         .aliases = if (result.path.len == 1) app.aliases else &.{},
-        .plugins = if (app.pluginPrefix() != null and result.path.len == 1)
+        .plugins = if (app.plugin_prefix != null and result.path.len == 1)
             try app.pluginNames(arena, env, root)
         else
             &.{},
@@ -674,7 +667,7 @@ fn executeIn(
         .err_color = env.err_color,
         .theme = app.theme,
         .exit_statuses = app.exit_statuses,
-        .plugins = app.pluginPrefix() != null,
+        .plugins = app.plugin_prefix != null,
     };
     const watch = if (leaf.watch) |watch| wanted: {
         const given = std.mem.eql(u8, builtinValue(occurrences, "watch") orelse "", "true");
@@ -832,10 +825,6 @@ fn runPlugin(
     };
 }
 
-fn pluginPrefix(app: App) ?[]const u8 {
-    return app.plugin_prefix orelse app.plugins;
-}
-
 /// The plugins root help lists: those on `PATH` the tree does not shadow.
 fn pluginNames(
     app: App,
@@ -843,7 +832,7 @@ fn pluginNames(
     env: Environment,
     root: *const Command,
 ) Allocator.Error![]const []const u8 {
-    const names = plugin.list(arena, env.io, env.environ, app.pluginPrefix().?) catch |err| {
+    const names = plugin.list(arena, env.io, env.environ, app.plugin_prefix.?) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return &.{};
     };
@@ -904,7 +893,7 @@ fn runHandlers(ctx: *Context) anyerror!void {
     const path = ctx.path;
     const leaf = path[path.len - 1];
     // Checks across each command's flags and positionals, every problem at once.
-    for (path) |cmd| if (cmd.validate orelse cmd.check) |validate| try validate(ctx);
+    for (path) |cmd| if (cmd.validate) |validate| try validate(ctx);
     for (path) |cmd| if (cmd.persistent_pre_run) |hook| try hook(ctx);
     if (leaf.pre_run) |hook| try hook(ctx);
     try leaf.run.?(ctx);
@@ -997,7 +986,7 @@ fn reportFailure(app: App, env: Environment, ctx: *Context, err: anyerror) u8 {
     if (err == error.WriteFailed) return exit_broken_pipe;
     if (err == error.UsageFailed) return exit_usage;
     if (err == error.ConfigFailed) return exit_config;
-    if (app.error_status orelse app.exit_status) |map| {
+    if (app.error_status) |map| {
         if (map(err)) |status| return status;
     }
     if (ctx.output == .json or ctx.output == .jsonl) {
@@ -1334,49 +1323,7 @@ test "error_status maps errors" {
     try testing.expectEqual(74, r.status);
 }
 
-fn refuse(ctx: *Context) anyerror!void {
-    return ctx.fail("refused", .{});
-}
-
 fn doNothing(_: *Context) anyerror!void {}
-
-test "the deprecated Command.check still runs" {
-    const root: Command = .{ .name = "app", .run = doNothing, .check = refuse };
-    const r = try cli_testing.run(.{ .root = &root }, &.{}, .{});
-    defer r.deinit();
-    try testing.expectEqual(exit_failure, r.status);
-    try testing.expectEqualStrings("app: refused\n", r.err);
-}
-
-test "the deprecated exit_status, plugins, and Environment.width still work" {
-    var recorder: Recorder = .{};
-    defer recorder.events.deinit(testing.allocator);
-    const old: App = .{ .root = &test_root, .data = &recorder, .exit_status = mapDiskFull };
-    const r = try cli_testing.run(old, &.{"raw"}, .{});
-    defer r.deinit();
-    try testing.expectEqual(74, r.status);
-    const plugged: App = .{ .root = &test_root, .plugins = "app-" };
-    try testing.expectEqualStrings("app-", plugged.pluginPrefix().?);
-
-    var environ: std.process.Environ.Map = .init(testing.allocator);
-    defer environ.deinit();
-    var pages: [2]Io.Writer.Allocating = .{ .init(testing.allocator), .init(testing.allocator) };
-    defer for (&pages) |*page| page.deinit();
-    var err: Io.Writer.Allocating = .init(testing.allocator);
-    defer err.deinit();
-    for (&pages, [_]bool{ true, false }) |*page, deprecated| {
-        var env: Environment = .{
-            .io = testing.io,
-            .gpa = testing.allocator,
-            .environ = &environ,
-            .out = &page.writer,
-            .err = &err.writer,
-        };
-        if (deprecated) env.width = 30 else env.columns = 30;
-        try testing.expectEqual(exit_success, old.execute(env, &.{"--help"}));
-    }
-    try testing.expectEqualStrings(pages[1].written(), pages[0].written());
-}
 
 test "help, version, groups, and the help command" {
     const app: App = .{ .root = &test_root, .version = "1.0.0" };

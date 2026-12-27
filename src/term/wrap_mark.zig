@@ -58,8 +58,5 @@ test "Mark.parse: marks, and what only looks like one" {
 
 /// Whether the escape sequence `sequence` is a mark.
 pub fn isMark(sequence: []const u8) bool {
-    const prefix = ansi.osc ++ code;
-    if (!std.mem.startsWith(u8, sequence, prefix) or sequence.len == prefix.len) return false;
-    const next = sequence[prefix.len];
-    return next == ';' or next == 0x07 or next == 0x1b;
+    return ansi.isOsc(sequence, code);
 }

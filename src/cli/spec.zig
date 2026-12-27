@@ -411,7 +411,7 @@ fn checker(
             }
             if (Persistent) |P| failures += try checkFlags(P, ctx, &.{});
             if (Positionals) |A| {
-                const value = try ctx.positionals(A.Value);
+                const value = try ctx.positionals(A.Type);
                 const report: Report = .{ .ctx = ctx, .arg_names = comptime argNames(A) };
                 failures += try field_.validateExcept(
                     A.Type,
@@ -429,7 +429,7 @@ fn checker(
 
 fn argNames(comptime A: type) []const [2][]const u8 {
     var out: []const [2][]const u8 = &.{};
-    for (@typeInfo(A.Value).@"struct".field_names, A.command_args.positionals) |name, p| {
+    for (@typeInfo(A.Type).@"struct".field_names, A.command_args.positionals) |name, p| {
         out = out ++ .{[2][]const u8{ name, p.name }};
     }
     return out;

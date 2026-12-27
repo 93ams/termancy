@@ -563,7 +563,8 @@ pub fn redirectUri(arena: Allocator, listener: *const Io.net.Server) Allocator.E
     });
 }
 
-fn unreachableOr(err: anyerror) error{ ProviderUnreachable, OutOfMemory, Canceled } {
+/// `err`, as a caller of either login is told it. Internal: `sys.mcp`'s login uses it.
+pub fn unreachableOr(err: anyerror) error{ ProviderUnreachable, OutOfMemory, Canceled } {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Canceled => error.Canceled,

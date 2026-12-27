@@ -446,13 +446,6 @@ pub fn writeManPage(writer: *Writer, path: []const *const Command) Writer.Error!
     return manPageWith(writer, path, .{});
 }
 
-/// Deprecated: use `writeManPage`.
-pub const manPage = writeManPage;
-
-test "manPage is writeManPage" {
-    try std.testing.expectEqual(&writeManPage, &manPage);
-}
-
 fn manPageWith(writer: *Writer, path: []const *const Command, options: Options) Writer.Error!void {
     const cmd = path[path.len - 1];
     try writer.writeAll(".TH \"");

@@ -583,13 +583,7 @@ const Net = struct {
 
 const resource_path = "/.well-known/oauth-protected-resource";
 
-fn unreachableOr(err: anyerror) error{ ProviderUnreachable, OutOfMemory, Canceled } {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Canceled => error.Canceled,
-        else => error.ProviderUnreachable,
-    };
-}
+const unreachableOr = logins.unreachableOr;
 
 /// Whether to go where someone else points: https, and an address of the Internet if it is
 /// one (what a name resolves to, `Proxy.allows` sees to); `near` this machine, http on it

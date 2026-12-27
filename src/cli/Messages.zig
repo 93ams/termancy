@@ -337,14 +337,7 @@ pub fn text(
     return out.written();
 }
 
-/// Deprecated: use `text`.
-pub const allocRender = text;
-
 const testing = std.testing;
-
-test "allocRender is text" {
-    try testing.expectEqual(&text, &allocRender);
-}
 
 test text {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

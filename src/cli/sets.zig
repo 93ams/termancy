@@ -307,8 +307,6 @@ pub fn flags(comptime T: type, comptime S: type, comptime options: FlagOptions(T
         pub const is_flag_set = true;
         /// The flags struct.
         pub const Type = T;
-        /// Deprecated: use `Type`.
-        pub const Value = T;
         pub const Specs = S;
         const built = build(T, S, options);
         /// One per field that is a flag, groups flattened.
@@ -333,8 +331,6 @@ pub fn args(comptime T: type, comptime S: type, comptime options: ArgOptions(T))
         pub const is_arg_set = true;
         /// The positionals struct.
         pub const Type = T;
-        /// Deprecated: use `Type`.
-        pub const Value = T;
         pub const Specs = S;
         pub const command_args: Command.Args = typedArgs(T, S, options);
     };
@@ -858,12 +854,6 @@ test "a group's separator and variables" {
     try testing.expectEqualStrings("cursor", set.groups[0].prefix);
     // Without a prefix, only a flag's own `.env`.
     try testing.expectEqual(null, example.list[0].env);
-}
-
-test "Value is Type" {
-    try testing.expect(example.Value == example.Type);
-    const positionals = args(struct { name: []const u8 }, field.none, .{});
-    try testing.expect(positionals.Value == positionals.Type);
 }
 
 test "a prefix ending in _ is the same prefix" {

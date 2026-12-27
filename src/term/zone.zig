@@ -61,10 +61,7 @@ pub fn block(w: *Writer, zone_id: u32, index: u32, text: []const u8) Writer.Erro
 
 /// Whether the escape sequence `sequence` is a mark.
 pub fn isMark(sequence: []const u8) bool {
-    const prefix = ansi.osc ++ code;
-    if (!std.mem.startsWith(u8, sequence, prefix) or sequence.len == prefix.len) return false;
-    const next = sequence[prefix.len];
-    return next == ';' or next == 0x07 or next == 0x1b;
+    return ansi.isOsc(sequence, code);
 }
 
 /// A mark's meaning, from its OSC data (what follows `ESC ]`); null for other OSCs.

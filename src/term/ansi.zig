@@ -16,6 +16,14 @@ const wrap_mark = @import("wrap_mark.zig");
 pub const csi = "\x1b[";
 /// Operating System Command.
 pub const osc = "\x1b]";
+
+/// Whether the escape sequence `sequence` is the operating system command `code`.
+pub fn isOsc(sequence: []const u8, comptime code: []const u8) bool {
+    const prefix = osc ++ code;
+    if (!std.mem.startsWith(u8, sequence, prefix) or sequence.len == prefix.len) return false;
+    const next = sequence[prefix.len];
+    return next == ';' or next == 0x07 or next == 0x1b;
+}
 /// String Terminator, which ends OSC, DCS, and similar strings.
 pub const st = "\x1b\\";
 /// SGR reset: every attribute and color back to the default.
