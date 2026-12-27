@@ -35,6 +35,7 @@ service DepotService {
   // Tells of what changes.
   rpc WatchItems(ListItemsRequest) returns (stream Item);
   rpc PutItems(stream Item) returns (Item);
+  rpc SwapItems(stream Item) returns (stream Item);
   rpc TailItems(ListItemsRequest) returns (stream Item) {
     option (google.api.http) = {
       get: "/v1/{parent=shelves/*}/items:tail"

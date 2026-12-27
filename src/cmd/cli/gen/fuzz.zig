@@ -1,6 +1,6 @@
 //! Fuzz tests of what `termancy cli generate` reads: whatever a description holds, it is
 //! refused, or what is written for it is Zig (`emit.checked`). A test root of their own, which
-//! needs `std` and `cfg`: `zig build fuzz --fuzz` explores them from the seeds below, and
+//! needs `std`, `cfg`, and `sys`: `zig build fuzz --fuzz` explores them from the seeds below, and
 //! `zig build unit` replays those.
 
 const std = @import("std");
@@ -36,7 +36,7 @@ fn fuzzProto(_: void, smith: *testing.Smith) anyerror!void {
             try testing.expect(diagnostic.line >= 1 and diagnostic.line <= lines);
         },
     };
-    for ([_]services.Protocol{ .connect, .http }) |protocol| {
+    for ([_]services.Protocol{ .connect, .http, .grpc }) |protocol| {
         _ = services.written(arena, source, "", protocol) catch |err| switch (err) {
             error.InvalidApi => {},
             else => return err,
@@ -156,8 +156,11 @@ test "fuzz: proto" {
         \\service S { rpc A(M) returns (M); }
         ,
         \\edition = "2023";
-        \\message M { string s = 1 [features.field_presence = LEGACY_REQUIRED]; }
-        \\service S { rpc A(M) returns (M); }
+        \\message M {
+        \\  string s = 1 [features.field_presence = LEGACY_REQUIRED];
+        \\  M m = 536870911 [features = { message_encoding: DELIMITED }];
+        \\}
+        \\service S { rpc A(stream M) returns (stream M); }
     }) });
 }
 

@@ -30,7 +30,10 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         try literal(w, login, 0, .lines);
         try w.print(", @import(\"../{s}\"));\n", .{m.client});
     }
-    try w.writeAll("const api = runtime.Commands(");
+    try w.writeAll(if (m.schema == null)
+        "const api = runtime.Commands("
+    else
+        "const api = @import(\"grpc.zig\").Commands(");
     try literal(w, m.api, 0, .lines);
     try w.writeAll(", @import(");
     try w.print("\"../{s}\"", .{m.client});
@@ -104,6 +107,22 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
     );
 }
 
+/// `schema.zig`, for native gRPC: what is on the wire of each message, as data.
+pub fn schema(w: *Writer, m: *const Model) Writer.Error!void {
+    try w.writeAll(
+        \\//! The API's messages as gRPC sends them, for `grpc.zig`.
+        \\//!
+        \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited.
+        \\
+        \\const Schema = @import("sys").protobuf.Schema;
+        \\
+        \\pub const schema: Schema =
+    );
+    try w.writeByte(' ');
+    try literal(w, m.schema.?, 0, .lines);
+    try w.writeAll(";\n");
+}
+
 /// `pets get`: what the group and the command are called has no space, so no other constant
 /// can be called the same, nor can anything else.
 fn constant(w: *Writer, group: []const u8, name: []const u8) Writer.Error!void {
@@ -133,7 +152,9 @@ fn literal(w: *Writer, value: anytype, indent: usize, layout: Layout) Writer.Err
             inline else => |payload, tag| if (@TypeOf(payload) == void) {
                 try w.writeAll("." ++ @tagName(tag));
             } else {
-                try w.writeAll(".{ ." ++ @tagName(tag) ++ " = ");
+                try w.writeAll(".{ .");
+                try identifier(w, @tagName(tag));
+                try w.writeAll(" = ");
                 try literal(w, payload, indent, .line);
                 try w.writeAll(" }");
             },
@@ -476,20 +497,25 @@ fn typeName(
     }
 }
 
-/// Both files of a model, for a test: they are Zig, formatted, of ASCII,
+/// The first two files of a model, for a test: all are Zig, formatted, of ASCII,
 /// and without the errors that show before types do.
 pub fn checked(arena: Allocator, m: *const Model) ![2][]const u8 {
     var out: [2][]const u8 = undefined;
-    for (&out, 0..) |*text, i| {
+    for (0..if (m.schema == null) 2 else 3) |i| {
         var w: Writer.Allocating = .init(arena);
-        try if (i == 0) operations(&w.writer, m) else types(&w.writer, m);
-        text.* = w.written();
-        for (text.*) |c| try std.testing.expect(c == '\n' or std.ascii.isPrint(c));
-        const source = try arena.dupeSentinel(u8, text.*, 0);
+        try switch (i) {
+            0 => operations(&w.writer, m),
+            1 => types(&w.writer, m),
+            else => schema(&w.writer, m),
+        };
+        const text = w.written();
+        if (i < out.len) out[i] = text;
+        for (text) |c| try std.testing.expect(c == '\n' or std.ascii.isPrint(c));
+        const source = try arena.dupeSentinel(u8, text, 0);
         var tree: std.zig.Ast = try .parse(arena, source, .{});
         if (tree.errors.len > 0) std.debug.print("not Zig:\n{s}\n", .{source});
         try std.testing.expectEqual(0, tree.errors.len);
-        try std.testing.expectEqualStrings(try tree.renderAlloc(arena), text.*);
+        try std.testing.expectEqualStrings(try tree.renderAlloc(arena), text);
         // Two declarations, fields, or tags of one name, among others.
         const zir = try std.zig.AstGen.generate(arena, tree);
         if (zir.hasCompileErrors()) std.debug.print("does not compile:\n{s}\n", .{source});

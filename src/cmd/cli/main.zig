@@ -46,5 +46,6 @@ test {
     std.testing.refAllDecls(@import("gen/openapi.zig"));
     std.testing.refAllDecls(@import("gen/proto.zig"));
     std.testing.refAllDecls(@import("gen/services.zig"));
+    std.testing.refAllDecls(@import("gen/schema.zig"));
     std.testing.refAllDecls(@import("gen/api/runtime.zig"));
 }

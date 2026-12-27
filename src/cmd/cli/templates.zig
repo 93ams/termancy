@@ -241,8 +241,9 @@ pub fn apiMainZig(w: *Writer, name: []const u8) Writer.Error!void {
 }
 
 /// `src/client.zig`: what a project may change of its client. It is the user's.
-pub fn clientZig(w: *Writer, has_login: bool) Writer.Error!void {
-    try w.writeAll(
+/// `grpc`: of native gRPC's client.
+pub fn clientZig(w: *Writer, has_login: bool, grpc: bool) Writer.Error!void {
+    try w.print(
         \\//! The client that the commands in `src/api/` use. This file is yours.
         \\
         \\const cli = @import("cli");
@@ -250,13 +251,13 @@ pub fn clientZig(w: *Writer, has_login: bool) Writer.Error!void {
         \\
         \\/// Called before each request, with `client.auth` as the environment has it. For
         \\/// credentials of another kind, as after a login in the browser (`sys.login`), set it here:
-        \\/// `.auth = &.{.{ .bearer = session.source() }}`.
-        \\pub fn configure(ctx: *cli.Context, client: *sys.http.Client) !void {
+        \\/// `.auth = &.{{.{{ .bearer = session.source() }}}}`.
+        \\pub fn configure(ctx: *cli.Context, client: *sys.{s}.Client) !void {{
         \\    _ = ctx;
         \\    client.timeout = .fromSeconds(60);
-        \\}
+        \\}}
         \\
-    );
+    , .{if (grpc) "grpc" else "http"});
     if (has_login) try w.writeAll(
         \\
         \\/// This program's ID at the service, for `login`: register it there as a public client whose

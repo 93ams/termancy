@@ -1,6 +1,6 @@
-//! Parses `.proto` files: proto3, proto2, and editions. What it keeps is what a client that
-//! speaks JSON has to know: messages, enums, services, their comments, and options; the rest
-//! (extensions, reserved numbers, field numbers beyond their order) it only reads over.
+//! Parses `.proto` files: proto3, proto2, and editions. What it keeps is what a client has to
+//! know: messages, enums, services, their comments, and options; the rest (extensions, reserved
+//! numbers) it only reads over.
 //! https://protobuf.dev/reference/protobuf/edition-2023-spec/
 
 const std = @import("std");
@@ -38,6 +38,7 @@ pub const Message = struct {
     fields: []const Field = &.{},
     messages: []const Message = &.{},
     enums: []const Enum = &.{},
+    options: []const Option = &.{},
 };
 
 pub const Field = struct {
@@ -49,6 +50,8 @@ pub const Field = struct {
     /// For a map, its keys' type; `type` is the values'.
     map_key: ?TypeName = null,
     oneof: ?[]const u8 = null,
+    /// Proto2's `group`, which is between tags on the wire.
+    is_group: bool = false,
     options: []const Option = &.{},
     doc: []const u8 = "",
 };
@@ -81,6 +84,7 @@ pub const Enum = struct {
     name: []const u8,
     full_name: []const u8,
     values: []const Named = &.{},
+    options: []const Option = &.{},
 
     pub const Named = struct { name: []const u8, number: i32 };
 };
@@ -527,6 +531,7 @@ const Parser = struct {
             .fields = body.fields.items,
             .messages = body.messages.items,
             .enums = body.enums.items,
+            .options = body.options.items,
         };
     }
 
@@ -582,6 +587,7 @@ const Parser = struct {
             f.name = try std.ascii.allocLowerString(p.arena, name);
             f.json_name = f.name;
             f.type = .{ .named = name };
+            f.is_group = true;
             f.doc = leading;
             try body.fields.append(p.arena, f);
             try body.messages.append(p.arena, try p.messageBody(name, scope, leading));
@@ -611,6 +617,7 @@ const Parser = struct {
     fn enumeration(p: *Parser, scope: []const u8) Error!Enum {
         const name = try p.word();
         var values: std.ArrayList(Enum.Named) = .empty;
+        var options: std.ArrayList(Option) = .empty;
         try p.need("{");
         while (!try p.take("}")) {
             if (try p.take(";")) continue;
@@ -618,7 +625,10 @@ const Parser = struct {
             if (p.is("option") or p.is("reserved")) {
                 const next = std.mem.trimStart(u8, p.source[p.pos..], " \t\r\n");
                 if (!std.mem.startsWith(u8, next, "=")) {
-                    try p.skipStatement();
+                    if (try p.take("option")) {
+                        try options.append(p.arena, try p.assignment());
+                        try p.need(";");
+                    } else try p.skipStatement();
                     continue;
                 }
             }
@@ -631,7 +641,12 @@ const Parser = struct {
             try p.need(";");
             try values.append(p.arena, .{ .name = value, .number = number });
         }
-        return .{ .name = name, .full_name = try p.within(scope, name), .values = values.items };
+        return .{
+            .name = name,
+            .full_name = try p.within(scope, name),
+            .values = values.items,
+            .options = options.items,
+        };
     }
 
     fn service(p: *Parser, scope: []const u8, leading: []const u8) Error!Service {

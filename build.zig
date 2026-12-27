@@ -559,7 +559,7 @@ fn cliFuzz(
     });
 }
 
-/// The fuzz tests of `termancy cli generate`'s readers, which import nothing but `cfg`.
+/// The fuzz tests of `termancy cli generate`'s readers, which import `cfg` and `sys`.
 fn generateFuzz(
     b: *std.Build,
     from: Modules,
@@ -570,7 +570,10 @@ fn generateFuzz(
         .root_source_file = b.path("src/cmd/cli/gen/fuzz.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "cfg", .module = from.libs[library("cfg")] }},
+        .imports = &.{
+            .{ .name = "cfg", .module = from.libs[library("cfg")] },
+            .{ .name = "sys", .module = from.libs[library("sys")] },
+        },
     });
 }
 

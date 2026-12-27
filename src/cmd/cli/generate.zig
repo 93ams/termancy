@@ -58,8 +58,8 @@ const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateF
 pub const from_help = "The API's description: an OpenAPI 3 or Swagger 2 document (JSON or " ++
     "YAML), a .proto file, or a directory of them";
 pub const proto_path_help = "Where the files that .proto files import are";
-pub const protocol_help = "How the methods of .proto services are called: as Connect does, or " ++
-    "by their google.api.http rules (default: by the rules, if there are any)";
+pub const protocol_help = "How the methods of .proto services are called: as Connect does, by " ++
+    "their google.api.http rules, or as native gRPC (default: by the rules, if there are any)";
 pub const include_help = "Only the operations of this tag, service, name, or path (repeatable)";
 pub const exclude_help = "Not the operations of this tag, service, name, or path (repeatable)";
 
@@ -89,8 +89,9 @@ pub const command = cli.command(.{
     \\others in a later version of it are refused without --force.
     \\
     \\A service in a .proto file is a group of commands, called over HTTP/1.1 with JSON, by the
-    \\Connect protocol or google.api.http rules. A server that speaks only native gRPC, which
-    \\needs HTTP/2, cannot be called.
+    \\Connect protocol or google.api.http rules, or with --protocol grpc as native gRPC, over
+    \\HTTP/2. That also has the methods that take a stream of messages: --body @FILE, or standard
+    \\input, is a line of JSON for each.
     \\
     \\To start a new application this way: termancy cli init NAME --from FILE.
     \\
@@ -166,6 +167,7 @@ pub const Generated = struct {
     files: []const File,
     /// `src/client.zig`, for a project that has none.
     client: File,
+    is_grpc: bool,
     /// What the program's root command gets.
     commands: []const []const u8,
     /// Which modules it takes.
@@ -207,6 +209,7 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
     if (flags.exclude.len > 0) record.choice.exclude = try patterns(ctx, flags.exclude);
     if (flags.list) return list(ctx, dir, record);
     if (ctx.output != .text) return ctx.usageError("--output is for --list", .{});
+    const was_grpc = record.files.contains("grpc.zig");
     const made = try generate(ctx, dir, record);
     if (made.news.len > 0 and record.addresses.len > 0 and !flags.force) return ctx.fail(
         "nothing written: the API's description has other addresses for credentials than " ++
@@ -236,8 +239,8 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
             "replace them:{s}",
         .{edited.items},
     );
-    if (!(plan.exists(made.client.path) catch true))
-        try plan.create(made.client.path, made.client.content);
+    const has_client = plan.exists(made.client.path) catch true;
+    if (!has_client) try plan.create(made.client.path, made.client.content);
     const advice = try wire(ctx, &plan, record.group, made);
     // Last, so that a run cut short leaves files that it does not call edited.
     for (plan.files.items, 0..) |file, i| if (std.mem.eql(u8, file.path, folder ++ record_name)) {
@@ -246,6 +249,10 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
     };
     plan.commit(ctx.out, "") catch |err|
         return ctx.fail("cannot write the project: {t}", .{err});
+    if (has_client and made.is_grpc != was_grpc) try ctx.err.print(
+        "{s} is yours: its configure takes a *sys.{s}.Client now\n",
+        .{ made.client.path, if (made.is_grpc) "grpc" else "http" },
+    );
     try ctx.err.writeAll(advice);
 }
 
@@ -553,10 +560,10 @@ fn read(ctx: *cli.Context, dir: Io.Dir, record: *Record) !Model {
         return ctx.fail("{s}: cannot open: {t}", .{ source.from, err });
     if (stat.kind == .directory or std.mem.endsWith(u8, source.from, ".proto")) {
         source.protocol = try readProtos(ctx, dir, source.*, stat.kind == .directory, &m);
-        try ctx.err.print("methods are called by {s}; a server that speaks only native gRPC " ++
-            "cannot be called\n", .{switch (source.protocol.?) {
-            .connect => "the Connect protocol",
+        try ctx.err.print("methods are called by {s}\n", .{switch (source.protocol.?) {
+            .connect => "the Connect protocol; --protocol grpc is for servers without it",
             .http => "their google.api.http rules",
+            .grpc => "native gRPC",
         }});
     } else try readOpenApi(ctx, dir, source.from, &m);
     try report(ctx, &m);
@@ -603,17 +610,29 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
     emit.operations(&operations.writer, &m) catch return error.OutOfMemory;
     var types: Io.Writer.Allocating = .init(arena);
     emit.types(&types.writer, &m) catch return error.OutOfMemory;
-    const contents = [_]File{
+    var contents: std.ArrayList(File) = .empty;
+    try contents.appendSlice(arena, &.{
         .{ .path = "operations.zig", .content = operations.written() },
         .{ .path = "types.zig", .content = types.written() },
         .{ .path = "operation.zig", .content = @embedFile("gen/api/operation.zig") },
         .{ .path = "runtime.zig", .content = @embedFile("gen/api/runtime.zig") },
-        .{ .path = "login.zig", .content = @embedFile("gen/api/login.zig") },
-    };
+    });
+    if (m.login != null) try contents.append(arena, .{
+        .path = "login.zig",
+        .content = @embedFile("gen/api/login.zig"),
+    });
+    if (m.schema != null) {
+        var schema: Io.Writer.Allocating = .init(arena);
+        emit.schema(&schema.writer, &m) catch return error.OutOfMemory;
+        try contents.appendSlice(arena, &.{
+            .{ .path = "grpc.zig", .content = @embedFile("gen/api/grpc.zig") },
+            .{ .path = "schema.zig", .content = schema.written() },
+        });
+    }
     record.addresses = try addresses(arena, &m);
     record.files = .empty;
     var files: std.ArrayList(File) = .empty;
-    for (contents[0..if (m.login == null) contents.len - 1 else contents.len]) |file| {
+    for (contents.items) |file| {
         try record.files.put(arena, file.path, manifest.hash(file.content));
         try files.append(arena, .{
             .path = try std.mem.concat(arena, u8, &.{ folder, file.path }),
@@ -628,8 +647,11 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         .files = files.items,
         .client = .{
             .path = try std.mem.concat(arena, u8, &.{ "src/", given.client }),
-            .content = try templates.render(arena, templates.clientZig, .{has_users}),
+            .content = try templates.render(arena, templates.clientZig, .{
+                has_users, m.schema != null,
+            }),
         },
+        .is_grpc = m.schema != null,
         .commands = commands.items,
         .kind = if (m.login == null) .api else .api_with_login,
         .news = try unknown(arena, record.addresses, given.addresses),
@@ -1169,6 +1191,54 @@ test "some of the operations" {
     types = try tmp.dir.readFileAlloc(testing.io, types_path, testing.allocator, .unlimited);
     defer testing.allocator.free(types);
     try testing.expect(std.mem.find(u8, types, "Owner") != null);
+}
+
+test "native gRPC is another client, which is said to those who have one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.proto", .data = "syntax = \"proto3\"; " ++
+        "message M {} service S { rpc A(M) returns (M); rpc B(stream M) returns (M); " ++
+        "rpc C(Gone) returns (M); }" });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "x", "--from", "a.proto" });
+    defer made.deinit();
+    try testing.expectEqual(0, made.status);
+    const more = try termancy(tmp.dir, &.{
+        "cli", "generate", "-C", "x", "--protocol", "grpc", "--exclude", "S.A",
+    });
+    defer more.deinit();
+    try testing.expect(std.mem.find(u8, more.out, "created src/api/schema.zig\n") != null);
+    try more.expect(0, more.out,
+        \\methods are called by native gRPC
+        \\S.C: the type Gone is in none of the files: it is any JSON
+        \\S.C: left out: no file has its messages
+        \\1 of 3 operations, in 1 groups; 1 not chosen
+        \\src/client.zig is yours: its configure takes a *sys.grpc.Client now
+        \\
+    );
+    const listed = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "x", "--list" });
+    defer listed.deinit();
+    try listed.expect(0,
+        \\s a  POST   /S/A  (not chosen)
+        \\s b  POST   /S/B  B
+        \\s c  POST   /S/C  (left out: no file has its messages)
+        \\
+    , listed.err);
+
+    // In a group of a project that had no API.
+    const own = try termancy(tmp.dir, &.{ "cli", "init", "y" });
+    defer own.deinit();
+    const joined = try termancy(tmp.dir, &.{
+        "cli",        "generate", "-C",      "y",   "--from", "a.proto",
+        "--protocol", "grpc",     "--group", "api",
+    });
+    defer joined.deinit();
+    try testing.expectEqual(0, joined.status);
+    for ([_][]const u8{ "grpc.zig", "schema.zig" }) |name|
+        try testing.expect(std.mem.find(u8, joined.out, name) != null);
+    const gpa = testing.allocator;
+    const main = try tmp.dir.readFileAlloc(testing.io, "y/src/main.zig", gpa, .unlimited);
+    defer gpa.free(main);
+    try testing.expect(std.mem.find(u8, main, "@import(\"api/operations.zig\").command,") != null);
 }
 
 test "what cannot be read is said" {

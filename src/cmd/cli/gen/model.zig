@@ -5,6 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const operation = @import("api/operation.zig");
+const Schema = @import("sys").protobuf.Schema;
 const names = @import("names.zig");
 const choice = @import("choice.zig");
 const prose = @import("text.zig");
@@ -102,6 +103,8 @@ pub const Model = struct {
     defs: std.ArrayList(Def) = .empty,
     type_names: Names = .{},
     notes: std.ArrayList(Note) = .empty,
+    /// What native gRPC's messages are like, when the methods are called by that.
+    schema: ?Schema = null,
     /// Which operations to write.
     choice: choice.Choice = .{},
     /// Every operation of the description.

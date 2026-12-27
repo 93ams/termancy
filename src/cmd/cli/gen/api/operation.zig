@@ -69,6 +69,8 @@ pub const Operation = struct {
         connect_stream,
         /// The same, of a method that is called by its `google.api.http` rule.
         http_stream,
+        /// Native gRPC: `grpc` says of which messages.
+        grpc,
     } = .http,
     method: std.http.Method = .GET,
     /// `/pets/{petId}`; in `{+name}` a `/` stays as it is.
@@ -89,8 +91,19 @@ pub const Operation = struct {
     server: ?[]const u8 = null,
     /// In place of the API's.
     security: ?[]const []const []const u8 = null,
+    grpc: ?Grpc = null,
     /// Whether it only looks, or may be sent twice; what the method says, when neither.
     effect: enum { by_method, none, idempotent } = .by_method,
+};
+
+/// The messages of a method, by their full names, which `schema.zig` has.
+pub const Grpc = struct {
+    input: []const u8,
+    output: []const u8,
+    /// It takes any number of messages, not one.
+    client_streaming: bool = false,
+    /// It answers with any number.
+    server_streaming: bool = false,
 };
 
 /// A flag, or for a part of the path, a positional.

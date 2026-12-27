@@ -47,6 +47,14 @@ const cases = [_]Case{
         .tests = "test/api/connect.zig",
     },
     .{
+        .name = "depot_grpc",
+        .from = "test/api/proto",
+        .args = &.{"--protocol=grpc"},
+        .is_directory = true,
+        .others = &protos,
+        .tests = "test/api/grpc.zig",
+    },
+    .{
         // `.http`, as there are rules.
         .name = "depot_rest",
         .from = "test/api/proto",

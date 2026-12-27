@@ -7,9 +7,8 @@
 //!   in `src/client.zig`, never from the command line, where other users could read them; or,
 //!   for an API whose users log in, from the login that `login.zig` keeps.
 //! - **Protocols:** HTTP with JSON, forms, or files; server-sent events; JSON after JSON, as
-//!   grpc-gateway streams; Connect's unary and
-//!   server streaming calls, as JSON over HTTP/1.1. A server that speaks only native gRPC
-//!   cannot be called.
+//!   grpc-gateway streams; Connect's unary and server streaming calls, as JSON over HTTP/1.1.
+//!   Native gRPC is `grpc.zig`'s, which is there with `--protocol grpc`.
 //!
 //! Written by `termancy cli generate`, which refuses to replace it once it is edited.
 
@@ -43,12 +42,12 @@ pub const Login = struct {
 /// The most a `--body` or a file may be.
 const max_file = 64 << 20;
 
-const Globals = struct {
+pub const Globals = struct {
     server: ?[]const u8 = null,
     debug_http: bool = false,
 };
 
-const BodyFlags = struct {
+pub const BodyFlags = struct {
     body: ?[]const u8 = null,
     all: bool = false,
 };
@@ -67,6 +66,19 @@ pub fn Commands(
     comptime api: Api,
     comptime configure: Configure,
     comptime login: ?*const Login,
+) type {
+    return CommandsBy(api, login, struct {
+        fn call(ctx: *cli.Context, globals: Globals, op: *const Operation) anyerror!void {
+            return run(ctx, &api, configure, login, globals, op);
+        }
+    }.call);
+}
+
+/// The commands of `api`, for `call` to run.
+pub fn CommandsBy(
+    comptime api: Api,
+    comptime login: ?*const Login,
+    comptime call: fn (*cli.Context, Globals, *const Operation) anyerror!void,
 ) type {
     return struct {
         /// For the root's `.persistent_flags`.
@@ -113,6 +125,10 @@ pub fn Commands(
                 if (op.body) |body| {
                     list[flag_count] = body_flags[0];
                     list[flag_count].required = body.required and !body.fields;
+                    if (op.grpc) |grpc| if (grpc.client_streaming) {
+                        list[flag_count].help = "The messages, a line of JSON for each: " ++
+                            "@file, or - for standard input (default)";
+                    };
                     flag_count += 1;
                 }
                 if (op.page != null) {
@@ -120,7 +136,8 @@ pub fn Commands(
                     flag_count += 1;
                 }
                 list[flag_count] = output_flag;
-                const is_endless = op.protocol == .connect_stream or op.protocol == .http_stream;
+                const is_endless = op.protocol == .connect_stream or op.protocol == .http_stream or
+                    if (op.grpc) |grpc| grpc.client_streaming or grpc.server_streaming else false;
                 const flags_made = list[0 .. flag_count + 1].*;
                 const args_made = positionals[0..path_count].*;
                 const looks = op.effect == .none or op.method == .GET or op.method == .HEAD;
@@ -141,14 +158,14 @@ pub fn Commands(
                     .mcp = if (is_endless) null else .{
                         .read_only = looks,
                         .destructive = if (looks) null else op.method == .DELETE or
-                            op.method == .PUT or op.method == .PATCH or isConnect(&op),
+                            op.method == .PUT or op.method == .PATCH or isProtobuf(&op),
                         .idempotent = looks or op.effect == .idempotent or op.method.idempotent(),
                     },
                     .run = struct {
-                        fn call(ctx: *cli.Context) anyerror!void {
-                            return run(ctx, &api, configure, login, try ctx.flags(flags), &op);
+                        fn one(ctx: *cli.Context) anyerror!void {
+                            return call(ctx, try ctx.flags(flags), &op);
                         }
-                    }.call,
+                    }.one,
                 };
             }
         }
@@ -271,7 +288,7 @@ fn isJson(text: []const u8) bool {
 // -- One call ------------------------------------------------------------------------------
 
 /// A value given for a parameter.
-const Given = struct { param: *const Param, value: []const u8 };
+pub const Given = struct { param: *const Param, value: []const u8 };
 
 fn run(
     ctx: *cli.Context,
@@ -281,20 +298,7 @@ fn run(
     globals: Globals,
     op: *const Operation,
 ) anyerror!void {
-    const server = globals.server orelse op.server orelse api.server;
-    if (server.len == 0 or server[0] == '/') return ctx.usageError(
-        "the API's description does not say where it is: give --server https://<host>{s}, " ++
-            "or set {s}_SERVER",
-        .{ server, api.env },
-    );
-    // A language model that was told to by a page it read could have the credentials sent away.
-    if (ctx.environ.contains(cli.mcp.variable)) if (globals.server) |given| {
-        const own = ctx.environ.get(
-            try std.fmt.allocPrint(ctx.arena, "{s}_SERVER", .{api.env}),
-        ) orelse "";
-        if (!std.mem.eql(u8, given, own))
-            return ctx.usageError("a tool cannot choose the server: set {s}_SERVER", .{api.env});
-    };
+    const server = try serverOf(ctx, api, globals, op);
     var connection: Connection = undefined;
     try connection.open(ctx);
     defer connection.close();
@@ -304,9 +308,7 @@ fn run(
         .user_agent = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{
             api.name, ctx.version orelse "0",
         }),
-        .auth = try credentials(ctx, api, op, null, &connection.http) orelse
-            (if (login) |l| try credentials(ctx, api, op, l, &connection.http) else null) orelse
-            &.{},
+        .auth = try authOf(ctx, api, op, login, &connection.http),
         .trace = if (globals.debug_http) .to(ctx.err) else null,
     };
     try configure(ctx, &client);
@@ -324,6 +326,30 @@ fn run(
             "";
         return ctx.fail("{f}{s}{s}{s}", .{ failure, if (code.len > 0) ": " else "", code, hint });
     };
+}
+
+/// The base URL that a call goes to.
+pub fn serverOf(
+    ctx: *cli.Context,
+    api: *const Api,
+    globals: Globals,
+    op: *const Operation,
+) ![]const u8 {
+    const server = globals.server orelse op.server orelse api.server;
+    if (server.len == 0 or server[0] == '/') return ctx.usageError(
+        "the API's description does not say where it is: give --server https://<host>{s}, " ++
+            "or set {s}_SERVER",
+        .{ server, api.env },
+    );
+    // A language model that was told to by a page it read could have the credentials sent away.
+    if (ctx.environ.contains(cli.mcp.variable)) if (globals.server) |given| {
+        const own = ctx.environ.get(
+            try std.fmt.allocPrint(ctx.arena, "{s}_SERVER", .{api.env}),
+        ) orelse "";
+        if (!std.mem.eql(u8, given, own))
+            return ctx.usageError("a tool cannot choose the server: set {s}_SERVER", .{api.env});
+    };
+    return server;
 }
 
 /// Through the proxy, if there is one.
@@ -347,7 +373,7 @@ pub const Connection = struct {
 };
 
 /// ` (set SHOP_TOKEN, or log in)`: what could have been sent.
-fn missing(
+pub fn missing(
     arena: Allocator,
     api: *const Api,
     op: *const Operation,
@@ -370,6 +396,19 @@ fn missing(
 fn schemeOf(api: *const Api, name: []const u8) ?*const operation.Scheme {
     for (api.schemes) |*scheme| if (std.mem.eql(u8, scheme.name, name)) return scheme;
     return null;
+}
+
+/// What is sent of the environment's, or else of the login's.
+pub fn authOf(
+    ctx: *cli.Context,
+    api: *const Api,
+    op: *const Operation,
+    login: ?*const Login,
+    http: *std.http.Client,
+) anyerror![]const sys.http.Client.Auth {
+    if (try credentials(ctx, api, op, null, http)) |own| return own;
+    const l = login orelse return &.{};
+    return try credentials(ctx, api, op, l, http) orelse &.{};
 }
 
 /// The first of the operation's alternatives whose variables are all set, or that `login` has
@@ -417,6 +456,22 @@ fn credentials(
 
 fn perform(ctx: *cli.Context, client: *sys.http.Client, op: *const Operation) anyerror!void {
     const own = try ctx.flags(BodyFlags);
+    var given = try givenTo(ctx, op);
+    const text = if (own.body) |body| try contents(ctx, "--body", body) else null;
+    const request = try build(ctx, client, op, given.items, text);
+    if (own.all) return everyPage(ctx, client, op, &given, text, request);
+    switch (op.protocol) {
+        .connect_stream => return messages(ctx, client, op, request),
+        .http_stream => return manyValues(ctx, client, op, request),
+        .http, .connect => {},
+        .grpc => unreachable, // `grpc.zig` runs them
+    }
+    if (op.events) return eventsOf(ctx, client, op, request);
+    try show(ctx, op, try client.send(ctx.arena, request));
+}
+
+/// What was typed for the operation's parameters.
+pub fn givenTo(ctx: *cli.Context, op: *const Operation) !std.ArrayList(Given) {
     var given: std.ArrayList(Given) = .empty;
     var arg: usize = 0;
     for (op.params) |*p| if (p.in == .path) {
@@ -431,16 +486,7 @@ fn perform(ctx: *cli.Context, client: *sys.http.Client, op: *const Operation) an
         if (p.in == .path or !std.mem.eql(u8, p.flag, record.name)) continue;
         try given.append(ctx.arena, .{ .param = p, .value = record.value });
     };
-    const text = if (own.body) |body| try contents(ctx, "--body", body) else null;
-    const request = try build(ctx, client, op, given.items, text);
-    if (own.all) return everyPage(ctx, client, op, &given, text, request);
-    switch (op.protocol) {
-        .connect_stream => return messages(ctx, client, op, request),
-        .http_stream => return manyValues(ctx, client, op, request),
-        .http, .connect => {},
-    }
-    if (op.events) return eventsOf(ctx, client, op, request);
-    try show(ctx, op, try client.send(ctx.arena, request));
+    return given;
 }
 
 fn isValid(p: *const Param, value: []const u8) bool {
@@ -450,7 +496,7 @@ fn isValid(p: *const Param, value: []const u8) bool {
 }
 
 /// What `text` stands for: `@path` a file's bytes, `-` standard input's, else itself.
-fn contents(ctx: *cli.Context, flag: []const u8, text: []const u8) ![]const u8 {
+pub fn contents(ctx: *cli.Context, flag: []const u8, text: []const u8) ![]const u8 {
     if (std.mem.eql(u8, text, "-")) {
         const in = ctx.in orelse return ctx.usageError("{s} -: no standard input", .{flag});
         return in.allocRemaining(ctx.arena, .limited(max_file)) catch |err|
@@ -530,7 +576,7 @@ fn build(
         });
     } else if (op.accept.len > 0)
         try headers.append(arena, .{ .name = "accept", .value = op.accept });
-    if (isConnect(op))
+    if (isProtobuf(op))
         try headers.append(arena, .{ .name = "connect-protocol-version", .value = "1" });
     return .{
         .method = op.method,
@@ -577,8 +623,8 @@ fn withCookies(
     return out.items;
 }
 
-fn isConnect(op: *const Operation) bool {
-    return op.protocol == .connect or op.protocol == .connect_stream;
+fn isProtobuf(op: *const Operation) bool {
+    return op.protocol == .connect or op.protocol == .connect_stream or op.protocol == .grpc;
 }
 
 /// A value outside of JSON: a boolean is `true` or `false` however it was typed, and bytes
@@ -596,7 +642,7 @@ fn base64(ctx: *cli.Context, p: *const Param, text: []const u8) ![]const u8 {
     return std.fmt.allocPrint(ctx.arena, "{b64}", .{try contents(ctx, flag, text)});
 }
 
-fn bodyOf(
+pub fn bodyOf(
     ctx: *cli.Context,
     op: *const Operation,
     given: []const Given,
@@ -719,7 +765,7 @@ fn requireFields(
         return ctx.usageError("missing {s} (or give all of it with --body)", .{names.items});
 }
 
-fn parseJson(arena: Allocator, bytes: []const u8) !Value {
+pub fn parseJson(arena: Allocator, bytes: []const u8) !Value {
     // Numbers stay as they are written, however large or precise.
     return std.json.parseFromSliceLeaky(Value, arena, bytes, .{ .parse_numbers = false });
 }
@@ -840,19 +886,19 @@ fn show(ctx: *cli.Context, op: *const Operation, response: sys.http.Response) !v
 }
 
 /// The list in an answer, or null when it is one thing.
-fn rowsOf(op: *const Operation, value: Value) ?[]const Value {
+pub fn rowsOf(op: *const Operation, value: Value) ?[]const Value {
     const list = if (op.items.len == 0)
         value
     else if (value == .object)
         // Protobuf's JSON leaves an empty list out.
-        value.object.get(op.items) orelse return if (isConnect(op)) &.{} else null
+        value.object.get(op.items) orelse return if (isProtobuf(op)) &.{} else null
     else
         return null;
     return if (list == .array) list.array.items else null;
 }
 
 /// The rows with only the operation's columns, if they have any of them.
-fn chosen(arena: Allocator, op: *const Operation, rows: []const Value) !Value {
+pub fn chosen(arena: Allocator, op: *const Operation, rows: []const Value) !Value {
     var list: std.json.Array = try .initCapacity(arena, rows.len);
     for (rows) |row| {
         if (row != .object or op.columns.len == 0) {
@@ -867,7 +913,7 @@ fn chosen(arena: Allocator, op: *const Operation, rows: []const Value) !Value {
     return .{ .array = list };
 }
 
-fn render(ctx: *cli.Context, value: Value) !void {
+pub fn render(ctx: *cli.Context, value: Value) !void {
     if (ctx.output == .text) return ctx.render(try tidy(ctx.arena, value));
     // A list's items are the lines of `-o jsonl`.
     if (ctx.output == .jsonl and value == .array)
@@ -899,7 +945,7 @@ fn tidy(arena: Allocator, value: Value) Allocator.Error!Value {
     }
 }
 
-fn tidyText(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+pub fn tidyText(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     const clean = for (text, 0..) |c, i| {
         // 0xc2 before 0x80 to 0x9f: the C1 control characters.
         if (std.ascii.isControl(c)) break false;
@@ -917,7 +963,7 @@ fn tidyText(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
 }
 
 /// The token of the next page, when there is one.
-fn nextToken(value: Value, name: []const u8) ?[]const u8 {
+pub fn nextToken(value: Value, name: []const u8) ?[]const u8 {
     if (value != .object) return null;
     const token = value.object.get(name) orelse return null;
     return switch (token) {
@@ -983,7 +1029,7 @@ fn everyPage(
 }
 
 /// Shows one of a stream's messages at once: a line of JSON, or as `-o` asks.
-fn message(ctx: *cli.Context, arena: Allocator, bytes: []const u8) !void {
+pub fn message(ctx: *cli.Context, arena: Allocator, bytes: []const u8) !void {
     const value: Value = parseJson(arena, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => .{ .string = try arena.dupe(u8, bytes) },
@@ -1163,7 +1209,7 @@ fn broken(ctx: *cli.Context, stream: *const sys.http.Client.Stream, err: anyerro
 }
 
 /// The largest message of a stream.
-const max_message = 16 << 20;
+pub const max_message = 16 << 20;
 
 /// Shows the messages of a Connect stream as they arrive. Each is a byte of flags, its
 /// length in four bytes, and itself; the last has the second flag set and says how it ended.

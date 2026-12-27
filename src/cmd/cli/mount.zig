@@ -604,7 +604,7 @@ test commandName {
     const leaf = try templates.render(arena, templates.leaf, .{templates.hello});
     try testing.expectEqualStrings("hello", (try commandName(arena, leaf)).?);
     try testing.expectEqual(null, try commandName(arena, "pub const command = 1;"));
-    const client = try templates.render(arena, templates.clientZig, .{false});
+    const client = try templates.render(arena, templates.clientZig, .{ false, false });
     try testing.expect(try hasConfigure(arena, client));
     try testing.expect(!try hasConfigure(arena, "const x = \"pub fn configure(\";"));
 }

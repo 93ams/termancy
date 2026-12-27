@@ -1,6 +1,7 @@
 //! Fills a `Model` from the services of `.proto` files (`proto.zig`): a group for each, and a
-//! command for each of its methods, called as Connect does, or as its `google.api.http` rule
-//! says. Bodies and answers are protobuf's JSON: https://protobuf.dev/programming-guides/json/
+//! command for each of its methods, called as Connect does, as its `google.api.http` rule
+//! says, or as gRPC does. Bodies and answers are protobuf's JSON:
+//! https://protobuf.dev/programming-guides/json/
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -10,11 +11,12 @@ const names = @import("names.zig");
 const prose = @import("text.zig");
 const proto = @import("proto.zig");
 const emit = @import("emit.zig");
+const Builder = @import("schema.zig").Builder;
 const Model = model.Model;
 const Type = model.Type;
 const Param = operation.Param;
 
-pub const Protocol = enum { connect, http };
+pub const Protocol = enum { connect, http, grpc };
 
 pub const Error = Allocator.Error || error{
     /// `Files.problem` says why.
@@ -39,6 +41,7 @@ pub fn read(
     protocol: ?Protocol,
 ) Error!Protocol {
     var r: Reader = .{ .m = m, .arena = m.arena, .files = files };
+    r.built = .{ .r = &r };
     var list: std.ArrayList(*const proto.File) = .empty;
     for (paths) |path| {
         const file = try r.load(path) orelse {
@@ -52,6 +55,7 @@ pub fn read(
     } else .connect;
     try m.defaultScheme();
     for (list.items) |file| for (file.services) |*service| try r.service(file, service, chosen);
+    if (chosen == .grpc) m.schema = r.built.schema();
     try m.breakRings();
     return chosen;
 }
@@ -71,7 +75,7 @@ const Symbol = union(enum) {
 /// A message or an enum, and the file it is in.
 const Found = struct { symbol: Symbol, file: *const proto.File };
 
-const Reader = struct {
+pub const Reader = struct {
     m: *Model,
     arena: Allocator,
     files: *Files,
@@ -80,6 +84,8 @@ const Reader = struct {
     missing: std.ArrayList([]const u8) = .empty,
     symbols: std.StringHashMapUnmanaged(Found) = .empty,
     defs: std.StringHashMapUnmanaged(u32) = .empty,
+    /// What the messages are in binary, for gRPC.
+    built: Builder = undefined,
 
     // -- Files -------------------------------------------------------------------------------
 
@@ -143,7 +149,7 @@ const Reader = struct {
     }
 
     /// The full name of what `name` is within `scope`: the innermost that has it.
-    fn fullName(r: *Reader, scope: []const u8, name: []const u8) Allocator.Error![]const u8 {
+    pub fn fullName(r: *Reader, scope: []const u8, name: []const u8) Allocator.Error![]const u8 {
         if (name[0] == '.') return name[1..];
         var outer = scope;
         while (outer.len > 0) {
@@ -205,11 +211,12 @@ const Reader = struct {
             const where = try std.mem.concat(arena, u8, &.{ s.full_name, ".", method.name });
             const call: Call = .{ .service = s, .method = method, .where = where, .group = group };
             switch (protocol) {
-                .connect => {
+                .connect, .grpc => {
                     op.path = try std.mem.concat(arena, u8, &.{
                         "/", s.full_name, "/", method.name,
                     });
-                    try r.connect(call, op);
+                    if (protocol == .grpc) op.protocol = .grpc;
+                    try r.direct(call, op);
                 },
                 .http => try r.transcoded(call, op),
             }
@@ -240,14 +247,15 @@ const Reader = struct {
             .summary = op.summary,
             .deprecated = op.deprecated != null,
         });
-        if (is_chosen and call.method.is_client_streaming) {
+        if (is_chosen and call.method.is_client_streaming and op.protocol != .grpc) {
             try r.m.leaveOut(call.where, "it takes a stream of messages", .{});
             return false;
         }
         return is_chosen;
     }
 
-    fn connect(r: *Reader, call: Call, base: operation.Operation) Error!void {
+    /// Writes the command that calls a method by its name, as Connect and gRPC do.
+    fn direct(r: *Reader, call: Call, base: operation.Operation) Error!void {
         const m = r.m;
         var op = base;
         if (!try r.offer(call, &op, op.path)) return;
@@ -255,12 +263,27 @@ const Reader = struct {
         const input = try r.typeNamed(call.where, call.service.full_name, method.input);
         const output = try r.typeNamed(call.where, call.service.full_name, method.output);
         var params: std.ArrayList(Param) = .empty;
-        op.protocol = if (method.is_server_streaming) .connect_stream else .connect;
-        op.body = .{ .required = true };
-        op.body.?.fields = try m.bodyParams(&params, input);
+        const is_grpc = op.protocol == .grpc;
+        if (is_grpc) {
+            const scope = call.service.full_name;
+            const from = try r.built.add(scope, method.input);
+            const to = try r.built.add(scope, method.output);
+            if (from == null or to == null)
+                return m.leaveOut(call.where, "no file has its messages", .{});
+            op.grpc = .{
+                .input = from.?,
+                .output = to.?,
+                .client_streaming = method.is_client_streaming,
+                .server_streaming = method.is_server_streaming,
+            };
+            op.server = try r.hostOf(call.service);
+        } else op.protocol = if (method.is_server_streaming) .connect_stream else .connect;
+        op.body = .{ .required = !method.is_client_streaming, .fields = false };
+        // Of a stream of messages, no flag could say of which.
+        if (!method.is_client_streaming) op.body.?.fields = try m.bodyParams(&params, input);
         try m.nameParams(params.items);
         op.params = params.items;
-        if (op.protocol == .connect) {
+        if (!method.is_client_streaming and !method.is_server_streaming) {
             try m.answer(&op, output, false);
             try m.tokenPage(&op, output);
         }
@@ -792,7 +815,7 @@ fn textOf(options: []const proto.Option, name: []const u8) []const u8 {
     return if (value == .string) value.string else "";
 }
 
-fn eql(a: []const u8, b: []const u8) bool {
+pub fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
@@ -808,17 +831,28 @@ const Memory = struct {
     }
 };
 
-/// What is written for a file `a.proto`, or an error; both files are Zig.
+/// What a file `a.proto` describes, which may import `b.proto`.
+pub fn modelOf(
+    arena: Allocator,
+    text: []const u8,
+    other: []const u8,
+    protocol: ?Protocol,
+) !Model {
+    var memory: Memory = .{ .texts = &.{ .{ "a.proto", text }, .{ "b.proto", other } } };
+    var files: Files = .{ .context = &memory, .load = Memory.load };
+    var m: Model = try .init(arena, "app");
+    _ = try read(&m, &files, &.{"a.proto"}, protocol);
+    return m;
+}
+
+/// What is written for it, or an error; all files are Zig.
 pub fn written(
     arena: Allocator,
     text: []const u8,
     other: []const u8,
     protocol: ?Protocol,
 ) ![2][]const u8 {
-    var memory: Memory = .{ .texts = &.{ .{ "a.proto", text }, .{ "b.proto", other } } };
-    var files: Files = .{ .context = &memory, .load = Memory.load };
-    var m: Model = try .init(arena, "app");
-    _ = try read(&m, &files, &.{"a.proto"}, protocol);
+    const m = try modelOf(arena, text, other, protocol);
     return emit.checked(arena, &m);
 }
 
@@ -877,7 +911,8 @@ test "rules, and what they leave out" {
 test "a method with several rules" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
-    const text = try written(state.allocator(),
+    const arena = state.allocator();
+    const source =
         \\syntax = "proto3";
         \\service S {
         \\  // Gets it.
@@ -895,7 +930,8 @@ test "a method with several rules" {
         \\  rpc GetByUser(M) returns (M) { option (google.api.http).get = "/x"; }
         \\}
         \\message M { string name = 1; string user = 2; }
-    , "", null);
+    ;
+    const text = try written(arena, source, "", null);
     for ([_][]const u8{
         "@\"s get\"",
         "(shops/*, towns/*/shops/*)",
@@ -905,6 +941,10 @@ test "a method with several rules" {
         "@\"s get-v2\"",
         "@\"s get-without-name\"",
     }) |part| try expectIn(text[0], part);
+    // They are of HTTP: gRPC has the methods, once each.
+    const grpc = try written(arena, source, "", .grpc);
+    try testing.expectEqual(2, std.mem.count(u8, grpc[0], "= api.command("));
+    try expectIn(grpc[0], ".path = \"/S/GetByUser\"");
 }
 
 test "what cannot be read" {
