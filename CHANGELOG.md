@@ -41,12 +41,13 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   rotating logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and
   proxies; a client for web APIs (retries, paging, caching, server-sent events, uploads that
   are not held in memory); a gRPC client, plain or over TLS (with a client certificate if
-  asked), with HTTP/2 and protobuf; an MCP server over HTTP, and an MCP client with OAuth
-  logins; secure memory, sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH
-  server and client (which needs no concurrency if asked) with SFTP and forwarding, safe from
-  quantum computers in the key exchange and, with `mldsa44-ed25519` keys, in the logins, a browser terminal, and signed self-updates with
-  patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3) with a certificate of
-  yours.
+  asked), with HTTP/2 and protobuf; an MCP server over HTTP, with a rate limit, an audit hook, and
+  the choice of its tools at the start, and an MCP client with OAuth logins; secure memory,
+  sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH server and client (which
+  needs no concurrency if asked) with SFTP and forwarding, safe from quantum computers in the key
+  exchange and, with `mldsa44-ed25519` keys, in the logins, a browser terminal, and signed
+  self-updates with patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3) with a
+  certificate of yours.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
   generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
   `.proto` files (native gRPC with streams both ways, Connect, or its `google.api.http` rules),

@@ -75,7 +75,7 @@ pub const Options = struct {
     /// The most requests from one address (of IPv6, one /64); past that, 429 and when to come
     /// back. Behind a proxy all come from the proxy's. Null for no limit.
     rate: ?Rate = .{},
-    /// Told of each request that was read, once it is over.
+    /// Told of each request once it is over, and of connections that sent none in time.
     audit: ?Audit = null,
 };
 
@@ -1287,17 +1287,20 @@ test "one address asks only so often" {
 test "Limiter: by address, refilled with time, the busiest remembered" {
     const io = testing.io;
     var l: Limiter = .{};
-    const rate: Rate = .{ .requests = 1, .per = .fromMilliseconds(30) };
+    const rate: Rate = .{ .requests = 1, .per = .fromSeconds(60) };
+    const short: Rate = .{ .requests = 1, .per = .fromMilliseconds(5) };
     const a: Io.net.IpAddress = try .parse("2001:db8::1", 1);
     const same: Io.net.IpAddress = try .parse("2001:db8::2", 2);
     const other: Io.net.IpAddress = try .parse("2001:db8:0:1::1", 1);
-    try testing.expectEqual(null, l.take(io, .{ .requests = 1, .per = .fromSeconds(60) }, a));
+    try testing.expectEqual(null, l.take(io, rate, a));
     try testing.expect(l.take(io, rate, same) != null);
     try testing.expectEqual(null, l.take(io, rate, other));
     try testing.expect(l.take(io, rate, other) != null);
-    try io.sleep(.fromMilliseconds(35), .awake);
-    try testing.expectEqual(null, l.take(io, rate, other));
-    for (0..1000) |i| _ = l.take(io, rate, .{
+    const brief: Io.net.IpAddress = .{ .ip4 = .loopback(1) };
+    try testing.expectEqual(null, l.take(io, short, brief));
+    try io.sleep(.fromMilliseconds(10), .awake);
+    try testing.expectEqual(null, l.take(io, short, brief));
+    for (0..1000) |i| _ = l.take(io, short, .{
         .ip4 = .{ .bytes = .{ 10, 0, @intCast(i / 256), @truncate(i) }, .port = 1 },
     });
     try testing.expect(l.take(io, rate, a) != null);
