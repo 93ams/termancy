@@ -33,7 +33,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
         "most 120)" },
     .pager = .{ .help = "Show it through $PAGER instead of the reader" },
     .print = .{ .help = "Print it, even at a terminal" },
-    .all = .{ .help = "Also list hidden files and directories" },
+    .all = .{ .help = "Also list hidden files, and those git ignores" },
     .hyperlinks = .{ .help = "Make links clickable where the terminal can" },
     .preserve_newlines = .{ .help = "Keep the line breaks inside paragraphs" },
     .grammars = .{ .help = "A directory of TextMate grammars (*.tmLanguage.json) to " ++
@@ -131,32 +131,10 @@ const Document = struct {
 
 /// Reads `source`: standard input, a URL or repository, or a file.
 fn load(ctx: *cli.Context, source: []const u8) !Document {
-    if (std.mem.eql(u8, source, "-")) {
-        const text = try term.readStdin(ctx) orelse
-            return ctx.usageError("- reads standard input, which is a terminal", .{});
-        return .{ .text = @constCast(text), .title = "stdin" };
-    }
     if (isRemote(source)) return fetch(ctx, source);
-    const text = Io.Dir.cwd().readFileAlloc(
-        ctx.io,
-        source,
-        ctx.arena,
-        .limited(64 << 20),
-    ) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        return ctx.fail("{s}: {s}", .{ source, readError(err) });
-    };
+    const text = try ctx.readInput(source, term.max_input);
+    if (std.mem.eql(u8, source, "-")) return .{ .text = text, .title = "stdin" };
     return .{ .text = text, .path = source, .title = std.fs.path.basename(source) };
-}
-
-fn readError(err: anyerror) []const u8 {
-    return switch (err) {
-        error.FileNotFound => "no such file",
-        error.AccessDenied, error.PermissionDenied => "permission denied",
-        error.IsDir => "a directory",
-        error.FileTooBig, error.StreamTooLong => "too large",
-        else => @errorName(err),
-    };
 }
 
 /// Whether `source` names something to fetch: a URL, or a GitHub or GitLab repository.
@@ -300,47 +278,34 @@ fn isDirectory(io: Io, path: []const u8) bool {
     return true;
 }
 
-/// The Markdown files under `root`, sorted, as paths from it; hidden files and the usual
-/// build and dependency directories left out unless `all`.
+/// The Markdown files under `root`, sorted, as paths from it; what git ignores, hidden files,
+/// and the usual build and dependency directories left out unless `all`.
 fn findMarkdown(arena: Allocator, io: Io, root: []const u8, all: bool) ![]const []const u8 {
-    var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
-    defer dir.close(io);
-    var walker = try dir.walkSelectively(arena);
+    var walker: sys.walk.Walker = try .init(arena, io, .cwd(), root, .{
+        .gitignore = !all,
+        .hidden = all,
+    });
     defer walker.deinit();
     var found: std.ArrayList([]const u8) = .empty;
-    const skipped = [_][]const u8{
-        "node_modules",
-        "zig-cache",
-        ".zig-cache",
-        "zig-out",
-        "target",
-        "vendor",
+    // Where they are not ignored, or there is no repository.
+    const skipped = [_][]const u8{ "node_modules", "zig-cache", "zig-out", "target", "vendor" };
+    const extensions = [_][]const u8{ ".md", ".markdown", ".mdown", ".mkd", ".mdx" };
+    while (try walker.next()) |entry| switch (entry.kind) {
+        .directory => if (!all) for (skipped) |name| {
+            if (std.mem.eql(u8, name, entry.basename)) walker.skip();
+        },
+        .file, .sym_link => {
+            const extension = std.fs.path.extension(entry.basename);
+            for (extensions) |known| {
+                if (std.ascii.eqlIgnoreCase(extension, known)) break;
+            } else continue;
+            // The directory as given, then its separator (`/` for `.`, so drop `./`).
+            const joined = try sys.files.join(arena, root, entry.path);
+            const path = if (std.mem.eql(u8, root, ".")) joined[2..] else joined;
+            try found.append(arena, path);
+        },
+        else => {},
     };
-    while (try walker.next(io)) |entry| {
-        const hidden = entry.basename.len > 0 and entry.basename[0] == '.';
-        if (hidden and !all) continue;
-        switch (entry.kind) {
-            .directory => {
-                const skip = for (skipped) |name| {
-                    if (std.mem.eql(u8, name, entry.basename)) break true;
-                } else false;
-                if (!skip or all) try walker.enter(io, entry);
-            },
-            .file, .sym_link => {
-                const ext = std.fs.path.extension(entry.basename);
-                const extensions = [_][]const u8{ ".md", ".markdown", ".mdown", ".mkd", ".mdx" };
-                const is_markdown = for (extensions) |e| {
-                    if (std.ascii.eqlIgnoreCase(ext, e)) break true;
-                } else false;
-                if (!is_markdown) continue;
-                // The directory as given, then its separator (`/` for `.`, so drop `./`).
-                const joined = try sys.files.join(arena, root, entry.path);
-                const path = if (std.mem.eql(u8, root, ".")) joined[2..] else joined;
-                try found.append(arena, path);
-            },
-            else => {},
-        }
-    }
     std.mem.sort([]const u8, found.items, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
@@ -525,6 +490,8 @@ test "a file prints rendered off a terminal, and a directory lists its Markdown"
     try tmp.dir.createDir(testing.io, "docs", .default_dir);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "docs/b.markdown", .data = "b" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "c.txt", .data = "c" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "made.md", .data = "m" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".gitignore", .data = "made.md\n" });
     const dir = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     defer testing.allocator.free(dir);
     const file = try std.fmt.allocPrint(testing.allocator, "{s}/a.md", .{dir});
@@ -541,6 +508,9 @@ test "a file prints rendered off a terminal, and a directory lists its Markdown"
     );
     defer testing.allocator.free(expected);
     try listed.expect(0, expected, "");
+    const all = try termancy(&.{ "md", "-a", dir });
+    defer all.deinit();
+    try testing.expect(std.mem.endsWith(u8, all.out, "/made.md\n"));
     const missing = try termancy(&.{ "md", "no-such-file.md" });
     defer missing.deinit();
     try missing.expect(1, "", "termancy: no-such-file.md: no such file\n");

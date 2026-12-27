@@ -84,6 +84,27 @@ pub const Config = struct {
     /// How long a connection may take to send its request, before it is hung up on. With `tls`,
     /// its handshake may take as long before that.
     head_timeout: Io.Duration = .fromSeconds(10),
+    /// Told of each request, once it is over.
+    audit: ?Audit = null,
+};
+
+pub const Audit = struct {
+    context: ?*anyopaque = null,
+    /// Called from the connections' tasks, several at once. The entry is valid until this returns.
+    record: *const fn (context: ?*anyopaque, io: Io, entry: *const Entry) void,
+
+    pub const Entry = struct {
+        /// The proxy's, behind one.
+        remote: Io.net.IpAddress,
+        /// The client's text, up to 256 bytes of it, without the query, where the token is.
+        /// `/ws` is a session.
+        path: []const u8,
+        /// The answer's: 101 for a session, 401 without the token. Null when they were gone
+        /// before it.
+        status: ?http.Status,
+        /// Of a session, all of it.
+        duration: Io.Duration,
+    };
 };
 
 /// What `Config.handler` is: it gets `Config.context` and the session.
@@ -496,7 +517,25 @@ fn serveConnection(
     event.waitSet(&head.done, io, deadline) catch {};
     receiving.cancel(io);
     var request = (head.request orelse return) catch return;
-    const ws = (accept(&request, config, sessions, local) catch return) orelse return;
+    var entry: Audit.Entry = .{
+        .remote = remote,
+        .path = undefined,
+        .status = null,
+        .duration = undefined,
+    };
+    // Copied: a session's messages go where the request was.
+    var path_buffer: [256]u8 = undefined;
+    const target = request.head.target;
+    const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+    entry.path = path_buffer[0..@min(path.len, path_buffer.len)];
+    @memcpy(@constCast(entry.path), path[0..entry.path.len]);
+    const begun: Io.Timestamp = .now(io, .awake);
+    defer if (config.audit) |audit| {
+        entry.duration = begun.untilNow(io, .awake);
+        audit.record(audit.context, io, &entry);
+    };
+    const ws = (accept(&request, &entry.status, config, sessions, local) catch return) orelse
+        return;
     defer _ = sessions.fetchSub(1, .release);
     var conn: Connection = .{
         .gpa = gpa,
@@ -562,9 +601,10 @@ const Head = struct {
 };
 
 /// Answers a request for the page (or a refused one) and returns null, or accepts the
-/// socket, holding one of `sessions` for it. `local`: the listener is on the loopback.
+/// socket, holding one of `sessions` for it. `answered` is set to the answer's status. `local`: the listener is on the loopback.
 fn accept(
     request: *http.Server.Request,
+    answered: *?http.Status,
     config: *const Config,
     sessions: *std.atomic.Value(u32),
     local: bool,
@@ -578,14 +618,14 @@ fn accept(
         if (std.mem.eql(u8, path, a.path)) break a;
     } else null;
     if (!socket and asset == null and !std.mem.eql(u8, path, "/"))
-        return refuse(request, .not_found, "not found\n");
+        return refuse(request, answered, .not_found, "not found\n");
     if (config.anyone and local and !hostIsOurs(request, config.tls))
-        return refuse(request, .misdirected_request, "open it as localhost or by address\n");
+        return refuse(request, answered, .misdirected_request, "open it as localhost or by address\n");
     const name = cookieName(config.token);
     const from_link = queryValue(query, "token");
     const given = from_link orelse headerCookie(request, &name);
     if (!config.anyone and !tokenMatches(config.token, given))
-        return refuse(request, .unauthorized, "open the link the server printed, token and all\n");
+        return refuse(request, answered, .unauthorized, "open the link the server printed, token and all\n");
     if (asset) |a| {
         try request.respond(a.data, .{
             .keep_alive = false,
@@ -595,6 +635,7 @@ fn accept(
                 .{ .name = "x-content-type-options", .value = "nosniff" },
             },
         });
+        answered.* = .ok;
         return null;
     }
     if (!socket and !config.anyone and from_link != null) {
@@ -615,6 +656,7 @@ fn accept(
                 .{ .name = "referrer-policy", .value = "no-referrer" },
             },
         });
+        answered.* = .see_other;
         return null;
     }
     if (!socket) {
@@ -631,18 +673,20 @@ fn accept(
                 .{ .name = "content-security-policy", .value = csp },
             },
         });
+        answered.* = .ok;
         return null;
     }
     const key = switch (request.upgradeRequested()) {
-        .websocket => |key| key orelse return refuse(request, .bad_request, "no key\n"),
-        else => return refuse(request, .bad_request, "expected a WebSocket\n"),
+        .websocket => |key| key orelse return refuse(request, answered, .bad_request, "no key\n"),
+        else => return refuse(request, answered, .bad_request, "expected a WebSocket\n"),
     };
-    if (!sameOrigin(request)) return refuse(request, .forbidden, "another site's page\n");
+    if (!sameOrigin(request)) return refuse(request, answered, .forbidden, "another site's page\n");
     if (!takeSlot(sessions, config.max_sessions))
-        return refuse(request, .service_unavailable, "too many sessions; try again later\n");
+        return refuse(request, answered, .service_unavailable, "too many sessions; try again later\n");
     errdefer _ = sessions.fetchSub(1, .release);
     var ws = try request.respondWebSocket(.{ .key = key });
     try ws.flush();
+    answered.* = .switching_protocols;
     return ws;
 }
 
@@ -739,10 +783,16 @@ fn viaHttps(request: *const http.Server.Request) bool {
     return false;
 }
 
-fn refuse(request: *http.Server.Request, status: http.Status, text: []const u8) !?WebSocket {
+fn refuse(
+    request: *http.Server.Request,
+    answered: *?http.Status,
+    status: http.Status,
+    text: []const u8,
+) !?WebSocket {
     try request.respond(text, .{ .status = status, .keep_alive = false, .extra_headers = &.{
         .{ .name = "content-type", .value = "text/plain; charset=utf-8" },
     } });
+    answered.* = status;
     return null;
 }
 
@@ -888,7 +938,25 @@ test "the page and the socket want the token and this server's origin" {
     defer listener.deinit(io);
     const address = listener.socket.address;
     const token = newToken(io);
-    const config: Config = .{ .handler = echo, .token = &token };
+    const Told = struct {
+        var statuses: [16]std.atomic.Value(u16) = undefined;
+        var count: std.atomic.Value(usize) = undefined;
+        fn record(_: ?*anyopaque, _: Io, entry: *const Audit.Entry) void {
+            // Never the token.
+            const text = if (std.mem.indexOfScalar(u8, entry.path, '?') != null)
+                0
+            else
+                @backingInt(entry.status orelse .teapot);
+            statuses[count.load(.monotonic)].store(text, .monotonic);
+            _ = count.fetchAdd(1, .release);
+        }
+    };
+    Told.count = .init(0);
+    const config: Config = .{
+        .handler = echo,
+        .token = &token,
+        .audit = .{ .record = Told.record },
+    };
     var serving = try io.concurrent(serve, .{ testing.allocator, io, &listener, &config });
     defer serving.cancel(io) catch {};
 
@@ -912,10 +980,12 @@ test "the page and the socket want the token and this server's origin" {
         .{ .target = ws_target, .origin = "http://evil.example", .status = 403 },
         .{ .target = ws_target, .origin = null, .status = 400 },
     };
-    for (cases) |case| {
+    for (cases, 1..) |case, n| {
         var client: Client = undefined;
         const status = try client.open(io, address, case.target, case.origin);
         client.close();
+        while (Told.count.load(.acquire) < n) try io.sleep(.fromMilliseconds(1), .awake);
+        try testing.expectEqual(case.status, Told.statuses[n - 1].load(.monotonic));
         testing.expectEqual(case.status, status) catch |err| {
             std.debug.print("{s}\n", .{case.target});
             return err;

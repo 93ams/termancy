@@ -54,7 +54,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     else if (ctx.args.len > 0)
         try readFiles(ctx)
     else
-        try readStdin(ctx) orelse
+        try ctx.readPiped(max_input) orelse
             return ctx.usageError(
                 "nothing to explain: give files, standard input, or -- command",
                 .{},
@@ -113,27 +113,12 @@ fn writeText(ctx: *cli.Context, entries: []const Entry) !void {
 
 fn readFiles(ctx: *cli.Context) ![]const u8 {
     var all: std.ArrayList(u8) = .empty;
-    for (ctx.args) |path| {
-        const cwd = std.Io.Dir.cwd();
-        const bytes = cwd.readFileAlloc(ctx.io, path, ctx.arena, .unlimited) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
-        };
-        try all.appendSlice(ctx.arena, bytes);
-    }
+    for (ctx.args) |path| try all.appendSlice(ctx.arena, try ctx.readInput(path, max_input));
     return all.items;
 }
 
-pub fn readStdin(ctx: *cli.Context) !?[]const u8 {
-    const stdin = std.Io.File.stdin();
-    if (try stdin.isTty(ctx.io)) return null;
-    var buffer: [4096]u8 = undefined;
-    var reader = stdin.readerStreaming(ctx.io, &buffer);
-    return reader.interface.allocRemaining(ctx.arena, .unlimited) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => |e| ctx.fail("standard input: {s}", .{@errorName(e)}),
-    };
-}
+/// The most text taken from a file or standard input.
+pub const max_input = 64 << 20;
 
 /// Runs `argv` on a pseudo-terminal and returns everything it wrote. A virtual screen
 /// behind it answers the program's queries, as a terminal would. Without pseudo-terminals,

@@ -57,16 +57,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
                 .{flags.protocol},
             );
     const path = ctx.args[0];
-    const data = if (std.mem.eql(u8, path, "-"))
-        try explain.readStdin(ctx) orelse return ctx.usageError(
-            "-: standard input is a terminal",
-            .{},
-        )
-    else
-        std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .unlimited) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
-        };
+    const data = try ctx.readInput(path, 256 << 20);
     var img = term.image.decode(ctx.gpa, data) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return ctx.fail(

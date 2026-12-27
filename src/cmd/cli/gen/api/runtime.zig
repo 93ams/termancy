@@ -956,20 +956,7 @@ fn tidy(arena: Allocator, value: Value) Allocator.Error!Value {
 }
 
 pub fn tidyText(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    const clean = for (text, 0..) |c, i| {
-        // 0xc2 before 0x80 to 0x9f: the C1 control characters.
-        if (std.ascii.isControl(c)) break false;
-        if (c == 0xc2 and i + 1 < text.len and text[i + 1] < 0xa0) break false;
-    } else true;
-    if (clean) return text;
-    var out: std.ArrayList(u8) = try .initCapacity(arena, text.len);
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const c1 = text[i] == 0xc2 and i + 1 < text.len and text[i + 1] < 0xa0;
-        if (c1) i += 1;
-        out.appendAssumeCapacity(if (c1 or std.ascii.isControl(text[i])) ' ' else text[i]);
-    }
-    return out.items;
+    return sys.plain.alloc(arena, text, .{ .lines = false, .unsafe = " " });
 }
 
 /// The token of the next page, when there is one.

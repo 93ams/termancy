@@ -187,7 +187,8 @@ const Viewer = struct {
         const ctx = viewer.ctx;
         const path = viewer.path.?;
         if (sys.process.edit(ctx.gpa, io, ctx.environ, path)) |_| {
-            const text = std.Io.Dir.cwd().readFileAlloc(io, path, ctx.arena, .unlimited) catch |err|
+            const limit: std.Io.Limit = .limited(term.max_input);
+            const text = std.Io.Dir.cwd().readFileAlloc(io, path, ctx.arena, limit) catch |err|
                 return viewer.say(@errorName(err));
             const shown = clean(ctx.arena, text) catch return viewer.say("out of memory");
             viewer.pager.setText(shown) catch return viewer.say("out of memory");
@@ -234,7 +235,8 @@ const Source = struct { text: []const u8, path: ?[]const u8 = null };
 fn read(ctx: *cli.Context) !Source {
     const argument = if (ctx.args.len > 0) ctx.args[0] else "";
     if (argument.len > 0) {
-        if (std.Io.Dir.cwd().readFileAlloc(ctx.io, argument, ctx.arena, .unlimited)) |text| {
+        const limit: std.Io.Limit = .limited(term.max_input);
+        if (std.Io.Dir.cwd().readFileAlloc(ctx.io, argument, ctx.arena, limit)) |text| {
             return .{ .text = text, .path = argument };
         } else |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -243,7 +245,7 @@ fn read(ctx: *cli.Context) !Source {
             else => |e| ctx.fail("{s}: {s}", .{ argument, @errorName(e) }),
         };
     }
-    const text = try term.readStdin(ctx) orelse "";
+    const text = try ctx.readPiped(term.max_input) orelse "";
     if (text.len == 0) {
         return ctx.usageError("no text: give a file, the text, or standard input", .{});
     }

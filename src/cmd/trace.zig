@@ -64,33 +64,13 @@ fn run(ctx: *cli.Context) !void {
         return ctx.usageError("give a file, or the command to run after --", .{});
     }
     const path = ctx.args[0];
-    const text = read(ctx, path) catch |err| switch (err) {
-        error.OutOfMemory, error.Canceled => |e| return e,
-        error.StreamTooLong => return ctx.fail("{s}: larger than {d} MiB", .{
-            path, Store.max_bytes >> 20,
-        }),
-        else => return ctx.fail("{s}: {t}", .{ path, err }),
-    };
-    defer ctx.gpa.free(text);
+    const text = try ctx.readInput(path, Store.max_bytes);
     const bad = store.addFile(text);
     if (store.spans.items.len == 0 and store.refused == 0) {
         return ctx.fail("{s}: no spans of OTLP's JSON form in it", .{path});
     }
     if (bad > 0) ctx.warn("{s}: lines that are not OTLP in JSON left out: {d}", .{ path, bad });
     try show(ctx, &store);
-}
-
-fn read(ctx: *cli.Context, path: []const u8) ![]u8 {
-    const limit: Io.Limit = .limited(Store.max_bytes);
-    if (!std.mem.eql(u8, path, "-")) {
-        return Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.gpa, limit);
-    }
-    var buffer: [4096]u8 = undefined;
-    var reader = Io.File.stdin().readerStreaming(ctx.io, &buffer);
-    return reader.interface.allocRemaining(ctx.gpa, limit) catch |err| switch (err) {
-        error.ReadFailed => return reader.err.?,
-        else => |e| return e,
-    };
 }
 
 /// Starts the command, its standard output going to standard error if `apart`.

@@ -136,16 +136,7 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
 
 /// The options JSON: the file named, or standard input.
 fn readOptions(ctx: *cli.Context) ![]const u8 {
-    const limit: Io.Limit = .limited(1 << 20);
-    if (ctx.args.len == 1 and !std.mem.eql(u8, ctx.args[0], "-")) {
-        const path = ctx.args[0];
-        return Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, limit) catch |err|
-            ctx.fail("{s}: cannot read: {t}", .{ path, err });
-    }
-    var buffer: [4096]u8 = undefined;
-    var reader = Io.File.stdin().readerStreaming(ctx.io, &buffer);
-    return reader.interface.allocRemaining(ctx.arena, limit) catch |err|
-        ctx.fail("standard input: {t}", .{err});
+    return ctx.readInput(if (ctx.args.len == 1) ctx.args[0] else "-", 1 << 20);
 }
 
 fn badOptions(ctx: *cli.Context, err: anyerror) error{ CommandFailed, OutOfMemory } {

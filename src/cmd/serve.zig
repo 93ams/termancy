@@ -4,7 +4,6 @@
 //! ends when it exits.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const cli = @import("cli");
 const field = @import("field");
 const sys = @import("sys");
@@ -249,9 +248,62 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         .agent_dir = try sys.dirs.tempDir(ctx.arena, ctx.environ, sys.dirs.native),
         .anyone = flags.anyone,
         .banner = flags.banner,
+        .audit = .{ .context = &served, .record = note },
     };
-    ssh.Server.serve(ctx.gpa, ctx.io, &listener, &config) catch |err|
-        return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
+    try untilStopped(ctx, ssh.Server, &listener, &config);
+}
+
+/// Serves until a signal asks this program to end. The sessions are ended first, with what they
+/// started, which is out of the terminal's reach.
+fn untilStopped(
+    ctx: *cli.Context,
+    comptime Server: type,
+    listener: *Io.net.Server,
+    config: *const Server.Config,
+) !void {
+    const Serving = struct {
+        ctx: *cli.Context,
+        listener: *Io.net.Server,
+        config: *const Server.Config,
+
+        fn run(s: *const @This()) anyerror!void {
+            return Server.serve(s.ctx.gpa, s.ctx.io, s.listener, s.config);
+        }
+    };
+    const serving: Serving = .{ .ctx = ctx, .listener = listener, .config = config };
+    const Termination = cli.interrupt.Termination;
+    const signals: Termination = .install();
+    defer signals.uninstall();
+    cli.interrupt.runUntil(ctx.io, &serving, Serving.run, Termination.received) catch |err| {
+        if (Termination.received()) return ctx.exit(Termination.status());
+        return ctx.fail("{f}: {t}", .{ listener.socket.address, err });
+    };
+}
+
+/// Notes who was not let in, and who got at the files: `handle` does so for the command.
+fn note(context: ?*anyopaque, _: Io, entry: *const ssh.Server.Audit.Entry) void {
+    const served: *Served = @ptrCast(@alignCast(context.?));
+    const user = std.zig.fmtString(entry.user);
+    switch (entry.what) {
+        .turned_away => served.log("turned {f} away: too many connections", .{entry.remote}),
+        // Whoever never said a name is one of the many that only look what is there.
+        .left => |err| if (entry.user.len > 0)
+            served.log("{f} from {f} did not log in ({t})", .{ user, entry.remote, err }),
+        .started => |what| if (what.sftp)
+            served.log("{f} connected from {f}, for sftp", .{ user, entry.remote }),
+        .ended => |what| if (what.sftp)
+            served.log("{f} from {f} left (sftp)", .{ user, entry.remote }),
+        .refused, .accepted => {},
+    }
+}
+
+fn noteWeb(context: ?*anyopaque, _: Io, entry: *const web.Server.Audit.Entry) void {
+    const served: *Served = @ptrCast(@alignCast(context.?));
+    const status = entry.status orelse return;
+    // A page's icon, which browsers ask every site for, is not worth a line.
+    if (status.class() != .client_error and status.class() != .server_error) return;
+    if (status == .not_found) return;
+    served.log("refused a browser from {f}: {d}", .{ entry.remote, @backingInt(status) });
 }
 
 /// The command for each browser that opens the page.
@@ -323,13 +375,13 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         .anyone = flags.anyone,
         .tls = if (identity) |*i| sys.tls.https(i) else null,
         .title = std.fs.path.basename(argv[0]),
+        .audit = .{ .context = &served, .record = noteWeb },
     };
     try ctx.err.print("serving {s} on {f}{s}\n", .{
         argv[0], web.Server.link(bound, &config), if (flags.anyone) ", open to anyone" else "",
     });
     try ctx.err.flush();
-    web.Server.serve(ctx.gpa, ctx.io, &listener, &config) catch |err|
-        return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
+    try untilStopped(ctx, web.Server, &listener, &config);
 }
 
 /// The environment for a program, less termancy's own secrets (its signing key, a passphrase, a
@@ -660,16 +712,19 @@ fn pumpPty(comptime Session: type) fn (*term.Pty, Session, *std.atomic.Value(boo
 /// untouched (`ssh host cat file > copy`), standard error stays apart.
 fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Environ.Map) !u32 {
     const io = served.io;
-    var child = std.process.spawn(io, .{
+    // With all that it starts, which would go on running after they left.
+    var tree = sys.process.Tree.spawn(io, .{
         .argv = served.argv,
         .environ_map = env,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
-    }) catch |err| {
+    }, .tree) catch |err| {
         try session.writeStderr("termancy: cannot start the program\n");
         return err;
     };
+    tree.endWithParent();
+    const child = &tree.child;
     var ended: std.atomic.Value(u8) = .init(0);
     var out_pump = try io.concurrent(pumpFile, .{ io, child.stdout.?, session, false, &ended });
     var err_pump = try io.concurrent(pumpFile, .{ io, child.stderr.?, session, true, &ended });
@@ -677,13 +732,13 @@ fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Envi
     var stopped = false;
     while (ended.load(.acquire) < 2) {
         const event = session.next(poll) catch {
-            stop(&child);
+            tree.hangUp();
             stopped = true;
             break;
         };
         switch (event) {
             .data => |bytes| if (stdin) |f| feed(io, f, session, bytes) catch {
-                stop(&child);
+                tree.hangUp();
                 stopped = true;
                 break;
             },
@@ -692,65 +747,36 @@ fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Envi
                 stdin = null;
             },
             .signal => |name| if (isStopSignal(name)) {
-                stop(&child);
+                tree.hangUp();
                 stopped = true;
             },
             .resize, .timeout => {},
             .closed => {
-                stop(&child);
+                tree.hangUp();
                 stopped = true;
                 break;
             },
         }
     }
     if (!stopped and session.isClosed()) {
-        stop(&child);
+        tree.hangUp();
         stopped = true;
     }
     if (stdin) |f| f.close(io);
     child.stdin = null;
     out_pump.cancel(io);
     err_pump.cancel(io);
-    if (stopped and builtin.os.tag != .windows) if (reapWithin(io, &child)) |code| return code;
-    const term_status = child.wait(io) catch return 255;
+    const term_status = if (stopped)
+        tree.endWithin(io, .fromSeconds(1)) orelse return 255
+    else
+        tree.wait(io) catch {
+            tree.stop(io);
+            return 255;
+        };
     return switch (term_status) {
         .exited => |code| code,
         else => 255,
     };
-}
-
-/// Tells a piped program to end without waiting for it, so the session keeps reading:
-/// `SIGHUP`, as for a pseudo-terminal (std's `kill` sends `SIGTERM`, then blocks until
-/// the program obeys). Windows ends it outright.
-fn stop(child: *std.process.Child) void {
-    const id = child.id orelse return;
-    if (builtin.os.tag == .windows) {
-        _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(1));
-    } else std.posix.kill(id, .HUP) catch {};
-}
-
-/// POSIX: the exit status of a `stop`ped program that ended within a second; past that,
-/// it is sent `SIGKILL` and null returned, for `wait` to reap it.
-fn reapWithin(io: Io, child: *std.process.Child) ?u32 {
-    const pid = child.id.?;
-    for (0..20) |_| {
-        var status: if (builtin.link_libc) c_int else i32 = 0;
-        const rc = std.posix.system.wait4(pid, &status, std.posix.W.NOHANG, null);
-        if (std.posix.errno(rc) == .SUCCESS and rc != 0) {
-            // Reaped here, so here is where std's bookkeeping for it ends too.
-            if (child.stdout) |f| f.close(io);
-            if (child.stderr) |f| f.close(io);
-            child.stdout = null;
-            child.stderr = null;
-            child.id = null;
-            const bits: u32 = @bitCast(status);
-            return if (std.posix.W.IFEXITED(bits)) std.posix.W.EXITSTATUS(bits) else 255;
-        }
-        // Canceled (the server stops): no grace.
-        io.sleep(.fromMilliseconds(50), .awake) catch break;
-    }
-    std.posix.kill(pid, .KILL) catch {};
-    return null;
 }
 
 fn pumpFile(

@@ -444,14 +444,14 @@ pub fn view(v: *const JsonView, w: *Writer) Writer.Error!void {
     line.clearRetainingCapacity();
     v.writePath(&line.writer, v.current()) catch return error.WriteFailed;
     // A line break in a key would end the status line.
-    for (line.written()) |*c| {
-        if (std.ascii.isControl(c.*)) c.* = ' ';
-    }
+    var path: Writer.Allocating = .init(v.gpa);
+    defer path.deinit();
+    try tui.term.plain.write(&path.writer, line.written(), .{ .lines = false, .unsafe = " " });
     var status: Writer.Allocating = .init(v.gpa);
     defer status.deinit();
     if (v.search.active()) try v.search.writeCount(&status.writer);
     if (status.written().len > 0) try status.writer.writeByte(' ');
-    try v.styles.status.paint(&status.writer, line.written());
+    try v.styles.status.paint(&status.writer, path.written());
     try tui.width.truncate(w, status.written(), width, "…");
 }
 

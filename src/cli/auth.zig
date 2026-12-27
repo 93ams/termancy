@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const field = @import("field");
+const term = @import("term");
 const Command = @import("Command.zig");
 const Context = @import("Context.zig");
 const Messages = @import("Messages.zig");
@@ -128,39 +129,13 @@ fn say(ctx: *Context, template: []const u8, args: []const []const u8) !void {
     try ctx.err.writeByte('\n');
 }
 
-/// `text`, which a service sent, with a space for each control character (they could write
-/// over the screen) and for each that turns the direction of the text around.
+/// `text`, which a service sent, on one line and without what a terminal would obey.
 fn printable(ctx: *Context, text: []const u8) ![]const u8 {
-    const copy = try ctx.arena.dupe(u8, text);
-    var i: usize = 0;
-    while (i < copy.len) {
-        const len = std.unicode.utf8ByteSequenceLength(copy[i]) catch 0;
-        const whole = len > 0 and i + len <= copy.len;
-        const point = if (whole) std.unicode.utf8Decode(copy[i..][0..len]) catch null else null;
-        // Of what is not UTF-8, only the first byte is known to be wrong.
-        const bytes = copy[i..][0..if (point == null) 1 else len];
-        i += bytes.len;
-        switch (point orelse 0) {
-            0...0x1f, 0x7f...0x9f, 0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => {
-                @memset(bytes, ' ');
-            },
-            else => {},
-        }
-    }
-    return copy;
+    return term.plain.alloc(ctx.arena, text, .{ .lines = false, .unsafe = " ", .invalid = " " });
 }
 
 const testing = std.testing;
 const cli_testing = @import("testing.zig");
-
-test printable {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var ctx: Context = undefined;
-    ctx.arena = arena.allocator();
-    const shown = try printable(&ctx, "a\x1b[2J\xc2\x9b\xe2\x80\xaeb\xc3\xa9\xff\xe2\x1b[");
-    try testing.expectEqualStrings("a [2J     b\xc3\xa9   [", shown);
-}
 
 const TestHooks = struct {
     pub fn login(ctx: *Context, device: bool) !?[]const u8 {

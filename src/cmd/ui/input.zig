@@ -32,7 +32,7 @@ fn cursorStyle(mode: CursorMode, flags: styles.Styles, theme: *const cli.Theme) 
 /// `strip_ansi`) and the white space around it.
 fn startingValue(ctx: *cli.Context, value: []const u8, strip_ansi: bool) ![]const u8 {
     if (value.len > 0) return value;
-    var text = try term.readStdin(ctx) orelse return "";
+    var text: []const u8 = try ctx.readPiped(term.max_input) orelse return "";
     if (strip_ansi) text = try term.stripAnsi(ctx.arena, text);
     return std.mem.trim(u8, text, " \t\r\n");
 }

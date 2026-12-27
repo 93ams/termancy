@@ -28,6 +28,7 @@ const Permissions = Io.File.Permissions;
 
 /// See `src/replace`, which `cfg`, `cli`, and `tui` use too.
 pub const replace = @import("replace").file;
+pub const Replacing = @import("replace").Replacing;
 pub const hold = @import("replace").hold;
 const has_modes = @hasDecl(Permissions, "fromMode");
 
@@ -180,6 +181,69 @@ pub fn writeAtomic(
     if (options.sync) try syncDir(io, dir, std.fs.path.dirname(sub_path) orelse ".");
 }
 
+/// A directory for a task's files: only this user can enter it, nobody can guess its name, and
+/// it goes with all that is in it.
+///
+/// ```zig
+/// const parent = try sys.dirs.tempDir(arena, environ, sys.dirs.native);
+/// const temp: sys.files.TempDir = try .make(io, arena, parent, "app-");
+/// defer temp.remove(io) catch {};
+/// ```
+pub const TempDir = struct {
+    path: []const u8,
+
+    /// `parent` is made too if it is missing. `path` is in `gpa`, for the caller to free.
+    pub fn make(
+        io: Io,
+        gpa: Allocator,
+        parent: []const u8,
+        prefix: []const u8,
+    ) (Allocator.Error || Io.Dir.CreateDirPathError)!TempDir {
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        const name = std.fmt.bytesToHex(random, .lower);
+        const separator = if (std.mem.endsWith(u8, parent, "/")) "" else std.fs.path.sep_str;
+        const path = try std.mem.concat(gpa, u8, &.{ parent, separator, prefix, &name });
+        errdefer gpa.free(path);
+        const cwd = Io.Dir.cwd();
+        // Not a path's worth of them: one already there would be somebody else's.
+        cwd.createDir(io, path, private_dir) catch |err| {
+            if (err != error.FileNotFound) return err;
+            try cwd.createDirPath(io, parent);
+            try cwd.createDir(io, path, private_dir);
+        };
+        return .{ .path = path };
+    }
+
+    /// Also when the task is canceled.
+    pub fn remove(t: TempDir, io: Io) Io.Dir.DeleteTreeError!void {
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        return Io.Dir.cwd().deleteTree(io, t.path);
+    }
+};
+
+test TempDir {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    const parent = try std.fs.path.join(gpa, &.{ root, "new" });
+    defer gpa.free(parent);
+    const temp: TempDir = try .make(testing.io, gpa, parent, "t-");
+    defer gpa.free(temp.path);
+    var dir = try Io.Dir.cwd().openDir(testing.io, temp.path, .{});
+    defer dir.close(testing.io);
+    try dir.writeFile(testing.io, .{ .sub_path = "f", .data = "x" });
+    try temp.remove(testing.io);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(
+        testing.io,
+        temp.path[root.len + 1 ..],
+        .{},
+    ));
+}
+
 /// Errors from `syncDir`.
 pub const SyncDirError = Io.File.OpenError || Io.File.SyncError;
 
@@ -320,7 +384,16 @@ fn breakStale(
         moved == null and try isAbandoned(io, dir, aside);
     if (same) return dir.deleteFile(io, aside);
     // A live lock was moved: restore it unless yet another one has appeared.
-    dir.renamePreserve(aside, dir, sub_path, io) catch {};
+    if (builtin.os.tag == .windows) {
+        dir.renamePreserve(aside, dir, sub_path, io) catch {};
+        return error.Locked;
+    }
+    // Not a rename that preserves: WSL's `/mnt/c` has none, and std takes its answer for a bug.
+    dir.hardLink(aside, dir, sub_path, io, .{}) catch |err| if (err != error.PathAlreadyExists) {
+        // No links there either. Without a PID its owner has yet to write it, into this file.
+        _ = try createOwned(io, dir, sub_path, moved orelse return error.Locked);
+    };
+    try dir.deleteFile(io, aside);
     return error.Locked;
 }
 
@@ -538,6 +611,20 @@ test "lock: a dead owner's lock is broken" {
     defer lock.release(testing.io);
     try testing.expectEqual(lock.pid, (try Lock.owner(testing.io, tmp.dir, "app.lock")).?);
     // The stale file moved aside was deleted.
+    var it = tmp.dir.iterate();
+    var count: usize = 0;
+    while (try it.next(testing.io)) |_| count += 1;
+    try testing.expectEqual(1, count);
+}
+
+test "lock: a live lock moved aside by mistake is put back" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "l", .data = "42\n" });
+    // Another process broke the stale lock of 41, and took it, in between.
+    const broken = breakStale(testing.io, tmp.dir, "l", 41, 7);
+    try testing.expectError(error.Locked, broken);
+    try testing.expectEqual(42, try Lock.owner(testing.io, tmp.dir, "l"));
     var it = tmp.dir.iterate();
     var count: usize = 0;
     while (try it.next(testing.io)) |_| count += 1;

@@ -8,6 +8,7 @@
 //! owns no memory and needs no `deinit`, but must not outlive those arenas.
 
 const std = @import("std");
+const plain = @import("plain");
 const assert = std.debug.assert;
 
 const Diagnostic = @This();
@@ -69,13 +70,12 @@ fn shown(text: []const u8) std.fmt.Alt([]const u8, writeShown) {
 }
 
 fn writeShown(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    for (text, 0..) |c, i| {
-        // 0xc2 before 0x80 to 0x9f: the C1 control characters, which some terminals obey.
-        const c1 = c == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] < 0xa0;
-        const after = i > 0 and text[i - 1] == 0xc2 and c >= 0x80 and c < 0xa0;
-        if ((std.ascii.isControl(c) and c != '\n' and c != '\t') or c1 or after) {
-            try writer.print("\\x{x:0>2}", .{c});
-        } else try writer.writeByte(c);
+    var it: plain.Iterator = .{ .rest = text };
+    while (it.next()) |piece| {
+        const c = piece.point orelse 0;
+        if (plain.isUnsafe(c) and c != '\n' and c != '\t') {
+            for (piece.bytes) |byte| try writer.print("\\x{x:0>2}", .{byte});
+        } else try writer.writeAll(piece.bytes);
     }
 }
 
@@ -103,11 +103,10 @@ pub fn writeSnippet(
     var digits: [10]u8 = undefined;
     const label = std.fmt.bufPrint(&digits, "{d}", .{d.line}) catch unreachable;
     try writer.print("  {s} | ", .{label});
-    var last: u8 = 0;
-    for (text) |c| { // one column each, for the caret
-        const c1 = c >= 0x80 and c < 0xa0 and last == 0xc2;
-        last = c;
-        try writer.writeByte(if ((std.ascii.isControl(c) and c != '\t') or c1) '?' else c);
+    var it: plain.Iterator = .{ .rest = text };
+    while (it.next()) |piece| { // one column each, for the caret
+        const c = piece.point orelse 0;
+        try writer.writeAll(if (plain.isUnsafe(c) and c != '\t') "?" else piece.bytes);
     }
     try writer.writeAll("\n  ");
     try writer.splatByteAll(' ', label.len);

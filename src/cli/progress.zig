@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const term = @import("term");
 const Context = @import("Context.zig");
 
 /// The variable the key is in.
@@ -50,10 +51,11 @@ pub fn write(ctx: *Context, report: Report) void {
     if (report.total) |total| {
         line.print("{d} ", .{total}) catch unreachable;
     } else line.writeAll("- ") catch unreachable;
-    for (report.message) |c| {
-        // Room for the line break, and for not ending inside a character.
-        if (line.end >= max_line - 5 and c & 0xc0 != 0x80 or line.end == max_line - 1) break;
-        line.writeByte(if (std.ascii.isControl(c)) ' ' else c) catch unreachable;
+    var it: term.plain.Iterator = .{ .rest = report.message };
+    while (it.next()) |piece| {
+        if (line.end + piece.bytes.len >= max_line) break; // room for the line break
+        const c = piece.point orelse 0;
+        line.writeAll(if (term.plain.isUnsafe(c)) " " else piece.bytes) catch unreachable;
     }
     line.writeByte('\n') catch unreachable;
     ctx.err.flush() catch {};

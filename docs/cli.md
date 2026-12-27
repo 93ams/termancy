@@ -184,6 +184,10 @@ as is giving both `--token` and `--token-file`.
   `.prompt`, which asks without echo. Lines typed or piped into a `cli.repl` shell cannot
   read standard input either; `--token-file` works there.
 
+For a file named by an argument, `ctx.readInput(path, limit)` reads it, or standard input for `-`,
+and `ctx.readPiped(limit)` what was piped in when no file is named (null at a terminal). Both stop
+at `limit` bytes and fail with a message that names the file.
+
 ### Types and spellings
 
 **Types:** `bool`, integers (`0x`, `0o`, `0b` accepted), floats, `[]const u8`, enums, `?T`,

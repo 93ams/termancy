@@ -5,6 +5,7 @@
 const MldsaEd25519 = @This();
 
 const std = @import("std");
+const secure = @import("../security/secure.zig");
 const Mldsa = std.crypto.sign.mldsa.MLDSA44;
 const Ed25519 = std.crypto.sign.Ed25519;
 const Sha512 = std.crypto.hash.sha2.Sha512;
@@ -24,6 +25,10 @@ seed: [seed_length]u8,
 public: [public_length]u8,
 
 pub fn generate(io: std.Io) MldsaEd25519 {
+    return secure.scrubbed(generateNow, .{io});
+}
+
+fn generateNow(io: std.Io) MldsaEd25519 {
     var seed: [seed_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
     while (true) {
@@ -74,6 +79,30 @@ fn messageOf(data: []const u8) [prefix.len + Sha512.digest_length]u8 {
     message[0..prefix.len].* = prefix.*;
     Sha512.hash(data, message[prefix.len..], .{});
     return message;
+}
+
+test "a signature leaves no part of the seed on the stack" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var seed: [seed_length]u8 = undefined;
+    for (&seed, 0..) |*byte, i| byte.* = @truncate(i * 37 + 11);
+    const key = try fromSeed(seed);
+    _ = try secure.scrubbed(sign, .{ &key, "data" });
+    try std.testing.expect(!isBelow(&seed));
+}
+
+/// Whether a piece of `seed` is where the functions that the caller called had their variables.
+noinline fn isBelow(seed: *const [seed_length]u8) bool {
+    // `scrubbed` wrote to all of it just now, so it is there to read.
+    const len = 480 << 10;
+    const below: [*]const volatile u8 = @ptrFromInt(@frameAddress() - len);
+    for (0..len - 8) |i| {
+        for ([_]usize{ 0, 24, 32, 56 }) |at| {
+            for (seed[at..][0..8], 0..) |byte, j| {
+                if (below[i + j] != byte) break;
+            } else return true;
+        }
+    }
+    return false;
 }
 
 test "both halves must be good" {

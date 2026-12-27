@@ -2102,6 +2102,88 @@ test "a connection that does not log in in time is cut off" {
     try testing.expect(std.mem.startsWith(u8, got, "SSH-2.0-termancy\r\n"));
 }
 
+/// What an `Audit` was told, one word each.
+const Told = struct {
+    lock: Io.Mutex = .init,
+    text: std.ArrayList(u8) = .empty,
+
+    fn record(context: ?*anyopaque, io: Io, entry: *const Server.Audit.Entry) void {
+        const t: *Told = @ptrCast(@alignCast(context.?));
+        t.lock.lockUncancelable(io);
+        defer t.lock.unlock(io);
+        var buffer: [128]u8 = undefined;
+        const line = switch (entry.what) {
+            .turned_away => "turned_away;",
+            .refused, .accepted => |method| std.fmt.bufPrint(&buffer, "{t} {s} {t};", .{
+                entry.what, entry.user, method,
+            }) catch unreachable,
+            .left => |err| std.fmt.bufPrint(&buffer, "left {s} {t};", .{ entry.user, err }) catch
+                unreachable,
+            .started, .ended => |run| std.fmt.bufPrint(&buffer, "{t} {s} {s};", .{
+                entry.what, entry.user, run.command orelse "a shell",
+            }) catch unreachable,
+        };
+        t.text.appendSlice(testing.allocator, line) catch unreachable;
+    }
+
+    /// Until the last it was told is `wanted`.
+    fn waitFor(t: *Told, wanted: []const u8) !void {
+        for (0..500) |_| {
+            t.lock.lockUncancelable(testing.io);
+            const is_there = std.mem.endsWith(u8, t.text.items, wanted);
+            t.lock.unlock(testing.io);
+            if (is_there) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        try testing.expectEqualStrings(wanted, t.text.items);
+    }
+};
+
+fn onlyAnn(_: ?*anyopaque, user: []const u8, password: []const u8) bool {
+    return std.mem.eql(u8, user, "ann") and std.mem.eql(u8, password, "right");
+}
+
+test "the audit hears of logins, commands, and those turned away" {
+    var told: Told = .{};
+    defer told.text.deinit(testing.allocator);
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .password = onlyAnn,
+            .max_connections_each = 1,
+            .audit = .{ .context = &told, .record = Told.record },
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const wrong = f.connect(.{ .user = "bob", .password = "right", .verify_host_key = trust });
+    try testing.expect(std.meta.isError(wrong));
+    try told.waitFor("refused bob password;left bob Disconnected;");
+    // The place is free a moment after the entry.
+    const client = for (0..200) |_| {
+        break f.connect(.{ .user = "ann", .password = "right", .verify_host_key = trust }) catch {
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+            continue;
+        };
+    } else return error.TestUnexpectedResult;
+    {
+        defer client.close();
+        const s = try client.session();
+        defer s.close();
+        try s.exec("hi");
+        while (true) switch (try s.read(.none)) {
+            .closed => break,
+            else => {},
+        };
+        // A second from the same address, though there are places left.
+        const second = f.connect(.{ .user = "ann", .verify_host_key = trust });
+        try testing.expect(std.meta.isError(second));
+    }
+    try told.waitFor("accepted ann password;started ann hi;ended ann hi;turned_away;");
+}
+
 test "connections past max_connections are turned away" {
     var f: Fixture = .{
         .config = .{

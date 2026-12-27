@@ -307,10 +307,7 @@ pub const command = cli.command(.{
 });
 
 fn readFile(ctx: *cli.Context, path: []const u8) ![]u8 {
-    return Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
-    };
+    return ctx.readInput(path, 16 << 20);
 }
 
 fn readKeyFile(ctx: *cli.Context, path: []const u8) ![]u8 {
@@ -390,6 +387,23 @@ fn unlock(
     return error.WrongPassphrase;
 }
 
+/// Asks for the passphrase of a key about to be made, twice; empty for none. Wipe it.
+fn newPassphrase(ctx: *cli.Context, path: []const u8) ![]u8 {
+    try ctx.err.print("Passphrase for the new key {s} (empty for none): ", .{path});
+    // Copied: the next line typed goes where this one is.
+    const line = try readHidden(ctx) orelse return ctx.fail("no key made", .{});
+    const first = try ctx.arena.dupe(u8, line);
+    errdefer std.crypto.secureZero(u8, first);
+    std.crypto.secureZero(u8, line);
+    if (first.len == 0) return first;
+    try ctx.err.writeAll("The same again: ");
+    const second = try readHidden(ctx) orelse return ctx.fail("no key made", .{});
+    defer std.crypto.secureZero(u8, second);
+    if (!sys.security.secure.eql(first, second))
+        return ctx.fail("the two are not the same: no key made", .{});
+    return first;
+}
+
 pub fn canAsk(ctx: *const cli.Context) bool {
     return ctx.interactive and ctx.in != null and ctx.terminal != null;
 }
@@ -464,6 +478,10 @@ fn writePair(
         return ctx.fail("{s}: {s}", .{ pub_path, @errorName(err) });
     var fp: [50]u8 = undefined;
     const line = public.written()[0 .. public.written().len - 1];
+    if (passphrase.len == 0) ctx.warn(
+        "{s} is not encrypted: whoever can read it can use it ($TERMANCY_PASSPHRASE encrypts it)",
+        .{path},
+    );
     try ctx.out.print("{s}\n{s} {s}\n", .{ line, public_key.fingerprint(&fp), path });
 }
 
@@ -482,18 +500,29 @@ fn keygen(ctx: *cli.Context, flags: KeygenFlags) !void {
         const host = hostName(ctx, &host_buffer);
         break :comment try std.fmt.allocPrint(ctx.arena, "{s}@{s}", .{ user, host });
     };
+    const path = flags.file orelse switch (flags.type) {
+        .ed25519 => "id_ed25519",
+        .@"mldsa44-ed25519" => "id_mldsa44_ed25519",
+    };
+    const passphrase = if (flags.passphrase.len > 0 or !canAsk(ctx))
+        flags.passphrase
+    else asked: {
+        // Before the questions, not after them.
+        if (!flags.force) if (Io.Dir.cwd().access(ctx.io, path, .{})) |_|
+            return ctx.fail("{s} exists (--force replaces it)", .{path})
+        else |_| {};
+        break :asked try newPassphrase(ctx, path);
+    };
+    defer if (flags.passphrase.len == 0) std.crypto.secureZero(u8, @constCast(passphrase));
     try writePair(
         ctx,
         switch (flags.type) {
             .ed25519 => .{ .ed25519 = .generate(ctx.io) },
             .@"mldsa44-ed25519" => .{ .mldsa44_ed25519 = .generate(ctx.io) },
         },
-        flags.file orelse switch (flags.type) {
-            .ed25519 => "id_ed25519",
-            .@"mldsa44-ed25519" => "id_mldsa44_ed25519",
-        },
+        path,
         comment,
-        flags.passphrase,
+        passphrase,
         flags.rounds,
         flags.force,
     );
@@ -509,7 +538,7 @@ fn fingerprint(ctx: *cli.Context, flags: FileFlags) !void {
             const blob = kp.publicBlob();
             const key = keys.PublicKey.parse(&blob) catch unreachable;
             try ctx.out.print("{s} {f} ({s})\n", .{
-                key.fingerprint(&fp), Plain{ .text = comment }, path,
+                key.fingerprint(&fp), sys.plain.shown(comment, .{}), path,
             });
             continue;
         }
@@ -517,7 +546,7 @@ fn fingerprint(ctx: *cli.Context, flags: FileFlags) !void {
         if (list.len == 0) return ctx.fail("{s}: no public keys", .{path});
         for (list) |entry| try ctx.out.print("{s} {f} ({s})\n", .{
             entry.key.fingerprint(&fp),
-            Plain{ .text = entry.comment },
+            sys.plain.shown(entry.comment, .{}),
             entry.key.algorithm(),
         });
     }
@@ -536,11 +565,8 @@ fn melt(ctx: *cli.Context, flags: FileFlags) !void {
 }
 
 fn restore(ctx: *cli.Context, flags: RestoreFlags) !void {
-    const stdin = Io.File.stdin();
-    var buffer: [1024]u8 = undefined;
-    var reader = stdin.readerStreaming(ctx.io, &buffer);
-    const words = reader.interface.allocRemaining(ctx.arena, .limited(4096)) catch |err|
-        return ctx.fail("standard input: {s}", .{@errorName(err)});
+    const words = try ctx.readInput("-", 4096);
+    defer std.crypto.secureZero(u8, words);
     var seed: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
     mnemonic.decode(words, &seed) catch |err| return ctx.fail("{s}", .{switch (err) {
@@ -610,7 +636,7 @@ fn verify(ctx: *cli.Context, flags: VerifyFlags) !void {
                 continue;
             };
             try ctx.out.print("good signature by {f} ({s})\n", .{
-                Plain{ .text = signer_line.principals },
+                sys.plain.shown(signer_line.principals, .{}),
                 key.fingerprint(&fp),
             });
             return;
@@ -1093,10 +1119,10 @@ const Asker = struct {
         const a: *Asker = @ptrCast(@alignCast(context.?));
         const out = a.ctx.err;
         for ([_][]const u8{ challenge.name, challenge.instruction }) |text|
-            if (text.len > 0) try out.print("{f}\n", .{Plain{ .text = text }});
+            if (text.len > 0) try out.print("{f}\n", .{sys.plain.shown(text, .{})});
         for (challenge.prompts) |p| {
             // Who asks, as ssh says it: the rest is the server's text.
-            try out.print("({s}@{s}) {f}", .{ a.user, a.host, Plain{ .text = p.text } });
+            try out.print("({s}@{s}) {f}", .{ a.user, a.host, sys.plain.shown(p.text, .{}) });
             try out.flush();
             const line = (if (p.echo)
                 try a.ctx.in.?.takeDelimiter('\n')
@@ -1107,55 +1133,6 @@ const Asker = struct {
         }
     }
 };
-
-/// Untrusted text for a terminal: its line breaks and tabs, and no other control character
-/// (C0, DEL, and C1, whose bytes start escape sequences), nor marks that reorder what is
-/// shown. Bytes that are not UTF-8 become `?`.
-const Plain = struct {
-    text: []const u8,
-
-    pub fn format(p: Plain, w: *Io.Writer) Io.Writer.Error!void {
-        var i: usize = 0;
-        while (i < p.text.len) {
-            const len = std.unicode.utf8ByteSequenceLength(p.text[i]) catch 0;
-            const bytes = p.text[i..@min(i + len, p.text.len)];
-            const decoded = if (len > 0 and bytes.len == len)
-                std.unicode.utf8Decode(bytes) catch null
-            else
-                null;
-            const c = decoded orelse {
-                // Only the first byte is known to be wrong.
-                i += 1;
-                try w.writeByte('?');
-                continue;
-            };
-            i += len;
-            switch (c) {
-                '\n', '\t' => {},
-                0...8, 11...0x1f, 0x7f...0x9f => continue,
-                0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => continue,
-                else => {},
-            }
-            try w.writeAll(bytes);
-        }
-    }
-};
-
-test Plain {
-    for ([_][2][]const u8{
-        .{ "Password: ", "Password: " },
-        .{ "a\tb\r\nc\n", "a\tb\nc\n" },
-        .{ "\x1b[2J\x1b]0;x\x07red\x08\x7f", "[2J]0;xred" },
-        .{ "\xc2\x9b2J\x9b2J", "2J?2J" },
-        .{ "caf\xc3\xa9 \xe2\x80\xaex \xc3", "caf\xc3\xa9 x ?" },
-        .{ "\xff\xe2\x1b[0m", "??[0m" },
-        .{ "\xf0\x9f\x98", "???" },
-    }) |case| {
-        var buffer: [64]u8 = undefined;
-        const got = try std.fmt.bufPrint(&buffer, "{f}", .{Plain{ .text = case[0] }});
-        try std.testing.expectEqualStrings(case[1], got);
-    }
-}
 
 /// `readPrivate` for a key that may be done without.
 fn tryPrivate(

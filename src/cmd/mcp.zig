@@ -275,15 +275,7 @@ const Call = struct { tool: []const u8, arguments: []const u8 };
 
 fn runCall(ctx: *cli.Context, flags: Flags) !void {
     var arguments: []const u8 = if (ctx.args.len > 1) ctx.args[1] else "{}";
-    if (std.mem.eql(u8, arguments, "-")) {
-        var buffer: [4096]u8 = undefined;
-        var in = std.Io.File.stdin().readerStreaming(ctx.io, &buffer);
-        arguments = in.interface.allocRemaining(ctx.arena, .limited(16 << 20)) catch |err|
-            switch (err) {
-                error.ReadFailed => return in.err.?,
-                else => |e| return e,
-            };
-    }
+    if (std.mem.eql(u8, arguments, "-")) arguments = try ctx.readInput("-", 16 << 20);
     return with(ctx, flags, Call{ .tool = ctx.args[0], .arguments = arguments }, callTool);
 }
 

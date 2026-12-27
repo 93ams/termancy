@@ -137,7 +137,7 @@ pub fn items(ctx: *cli.Context, input: Input) ![]const []const u8 {
 pub fn stdinItems(ctx: *cli.Context, input: Input) !?[]const []const u8 {
     const delimiter = try unescape(ctx.arena, input.delimiter);
     if (delimiter.len == 0) return ctx.usageError("--input-delimiter must not be empty", .{});
-    var text = try readStdin(ctx) orelse return null;
+    var text: []const u8 = try ctx.readPiped(max_input) orelse return null;
     if (input.strip_ansi) text = try stripAnsi(ctx.arena, text);
     return try split(ctx.arena, text, delimiter);
 }
@@ -191,17 +191,8 @@ pub fn writeJoined(
     try w.writeByte('\n');
 }
 
-/// All of standard input, or null when it is a terminal.
-pub fn readStdin(ctx: *cli.Context) !?[]const u8 {
-    const stdin = Io.File.stdin();
-    if (try stdin.isTty(ctx.io)) return null;
-    var buffer: [4096]u8 = undefined;
-    var reader = stdin.readerStreaming(ctx.io, &buffer);
-    return reader.interface.allocRemaining(ctx.arena, .unlimited) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => |e| ctx.fail("standard input: {s}", .{@errorName(e)}),
-    };
-}
+/// The most text taken from a file or standard input.
+pub const max_input = @import("../explain.zig").max_input;
 
 /// What `style` and `format` work on: the arguments joined by line breaks, or else standard
 /// input without its final line breaks and, with `strip_ansi` (`--strip-ansi`), its escape
@@ -209,7 +200,7 @@ pub fn readStdin(ctx: *cli.Context) !?[]const u8 {
 /// terminal.
 pub fn inputText(ctx: *cli.Context, strip_ansi: bool) ![]const u8 {
     if (ctx.args.len > 0) return std.mem.join(ctx.arena, "\n", ctx.args);
-    const input = try readStdin(ctx) orelse
+    const input = try ctx.readPiped(max_input) orelse
         return ctx.usageError("no text: give it as arguments or on standard input", .{});
     const trimmed = std.mem.trimEnd(u8, input, "\n");
     return if (strip_ansi) stripAnsi(ctx.arena, trimmed) else trimmed;

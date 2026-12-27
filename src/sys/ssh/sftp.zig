@@ -3,7 +3,9 @@
 //! is `SftpClient`. The client
 //! sees `Config.root` as `/`, as under sshd's `ChrootDirectory`: `..` stops at the root,
 //! `REALPATH` answers with paths under `/`, and a path whose symbolic links lead outside
-//! the root is refused (`sandbox.Policy`). Symbolic links are neither read nor made
+//! the root is refused. What a path leads to is opened one directory at a time without following
+//! links, so that one put there after the check is refused too; Windows has a moment between the
+//! two. Symbolic links are neither read nor made
 //! (`READLINK` and `SYMLINK` are unsupported), so a client cannot plant one.
 //!
 //! Requests: `OPEN`, `CLOSE`, `READ`, `WRITE`, `STAT`, `LSTAT`, `FSTAT`, `SETSTAT`,
@@ -100,12 +102,17 @@ const dir_batch = 64;
 /// What the server is told to send and receive: a session's channel, or anything with
 /// the same `next` and `write`.
 pub fn serve(gpa: Allocator, io: Io, session: anytype, config: Config) !void {
+    var given_buffer: [sandbox.max_path_bytes]u8 = undefined;
+    const given_len = try Io.Dir.cwd().realPathFile(io, config.root, &given_buffer);
     var root_buffer: [sandbox.max_path_bytes]u8 = undefined;
-    const root_len = try Io.Dir.cwd().realPathFile(io, config.root, &root_buffer);
+    const root = try sandbox.canonical(io, .cwd(), given_buffer[0..given_len], &root_buffer);
+    const root_dir = try Io.Dir.cwd().openDir(io, root, .{});
+    defer root_dir.close(io);
     var s: State = .{
         .gpa = gpa,
         .io = io,
-        .root = root_buffer[0..root_len],
+        .root = root,
+        .root_dir = root_dir,
         .read_only = config.read_only,
         .out = .init(gpa),
     };
@@ -135,7 +142,7 @@ pub fn serve(gpa: Allocator, io: Io, session: anytype, config: Config) !void {
 
 const Handle = union(enum) {
     file: struct { file: Io.File, append: bool },
-    dir: struct { dir: Io.Dir, it: Io.Dir.Iterator, path: []u8 },
+    dir: struct { dir: Io.Dir, it: Io.Dir.Iterator },
 };
 
 const State = struct {
@@ -143,6 +150,7 @@ const State = struct {
     io: Io,
     /// The root, canonical.
     root: []const u8,
+    root_dir: Io.Dir,
     read_only: bool,
     handles: [max_handles]?Handle = @splat(null),
     /// The answer being built: its length, then its body.
@@ -156,10 +164,7 @@ const State = struct {
     fn closeHandle(s: *State, h: *Handle) void {
         switch (h.*) {
             .file => |f| f.file.close(s.io),
-            .dir => |*d| {
-                d.dir.close(s.io);
-                s.gpa.free(d.path);
-            },
+            .dir => |d| d.dir.close(s.io),
         }
     }
 
@@ -190,31 +195,16 @@ const State = struct {
         if (changes and s.read_only) return error.ReadOnly;
         switch (kind) {
             fxp.open => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
+                const path = try s.resolve(try r.string(), .target);
+                defer path.close(s);
                 const flags = try r.int();
                 const attrs = try readAttrs(r);
                 const changing = open_flags.write | open_flags.append | open_flags.creat |
                     open_flags.trunc;
                 if (s.read_only and flags & changing != 0) return error.ReadOnly;
-                const read = flags & open_flags.read != 0;
-                const write = flags & (open_flags.write | open_flags.append) != 0;
-                const file = if (flags & open_flags.creat != 0)
-                    try Io.Dir.cwd().createFile(s.io, path.host, .{
-                        .read = read,
-                        .truncate = flags & open_flags.trunc != 0,
-                        .exclusive = flags & open_flags.excl != 0,
-                        .permissions = attrs.permissions orelse .default_file,
-                    })
-                else
-                    try Io.Dir.cwd().openFile(s.io, path.host, .{
-                        .mode = if (read and write)
-                            .read_write
-                        else if (write) .write_only else .read_only,
-                    });
+                const file = try openFile(s.io, path, flags, attrs);
                 errdefer file.close(s.io);
-                if (flags & open_flags.trunc != 0 and flags & open_flags.creat == 0)
-                    try file.setLength(s.io, 0);
+                if (flags & open_flags.trunc != 0) try file.setLength(s.io, 0);
                 try s.sendHandle(id, .{ .file = .{
                     .file = file,
                     .append = flags & open_flags.append != 0,
@@ -252,11 +242,10 @@ const State = struct {
                 try s.status(id, .ok, "");
             },
             fxp.stat, fxp.lstat => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
-                const st = try Io.Dir.cwd().statFile(s.io, path.host, .{
-                    .follow_symlinks = kind == fxp.stat,
-                });
+                const how: Last = if (kind == fxp.stat) .target else .itself;
+                const path = try s.resolve(try r.string(), how);
+                defer path.close(s);
+                const st = try path.dir.statFile(s.io, path.name(), .{ .follow_symlinks = false });
                 try s.sendAttrs(id, st);
             },
             fxp.fstat => {
@@ -268,14 +257,19 @@ const State = struct {
                 try s.sendAttrs(id, st);
             },
             fxp.setstat => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
+                const path = try s.resolve(try r.string(), .target);
+                defer path.close(s);
                 const attrs = try readAttrs(r);
-                if (attrs.permissions) |p|
-                    try Io.Dir.cwd().setFilePermissions(s.io, path.host, p, .{});
+                if (attrs.permissions) |p| try path.dir.setFilePermissions(
+                    s.io,
+                    path.name(),
+                    p,
+                    .{ .follow_symlinks = false },
+                );
                 if (attrs.size != null or attrs.times != null) {
-                    const file = try Io.Dir.cwd().openFile(s.io, path.host, .{
+                    const file = try path.dir.openFile(s.io, path.name(), .{
                         .mode = .write_only,
+                        .follow_symlinks = false,
                     });
                     defer file.close(s.io);
                     try setFile(s.io, file, attrs, false);
@@ -288,35 +282,37 @@ const State = struct {
                 try s.status(id, .ok, "");
             },
             fxp.opendir => {
-                const path = try s.resolve(try r.string());
-                errdefer s.gpa.free(path.host);
-                const dir = try Io.Dir.cwd().openDir(s.io, path.host, .{ .iterate = true });
+                const path = try s.resolve(try r.string(), .target);
+                defer path.close(s);
+                const dir = try path.dir.openDir(s.io, path.name(), .{
+                    .iterate = true,
+                    .follow_symlinks = false,
+                });
                 errdefer dir.close(s.io);
-                try s.sendHandle(id, .{ .dir = .{
-                    .dir = dir,
-                    .it = dir.iterate(),
-                    .path = path.host,
-                } });
+                try s.sendHandle(id, .{ .dir = .{ .dir = dir, .it = dir.iterate() } });
             },
             fxp.readdir => try s.readdir(id, try r.string()),
             fxp.remove => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
-                try Io.Dir.cwd().deleteFile(s.io, path.host);
+                const path = try s.resolve(try r.string(), .itself);
+                defer path.close(s);
+                try path.refuseRoot();
+                try path.dir.deleteFile(s.io, path.name());
                 try s.status(id, .ok, "");
             },
             fxp.mkdir => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
+                const path = try s.resolve(try r.string(), .itself);
+                defer path.close(s);
+                try path.refuseRoot();
                 const attrs = try readAttrs(r);
-                try Io.Dir.cwd().createDir(s.io, path.host, attrs.permissions orelse .default_dir);
+                const permissions: Io.File.Permissions = attrs.permissions orelse .default_dir;
+                try path.dir.createDir(s.io, path.name(), permissions);
                 try s.status(id, .ok, "");
             },
             fxp.rmdir => {
-                const path = try s.resolve(try r.string());
-                defer s.gpa.free(path.host);
-                if (path.virtual_len == 1) return error.AccessDenied; // the root itself
-                try Io.Dir.cwd().deleteDir(s.io, path.host);
+                const path = try s.resolve(try r.string(), .itself);
+                defer path.close(s);
+                try path.refuseRoot();
+                try path.dir.deleteDir(s.io, path.name());
                 try s.status(id, .ok, "");
             },
             fxp.realpath => {
@@ -334,43 +330,88 @@ const State = struct {
                 const replace = kind == fxp.extended;
                 if (replace and !std.mem.eql(u8, try r.string(), posix_rename))
                     return s.status(id, .op_unsupported, "not supported");
-                const from = try s.resolve(try r.string());
-                defer s.gpa.free(from.host);
-                const to = try s.resolve(try r.string());
-                defer s.gpa.free(to.host);
+                const from = try s.resolve(try r.string(), .itself);
+                defer from.close(s);
+                const to = try s.resolve(try r.string(), .itself);
+                defer to.close(s);
+                try from.refuseRoot();
+                try to.refuseRoot();
                 // Version 3 renames never replace; the extension does.
                 if (!replace) {
-                    if (Io.Dir.cwd().statFile(s.io, to.host, .{ .follow_symlinks = false })) |_| {
+                    if (to.dir.statFile(s.io, to.name(), .{ .follow_symlinks = false })) |_| {
                         return error.PathAlreadyExists;
                     } else |err| if (err != error.FileNotFound) return err;
                 }
-                try Io.Dir.rename(.cwd(), from.host, .cwd(), to.host, s.io);
+                try from.dir.rename(from.name(), to.dir, to.name(), s.io);
                 try s.status(id, .ok, "");
             },
             else => try s.status(id, .op_unsupported, "not supported"),
         }
     }
 
-    const Resolved = struct {
-        /// The path on this system; caller frees.
-        host: []u8,
-        /// The length of the client's view of it (1 for the root).
-        virtual_len: usize,
-    };
+    /// What a path whose last part is a symbolic link means.
+    const Last = enum { target, itself };
 
-    /// The client's `path` as a path on this system, inside the root.
-    fn resolve(s: *State, path: []const u8) !Resolved {
+    /// The client's `path`, inside the root: the directory that holds it, open, and its name
+    /// there, which must not be followed. No link is followed on the way to either, so one that
+    /// another program puts there after the check leads to an error, not outside.
+    fn resolve(s: *State, path: []const u8, last: Last) !Resolved {
         var buffer: [sandbox.max_path_bytes]u8 = undefined;
         const virtual = try normalize(path, &buffer);
-        const host = try std.fmt.allocPrint(s.gpa, "{s}{s}", .{
-            s.root,
-            if (virtual.len == 1) "" else virtual,
-        });
-        errdefer s.gpa.free(host);
+        var host_buffer: [sandbox.max_path_bytes]u8 = undefined;
+        const host = std.fmt.bufPrint(&host_buffer, "{s}{s}", .{ s.root, virtual }) catch
+            return error.NameTooLong;
         const policy: sandbox.Policy = .{ .roots = &.{s.root} };
         policy.check(s.io, .cwd(), host) catch return error.AccessDenied;
-        return .{ .host = host, .virtual_len = virtual.len };
+
+        const part = if (last == .itself) std.fs.path.dirnamePosix(virtual) orelse "" else virtual;
+        const wanted = host[0 .. s.root.len + part.len];
+        var real_buffer: [sandbox.max_path_bytes]u8 = undefined;
+        const real = sandbox.canonical(s.io, .cwd(), wanted, &real_buffer) catch
+            return error.AccessDenied;
+        if (!std.mem.startsWith(u8, real, s.root)) return error.AccessDenied;
+        const inside = std.mem.trimStart(u8, real[s.root.len..], "/");
+
+        var found: Resolved = .{ .dir = s.root_dir };
+        errdefer found.close(s);
+        var rest = inside;
+        if (last == .target) {
+            const base = std.fs.path.basenamePosix(inside);
+            rest = inside[0 .. inside.len - base.len];
+            try found.setName(base);
+        } else try found.setName(std.fs.path.basenamePosix(virtual));
+        var it = std.mem.tokenizeScalar(u8, rest, '/');
+        while (it.next()) |name| {
+            const next = try found.dir.openDir(s.io, name, .{ .follow_symlinks = false });
+            found.close(s);
+            found.dir = next;
+        }
+        return found;
     }
+
+    const Resolved = struct {
+        dir: Io.Dir,
+        name_buffer: [Io.Dir.max_name_bytes]u8 = undefined,
+        name_len: usize = 0,
+
+        fn setName(p: *Resolved, text: []const u8) error{NameTooLong}!void {
+            if (text.len > p.name_buffer.len) return error.NameTooLong;
+            @memcpy(p.name_buffer[0..text.len], text);
+            p.name_len = text.len;
+        }
+
+        fn name(p: *const Resolved) []const u8 {
+            return if (p.name_len == 0) "." else p.name_buffer[0..p.name_len];
+        }
+
+        fn refuseRoot(p: *const Resolved) error{AccessDenied}!void {
+            if (p.name_len == 0) return error.AccessDenied;
+        }
+
+        fn close(p: *const Resolved, s: *State) void {
+            if (p.dir.handle != s.root_dir.handle) p.dir.close(s.io);
+        }
+    };
 
     /// Starts an answer of `kind`: its length (set by `end`) and type.
     fn begin(s: *State, kind: u8) !*wire.Builder {
@@ -529,6 +570,35 @@ fn readAttrs(r: *wire.Reader) wire.Error!Attrs {
         }
     }
     return a;
+}
+
+/// Opens, or makes, what `path` names as `flags` ask. It is not emptied.
+fn openFile(io: Io, path: State.Resolved, flags: u32, attrs: Attrs) !Io.File {
+    const read = flags & open_flags.read != 0;
+    const writing = open_flags.write | open_flags.append | open_flags.trunc;
+    const options: Io.Dir.OpenFileOptions = .{
+        .mode = if (flags & writing == 0)
+            .read_only
+        else if (read) .read_write else .write_only,
+        .follow_symlinks = false,
+    };
+    if (flags & open_flags.creat == 0) return path.dir.openFile(io, path.name(), options);
+    // Creating follows a link unless it is exclusive. So one or the other, and again for a
+    // file that comes or goes in between.
+    for (0..8) |_| {
+        return path.dir.createFile(io, path.name(), .{
+            .read = read,
+            .exclusive = true,
+            .permissions = attrs.permissions orelse .default_file,
+        }) catch |err| {
+            if (err != error.PathAlreadyExists or flags & open_flags.excl != 0) return err;
+            return path.dir.openFile(io, path.name(), options) catch |again| switch (again) {
+                error.FileNotFound => continue,
+                else => |e| return e,
+            };
+        };
+    }
+    return error.FileNotFound;
 }
 
 fn setFile(io: Io, f: Io.File, a: Attrs, permissions: bool) !void {
@@ -832,6 +902,87 @@ test "a packet split across messages, and one too long" {
     var long: Split = .{ .parts = &.{&.{ 0x7f, 0, 0, 0 }} };
     defer long.output.deinit(gpa);
     try testing.expectError(error.ProtocolError, serve(gpa, testing.io, &long, .{ .root = root }));
+}
+
+/// An `Io` in which another program puts a link out of the root where a directory was, after the
+/// server looked at the path and before it uses it.
+const Swapping = struct {
+    vtable: Io.VTable,
+    var root: Io.Dir = undefined;
+    var armed: bool = undefined;
+
+    fn init(dir: Io.Dir) Swapping {
+        root = dir;
+        armed = true;
+        var vtable = testing.io.vtable.*;
+        vtable.dirOpenDir = openDir;
+        return .{ .vtable = vtable };
+    }
+
+    fn openDir(_: ?*anyopaque, dir: Io.Dir, path: []const u8, options: Io.Dir.OpenOptions) Io.Dir.OpenError!Io.Dir {
+        const io = testing.io;
+        if (armed and std.mem.eql(u8, path, "d")) {
+            armed = false;
+            root.rename("root/d", root, "root/was", io) catch unreachable;
+            root.symLink(io, "../outside", "root/d", .{}) catch unreachable;
+        }
+        return io.vtable.dirOpenDir(io.userdata, dir, path, options);
+    }
+};
+
+test "a directory swapped for a link out of the root after the check leads nowhere" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const create = open_flags.write | open_flags.creat | open_flags.trunc;
+    const Case = struct { u8, []const []const u8 };
+    const path = try str("/d/f");
+    defer gpa.free(path);
+    const other = try str("/f");
+    defer gpa.free(other);
+    const new = try str("/d/new");
+    defer gpa.free(new);
+    const empty = try str("/d/empty");
+    defer gpa.free(empty);
+    for ([_]Case{
+        .{ fxp.open, &.{ path, &u32be(open_flags.read), &u32be(0) } },
+        .{ fxp.open, &.{ path, &u32be(create), &u32be(0) } },
+        .{ fxp.stat, &.{path} },
+        .{ fxp.lstat, &.{path} },
+        .{ fxp.setstat, &.{ path, &u32be(attr_permissions), &u32be(0o600) } },
+        .{ fxp.opendir, &.{path} },
+        .{ fxp.remove, &.{path} },
+        .{ fxp.rename, &.{ path, other } },
+        .{ fxp.rename, &.{ other, new } },
+        .{ fxp.mkdir, &.{ new, &u32be(0) } },
+        .{ fxp.rmdir, &.{empty} },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        for ([_][]const u8{ "root", "root/d", "root/d/empty", "outside", "outside/empty" }) |name|
+            try tmp.dir.createDir(testing.io, name, .default_dir);
+        for ([_][]const u8{ "root/f", "root/d/f", "outside/f" }) |name|
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "kept" });
+        var root_buffer: [sandbox.max_path_bytes]u8 = undefined;
+        const root = root_buffer[0..try tmp.dir.realPathFile(testing.io, "root", &root_buffer)];
+        var q: Requests = .{};
+        defer q.b.deinit();
+        try q.add(case[0], case[1]);
+        var session: FakeSession = .{ .input = q.b.bytes() };
+        defer session.output.deinit(gpa);
+        const swapping: Swapping = .init(tmp.dir);
+        const io: Io = .{ .userdata = testing.io.userdata, .vtable = &swapping.vtable };
+        try serve(gpa, io, &session, .{ .root = root });
+        try testing.expect(!Swapping.armed);
+        const got = try answers(session.output.items);
+        defer gpa.free(got);
+        try testing.expectEqual(fxp.status, got[0].kind);
+        try testing.expect(got[0].code != 0);
+        var buffer: [8]u8 = undefined;
+        const kept = try tmp.dir.readFile(testing.io, "outside/f", &buffer);
+        try testing.expectEqualStrings("kept", kept);
+        try tmp.dir.access(testing.io, "outside/empty", .{});
+        try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "outside/new", .{}));
+    }
 }
 
 test "a dangling symbolic link out of the root is not followed to make a file" {

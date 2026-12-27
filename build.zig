@@ -427,10 +427,14 @@ const Modules = struct {
     /// `src/replace`: a user's file replaced whole, shared by the same four as `watch`
     /// (`sys.files.replace`).
     replace: *std.Build.Module,
+    /// `src/plain`: somebody else's text made fit for a terminal, shared by `term`, `cfg`, and
+    /// `sys` (`term.plain`, `sys.plain`).
+    plain: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 4]*std.Build.Module {
-        return m.libs ++ [_]*std.Build.Module{ m.watch, m.proctree, m.replace, m.termancy };
+    fn all(m: Modules) [libraries.len + 5]*std.Build.Module {
+        return m.libs ++
+            [_]*std.Build.Module{ m.watch, m.proctree, m.replace, m.plain, m.termancy };
     }
 };
 
@@ -479,6 +483,12 @@ fn importsFiles(comptime name: []const u8) bool {
         std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
 }
 
+/// The libraries that import `plain`.
+fn importsPlain(comptime name: []const u8) bool {
+    return comptime std.mem.eql(u8, name, "term") or std.mem.eql(u8, name, "cfg") or
+        std.mem.eql(u8, name, "sys");
+}
+
 /// The libraries that import `proctree`.
 fn importsProctree(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "cli") or std.mem.eql(u8, name, "tui") or
@@ -511,6 +521,11 @@ fn modules(
         .target = target,
         .optimize = optimize,
     });
+    const plain = b.createModule(.{
+        .root_source_file = b.path("src/plain/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -526,6 +541,7 @@ fn modules(
             lib.*.addImport("replace", replace);
         }
         if (importsProctree(name)) lib.*.addImport("proctree", proctree);
+        if (importsPlain(name)) lib.*.addImport("plain", plain);
         import.* = .{ .name = name, .module = lib.* };
     }
     const termancy = b.createModule(.{
@@ -540,6 +556,7 @@ fn modules(
         .watch = watch,
         .proctree = proctree,
         .replace = replace,
+        .plain = plain,
         .termancy = termancy,
     };
 }
@@ -628,18 +645,20 @@ pub fn build(b: *std.Build) void {
     const fuzz = b.step("fuzz", "Fuzz the parsers of untrusted input (--fuzz, or --fuzz=100K)");
     var program_fuzz: [2]*std.Build.Module = undefined;
     const program_roots = [_][]const u8{ "src/cmd/record/fuzz.zig", "src/cmd/trace/fuzz.zig" };
+    const safe = modules(b, target, .ReleaseSafe, false, build_options);
     for (program_roots, &program_fuzz) |path, *module| {
         var root: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(path),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "sys", .module = host.libs[library("sys")] }},
         };
         const tests = b.addTest(.{ .root_module = b.createModule(root) });
         unit.dependOn(&b.addRunArtifact(tests).step);
         root.optimize = .ReleaseSafe;
+        root.imports = &.{.{ .name = "sys", .module = safe.libs[library("sys")] }};
         module.* = b.createModule(root);
     }
-    const safe = modules(b, target, .ReleaseSafe, false, build_options);
     const mcp_tests = b.addTest(.{ .root_module = cliFuzz(b, host, target, optimize) });
     unit.dependOn(&b.addRunArtifact(mcp_tests).step);
     const generate_tests = b.addTest(.{ .root_module = generateFuzz(b, host, target, optimize) });

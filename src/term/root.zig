@@ -64,6 +64,8 @@ pub const graphics = @import("graphics.zig");
 pub const golden = @import("golden.zig");
 pub const diff = @import("diff.zig");
 pub const Buffer = @import("Buffer.zig");
+/// Somebody else's text, made fit for a terminal.
+pub const plain = @import("plain");
 pub const zone = @import("zone.zig");
 pub const wrap_mark = @import("wrap_mark.zig");
 pub const Renderer = @import("Renderer.zig");

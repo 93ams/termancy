@@ -92,6 +92,8 @@ pub const Config = struct {
     max_auth_tries: u8 = 6,
     /// Connections at once; more are turned away.
     max_connections: usize = 256,
+    /// Of those, the ones from one address (for IPv6, one /64), logged in or not.
+    max_connections_each: usize = 64,
     /// Of those, the ones that have not logged in yet, which cost whoever makes them nothing
     /// (as sshd's `MaxStartups`).
     max_logging_in: usize = 100,
@@ -108,6 +110,49 @@ pub const Config = struct {
     /// The key exchanges to agree to, best first; `&transport.post_quantum_kex` turns away
     /// clients without one that a quantum computer does not break.
     kex_algorithms: []const []const u8 = &transport.kex_algorithms,
+    /// Told who was let in, who was not, and what they ran.
+    audit: ?Audit = null,
+};
+
+/// What becomes of each connection, for a log.
+pub const Audit = struct {
+    context: ?*anyopaque = null,
+    /// Called from the connections' tasks, several at once. The entry's texts are the client's,
+    /// and valid until this returns.
+    record: *const fn (context: ?*anyopaque, io: Io, entry: *const Entry) void,
+
+    pub const Entry = struct {
+        remote: Io.net.IpAddress,
+        /// Whom they log in as, or tried to; empty as long as they have not said.
+        user: []const u8 = "",
+        what: What,
+    };
+
+    pub const What = union(enum) {
+        /// There are too many connections, in all or from there.
+        turned_away,
+        /// A login that failed; the connection may try others. Clients offer one key after
+        /// another, so one of these comes before many a login that is accepted.
+        refused: Method,
+        accepted: Method,
+        /// Gone without having logged in, and why.
+        left: anyerror,
+        started: Run,
+        ended: Run,
+    };
+
+    pub const Method = enum { none, publickey, password, other };
+
+    pub const Run = struct {
+        /// Null for a shell.
+        command: ?[]const u8,
+        /// Files are served, not a command run.
+        sftp: bool,
+    };
+
+    fn tell(audit: ?Audit, io: Io, entry: Entry) void {
+        if (audit) |a| a.record(a.context, io, &entry);
+    }
 };
 
 /// A terminal's size, in cells.
@@ -268,7 +313,7 @@ const max_forwards = 4;
 
 /// The socket that reaches a client's forwarded agent.
 const AgentSocket = struct {
-    dir: []const u8,
+    dir: files.TempDir,
     path: []const u8,
     listener: Io.net.Server,
     future: Io.Future(void) = undefined,
@@ -295,7 +340,7 @@ const Connection = struct {
     forwards: [max_forwards]?*Forward = @splat(null),
     agent: ?*AgentSocket = null,
     /// Among those that have not logged in.
-    place: ?Waiting.Place = null,
+    place: ?Places.Place = null,
 
     fn run(conn: *Connection) !void {
         // A connection that has not logged in by the timeout is given up on. The login is
@@ -309,10 +354,23 @@ const Connection = struct {
         // give up on a login before its timeout.
         event.waitSet(&login.done, io, deadline) catch {};
         logging_in.cancel(io);
-        try (login.result orelse return error.Timeout);
+        const result: anyerror!void = login.result orelse error.Timeout;
+        result catch |err| {
+            // Canceled above, for the time it took.
+            conn.tell(.{ .left = if (err == error.Canceled) error.Timeout else err });
+            return err;
+        };
         if (conn.place) |place| place.leave();
         conn.place = null;
         try conn.serve();
+    }
+
+    fn tell(conn: *Connection, what: Audit.What) void {
+        Audit.tell(conn.config.audit, conn.io, .{
+            .remote = conn.remote,
+            .user = conn.user,
+            .what = what,
+        });
     }
 
     /// The handshake and the login, in a task of their own so that they can be given up on.
@@ -371,6 +429,7 @@ const Connection = struct {
             const method = try ar.string();
             if (!std.mem.eql(u8, service, "ssh-connection")) return error.ProtocolError;
             if (!isText(user)) return error.ProtocolError;
+            const by = std.meta.stringToEnum(Audit.Method, method) orelse .other;
             const ok = if (std.mem.eql(u8, method, "none"))
                 conn.config.anyone
             else if (std.mem.eql(u8, method, "publickey"))
@@ -380,12 +439,19 @@ const Connection = struct {
                 _ = try ar.boolean();
                 break :password check(conn.config.context, user, try ar.string());
             } else false;
+            const first = !asked_ways and std.mem.eql(u8, method, "none");
+            if (ok or !first) Audit.tell(conn.config.audit, conn.io, .{
+                .remote = conn.remote,
+                .user = user,
+                .what = if (ok) .{ .accepted = by } else .{ .refused = by },
+            });
+            // Kept for a login that fails too: whom it was tried as. There are only so many tries.
+            conn.user = try conn.arena.dupe(u8, user);
             if (ok) {
-                conn.user = try conn.arena.dupe(u8, user);
                 try t.send(&.{msg.userauth_success});
                 return;
             }
-            if (asked_ways or !std.mem.eql(u8, method, "none")) tries += 1 else asked_ways = true;
+            if (first) asked_ways = true else tries += 1;
             if (tries >= conn.config.max_auth_tries) {
                 t.disconnect(.no_more_auth_methods_available, "too many tries");
                 return error.AuthenticationFailed;
@@ -760,6 +826,9 @@ const Connection = struct {
     fn runHandler(s: *Served) void {
         defer s.done.store(true, .release);
         const conn: *Connection = @fieldParentPtr("mux", s.channel.mux);
+        const what: Audit.Run = .{ .command = s.session.command, .sftp = s.subsystem };
+        conn.tell(.{ .started = what });
+        defer conn.tell(.{ .ended = what });
         const result = if (s.subsystem)
             sftp.serve(conn.gpa, conn.io, &s.session, conn.config.sftp.?)
         else
@@ -941,26 +1010,15 @@ const Connection = struct {
         if (conn.agent != null) return true;
         if (comptime !Io.net.has_unix_sockets) return false;
         const io = conn.io;
-        var random: [8]u8 = undefined;
-        io.random(&random);
-        const dir = std.fmt.allocPrint(conn.arena, "{s}/termancy-agent-{x}", .{
-            conn.config.agent_dir, &random,
-        }) catch return false;
-        const path = std.fmt.allocPrint(conn.arena, "{s}/agent.sock", .{dir}) catch return false;
-        const address = Io.net.UnixAddress.init(path) catch return false;
-        Io.Dir.cwd().createDir(io, dir, files.private_dir) catch return false;
-        const a = conn.gpa.create(AgentSocket) catch {
-            Io.Dir.cwd().deleteDir(io, dir) catch {};
+        const a = conn.gpa.create(AgentSocket) catch return false;
+        a.dir = files.TempDir.make(io, conn.arena, conn.config.agent_dir, "termancy-agent-") catch {
+            conn.gpa.destroy(a);
             return false;
         };
-        a.* = .{
-            .dir = dir,
-            .path = path,
-            .listener = address.listen(io, .{}) catch {
-                conn.gpa.destroy(a);
-                Io.Dir.cwd().deleteDir(io, dir) catch {};
-                return false;
-            },
+        a.listener = listenIn(conn, a) catch {
+            a.dir.remove(io) catch {};
+            conn.gpa.destroy(a);
+            return false;
         };
         a.future = io.concurrent(acceptAgent, .{ conn, a }) catch {
             conn.endAgent(a);
@@ -968,6 +1026,12 @@ const Connection = struct {
         };
         conn.agent = a;
         return true;
+    }
+
+    fn listenIn(conn: *Connection, a: *AgentSocket) !Io.net.Server {
+        a.path = try std.fmt.allocPrint(conn.arena, "{s}/agent.sock", .{a.dir.path});
+        const address: Io.net.UnixAddress = try .init(a.path);
+        return address.listen(conn.io, .{});
     }
 
     /// Opens an `auth-agent@openssh.com` channel for each connection to the agent socket.
@@ -984,8 +1048,7 @@ const Connection = struct {
         const protection = conn.io.swapCancelProtection(.blocked);
         defer _ = conn.io.swapCancelProtection(protection);
         a.listener.deinit(conn.io);
-        Io.Dir.cwd().deleteFile(conn.io, a.path) catch {};
-        Io.Dir.cwd().deleteDir(conn.io, a.dir) catch {};
+        a.dir.remove(conn.io) catch {};
         conn.gpa.destroy(a);
     }
 
@@ -1045,7 +1108,7 @@ fn serveOne(
     stream: Io.net.Stream,
     remote: Io.net.IpAddress,
     config: *const Config,
-    place: ?Waiting.Place,
+    place: ?Places.Place,
 ) void {
     defer stream.close(io);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -1111,82 +1174,82 @@ pub fn listen(gpa: Allocator, io: Io, address: Io.net.IpAddress, config: Config)
 /// does not end it.
 pub fn serve(gpa: Allocator, io: Io, server: *Io.net.Server, config: *const Config) !void {
     var group: Io.Group = .init;
-    var active: std.atomic.Value(usize) = .init(0);
-    var waiting: Waiting = .{
-        .io = io,
-        .each = config.max_logging_in_each,
-        .places = try gpa.alloc(?Waiting.Origin, config.max_logging_in),
-    };
-    // After the group, whose connections leave it.
-    defer gpa.free(waiting.places);
+    // Both freed after the group, whose connections leave them.
+    var all: Places = try .init(gpa, io, config.max_connections, config.max_connections_each);
+    defer gpa.free(all.taken);
+    var waiting: Places = try .init(gpa, io, config.max_logging_in, config.max_logging_in_each);
+    defer gpa.free(waiting.taken);
     defer group.cancel(io);
-    @memset(waiting.places, null);
     while (true) {
         const stream = try connection.accept(io, server);
-        if (active.load(.monotonic) >= config.max_connections) {
-            stream.close(io);
-            continue;
-        }
-        const place = waiting.enter(stream.socket.address) orelse {
-            stream.close(io);
-            continue;
-        };
-        _ = active.fetchAdd(1, .monotonic);
-        group.concurrent(io, serveCounted, .{ gpa, io, stream, config, &active, place }) catch {
-            _ = active.fetchSub(1, .monotonic);
+        const address = stream.socket.address;
+        if (all.enter(address)) |place| {
+            if (waiting.enter(address)) |login| {
+                if (group.concurrent(io, servePlaced, .{ gpa, io, stream, config, place, login }))
+                    continue
+                else |_|
+                    login.leave();
+            }
             place.leave();
-            stream.close(io);
-        };
+        }
+        stream.close(io);
+        Audit.tell(config.audit, io, .{ .remote = address, .what = .turned_away });
     }
 }
 
-/// The connections that have not logged in yet, by where they come from.
-const Waiting = struct {
+/// Connections, by where they come from: only so many, in all and from one address.
+const Places = struct {
     io: Io,
     lock: Io.Mutex = .init,
     each: usize,
-    places: []?Origin,
+    taken: []?Origin,
 
     const Origin = @import("../system/listen.zig").Origin;
 
     const Place = struct {
-        waiting: *Waiting,
+        places: *Places,
         index: usize,
 
         fn leave(p: Place) void {
-            p.waiting.lock.lockUncancelable(p.waiting.io);
-            defer p.waiting.lock.unlock(p.waiting.io);
-            p.waiting.places[p.index] = null;
+            p.places.lock.lockUncancelable(p.places.io);
+            defer p.places.lock.unlock(p.places.io);
+            p.places.taken[p.index] = null;
         }
     };
 
+    fn init(gpa: Allocator, io: Io, max: usize, each: usize) Allocator.Error!Places {
+        const taken = try gpa.alloc(?Origin, max);
+        @memset(taken, null);
+        return .{ .io = io, .each = each, .taken = taken };
+    }
+
     /// Null when there are too many, in all or from there.
-    fn enter(w: *Waiting, address: Io.net.IpAddress) ?Place {
+    fn enter(w: *Places, address: Io.net.IpAddress) ?Place {
         const origin: Origin = .of(address);
         w.lock.lockUncancelable(w.io);
         defer w.lock.unlock(w.io);
         var same: usize = 0;
         var free: ?usize = null;
-        for (w.places, 0..) |place, i| if (place) |have| {
+        for (w.taken, 0..) |place, i| if (place) |have| {
             if (std.meta.eql(have, origin)) same += 1;
         } else {
             free = i;
         };
         if (same >= w.each) return null;
         const index = free orelse return null;
-        w.places[index] = origin;
-        return .{ .waiting = w, .index = index };
+        w.taken[index] = origin;
+        return .{ .places = w, .index = index };
     }
 };
 
-fn serveCounted(
+fn servePlaced(
     gpa: Allocator,
     io: Io,
     stream: Io.net.Stream,
     config: *const Config,
-    active: *std.atomic.Value(usize),
-    place: Waiting.Place,
+    place: Places.Place,
+    login: Places.Place,
 ) void {
-    defer _ = active.fetchSub(1, .monotonic);
-    serveOne(gpa, io, stream, stream.socket.address, config, place);
+    defer place.leave();
+    serveOne(gpa, io, stream, stream.socket.address, config, login);
 }

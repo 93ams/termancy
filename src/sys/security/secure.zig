@@ -192,6 +192,23 @@ pub fn wipe(bytes: []u8) void {
     std.crypto.secureZero(u8, bytes);
 }
 
+/// `function(args)`, and then what it and the functions it called left on the stack is
+/// overwritten: a computation with a key leaves parts of it there, copies the compiler made
+/// included, which no `defer` in it reaches. What is returned is the caller's to wipe.
+pub inline fn scrubbed(function: anytype, args: anytype) @TypeOf(@call(.auto, function, args)) {
+    defer scrubStack();
+    return @call(.never_inline, function, args);
+}
+
+/// More than any key operation here takes: ML-DSA's signing, the deepest, leaves its seed 300 KiB
+/// down.
+const scrub_depth = 512 << 10;
+
+noinline fn scrubStack() void {
+    var room: [scrub_depth]u8 = undefined;
+    std.crypto.secureZero(u8, &room);
+}
+
 /// Compares in time that depends only on the lengths, never on the contents. The lengths
 /// themselves are not secret: unequal lengths return at once.
 pub fn eql(a: []const u8, b: []const u8) bool {

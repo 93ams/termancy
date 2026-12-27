@@ -86,11 +86,11 @@ fn run(ctx: *cli.Context, flags: DevFlags) !void {
     const root = ws.dir.realPathFileAlloc(ctx.io, ".", ctx.arena) catch |err|
         return ctx.fail("{s}: cannot resolve: {s}", .{ ws.path, @errorName(err) });
 
-    var random: [8]u8 = undefined;
-    ctx.io.random(&random);
-    const work = try std.fs.path.join(ctx.arena, &.{
-        root, ".zig-cache", "tmp", "termancy-dev-" ++ std.fmt.bytesToHex(random, .lower),
-    });
+    const parent = try std.fs.path.join(ctx.arena, &.{ root, ".zig-cache", "tmp" });
+    const temp = sys.files.TempDir.make(ctx.io, ctx.arena, parent, "termancy-dev-") catch |err|
+        return ctx.fail("{s}: {t}", .{ parent, err });
+    defer temp.remove(ctx.io) catch {};
+    const work = temp.path;
     var dev: Dev = .{ .ctx = ctx, .io = ctx.io, .root = root, .work = work, .exe = flags.exe };
     const split = for (ctx.passthrough, 0..) |word, i| {
         if (std.mem.eql(u8, word, "--")) break i;
@@ -109,7 +109,6 @@ fn run(ctx: *cli.Context, flags: DevFlags) !void {
         "--error-style",                                           "minimal",      "--summary",
         "line",                                                    "--color",      "on",
     }, ctx.passthrough[0..split] });
-    defer Io.Dir.cwd().deleteTree(ctx.io, work) catch {};
     const status = try dev.runOnTerminal();
     if (status != 0) return ctx.exit(status);
 }
@@ -437,7 +436,7 @@ const Dev = struct {
         if (dev.program) |*p| {
             if (p.deadline == null) p.typist.write(bytes) catch |err| switch (err) {
                 error.Canceled, error.OutOfMemory => |e| return e,
-                error.WriteFailed => {}, // it is ending
+                error.WriteFailed, error.NotReading => {}, // it is ending, or stuck
             };
             return null;
         }

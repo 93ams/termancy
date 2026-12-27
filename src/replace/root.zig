@@ -32,31 +32,73 @@ pub fn file(
     bytes: []const u8,
     permissions: Io.File.Permissions,
 ) Error!void {
-    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-    var target = name;
-    var mode = permissions;
-    if (dir.statFile(io, name, .{})) |stat| {
-        if (stat.kind != .file) {
-            const out = try dir.openFile(io, name, .{ .mode = .write_only });
-            defer out.close(io);
-            return out.writeStreamingAll(io, bytes);
-        }
-        mode = stat.permissions;
-        if (dir.realPathFile(io, name, &buffer)) |n| target = buffer[0..n] else |err| {
-            if (err == error.Canceled) return error.Canceled;
-        }
-    } else |err| if (err == error.Canceled) return error.Canceled;
-    var atomic = try dir.createFileAtomic(io, target, .{
-        .permissions = mode,
-        .make_path = true,
-        .replace = true,
-    });
-    defer atomic.deinit(io);
-    try atomic.file.writeStreamingAll(io, bytes);
-    // Without it a crash soon after may leave the new name with nothing in it.
-    try atomic.file.sync(io);
-    try atomic.replace(io);
+    var r: Replacing = undefined;
+    try r.start(io, dir, name, permissions, &.{});
+    defer r.deinit(io);
+    r.writer.interface.writeAll(bytes) catch return r.writer.err.?;
+    try r.commit(io);
 }
+
+/// `file`, for contents that are made as they are written.
+///
+/// ```zig
+/// var out: replace.Replacing = undefined;
+/// try out.start(io, dir, "demo.gif", .default_file, &buffer);
+/// defer out.deinit(io); // the old contents stay, unless committed
+/// try writeGif(&out.writer.interface);
+/// try out.commit(io);
+/// ```
+pub const Replacing = struct {
+    writer: Io.File.Writer,
+    /// Null for what is no regular file, which is written to as it is.
+    atomic: ?Io.File.Atomic,
+    target: [Io.Dir.max_path_bytes]u8,
+
+    /// `name` and `buffer` are used until `deinit`, and `r` must not move until then.
+    pub fn start(
+        r: *Replacing,
+        io: Io,
+        dir: Io.Dir,
+        name: []const u8,
+        permissions: Io.File.Permissions,
+        buffer: []u8,
+    ) Error!void {
+        var target = name;
+        var mode = permissions;
+        if (dir.statFile(io, name, .{})) |stat| {
+            if (stat.kind != .file) {
+                r.atomic = null;
+                const out = try dir.openFile(io, name, .{ .mode = .write_only });
+                r.writer = out.writerStreaming(io, buffer);
+                return;
+            }
+            mode = stat.permissions;
+            if (dir.realPathFile(io, name, &r.target)) |n| target = r.target[0..n] else |err| {
+                if (err == error.Canceled) return error.Canceled;
+            }
+        } else |err| if (err == error.Canceled) return error.Canceled;
+        r.atomic = try dir.createFileAtomic(io, target, .{
+            .permissions = mode,
+            .make_path = true,
+            .replace = true,
+        });
+        r.writer = r.atomic.?.file.writerStreaming(io, buffer);
+    }
+
+    /// Puts what was written in place of the old contents.
+    pub fn commit(r: *Replacing, io: Io) Error!void {
+        r.writer.interface.flush() catch return r.writer.err.?;
+        const atomic = if (r.atomic) |*a| a else return;
+        // Without it a crash soon after may leave the new name with nothing in it.
+        try atomic.file.sync(io);
+        try atomic.replace(io);
+    }
+
+    pub fn deinit(r: *Replacing, io: Io) void {
+        if (r.atomic) |*a| a.deinit(io) else r.writer.file.close(io);
+        r.* = undefined;
+    }
+};
 
 /// How often, and how many times, `hold` asks for a file another process holds.
 const ask_every: Io.Duration = .fromMilliseconds(10);
@@ -161,6 +203,27 @@ test "flushed before it takes the name, and the old contents when that fails" {
     var count: usize = 0;
     while (try it.next(testing.io)) |_| count += 1;
     try testing.expectEqual(1, count);
+}
+
+test Replacing {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try file(io, tmp.dir, "f", "old", .default_file);
+    for ([_]bool{ false, true }) |is_done| {
+        {
+            var buffer: [2]u8 = undefined;
+            var out: Replacing = undefined;
+            try out.start(io, tmp.dir, "f", .default_file, &buffer);
+            defer out.deinit(io);
+            try out.writer.interface.writeAll("the new");
+            if (is_done) try out.commit(io);
+        }
+        try expectText(tmp.dir, "f", if (is_done) "the new" else "old");
+        var it = tmp.dir.iterate();
+        _ = try it.next(io);
+        try testing.expectEqual(null, try it.next(io));
+    }
 }
 
 test "what is no regular file is written to" {

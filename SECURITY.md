@@ -39,9 +39,13 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   loopback, a web page that someone on that network visits can also reach it.
   The command gets your environment, less termancy's own secrets (`TERMANCY_PASSPHRASE`, tokens,
   the signing key): start `serve` without what else its callers should not read.
-- **`sys.ssh.sftp` keeps clients inside its root, not other programs.** Someone who can already
-  change files on the server's machine could swap a directory for a symbolic link between the
-  check and the use. Do not serve a directory that people you do not trust write to otherwise.
+- **`sys.ssh.sftp` keeps clients inside its root.** A directory that another program swaps for a
+  symbolic link between the check and the use is not followed either, except on Windows, where
+  the time between the two is short but there: do not serve a directory there that people you do
+  not trust write to otherwise.
+- **Who connects can be recorded.** `serve -v` logs who logged in, failed to, or was turned away,
+  and `sys.ssh.Server` and `sys.web.Server` tell the `audit` in their `Config`. Neither hears of
+  passwords, tokens, or queries.
 - **`--web` is plain HTTP unless you give it a certificate.** It listens on loopback by
   default; anywhere else, give it `--tls-cert` and `--tls-key`, or put it behind a reverse
   proxy that adds TLS. The token is in the link either way.

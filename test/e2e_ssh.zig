@@ -35,7 +35,7 @@ fn setupServingAfter(comptime before: []const u8, comptime serve: []const u8) []
     \\trap 'exec 2>/dev/null; [ -n "$pid" ] && kill "$pid"; rm -rf "$dir"' EXIT
     \\cd "$dir" || exit 91
     \\export HOME="$dir"
-    \\"$termancy" ssh keygen -f client -C e2e >/dev/null || exit 92
+    \\"$termancy" ssh keygen -f client -C e2e >/dev/null 2>&1 || exit 92
     \\
     ++ before ++
         \\"$termancy" serve -l 127.0.0.1:0 --host-key host -k client.pub
@@ -75,6 +75,28 @@ const stubborn = setupServing(
     \\done
     \\echo "ended"
     \\kill -0 "$pid" && echo "still serving"
+;
+
+/// The server told to stop, with a program running that has started another: both end with it.
+const stopped = setupServing(
+    \\ -- sh -c 'sleep 300 & echo $! >child; echo $$ >parent; wait'
+) ++
+    \\"$termancy" ssh run -i client --accept-new -p $port alice@127.0.0.1 -- x >/dev/null 2>&1 &
+    \\client=$!
+    \\i=0
+    \\until [ -s parent ]; do
+    \\    i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; kill $client; exit 95; }
+    \\    sleep 0.05
+    \\done
+    \\kill "$pid"
+    \\wait "$pid"
+    \\echo "server $?"
+    \\pid=
+    \\wait "$client"
+    \\for one in parent child; do
+    \\    # A zombie nobody has reaped yet has ended too.
+    \\    kill -0 "$(cat $one)" 2>/dev/null && ! ps -o stat= -p "$(cat $one)" | grep -q Z || echo "$one gone"
+    \\done
 ;
 
 /// A program that does not read what it is sent, its client gone in the middle of sending: on
@@ -137,7 +159,7 @@ const ours = setup ++
     \\echo "status $?"
     \\run -i host mallory@127.0.0.1 -- hello 2>/dev/null
     \\echo "stranger $?"
-    \\"$termancy" ssh keygen -f other -C other >/dev/null || exit 94
+    \\"$termancy" ssh keygen -f other -C other >/dev/null 2>&1 || exit 94
     \\printf '[127.0.0.1]:%s %s\n' $port "$(cut -d' ' -f1,2 other.pub)" >.ssh/known_hosts
     \\run -i client --accept-new alice@127.0.0.1 -- hello 2>/dev/null
     \\echo "changed $?"
@@ -323,6 +345,10 @@ pub fn addCases(
     const ignoring = shell(b, exe, sh, "e2e: termancy serve ends a program ignoring SIGHUP", stubborn);
     ignoring.expectStdOutEqual("ended\nstill serving\n");
     step.dependOn(&ignoring.step);
+
+    const ending = shell(b, exe, sh, "e2e: termancy serve ends all it started when told to stop", stopped);
+    ending.expectStdOutEqual("server 143\nparent gone\nchild gone\n");
+    step.dependOn(&ending.step);
 
     _ = b.findProgram(.{ .names = &.{"ssh"} }) orelse return;
     const blocked = shell(b, exe, sh, "e2e: termancy serve and a program that does not read", unread);

@@ -4,6 +4,7 @@
 //! A span whose parent did not arrive is at the top of its trace, and so is one of a circle.
 
 const std = @import("std");
+const sys = @import("sys");
 const Store = @import("Store.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -263,29 +264,19 @@ pub const Duration = struct {
     }
 };
 
-/// `text` made fit for a terminal: line breaks and tabs are spaces, and U+FFFD stands for the
-/// other control characters, for those that turn the direction of the text around, and for
-/// what is not UTF-8.
+const cleaning: sys.plain.Options = .{
+    .lines = false,
+    .unsafe = "\u{fffd}",
+    .invalid = "\u{fffd}",
+};
+
+/// `text` made fit for a line of a terminal, with U+FFFD for what was taken out.
 pub fn clean(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    var out: Io.Writer.Allocating = .init(arena);
-    writeClean(&out.writer, text) catch return error.OutOfMemory;
-    return out.written();
+    return sys.plain.alloc(arena, text, cleaning);
 }
 
 pub fn writeClean(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
-    var i: usize = 0;
-    while (i < text.len) {
-        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 0;
-        const bytes = text[i..@min(i + @max(len, 1), text.len)];
-        const point = if (bytes.len == len) std.unicode.utf8Decode(bytes) catch null else null;
-        i += if (point == null) 1 else len;
-        switch (point orelse 0) {
-            '\t', '\n', '\r', 0x2028, 0x2029 => try w.writeByte(' '),
-            0...8, 11, 12, 14...0x1f, 0x7f...0x9f => try w.writeAll("\u{fffd}"),
-            0x061c, 0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => try w.writeAll("\u{fffd}"),
-            else => try w.writeAll(bytes),
-        }
-    }
+    return sys.plain.write(w, text, cleaning);
 }
 
 /// The trees as text: for each trace a line about it, then one for each span.

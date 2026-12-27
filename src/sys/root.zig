@@ -16,6 +16,8 @@ pub const dirs = system.dirs;
 pub const exe = system.exe;
 pub const listen = system.listen;
 pub const env = system.env;
+/// Somebody else's text, made fit for a terminal (`term.plain`).
+pub const plain = @import("plain");
 pub const process = system.process;
 pub const signal = system.signal;
 pub const files = system.files;

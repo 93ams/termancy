@@ -96,10 +96,10 @@ pub const Policy = struct {
     pub fn check(policy: Policy, io: Io, dir: Io.Dir, path: []const u8) Error!void {
         try policy.checkLexical(path);
         var path_buf: [max_path_bytes]u8 = undefined;
-        const real = try realish(io, dir, path, &path_buf);
+        const real = try canonical(io, dir, path, &path_buf);
         for (policy.roots) |root| {
             var root_buf: [max_path_bytes]u8 = undefined;
-            const real_root = try realish(io, dir, root, &root_buf);
+            const real_root = try canonical(io, dir, root, &root_buf);
             if (contains(.native, real_root, real)) return;
         }
         return error.SymlinkEscape;
@@ -258,7 +258,7 @@ fn startsWithDotDot(path: []const u8) bool {
 
 /// The canonical absolute form of `path` relative to `dir`: `realpath` of the longest
 /// prefix that exists, with the missing components appended, normalized with `.native`.
-fn realish(io: Io, dir: Io.Dir, path: []const u8, out: *[max_path_bytes]u8) Error![]u8 {
+pub fn canonical(io: Io, dir: Io.Dir, path: []const u8, out: *[max_path_bytes]u8) Error![]u8 {
     var existing = path;
     var missing_start = path.len;
     var real_buf: [max_path_bytes]u8 = undefined;

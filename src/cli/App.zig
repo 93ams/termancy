@@ -186,6 +186,8 @@ pub const Environment = struct {
     rows: ?u16 = null,
     /// What `in` is to a secret flag given `-` (see `secret_input.zig`).
     stdin: secret_input.Stdin = .free,
+    /// Where `in` notes why it could not be read.
+    in_err: ?*const ?Io.File.Reader.Error = null,
 };
 
 /// Runs the application as the process: arguments from `init`, output to the standard
@@ -231,6 +233,7 @@ pub fn run(app: App, init: std.process.Init) u8 {
         .terminal = if (interactive) Io.File.stdin() else null,
         .rows = if (columns != null) terminal.height(init.io, Io.File.stdout()) else null,
         .stdin = if (in_tty) .terminal else .free,
+        .in_err = &in.err,
     }, args);
     // A closed stdout (`app | head`) is not worth a second error.
     out.interface.flush() catch {};
@@ -662,6 +665,8 @@ fn executeIn(
         .log_level = logLevel(occurrences, result.quiet),
         .middleware = app.middleware,
         .in = env.in,
+        .in_err = env.in_err,
+        .stdin = env.stdin,
         .interactive = env.interactive and env.in != null,
         .terminal = env.terminal,
         .asker = app.asker,

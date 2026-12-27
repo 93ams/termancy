@@ -2,6 +2,7 @@
 //! terminal, and its HTML is noise there.
 
 const std = @import("std");
+const sys = @import("sys");
 const Allocator = std.mem.Allocator;
 
 /// `text` without control characters, characters that reorder the line, what is not UTF-8,
@@ -33,9 +34,9 @@ pub fn clean(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
 
 /// Whether `c` controls a terminal, or how the text around it is shown.
 pub fn isHidden(c: u21) bool {
-    return switch (c) {
-        0...0x1f, 0x7f...0x9f => true,
-        0x61c, 0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfeff => true,
+    return sys.plain.isUnsafe(c) or switch (c) {
+        // Not seen at all.
+        0x200b...0x200f, 0x2060...0x206f, 0xfeff => true,
         0xe0000...0xe007f, 0xfff9...0xfffb => true,
         else => false,
     };

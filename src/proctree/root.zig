@@ -98,31 +98,53 @@ pub const Tree = struct {
 
     /// `stop` with a `limit` other than `grace`.
     pub fn stopWithin(tree: *Tree, io: Io, limit: Io.Duration) void {
-        const id = tree.child.id orelse return;
+        if (tree.child.id == null) return;
+        if (!is_windows) tree.ask(.TERM);
+        _ = tree.endWithin(io, limit);
+    }
+
+    /// Asks them to end, and returns at once: `SIGHUP`, as when their terminal goes away; ends
+    /// them on Windows. `endWithin` says how it went. Not after `wait` or `stop` returned.
+    pub fn hangUp(tree: *Tree) void {
         if (is_windows) {
             if (tree.job) |job| _ = win.TerminateJobObject(job, 1);
-        } else {
-            assert(id > 1); // 0 and -1 would signal this process's group, and everyone
-            const target = if (tree.reach == .tree) -id else id;
-            const protection = io.swapCancelProtection(.blocked);
-            defer _ = io.swapCancelProtection(protection);
-            // The child is not reaped until the `kill` below, so its id, and with it its
-            // group's, cannot have been given to another process.
-            posix.kill(target, .TERM) catch {};
-            // One stopped (by the terminal, say) acts on it only when continued.
-            posix.kill(target, .CONT) catch {};
-            // By the clock: macOS sleeps for longer than it is asked to.
-            const begun: Io.Timestamp = .now(io, .awake);
-            while (!hasEnded(id) and
-                begun.untilNow(io, .awake).nanoseconds < limit.nanoseconds)
-            {
-                io.sleep(.fromMilliseconds(5), .awake) catch break;
-            }
-            if (tree.reach == .tree and hasEnded(id)) io.sleep(settle, .awake) catch {};
-            posix.kill(target, .KILL) catch {};
+        } else tree.ask(.HUP);
+    }
+
+    fn ask(tree: *Tree, signal: posix.SIG) void {
+        // The child is not reaped yet, so its id, and with it its group's, cannot have been given
+        // to another process.
+        posix.kill(tree.target(), signal) catch {};
+        // One stopped (by the terminal, say) acts on it only when continued.
+        posix.kill(tree.target(), .CONT) catch {};
+    }
+
+    fn target(tree: *const Tree) posix.pid_t {
+        const id = tree.child.id.?;
+        assert(id > 1); // 0 and -1 would signal this process's group, and everyone
+        return if (tree.reach == .tree) -id else id;
+    }
+
+    /// `stop` for those that were asked already: how the child ended, by itself within `limit`
+    /// or killed after it; null when that cannot be told. Not canceled.
+    pub fn endWithin(tree: *Tree, io: Io, limit: Io.Duration) ?Child.Term {
+        const protection = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(protection);
+        if (is_windows) {
+            if (tree.job) |job| _ = win.TerminateJobObject(job, 1);
+            tree.child.kill(io);
+            tree.closeJob();
+            return null;
         }
-        tree.child.kill(io);
-        tree.closeJob();
+        const id = tree.child.id.?;
+        // By the clock: macOS sleeps for longer than it is asked to.
+        const begun: Io.Timestamp = .now(io, .awake);
+        while (!hasEnded(id) and begun.untilNow(io, .awake).nanoseconds < limit.nanoseconds) {
+            io.sleep(.fromMilliseconds(5), .awake) catch break;
+        }
+        if (tree.reach == .tree and hasEnded(id)) io.sleep(settle, .awake) catch {};
+        posix.kill(tree.target(), .KILL) catch {};
+        return tree.child.wait(io) catch null;
     }
 
     /// On Windows, has what `Reach.tree` covers end with this process however that ends,
@@ -343,6 +365,18 @@ test "a child that ignores SIGTERM is killed, alone or with its tree" {
         try expectEnd(out);
         try testing.expect(elapsedSince(begun) >= grace.toMilliseconds());
     }
+}
+
+test "hung up on, a tree ends, and says how" {
+    if (is_windows) return error.SkipZigTest;
+    // What is in the background ignores it, and is killed.
+    const script = "(trap '' HUP; sleep 60) & trap 'exit 7' HUP; echo ready; while :; do sleep 0.01; done";
+    var tree, const out = try start(script, .tree);
+    defer out.close(testing.io);
+    try expectNext(out, "ready");
+    tree.hangUp();
+    try testing.expectEqual(Child.Term{ .exited = 7 }, tree.endWithin(testing.io, grace));
+    try expectEnd(out);
 }
 
 test "SIGTERM leaves the child time to clean up, a stopped one too" {

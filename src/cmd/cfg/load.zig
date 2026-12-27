@@ -261,20 +261,7 @@ pub fn parseText(
 
 /// The bytes of `file`, or of standard input for `-`.
 pub fn readSource(ctx: *cli.Context, file: []const u8) ![]const u8 {
-    const limit: std.Io.Limit = .limited(cfg.Config.max_file_size);
-    if (std.mem.eql(u8, file, "-")) {
-        var buffer: [4096]u8 = undefined;
-        var reader = std.Io.File.stdin().readerStreaming(ctx.io, &buffer);
-        return reader.interface.allocRemaining(ctx.arena, limit) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => |e| ctx.fail("standard input: {s}", .{@errorName(e)}),
-        };
-    }
-    return std.Io.Dir.cwd().readFileAlloc(ctx.io, file, ctx.arena, limit) catch |err| switch (err) {
-        error.FileNotFound => ctx.fail("{s}: no such file", .{file}),
-        error.OutOfMemory => error.OutOfMemory,
-        else => |e| ctx.fail("{s}: {s}", .{ file, @errorName(e) }),
-    };
+    return ctx.readInput(file, cfg.Config.max_file_size);
 }
 
 /// Writes `value` in the requested output format. Nothing is written unless all of it can

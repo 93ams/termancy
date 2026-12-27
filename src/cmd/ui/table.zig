@@ -154,15 +154,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
 
 /// The text of `--file`, or of standard input.
 fn read(ctx: *cli.Context, path: []const u8) ![]const u8 {
-    if (path.len > 0) {
-        return std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .unlimited) catch |err|
-            switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.FileNotFound => ctx.fail("{s}: no such file", .{path}),
-                else => |e| ctx.fail("{s}: {s}", .{ path, @errorName(e) }),
-            };
-    }
-    return try term.readStdin(ctx) orelse
+    if (path.len > 0) return ctx.readInput(path, term.max_input);
+    return try ctx.readPiped(term.max_input) orelse
         ctx.usageError("no table: give CSV on standard input or with --file", .{});
 }
 

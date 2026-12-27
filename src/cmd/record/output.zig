@@ -179,13 +179,15 @@ fn save(io: Io, path: []const u8, bytes: []const u8) Error!void {
 }
 
 fn savePng(gpa: Allocator, io: Io, path: []const u8, img: *const term.image.Image) Error!void {
-    var w: Io.Writer.Allocating = .init(gpa);
-    defer w.deinit();
-    term.image.writePng(gpa, &w.writer, img) catch |err| switch (err) {
+    var buffer: [16 << 10]u8 = undefined;
+    var out: sys.files.Replacing = undefined;
+    out.start(io, .cwd(), path, .default_file, &buffer) catch return error.WriteFailed;
+    defer out.deinit(io);
+    term.image.writePng(gpa, &out.writer.interface, img) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.WriteFailed => return error.WriteFailed,
     };
-    try save(io, path, w.written());
+    out.commit(io) catch return error.WriteFailed;
 }
 
 fn writeGif(
@@ -196,14 +198,16 @@ fn writeGif(
     timeline: *const Timeline,
     drawing: *Drawing,
 ) Error!void {
-    var w: Io.Writer.Allocating = .init(gpa);
-    defer w.deinit();
+    var buffer: [16 << 10]u8 = undefined;
+    var out: sys.files.Replacing = undefined;
+    out.start(io, .cwd(), path, .default_file, &buffer) catch return error.WriteFailed;
+    defer out.deinit(io);
     var first = try drawing.draw(&recording.frames.items[0], true);
     const dims = .{ first.width, first.height };
     first.deinit(gpa);
     var encoder = term.image.GifEncoder.init(
         gpa,
-        &w.writer,
+        &out.writer.interface,
         dims[0],
         dims[1],
         true,
@@ -235,7 +239,7 @@ fn writeGif(
         error.OutOfMemory => return error.OutOfMemory,
         error.WriteFailed => return error.WriteFailed,
     };
-    try save(io, path, w.written());
+    out.commit(io) catch return error.WriteFailed;
 }
 
 fn writeFrames(

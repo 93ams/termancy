@@ -78,6 +78,9 @@ log_level: LogLevel = .warn,
 middleware: []const Middleware = &.{},
 /// Standard input, for questions; null when there is none to read.
 in: ?*Io.Reader = null,
+/// What `in` is, and where it notes why it could not be read. Internal.
+stdin: @import("secret_input.zig").Stdin = .free,
+in_err: ?*const ?Io.File.Reader.Error = null,
 /// Standard input and standard error are terminals: questions may be asked.
 interactive: bool = false,
 /// The terminal standard input is, for askers that change its modes (hidden answers).
@@ -230,6 +233,80 @@ pub fn command(ctx: *const Context) *const Command {
 pub fn data(ctx: *const Context, comptime T: type) T {
     comptime assert(@typeInfo(T) == .pointer);
     return @ptrCast(@alignCast(ctx.user_data orelse @panic("cli: App.data was not set")));
+}
+
+pub const ReadError = Failure || UsageFailure || Allocator.Error || Io.Cancelable;
+
+/// What the file `path` holds, or standard input for `-`, as commands take a file's name: at
+/// most `limit` bytes, in `arena`. Fails with a message that names the file.
+pub fn readInput(ctx: *Context, path: []const u8, limit: usize) ReadError![]u8 {
+    if (std.mem.eql(u8, path, "-")) {
+        if (ctx.stdin == .commands or ctx.in == null)
+            return ctx.usageError("-: there is no standard input to read", .{});
+        return ctx.readIn(limit);
+    }
+    // For files std's limit is the first size refused, for streams the last one taken.
+    const too_much: Io.Limit = .limited(limit +| 1);
+    return Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, too_much) catch |err|
+        ctx.readFailed(path, err, limit);
+}
+
+/// What came on standard input, at most `limit` bytes, in `arena`; null when it is a terminal
+/// or there is none: for a command that takes it when no file is named.
+pub fn readPiped(ctx: *Context, limit: usize) ReadError!?[]u8 {
+    if (ctx.stdin != .free or ctx.in == null) return null;
+    return try ctx.readIn(limit);
+}
+
+fn readIn(ctx: *Context, limit: usize) ReadError![]u8 {
+    return ctx.in.?.allocRemaining(ctx.arena, .limited(limit)) catch |err| {
+        const why = if (ctx.in_err) |e| e.* else null;
+        const cause = if (err == error.ReadFailed) why orelse err else err;
+        return ctx.readFailed("standard input", cause, limit);
+    };
+}
+
+fn readFailed(ctx: *Context, name: []const u8, err: anyerror, limit: usize) ReadError {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Canceled => error.Canceled,
+        error.FileNotFound => ctx.fail("{s}: no such file", .{name}),
+        error.AccessDenied, error.PermissionDenied => ctx.fail("{s}: permission denied", .{name}),
+        error.IsDir => ctx.fail("{s}: a directory", .{name}),
+        error.StreamTooLong => ctx.fail("{s}: larger than {Bi}", .{ name, limit }),
+        else => ctx.fail("{s}: {t}", .{ name, err }),
+    };
+}
+
+test readInput {
+    const cli_testing = @import("testing.zig");
+    const Reads = struct {
+        fn run(ctx: *Context) !void {
+            const text = if (ctx.args.len > 0)
+                try ctx.readInput(ctx.args[0], 4)
+            else
+                try ctx.readPiped(4) orelse "none";
+            try ctx.out.writeAll(text);
+        }
+    };
+    const root: Command = .{
+        .name = "app",
+        .args = .{ .max = 1 },
+        .run = Reads.run,
+    };
+    const app: @import("App.zig") = .{ .root = &root };
+    for ([_]struct { []const []const u8, ?[]const u8, []const u8, []const u8 }{
+        .{ &.{}, "four", "four", "" },
+        .{ &.{"-"}, "four", "four", "" },
+        .{ &.{"-"}, "five!", "", "app: standard input: larger than 4B\n" },
+        .{ &.{}, null, "none", "" },
+        .{ &.{"no/such"}, null, "", "app: no/such: no such file\n" },
+    }) |case| {
+        const got = try cli_testing.run(app, case[0], .{ .stdin = case[1] });
+        defer got.deinit();
+        try testing.expectEqualStrings(case[3], got.err);
+        try testing.expectEqualStrings(case[2], got.out);
+    }
 }
 
 /// Prints `<app>: <message>` to standard error and returns `error.CommandFailed`. Under

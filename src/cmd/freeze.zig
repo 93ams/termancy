@@ -118,16 +118,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     } else blk: {
         const source = if (ctx.args.len > 0) src: {
             name = std.fs.path.basename(ctx.args[0]);
-            break :src Io.Dir.cwd().readFileAlloc(
-                ctx.io,
-                ctx.args[0],
-                ctx.arena,
-                .unlimited,
-            ) catch |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                return ctx.fail("{s}: {s}", .{ ctx.args[0], @errorName(err) });
-            };
-        } else try explain.readStdin(ctx) orelse
+            break :src try ctx.readInput(ctx.args[0], explain.max_input);
+        } else try ctx.readPiped(explain.max_input) orelse
             return ctx.usageError(
                 "nothing to freeze: give a file, standard input, or -x command",
                 .{},

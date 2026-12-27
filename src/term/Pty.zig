@@ -149,13 +149,22 @@ pub const Typist = struct {
     pty: *Pty,
     mutex: Io.Mutex = .init,
     ready: Io.Condition = .init,
-    /// What the program has yet to take.
-    // shortcut: all of it is kept however long the program does not read; refuse more past
-    // some megabytes if a program types by itself.
+    /// What the program has yet to take, at most `max_waiting`.
     waiting: std.ArrayList(u8) = .empty,
     /// The program takes nothing more: it ended.
     ended: bool = false,
     task: ?Io.Future(void) = null,
+
+    /// Room for a long paste, not for whoever types on into a program that has stopped reading.
+    pub const max_waiting = 4 << 20;
+
+    pub const WriteError = error{
+        /// `max_waiting` is reached; nothing of it is typed.
+        NotReading,
+        OutOfMemory,
+        WriteFailed,
+        Canceled,
+    };
 
     /// Starts the task. Where the `Io` has no concurrency, `write` waits as `Pty.write` does.
     pub fn start(t: *Typist) Io.ConcurrentError!void {
@@ -170,12 +179,13 @@ pub const Typist = struct {
     }
 
     /// Has `bytes` typed after what is waiting. Returns at once.
-    pub fn write(t: *Typist, bytes: []const u8) error{ OutOfMemory, WriteFailed, Canceled }!void {
+    pub fn write(t: *Typist, bytes: []const u8) WriteError!void {
         if (t.task == null) return t.pty.write(bytes);
         const io = t.pty.io;
         try t.mutex.lock(io);
         defer t.mutex.unlock(io);
         if (t.ended) return error.WriteFailed;
+        if (bytes.len > max_waiting - t.waiting.items.len) return error.NotReading;
         try t.waiting.appendSlice(t.gpa, bytes);
         t.ready.signal(io);
     }
@@ -977,6 +987,11 @@ test "a Typist does not wait for a program that does not read" {
     try typist.start();
     defer typist.stop();
     for (0..200) |_| try typist.write(&@as([100]u8, @splat('x')));
+    // More than is kept is refused whole.
+    const much = try testing.allocator.alloc(u8, Typist.max_waiting + 1);
+    defer testing.allocator.free(much);
+    @memset(much, 'x');
+    try testing.expectError(error.NotReading, typist.write(much));
     try testing.expectEqual(null, pty.poll());
 }
 

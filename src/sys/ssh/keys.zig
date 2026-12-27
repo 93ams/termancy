@@ -18,6 +18,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const rsa = std.crypto.Certificate.rsa;
 const Rsa = @import("../security/Rsa.zig");
+const secure = @import("../security/secure.zig");
 pub const MldsaEd25519 = @import("MldsaEd25519.zig");
 const base64 = std.base64.standard;
 
@@ -258,7 +259,7 @@ pub const KeyPair = struct {
     inner: Ed25519.KeyPair,
 
     pub fn generate(io: Io) KeyPair {
-        return .{ .inner = .generate(io) };
+        return .{ .inner = secure.scrubbed(Ed25519.KeyPair.generate, .{io}) };
     }
 
     /// The key pair a 32-byte seed makes (the same seed, the same keys).
@@ -282,7 +283,8 @@ pub const KeyPair = struct {
 
     /// Signs `data`; the signature's wire form.
     pub fn sign(kp: KeyPair, data: []const u8) [83]u8 {
-        const s = kp.inner.sign(data, null) catch unreachable;
+        const s = secure.scrubbed(Ed25519.KeyPair.sign, .{ kp.inner, data, null }) catch
+            unreachable;
         var out: [83]u8 = undefined;
         std.mem.writeInt(u32, out[0..4], 11, .big);
         @memcpy(out[4..15], "ssh-ed25519");
@@ -448,6 +450,15 @@ pub const PrivateKey = union(PublicKey.Kind) {
         algorithm: []const u8,
         data: []const u8,
     ) (Error || Allocator.Error)![]u8 {
+        return secure.scrubbed(signNow, .{ key, gpa, algorithm, data });
+    }
+
+    fn signNow(
+        key: *const PrivateKey,
+        gpa: Allocator,
+        algorithm: []const u8,
+        data: []const u8,
+    ) (Error || Allocator.Error)![]u8 {
         const blob = try key.publicBlob(gpa);
         defer gpa.free(blob);
         const public: PublicKey = try .parse(blob);
@@ -515,6 +526,16 @@ pub const PrivateKey = union(PublicKey.Kind) {
         comment: ?*[]const u8,
         arena: Allocator,
     ) ReadError!PrivateKey {
+        return secure.scrubbed(readNow, .{ gpa, text, passphrase, comment, arena });
+    }
+
+    fn readNow(
+        gpa: Allocator,
+        text: []const u8,
+        passphrase: []const u8,
+        comment: ?*[]const u8,
+        arena: Allocator,
+    ) ReadError!PrivateKey {
         const begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
         const end = "-----END OPENSSH PRIVATE KEY-----";
         const start = (std.mem.indexOf(u8, text, begin) orelse return error.InvalidKey) + begin.len;
@@ -537,13 +558,14 @@ pub const PrivateKey = union(PublicKey.Kind) {
         const magic = "openssh-key-v1\x00";
         if (!std.mem.startsWith(u8, decoded, magic)) return error.InvalidKey;
         var r: wire.Reader = .init(decoded[magic.len..]);
-        return readSections(&r, passphrase, comment, arena) catch |err| switch (err) {
+        return readSections(gpa, &r, passphrase, comment, arena) catch |err| switch (err) {
             error.Malformed => error.InvalidKey,
             else => |e| e,
         };
     }
 
     fn readSections(
+        gpa: Allocator,
         r: *wire.Reader,
         passphrase: []const u8,
         comment: ?*[]const u8,
@@ -553,7 +575,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         const kdf = try r.string();
         const kdf_options = try r.string();
         if (try r.int() != 1) return error.UnsupportedKey;
-        _ = try r.string();
+        const public_blob = try r.string();
         const sealed = try r.string();
         // The private section is decrypted in place: `decoded` is the caller's copy.
         const private: []u8 = @constCast(sealed);
@@ -576,6 +598,8 @@ pub const PrivateKey = union(PublicKey.Kind) {
             else
                 return error.InvalidKey;
         } else if (!std.mem.eql(u8, cipher, "none")) return error.UnsupportedKey;
+        // Only now: the ciphers that are not read here put their tag there.
+        if (!r.done()) return error.InvalidKey;
         var p: wire.Reader = .init(private);
         if (try p.int() != try p.int()) return error.WrongPassphrase;
         const name = try p.string();
@@ -600,7 +624,13 @@ pub const PrivateKey = union(PublicKey.Kind) {
             if (!std.mem.eql(u8, &k.public, public)) return error.InvalidKey;
             break :key .{ .mldsa44_ed25519 = k };
         } else return error.UnsupportedKey;
-        if (comment) |c| c.* = try arena.dupe(u8, try p.string());
+        const its_comment = try p.string();
+        for (p.rest(), 1..) |pad, i| if (pad != @as(u8, @truncate(i))) return error.InvalidKey;
+        // The one in the clear is what is shown before the passphrase is known.
+        const blob = try key.publicBlob(gpa);
+        defer gpa.free(blob);
+        if (!std.mem.eql(u8, blob, public_blob)) return error.InvalidKey;
+        if (comment) |c| c.* = try arena.dupe(u8, its_comment);
         return key;
     }
 
@@ -909,6 +939,35 @@ test "an ML-DSA key written and read back, under a passphrase or not" {
         try key.writePrivate(gpa, testing.io, &out.writer, "note", passphrase, 4);
         const back: PrivateKey = try .read(gpa, out.written(), passphrase, null, gpa);
         try testing.expectEqual(key.mldsa44_ed25519, back.mldsa44_ed25519);
+    }
+}
+
+test "a key file whose parts disagree, or that goes on after its end, is refused" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: Writer.Allocating = .init(a);
+    const kp: KeyPair = .fromSeed(@splat(7));
+    try kp.writePrivate(gpa, testing.io, &out.writer, "c", "", 16);
+    var lines = std.mem.tokenizeScalar(u8, out.written(), '\n');
+    var body: std.ArrayList(u8) = .empty;
+    while (lines.next()) |line| if (line[0] != '-') try body.appendSlice(a, line);
+    const bytes = try a.alloc(u8, try base64.Decoder.calcSizeForSlice(body.items));
+    try base64.Decoder.decode(bytes, body.items);
+    // The key in the clear, the last byte of the padding, and one more byte.
+    const clear = std.mem.indexOf(u8, bytes, &kp.publicBlob()).? + 30;
+    for ([_]?usize{ null, clear, bytes.len - 1, bytes.len }) |at| {
+        const changed = try a.alloc(u8, bytes.len + 1);
+        @memcpy(changed[0..bytes.len], bytes);
+        changed[bytes.len] = 0;
+        if (at) |i| changed[i] ^= 1;
+        const len = if (at == bytes.len) bytes.len + 1 else bytes.len;
+        const encoded = try a.alloc(u8, base64.Encoder.calcSize(len));
+        const text = try std.fmt.allocPrint(a, "-----BEGIN OPENSSH PRIVATE KEY-----\n{s}\n" ++
+            "-----END OPENSSH PRIVATE KEY-----\n", .{base64.Encoder.encode(encoded, changed[0..len])});
+        const read = PrivateKey.read(gpa, text, "", null, a);
+        if (at == null) _ = try read else try testing.expectError(error.InvalidKey, read);
     }
 }
 

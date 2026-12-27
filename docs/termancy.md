@@ -429,7 +429,7 @@ the path can come from `TERMANCY_FILE_PATH`.
 
 | command | |
 |---|---|
-| `md [source]` | Markdown from a file, a URL, or a repository's README, in a reader, as [glow](https://github.com/charmbracelet/glow) |
+| `md [source]` | Markdown from a file, a URL, or a repository's README, in a reader (of a directory's files, those git ignores only with `--all`), as [glow](https://github.com/charmbracelet/glow) |
 | `record <tape\|cast>` (`-o`, `--set`), `record new`, `validate`, `capture`, `play`, `themes` | terminal sessions from scripts, as [vhs](https://github.com/charmbracelet/vhs) tapes: GIF, PNG, frames, text for golden tests, animated SVG, `.cast` for [asciinema](https://docs.asciinema.org)'s players, MP4 and WebM (with ffmpeg); a `.cast` (v2 or v3) made elsewhere is converted to any of these, with `--set "Theme Dracula"` for its look; `capture` writes a tape from what you type; `play` plays a `.cast` in this terminal (`--speed 2`; space pauses, left and right jump 5 seconds) |
 | `freeze [file]` (`-x command`, `--window`, `--shadow`, `-n`, `--lines`) | images of code or of a command's output, PNG or SVG, as [freeze](https://github.com/charmbracelet/freeze) |
 | `image <file>` | a PNG, JPEG, WebP, or GIF in the terminal (kitty, iTerm2, sixel, or half blocks) |
@@ -525,6 +525,12 @@ beside its Ed25519 one. Clients, OpenSSH's among them, take the Ed25519 one unle
 (`HostKeyAlgorithms=ssh-mldsa44-ed25519`) or unless they know the other already. OpenSSH 10.6
 takes certificates signed by such a key only with `CASignatureAlgorithms=+ssh-mldsa44-ed25519`.
 `ssh sign` and `melt` are for Ed25519 keys only; `verify` checks both.
+
+At a terminal, `ssh keygen` asks for a passphrase, twice, unless it is given one; an empty one
+leaves the key as it is, with a warning.
+
+`serve -v` logs who logs in, who fails to, and who is turned away. Told to stop, `serve` ends its
+sessions first, and all that they started.
 
 ### Forwarding ports
 

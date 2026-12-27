@@ -39,6 +39,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const proctree = @import("proctree");
+const plain = @import("plain");
 const withTimeout = @import("../distribution/download.zig").withTimeout;
 const redact = @import("../http/redact.zig");
 const sse = @import("../http/sse.zig");
@@ -213,7 +214,7 @@ pub const Failure = struct {
     data: ?Value = null,
 
     pub fn format(f: Failure, w: *Io.Writer) Io.Writer.Error!void {
-        try redact.clean(w, f.message, .one_line);
+        try plain.write(w, f.message, redact.one_line);
         // HTTP's are in the message.
         if (f.code < 0) try w.print(" ({d})", .{f.code});
     }
@@ -527,7 +528,7 @@ pub const Result = struct {
     pub fn format(r: Result, w: *Io.Writer) Io.Writer.Error!void {
         for (r.content) |block| {
             if (textOf(block)) |text| {
-                try redact.clean(w, text, .lines);
+                try plain.write(w, text, .{ .unsafe = " " });
                 if (!std.mem.endsWith(u8, text, "\n")) try w.writeByte('\n');
                 continue;
             }
@@ -541,7 +542,7 @@ pub const Result = struct {
                 string(inner.get("uri")),
             }) |part| if (part) |text| {
                 if (any) try w.writeByte(' ');
-                try redact.clean(w, text, .one_line);
+                try plain.write(w, text, redact.one_line);
                 any = true;
             };
             try w.writeAll("]\n");
@@ -749,17 +750,9 @@ pub fn prompt(
 }
 
 /// `text`, which came from a server, for `{f}`: without what a terminal would obey.
-pub fn shown(text: []const u8) Shown {
-    return .{ .text = text };
+pub fn shown(text: []const u8) plain.Shown {
+    return plain.shown(text, .{ .unsafe = " " });
 }
-
-pub const Shown = struct {
-    text: []const u8,
-
-    pub fn format(s: Shown, w: *Io.Writer) Io.Writer.Error!void {
-        return redact.clean(w, s.text, .lines);
-    }
-};
 
 /// The pages of a list, of which a server might have no end.
 const Pages = struct {
@@ -1809,11 +1802,11 @@ fn httpHeaders(
 
 /// `text` as a header has it; `Server.decodeHeader` is the other way.
 fn encodeHeader(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    const plain = for (text) |c| {
+    const is_plain = for (text) |c| {
         if (c < ' ' or c > '~') break false;
     } else std.mem.trim(u8, text, " ").len == text.len and
         !(std.mem.startsWith(u8, text, "=?base64?") and std.mem.endsWith(u8, text, "?="));
-    if (plain) return text;
+    if (is_plain) return text;
     const encoder = std.base64.standard.Encoder;
     const out = try arena.alloc(u8, encoder.calcSize(text.len));
     return std.mem.concat(arena, u8, &.{ "=?base64?", encoder.encode(out, text), "?=" });

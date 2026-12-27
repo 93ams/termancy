@@ -30,22 +30,34 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  # For the provenance: a certificate for this workflow's identity, and storing what it signs.
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
+  # Apart from what may publish: the tests run far more code, and need no rights for it.
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - run: zig build test check --summary failures
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the provenance: a certificate for this workflow's identity, and storing what it signs.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.0
-
-      - name: Test
-        run: zig build test check --summary failures
 
       - name: The tag matches the version termancy reports
         run: |

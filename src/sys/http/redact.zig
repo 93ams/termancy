@@ -6,6 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const log = @import("../observability/log.zig");
+const plain = @import("plain");
 
 pub const redacted = log.redacted;
 
@@ -20,6 +21,9 @@ pub fn isSecretName(name: []const u8) bool {
     return false;
 }
 
+/// A space for whatever a terminal would obey.
+pub const one_line: plain.Options = .{ .lines = false, .unsafe = " " };
+
 /// Writes `text` with each of `secrets` replaced, and with a space for each character that
 /// breaks the line, moves the cursor, colors, or turns the direction of the text.
 pub fn write(
@@ -29,38 +33,8 @@ pub fn write(
 ) Io.Writer.Error!void {
     var scrubber: log.Scrubber = .{ .secrets = secrets, .text = text };
     while (scrubber.next()) |piece| {
-        try clean(w, piece.clear, .one_line);
+        try plain.write(w, piece.clear, one_line);
         if (piece.hit) try w.writeAll(redacted);
-    }
-}
-
-/// Writes `text` with a space for each character that a terminal would obey, or that would
-/// turn the direction of the text; line feeds and tabs stay with `lines`.
-pub fn clean(
-    w: *Io.Writer,
-    text: []const u8,
-    what: enum { one_line, lines },
-) Io.Writer.Error!void {
-    var i: usize = 0;
-    while (i < text.len) {
-        const left = text[i..];
-        const len = std.unicode.utf8ByteSequenceLength(left[0]) catch left.len + 1;
-        const c = (if (len > left.len)
-            error.Utf8Truncated
-        else
-            std.unicode.utf8Decode(left[0..len])) catch {
-            try w.writeByte('?');
-            i += 1;
-            continue;
-        };
-        const shown = switch (c) {
-            '\t', '\n' => what == .lines,
-            0...0x08, 0x0b...0x1f, 0x7f...0x9f => false,
-            0x200e, 0x200f, 0x2028...0x202e, 0x2066...0x2069 => false,
-            else => true,
-        };
-        try w.writeAll(if (shown) left[0..len] else " ");
-        i += len;
     }
 }
 

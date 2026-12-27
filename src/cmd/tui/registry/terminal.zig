@@ -195,10 +195,15 @@ pub fn update(t: *Terminal, msg: tui.Message(Message)) tui.Cmd {
             } else t.send(key);
         },
         .paste => |text| if (t.focused and t.exit == null) {
+            // In one write: whole or not at all, never without its end.
             const wrapped = t.screen.bracketed_paste;
-            if (wrapped) t.typist.write("\x1b[200~") catch {};
-            t.typist.write(text) catch {};
-            if (wrapped) t.typist.write("\x1b[201~") catch {};
+            const whole = std.mem.concat(t.gpa, u8, &.{
+                if (wrapped) "\x1b[200~" else "",
+                text,
+                if (wrapped) "\x1b[201~" else "",
+            }) catch return .none;
+            defer t.gpa.free(whole);
+            t.typist.write(whole) catch {};
         },
         .mouse => |mouse| t.handleMouse(mouse),
         else => {},

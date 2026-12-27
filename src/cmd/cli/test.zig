@@ -104,24 +104,10 @@ fn document(ctx: *cli.Context, path: []const u8, programs: []const Program, flag
     };
 
     const temp = try sys.dirs.tempDir(arena, ctx.environ, sys.dirs.native);
-    var random: [12]u8 = undefined;
-    io.random(&random);
-    const root = try std.fs.path.join(arena, &.{
-        temp, try std.fmt.allocPrint(arena, "termancy-test-{x}", .{&random}),
-    });
-    const private: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode"))
-        .fromMode(0o700)
-    else
-        .default_dir;
-    Dir.cwd().createDir(io, root, private) catch |err|
-        return ctx.fail("{s}: {t}", .{ root, err });
-    defer {
-        // Removed also when interrupted.
-        const protection = io.swapCancelProtection(.blocked);
-        defer _ = io.swapCancelProtection(protection);
-        Dir.cwd().deleteTree(io, root) catch |err|
-            ctx.warn("{s}: left behind: {t}", .{ root, err });
-    }
+    const private = sys.files.TempDir.make(io, arena, temp, "termancy-test-") catch |err|
+        return ctx.fail("{s}: {t}", .{ temp, err });
+    const root = private.path;
+    defer private.remove(io) catch |err| ctx.warn("{s}: left behind: {t}", .{ root, err });
     const work = try std.fs.path.join(arena, &.{ root, "work" });
     try Dir.cwd().createDir(io, work, .default_dir);
 

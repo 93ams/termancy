@@ -716,7 +716,7 @@ fn report(ctx: *cli.Context, m: *const Model) !void {
     );
 }
 
-/// A text of the API's, without what a terminal would obey.
+/// An address of the API's. Only ASCII: a letter that looks like another one must show, too.
 fn plainText(text: []const u8) std.fmt.Alt([]const u8, writePlain) {
     return .{ .data = text };
 }
