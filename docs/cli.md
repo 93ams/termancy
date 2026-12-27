@@ -56,7 +56,7 @@ Either counted words or a typed struct:
 
 A handler is one of:
 
-```zig
+```
 fn (*cli.Context) !void
 fn (*cli.Context, Flags) !void
 fn (*cli.Context, Flags, Args) !void // with typed positionals
@@ -403,12 +403,12 @@ left out is not sent, and clients then assume the worst.
 - **Resources:** things for the client to read, each what one of the app's commands prints:
 
   ```zig
-  cli.mcp.commandWith(.{ .resources = &.{.{
+  const mcp = cli.mcp.commandWith(.{ .resources = &.{.{
       .uri = "app://config",
       .name = "config",
       .mime_type = "application/json",
       .args = &.{ "config", "show", "-o", "json" },
-  }} })
+  }} });
   ```
 
   They are listed as given and read by exact URI; the command runs as a call does (same limits,

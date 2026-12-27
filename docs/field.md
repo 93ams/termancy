@@ -66,8 +66,9 @@ covers `public: Listener`, `admin: ?Listener`, and every element of `mirrors: []
 Listener` alike, so a module can ship its types with their rules:
 
 ```zig
-pub const specs = .{ listener, tls };                 // net.zig
-const Specs = field.Set(.{ app } ++ net.specs);       // main.zig
+pub const specs = .{ listener, tls }; // net.zig
+
+const Specs = field.Set(.{app} ++ net.specs); // main.zig
 ```
 
 `cli.flags(T, Specs, options)`, `cli.args(T, Specs, options)`, and `cfg.settings(T, Specs, keys)`

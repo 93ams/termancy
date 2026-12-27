@@ -44,7 +44,7 @@ pub const Confirm = struct {
 };
 
 var confirm: Confirm = .{ .question = "Deploy?" };
-const status = try tui.run(gpa, io, &confirm, .{});
+const status = try tui.run(gpa, io, &confirm, .{ .environ = environ });
 ```
 
 A model may also have:
@@ -95,7 +95,10 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 A search as the user types waits for a pause, then replaces the search under way:
 
 ```zig
-.key => { ...; return .after(search, .fromMilliseconds(150)); }, // each key starts the wait over
+.key => { // each key starts the wait over
+    m.query_id += 1;
+    return .after(search, .fromMilliseconds(150));
+},
 .tick => |id| if (id == search) return .workLatest(search, m.query_id),
 .app => |found| m.show(found), // only ever the last search's
 ```

@@ -266,13 +266,15 @@ const Specs = field.Set(.{field.Spec(Settings){ .fields = .{
     .legacy = .{ .deprecated = "set by the server now" },
 } }});
 
-const settings = cfg.settings(Settings, Specs, .{ .fields = .{
-    .tls_cert = .{ .key = "certificate" },
-    .timeout = .{ .renamed_from = "request_timeout" },
-    .plugins = .{ .merge = .append },
-    .token = .{ .env = "API_TOKEN" },
-    .server = .{ .fields = .{ .port = .{ .env = "PORT" } } }, // per place, nested
-} });
+const settings = cfg.settings(Settings, Specs, .{
+    .fields = .{
+        .tls_cert = .{ .key = "certificate" },
+        .timeout = .{ .renamed_from = "request_timeout" },
+        .plugins = .{ .merge = .append },
+        .token = .{ .env = "API_TOKEN" },
+        .server = .{ .fields = .{ .port = .{ .env = "PORT" } } }, // per place, nested
+    },
+});
 
 const s = try config.decode(settings, .{}, &diag);
 ```
@@ -400,10 +402,13 @@ reads the old key, with a warning. Anything more is a step, of a version:
 
 ```zig
 const migrations = [_]cfg.migrate.Migration{
-    .{ .to = 2, .steps = &.{
-        .{ .rename = .{ .from = "port", .to = "server.port" } }, // moved
-        .{ .change = .{ .from = "timeout", .to = "timeout_ms", .with = toMillis } },
-    } },
+    .{
+        .to = 2,
+        .steps = &.{
+            .{ .rename = .{ .from = "port", .to = "server.port" } }, // moved
+            .{ .change = .{ .from = "timeout", .to = "timeout_ms", .with = toMillis } },
+        },
+    },
     .{ .to = 3, .steps = &.{ .{ .remove = "legacy" }, .{ .custom = splitAddress } } },
 };
 
@@ -420,7 +425,7 @@ for (files) |file| try file.print(&config, ctx.arena, ctx.out); // - port = 80, 
 if (ctx.dry_run or files.len == 0) return;
 try ctx.confirm("Bring the settings up to date?", .{});
 for (files) |file| if (file.text != null) {
-    const backup = try file.write(ctx.io, ctx.arena); // app.toml.bak
+    _ = try file.write(ctx.io, ctx.arena); // the old one is app.toml.bak now
 };
 ```
 

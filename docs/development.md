@@ -211,6 +211,12 @@ These credentials take no room on the key (they are not discoverable), and nothi
 A signature is not checked by these commands; `sys.webauthn.verify` does it in a program. On
 macOS, say too which version it is and whether it asked for a permission.
 
+## Code in the documents
+
+Every Zig block of `README.md` and `docs/` (but `zig-issues.md`) is also in `test/docs/` or an example,
+where `zig build examples` compiles it; `test/docs/check.zig` fails when a document has a line that is
+not there. After changing a block, change both. An empty line and `...` stand for any lines.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `zig build test` on Linux, macOS, and Windows (x86_64 and

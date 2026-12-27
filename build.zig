@@ -745,6 +745,33 @@ pub fn build(b: *std.Build) void {
         examples_step.dependOn(&run_example.step);
     }
 
+    // The code in the documents: it compiles, and is what the documents have.
+    for ([_][]const u8{ "readme", "cookbook", "field", "reference" }) |name| {
+        const module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("test/docs/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+        });
+        for (libraries, host.libs) |library_name, lib| module.addImport(library_name, lib);
+        module.addImport("components", components);
+        examples_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    }
+    const docs_check = b.createModule(.{
+        .root_source_file = b.path("test/docs/check.zig"),
+        .target = b.graph.host,
+    });
+    examples_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = docs_check })).step);
+    const compare = b.addRunArtifact(b.addExecutable(.{ .name = "docs-check", .root_module = docs_check }));
+    compare.addFileArg(b.path("README.md"));
+    for ([_][]const u8{ "cfg", "cli", "cookbook", "field", "guide", "sys", "term", "tui" }) |name|
+        compare.addFileArg(b.path(b.fmt("docs/{s}.md", .{name})));
+    compare.addArg("--");
+    for ([_][]const u8{ "readme", "cookbook", "field", "reference" }) |name|
+        compare.addFileArg(b.path(b.fmt("test/docs/{s}.zig", .{name})));
+    compare.addFileArg(b.path("examples/first-app/main.zig"));
+    compare.expectExitCode(0);
+    examples_step.dependOn(&compare.step);
+
     // The components under random events for longer than `test` drives them.
     const monkey_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("test/monkey.zig"),
