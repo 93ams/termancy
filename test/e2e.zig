@@ -2741,6 +2741,8 @@ const ProjectStep = struct {
     args: []const []const u8,
     /// Appends `--module-path=<this checkout>`.
     module_path: bool = false,
+    /// Appends `--from=` and this file of the checkout.
+    from: ?[]const u8 = null,
     /// Null leaves the stream unchecked.
     stdout: ?[]const u8 = "",
     stderr: ?[]const u8 = "",
@@ -2876,6 +2878,68 @@ const project_chains = [_]ProjectChain{
         },
     },
     .{
+        .name = "an API's commands beside others, built with no edit by hand",
+        .steps = &.{
+            .{ .args = &.{ "cli", "init", "mine" }, .module_path = true, .stdout = null },
+            .{
+                .args = &.{ "cli", "generate", "-C", "mine" },
+                .from = "test/api/shop.yaml",
+                .stdout = null,
+                .stderr = null,
+            },
+            .{ .args = &.{ "cli", "generate", "-C", "mine" }, .stderr = null },
+            .{
+                .args = &.{ "cli", "add", "-C", "mine", "items", "count" },
+                .stderr = "termancy: \"items\" is one of the API's commands " ++
+                    "(src/api/operations.zig)\n",
+                .status = 1,
+            },
+            .{ .zig = true, .cwd = "mine", .args = &.{ "build", "test" }, .stderr = null },
+            .{
+                .zig = true,
+                .cwd = "mine",
+                .args = &.{ "build", "run", "--", "hello" },
+                .stdout = "hello\nname=world\n",
+                .stderr = null,
+            },
+            .{
+                .zig = true,
+                .cwd = "mine",
+                .args = &.{ "build", "run", "--", "--server=http://127.0.0.1:1", "items", "list", "--help" },
+                .stdout = null,
+                .stderr = null,
+            },
+        },
+    },
+    .{
+        .name = "an API's commands in a group, where they would have a name twice",
+        .steps = &.{
+            .{ .args = &.{ "cli", "init", "mine" }, .module_path = true, .stdout = null },
+            .{ .args = &.{ "cli", "add", "-C", "mine", "watch" }, .stdout = null },
+            .{
+                .args = &.{ "cli", "generate", "-C", "mine" },
+                .from = "test/api/shop.yaml",
+                .stderr = null,
+                .status = 1,
+            },
+            .{
+                .args = &.{ "cli", "generate", "-C", "mine", "--group=shop" },
+                .from = "test/api/shop.yaml",
+                .stdout = null,
+                .stderr = null,
+            },
+            .{ .args = &.{ "cli", "generate", "-C", "mine" }, .stderr = null },
+            .{ .zig = true, .cwd = "mine", .args = &.{ "build", "test" }, .stderr = null },
+            .{
+                .zig = true,
+                .cwd = "mine",
+                .args = &.{ "build", "run", "--", "shop", "watch", "watch", "--help" },
+                .stdout = null,
+                .stderr = null,
+            },
+        },
+    },
+    .{
         .name = "init without a dependency",
         .steps = &.{.{
             .args = &.{ "cli", "init", "z" },
@@ -2940,6 +3004,8 @@ fn addProjectChain(
         run.setCwd(dir.path(b, project_step.cwd));
         if (project_step.stdout) |bytes| run.expectStdOutEqual(bytes);
         if (project_step.stderr) |bytes| run.expectStdErrEqual(bytes);
+        // Else the build shows it.
+        if (project_step.stderr == null and !project_step.zig) _ = run.captureStdErr(.{});
         run.expectExitCode(project_step.status);
         run.step.dependOn(previous);
         previous = &run.step;
@@ -2983,6 +3049,7 @@ fn projectRun(
         run.clearEnvironment();
         run.addArgs(project_step.args);
         if (project_step.module_path) run.addPrefixedDirectoryArg("--module-path=", b.path("."));
+        if (project_step.from) |path| run.addPrefixedFileArg("--from=", b.path(path));
         return run;
     }
     // `zig build` keeps the environment: it finds its global cache through it.

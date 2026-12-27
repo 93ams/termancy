@@ -67,6 +67,13 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
             return .{ .name = name, .summary = summary, .subcommands = commands };
         }
 
+        /// `commands` with `flags` in each group, for a root that has persistent flags already.
+        pub fn withFlags(comptime commands: anytype) [commands.len]cli.Command {
+            var out: [commands.len]cli.Command = commands;
+            for (&out) |*each| each.persistent_flags = flags.list;
+            return out;
+        }
+
         pub fn command(comptime op: Operation) cli.Command {
             comptime {
                 @setEvalBranchQuota(20_000 + 1_000 * op.params.len);

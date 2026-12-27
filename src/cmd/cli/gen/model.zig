@@ -101,6 +101,10 @@ pub const Model = struct {
     notes: std.ArrayList(Note) = .empty,
     /// How many operations the description has, those left out included.
     seen: usize = 0,
+    /// The group that all others are in, or empty to have them at the program's root.
+    within: []const u8 = "",
+    /// The user's file with `configure`, beside `src/api/`.
+    client: []const u8 = "client.zig",
 
     pub fn init(arena: Allocator, program: []const u8) Allocator.Error!Model {
         var m: Model = .{ .arena = arena, .api = .{

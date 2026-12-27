@@ -11,6 +11,8 @@ const Io = std.Io;
 const cli = @import("cli");
 const cfg = @import("cfg");
 const field = @import("field");
+const flagspec = @import("flagspec.zig");
+const mount = @import("mount.zig");
 const manifest = @import("../tui/project/manifest.zig");
 const status = @import("../tui/project/status.zig");
 const project = @import("project.zig");
@@ -25,6 +27,7 @@ const GenerateFlags = struct {
     from: ?[]const u8 = null,
     proto_path: []const []const u8 = &.{},
     protocol: ?services.Protocol = null,
+    group: ?[]const u8 = null,
     force: bool = false,
 };
 const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateFlags){ .fields = .{
@@ -32,11 +35,13 @@ const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateF
     .from = .{ .help = from_help ++ " (default: the one src/api/api.zon names)" },
     .proto_path = .{ .help = proto_path_help },
     .protocol = .{ .help = protocol_help },
+    .group = .{ .help = "Have the API's commands in a group of this name, not at the root" },
     .force = .{ .help = "Replace files in src/api that were edited" },
 } }}), .{ .fields = .{
     .dir = .{ .short = 'C', .value_name = "path" },
     .from = .{ .value_name = "path" },
     .proto_path = .{ .short = 'I', .value_name = "dir" },
+    .group = .{ .value_name = "name" },
 } });
 
 pub const from_help = "The API's description: an OpenAPI 3 document (JSON or YAML), a .proto " ++
@@ -52,6 +57,10 @@ pub const command = cli.command(.{
     \\Write src/api/ from the description of an API: a command for each operation, with a flag
     \\for each parameter and each field of the body, and the API's types for commands of your
     \\own. Run it again when the description changes: src/api/api.zon has where it is.
+    \\
+    \\The first time, the commands are listed in src/main.zig, and what they need is imported in
+    \\build.zig, where those are as termancy cli init writes them; if not, the lines to add are
+    \\shown.
     \\
     \\The files in src/api/ are not to be edited; one that was is not replaced without --force.
     \\What is yours goes into src/client.zig, which is written once, and src/cmd/.
@@ -73,13 +82,18 @@ pub const command = cli.command(.{
 
 const folder = "src/api/";
 const record_name = "api.zon";
-const client_path = "src/client.zig";
+/// Where the user's file with `configure` may be: the first that is free, or has one.
+const client_names = [_][]const u8{ "client.zig", "api_client.zig", "api_configure.zig" };
 
 /// What `src/api/api.zon` records.
-const Record = struct {
+pub const Record = struct {
     /// The program's name.
     name: []const u8 = "",
     source: Source,
+    /// The one group of the commands, if they are not at the root.
+    group: []const u8 = "",
+    /// The user's file in `src/`.
+    client: []const u8 = client_names[0],
     files: manifest.Files = .empty,
 };
 
@@ -116,6 +130,8 @@ pub const Generated = struct {
     files: []const File,
     /// `src/client.zig`, for a project that has none.
     client: File,
+    /// What the program's root command gets.
+    commands: []const []const u8,
 };
 
 fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
@@ -128,7 +144,11 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
             "--from is needed: there is no " ++ folder ++ record_name ++ " that names one",
             .{},
         );
-        break :none Record{ .name = try projectName(ctx, &plan), .source = .{ .from = "" } };
+        break :none Record{
+            .name = try projectName(ctx, &plan),
+            .source = .{ .from = "" },
+            .client = try clientName(ctx, &plan),
+        };
     };
     if (flags.from) |from| {
         record.source = try .of(ctx, dir, from, flags.proto_path, flags.protocol);
@@ -137,15 +157,17 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
             return ctx.usageError("--proto-path is given with --from", .{});
         if (flags.protocol) |protocol| record.source.protocol = protocol;
     }
-    const made = try generate(ctx, dir, record.name, record.source);
+    if (flags.group) |group| {
+        if (group.len > 0 and (!flagspec.isWord(group) or std.mem.eql(u8, group, "help")))
+            return ctx.usageError("invalid --group \"{s}\" (use lowercase words joined by -, " ++
+                "not help)", .{group});
+        record.group = group;
+    }
+    const made = try generate(ctx, dir, record);
 
     var edited: std.ArrayList(u8) = .empty;
     for (made.files) |file| {
-        const old: ?*project.File = plan.get(file.path) catch |err| switch (err) {
-            error.FileNotFound => null,
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return ctx.fail("{s}: cannot read: {t}", .{ file.path, err }),
-        };
+        const old = try existing(ctx, &plan, file.path);
         const is_record = std.mem.endsWith(u8, file.path, record_name);
         const hash = record.files.get(file.path[folder.len..]);
         const disk = if (old) |o| o.content else null;
@@ -165,22 +187,124 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
             "replace them:{s}",
         .{edited.items},
     );
+    if (!(plan.exists(made.client.path) catch true))
+        try plan.create(made.client.path, made.client.content);
+    const advice = try wire(ctx, &plan, record.group, made.commands);
     // Last, so that a run cut short leaves files that it does not call edited.
     for (plan.files.items, 0..) |file, i| if (std.mem.eql(u8, file.path, folder ++ record_name)) {
         plan.files.appendAssumeCapacity(plan.files.orderedRemove(i));
         break;
     };
-    const first = !(plan.exists(client_path) catch true);
-    if (first) try plan.create(made.client.path, made.client.content);
     plan.commit(ctx.out, "") catch |err|
         return ctx.fail("cannot write the project: {t}", .{err});
-    if (first) try ctx.err.writeAll(
-        \\In src/main.zig, give the root command the API's:
-        \\    .persistent_flags = @import("api/operations.zig").flags,
-        \\    .subcommands = @import("api/operations.zig").commands ++ [_]cli.Command{ ... },
-        \\and in build.zig, import termancy's module "sys" beside "cli" and "field".
-        \\
+    try ctx.err.writeAll(advice);
+}
+
+/// The file as planned or on disk, or null when there is none.
+fn existing(ctx: *cli.Context, plan: *project.Plan, path: []const u8) !?*project.File {
+    return plan.get(path) catch |err| switch (err) {
+        error.FileNotFound => null,
+        error.OutOfMemory => error.OutOfMemory,
+        else => ctx.fail("{s}: cannot read: {t}", .{ path, err }),
+    };
+}
+
+/// The first of `client_names` that no other file of the user's has.
+fn clientName(ctx: *cli.Context, plan: *project.Plan) ![]const u8 {
+    for (client_names) |name| {
+        const path = try std.mem.concat(ctx.arena, u8, &.{ "src/", name });
+        const file = try existing(ctx, plan, path) orelse return name;
+        if (try mount.hasConfigure(ctx.arena, file.content)) return name;
+    }
+    return ctx.fail("src/{s} is there, without the \"pub fn configure\" that the API's commands " ++
+        "call: see termancy cli generate --help", .{client_names[0]});
+}
+
+/// Plans the edits that make `commands` part of the program, `group` being the one they are
+/// all in. Returns what is left for the user to do.
+fn wire(
+    ctx: *cli.Context,
+    plan: *project.Plan,
+    group: []const u8,
+    commands: []const []const u8,
+) ![]const u8 {
+    const arena = ctx.arena;
+    const main_path = "src/main.zig";
+    const place: mount.Place = if (group.len > 0) .group else .root;
+    var advice: std.ArrayList(u8) = .empty;
+    const main_file = try existing(ctx, plan, main_path);
+    const main_text = if (main_file) |file| file.content else "";
+    const taken = try collisions(ctx, plan, main_text, commands);
+    if (taken.len > 0) return ctx.fail(
+        "nothing written: the program would have two commands of a name:{s}\n" ++
+            "Rename the command of your own, or give the API's a group with --group NAME",
+        .{taken},
     );
+    switch (try mount.mainZig(arena, main_text, place)) {
+        .done => {},
+        .edited => |text| {
+            // Found again: `collisions` may have moved it.
+            const file = (try existing(ctx, plan, main_path)).?;
+            file.content = text;
+            file.changed = true;
+        },
+        .elsewhere => return ctx.fail("nothing written: " ++ main_path ++ " has the API's " ++
+            "commands {s}. Change that first, to\n{s}", .{
+            if (place == .group) "at the root" else "in a group",
+            mount.advice(place),
+        }),
+        .unknown => try advice.print(arena, "In " ++ main_path ++ ", give the root command the " ++
+            "API's:\n{s}\n", .{mount.advice(place)}),
+    }
+    const modules = [_][]const u8{ "cli", "field", "sys" };
+    const build_file = try existing(ctx, plan, "build.zig") orelse return advice.items;
+    switch (try mount.buildZig(arena, build_file.content, &modules)) {
+        .edited => |text| {
+            build_file.content = text;
+            build_file.changed = true;
+        },
+        .done, .elsewhere => {},
+        .unknown => for (modules) |module| {
+            const quoted = try std.fmt.allocPrint(arena, "\"{s}\"", .{module});
+            if (std.mem.find(u8, build_file.content, quoted) == null) try advice.print(
+                arena,
+                "In build.zig, import termancy's module {s}.\n",
+                .{quoted},
+            );
+        },
+    }
+    return advice.items;
+}
+
+/// A line for each of `commands` that a command of the user's has the name of.
+fn collisions(
+    ctx: *cli.Context,
+    plan: *project.Plan,
+    main_text: []const u8,
+    commands: []const []const u8,
+) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (try mount.commandFiles(ctx.arena, main_text)) |relative| {
+        const path = try std.mem.concat(ctx.arena, u8, &.{ "src/", relative });
+        const file = existing(ctx, plan, path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        } orelse continue;
+        const name = try mount.commandName(ctx.arena, file.content) orelse continue;
+        for (commands) |command_name| if (std.mem.eql(u8, name, command_name))
+            try out.print(ctx.arena, "\n  {s} (yours is in {s})", .{ command_name, path });
+    }
+    return out.items;
+}
+
+/// Whether the API's commands in a project have one called `name`, for `termancy cli add`.
+pub fn hasCommand(plan: *project.Plan, name: []const u8) error{OutOfMemory}!bool {
+    const file = plan.get(folder ++ "operations.zig") catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else false;
+    const all = "\npub const command = cli.command(.{\n    .name = \"";
+    const start = if (std.mem.find(u8, file.content, all) != null) all else "\n    api.group(\"";
+    const line = try std.mem.concat(plan.arena, u8, &.{ start, name, "\"," });
+    return std.mem.find(u8, file.content, line) != null;
 }
 
 fn recorded(ctx: *cli.Context, plan: *project.Plan) !?Record {
@@ -215,11 +339,22 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
         source.protocol = std.meta.stringToEnum(services.Protocol, value.string) orelse
             return error.InvalidManifest;
     }
-    return .{
+    var record: Record = .{
         .name = name.string,
         .source = source,
         .files = try manifest.parseFiles(arena, root),
     };
+    if (root.table.get("group")) |group| {
+        if (group != .string or !flagspec.isWord(group.string)) return error.InvalidManifest;
+        record.group = group.string;
+    }
+    if (root.table.get("client")) |client| {
+        if (client != .string) return error.InvalidManifest;
+        record.client = for (client_names) |one| {
+            if (std.mem.eql(u8, one, client.string)) break one;
+        } else return error.InvalidManifest;
+    }
+    return record;
 }
 
 fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
@@ -233,6 +368,9 @@ fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
     }
     if (record.source.protocol) |protocol|
         try root.table.put(arena, "protocol", .{ .string = @tagName(protocol) });
+    if (record.group.len > 0) try root.table.put(arena, "group", .{ .string = record.group });
+    if (!std.mem.eql(u8, record.client, client_names[0]))
+        try root.table.put(arena, "client", .{ .string = record.client });
     try root.table.put(arena, "files", try manifest.filesValue(arena, record.files));
     var out: Io.Writer.Allocating = .init(arena);
     cfg.zon.write(&out.writer, root, .{}) catch return error.OutOfMemory;
@@ -270,12 +408,14 @@ pub fn relativeTo(ctx: *cli.Context, dir: Io.Dir, path: []const u8) ![]const u8 
     return slashes;
 }
 
-/// The files of `src/api/` for the program `name`. Says on standard error what of the API is
-/// not in them.
-pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, given: Source) !Generated {
+/// The files of `src/api/` for the program that `given` names. Says on standard error what of
+/// the API is not in them.
+pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
     const arena = ctx.arena;
-    var m: Model = try .init(arena, name);
-    var source = given;
+    var m: Model = try .init(arena, given.name);
+    m.within = given.group;
+    m.client = given.client;
+    var source = given.source;
     const stat = dir.statFile(ctx.io, source.from, .{}) catch |err|
         return ctx.fail("{s}: cannot open: {t}", .{ source.from, err });
     if (stat.kind == .directory or std.mem.endsWith(u8, source.from, ".proto")) {
@@ -300,7 +440,9 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, given: Source)
         .{ .path = "operation.zig", .content = @embedFile("gen/api/operation.zig") },
         .{ .path = "runtime.zig", .content = @embedFile("gen/api/runtime.zig") },
     };
-    var record: Record = .{ .name = name, .source = source };
+    var record = given;
+    record.source = source;
+    record.files = .empty;
     var files: std.ArrayList(File) = .empty;
     for (contents) |file| {
         try record.files.put(arena, file.path, manifest.hash(file.content));
@@ -313,10 +455,20 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, name: []const u8, given: Source)
         .path = folder ++ record_name,
         .content = try renderRecord(arena, record),
     });
-    return .{ .files = files.items, .client = .{
-        .path = client_path,
-        .content = try templates.render(arena, templates.clientZig, .{}),
-    } };
+    var commands: std.ArrayList([]const u8) = .empty;
+    if (given.group.len > 0) {
+        try commands.append(arena, given.group);
+    } else for (m.groups.values()) |group| {
+        if (group.operations.items.len > 0) try commands.append(arena, group.name);
+    }
+    return .{
+        .files = files.items,
+        .client = .{
+            .path = try std.mem.concat(arena, u8, &.{ "src/", given.client }),
+            .content = try templates.render(arena, templates.clientZig, .{}),
+        },
+        .commands = commands.items,
+    };
 }
 
 fn report(ctx: *cli.Context, m: *const Model) !void {
@@ -575,6 +727,51 @@ test "an API is added to a project that is there" {
         \\    .name = "my-app",
         \\    .from = "../docs/api.yaml",
     ));
+}
+
+test "an API beside commands of the user's" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = small });
+    for ([_][]const []const u8{
+        &.{ "cli", "init", "my-app" }, &.{ "cli", "add", "-C", "my-app", "pets" },
+    }) |args| {
+        const run_result = try termancy(tmp.dir, args);
+        defer run_result.deinit();
+        try testing.expectEqual(0, run_result.status);
+    }
+    // One of theirs, for something else.
+    try tmp.dir.writeFile(io, .{ .sub_path = "my-app/src/client.zig", .data = "// mine\n" });
+    const first = [_][]const u8{ "cli", "generate", "-C", "my-app", "--from", "api.yaml" };
+    const taken = try termancy(tmp.dir, &first);
+    defer taken.deinit();
+    try taken.expect(1, "", "1 of 1 operations, in 1 groups\n" ++
+        "termancy: nothing written: the program would have two commands of a name:\n" ++
+        "  pets (yours is in src/cmd/pets.zig)\n" ++
+        "Rename the command of your own, or give the API's a group with --group NAME\n");
+    const grouped = try termancy(tmp.dir, &(first ++ .{"--group=zoo"}));
+    defer grouped.deinit();
+    try testing.expectEqualStrings("1 of 1 operations, in 1 groups\n", grouped.err);
+    try testing.expect(std.mem.find(u8, grouped.out, "created src/api_client.zig\n") != null);
+    try testing.expect(std.mem.endsWith(u8, grouped.out, "updated src/main.zig\n" ++
+        "updated build.zig\n"));
+    const again = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app" });
+    defer again.deinit();
+    try again.expect(0, "", "1 of 1 operations, in 1 groups\n");
+    const more = try termancy(tmp.dir, &.{ "cli", "add", "-C", "my-app", "zoo", "x" });
+    defer more.deinit();
+    try more.expect(1, "", "termancy: \"zoo\" is one of the API's commands " ++
+        "(src/api/operations.zig)\n");
+
+    // A file that is nobody's template: said, and left alone.
+    const mine = "pub fn main() void {}\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "my-app/src/main.zig", .data = mine });
+    const by_hand = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app" });
+    defer by_hand.deinit();
+    try by_hand.expect(0, "", "1 of 1 operations, in 1 groups\n" ++
+        "In src/main.zig, give the root command the API's:\n" ++
+        "    .subcommands = .{ @import(\"api/operations.zig\").command, ... },\n");
 }
 
 test "what cannot be read is said" {

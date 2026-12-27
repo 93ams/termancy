@@ -15,7 +15,7 @@ const Field = @import("model.zig").Field;
 /// `operations.zig`: the API and each of its operations, as data.
 pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
     try w.writeAll(
-        \\//! The operations of the API, as commands: `flags` and `commands` are for `src/main.zig`.
+        \\//! The operations of the API, as commands, for `src/main.zig`.
         \\//!
         \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited:
         \\//! change the API's description, or add commands of your own beside these.
@@ -26,8 +26,10 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         \\const api = runtime.Commands(
     );
     try literal(w, m.api, 0, .lines);
+    try w.writeAll(", @import(");
+    try w.print("\"../{s}\"", .{m.client});
     try w.writeAll(
-        \\, @import("../client.zig").configure);
+        \\).configure);
         \\
         \\/// For the root command's `.persistent_flags`.
         \\pub const flags = api.flags;
@@ -53,7 +55,27 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         }
         try w.writeAll("    }),\n");
     }
-    try w.writeAll("};\n");
+    try w.writeAll(
+        \\};
+        \\
+        \\/// The same with the flags in each, for a root command that has persistent flags already.
+        \\pub const commands_with_flags = api.withFlags(commands);
+        \\
+    );
+    if (m.within.len > 0) {
+        try w.writeAll("\n/// All of them in one group.\npub const command = cli.command(.{\n");
+        try w.writeAll("    .name = ");
+        try string(w, m.within);
+        try w.writeAll(",\n    .summary = ");
+        try string(w, if (m.title.len > 0) m.title else "The commands of the API");
+        try w.writeAll(
+            \\,
+            \\    .persistent_flags = flags,
+            \\    .subcommands = commands,
+            \\});
+            \\
+        );
+    }
     for (m.groups.values()) |group| for (group.operations.items) |op| {
         try w.writeAll("\nconst ");
         try constant(w, group.name, op.name);

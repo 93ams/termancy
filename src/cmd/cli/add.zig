@@ -10,6 +10,7 @@ const std = @import("std");
 const cli = @import("cli");
 const field = @import("field");
 const flagspec = @import("flagspec.zig");
+const generate = @import("generate.zig");
 const templates = @import("templates.zig");
 const project = @import("project.zig");
 
@@ -91,6 +92,10 @@ fn run(ctx: *cli.Context, flags: AddFlags) !void {
     defer dir.close(ctx.io);
     var plan: project.Plan = .{ .io = ctx.io, .arena = ctx.arena, .root = dir };
     _ = plan.get("src/main.zig") catch |err| return planError(ctx, flags.dir, "src/main.zig", err);
+    if (try generate.hasCommand(&plan, path[0])) return ctx.fail(
+        "\"{s}\" is one of the API's commands (src/api/operations.zig)",
+        .{path[0]},
+    );
     try planCommand(ctx, &plan, flags.dir, path, .{
         .path = path,
         .summary = flags.summary,

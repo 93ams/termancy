@@ -82,12 +82,10 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
 
     // Before anything is written, as the description may turn out not to be one.
     const api = if (flags.from) |from|
-        try generate.generate(
-            ctx,
-            dir,
-            name,
-            try .of(ctx, dir, from, flags.proto_path, flags.protocol),
-        )
+        try generate.generate(ctx, dir, .{
+            .name = name,
+            .source = try .of(ctx, dir, from, flags.proto_path, flags.protocol),
+        })
     else
         null;
     const dependency: templates.Dependency = if (module_real) |real|
