@@ -70,6 +70,8 @@ jobs:
           sudo apt-get install -y cmake binutils-dev libcurl4-openssl-dev libdw-dev \
             libiberty-dev libssl-dev zlib1g-dev
           git clone --depth 1 --branch v43 https://github.com/SimonKagstrom/kcov /tmp/kcov
+          # A tag can be moved; this is what v43 was when it was looked at.
+          test "$(git -C /tmp/kcov rev-parse HEAD)" = a39874f938ce13f7a65f253120d1ec946b349ffe
           cmake -S /tmp/kcov -B /tmp/kcov/build -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/kcov/build -j"$(nproc)"
           sudo cmake --install /tmp/kcov/build
