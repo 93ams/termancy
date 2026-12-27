@@ -967,8 +967,8 @@ pub fn apply(
     if (!options.replace_packaged) {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-        const find = package_owner.find;
-        const owner = find(arena.allocator(), io, dir, exe_path, .thorough) catch |err| switch (err) {
+        const a = arena.allocator();
+        const owner = package_owner.find(a, io, dir, exe_path, .thorough) catch |err| switch (err) {
             error.Canceled => {
                 io.recancel();
                 return error.OwnerUnknown;

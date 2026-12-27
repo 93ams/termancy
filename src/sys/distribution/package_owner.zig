@@ -4,7 +4,8 @@
 //!
 //! | manager | how it is known |
 //! |---|---|
-//! | Homebrew, Nix, Snap, Scoop | the path: `Cellar/<formula>/`, `/nix/store/`, `/snap/<name>/`, `scoop\apps\<name>\` |
+//! | Homebrew, Nix, Snap | the path: `Cellar/<formula>/`, `/nix/store/`, `/snap/<name>/` |
+//! | Scoop | the path: `scoop\apps\<name>\` |
 //! | a package `packages` made | the file it installs, `/usr/share/<package>/package` |
 //! | dpkg, pacman, apk | their own databases, which are text files, read here |
 //! | rpm | `rpm -qf`, run by `.thorough` alone |
@@ -234,7 +235,9 @@ fn rpmOwner(arena: Allocator, io: Io, root: Io.Dir, name: []const u8) Error!Owne
     if (try exists(io, root, "run/ostree-booted")) {
         return owned(arena, .rpm, name, "rpm-ostree upgrade # {s}");
     }
-    if (try exists(io, root, "usr/bin/zypper")) return owned(arena, .rpm, name, "zypper update {s}");
+    if (try exists(io, root, "usr/bin/zypper")) {
+        return owned(arena, .rpm, name, "zypper update {s}");
+    }
     return owned(arena, .rpm, name, "dnf upgrade {s}");
 }
 

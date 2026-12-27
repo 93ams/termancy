@@ -29,6 +29,11 @@
 //!   repeat: GET, HEAD, PUT, DELETE, OPTIONS, QUERY, one with an idempotency key, or one said to be
 //!   `repeatable`. A `Retry-After`, or the reset of a used up rate limit, is waited for; one
 //!   longer than `retry.max_server_delay` ends the attempts at once.
+//! - **Large bodies** (`Body.file`, `Body.stream`, parts of `Body.multipart`) are read as they
+//!   are sent, while an answer is listened for: a server that says no is believed at once. One
+//!   from a stream that was read from cannot be sent again, so it is not retried, nor
+//!   redirected with (307, 308); a file can. Before a megabyte or more, or an unknown length,
+//!   the server is asked whether it wants it (`Expect: 100-continue`), for a second at most.
 //! - **Credentials** (`auth`, and `headers`) go to `base_url`'s scheme, host, and port only,
 //!   and never over plain http, except to this machine. A redirect elsewhere is followed
 //!   without them, and not at all from https to http, or where it would take a body along.
@@ -36,6 +41,7 @@
 //! One task at a time: give each its own copy, all on the same `std.http.Client`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const http = std.http;
@@ -46,7 +52,7 @@ const HostName = Io.net.HostName;
 const secure = @import("../security/secure.zig");
 const oauth = @import("../security/oauth.zig");
 const retries = @import("../system/retry.zig");
-const withTimeout = @import("../distribution/download.zig").withTimeout;
+const download = @import("../distribution/download.zig");
 const url = @import("url.zig");
 const redact = @import("redact.zig");
 const sse = @import("sse.zig");
@@ -54,6 +60,7 @@ const Body = @import("Body.zig");
 const Response = @import("Response.zig");
 const Revalidation = @import("Revalidation.zig");
 const Trace = @import("Trace.zig");
+const Upload = @import("Upload.zig");
 const Failure = Response.Failure;
 
 const Client = @This();
@@ -67,7 +74,9 @@ user_agent: []const u8 = "termancy",
 /// All of these go with each request.
 auth: []const Auth = &.{},
 /// The longest one attempt may take, redirects and body included; for `open` and `events`,
-/// up to the start of the body. Without concurrency in the `Io` there is no limit.
+/// up to the start of the body. With a body in pieces it starts again whenever more of that is
+/// sent, and stands still while a stream is read. Without concurrency in the `Io` there is no
+/// limit.
 timeout: ?Io.Duration = .fromSeconds(30),
 /// How often, and how long to wait in between; `attempts = 1` for never again.
 retry: retries.Options = .{},
@@ -141,6 +150,8 @@ pub const Request = struct {
     /// it may be repeated. Make one for each thing to do (`std.fmt.bytesToHex` of
     /// `io.random`'s bytes), not for each call.
     idempotency_key: ?[]const u8 = null,
+    /// Told how much of the body was sent, from the task that sends it. For a body in pieces.
+    progress: ?download.Progress = null,
     /// Whether sending this again does no harm; null goes by the method and the key.
     repeatable: ?bool = null,
 
@@ -163,6 +174,9 @@ pub const Error = error{
     TooManyRedirects,
     /// To plain http from https, or to another server with a body or a credential in the URL.
     UnsafeRedirect,
+    /// The body could not be read to the end it was said to have, or would have to be sent again
+    /// and cannot be.
+    BodyFailed,
     /// The answer's status is not 2xx.
     HttpStatus,
     /// The body is larger than `max_size`.
@@ -285,6 +299,10 @@ pub const Stream = struct {
     /// Whether credentials went to the server that answered.
     trusted: bool,
     is_open: bool = true,
+    /// The request's body, if it may still be on its way.
+    upload: ?*Upload = null,
+    /// Not all of it was sent, so the connection is of no more use.
+    cut: bool = false,
     buffer: [4096]u8,
     decompress: flate.Decompress,
 
@@ -292,11 +310,21 @@ pub const Stream = struct {
     pub fn close(s: *Stream) void {
         if (!s.is_open) return;
         s.is_open = false;
+        s.endUpload();
+        if (s.cut) if (s.request.connection) |connection| {
+            connection.closing = true;
+        };
         // Else `deinit` would wait for the rest of the body, which may never end.
         if (s.request.reader.state != .ready) if (s.request.connection) |connection| {
             connection.closing = true;
         };
         s.request.deinit();
+    }
+
+    fn endUpload(s: *Stream) void {
+        const upload = s.upload orelse return;
+        upload.stop();
+        if (!upload.whole) s.cut = true;
     }
 
     pub fn readError(s: *const Stream) error{ RequestFailed, OutOfMemory, Canceled } {
@@ -463,6 +491,13 @@ const Call = struct {
     at: []const u8,
     cause: anyerror = error.Unexpected,
     note: []const u8 = "",
+    activity: Upload.Activity = .{},
+
+    /// Whether the body, if any, is still there to be sent (again).
+    fn hasBody(call: *const Call) bool {
+        const body = call.request.body orelse return true;
+        return body.canRepeat() or !call.activity.consumed.load(.monotonic);
+    }
 
     /// Notes why an attempt failed.
     fn failed(call: *Call, err: anyerror) AttemptError {
@@ -681,7 +716,9 @@ fn perform(c: *Client, call: *Call) anyerror!*Stream {
     while (true) {
         if (c.attemptWithin(call)) |s| {
             errdefer s.close();
-            if (s.head.status == .unauthorized and s.trusted and !renewed) if (call.token) |old| {
+            const again = s.head.status == .unauthorized and s.trusted and !renewed and
+                call.hasBody();
+            if (again) if (call.token) |old| {
                 renewed = true;
                 try c.authenticate(call, old);
                 if (!secure.eql(old, call.token.?)) {
@@ -690,14 +727,15 @@ fn perform(c: *Client, call: *Call) anyerror!*Stream {
                 }
             };
             const delay = s.head.retryDelay(.now(io, .real));
-            if (!call.repeatable or !isBusy(s.head.status, delay)) return s;
+            const repeatable = call.repeatable and call.hasBody();
+            if (!repeatable or !isBusy(s.head.status, delay)) return s;
             // Trying before then would only be refused again.
             if (delay) |d| if (d.nanoseconds > c.retry.max_server_delay.nanoseconds) return s;
             const wait = backoff.next(.now(io, .awake), error.HttpStatus, delay) orelse return s;
             s.close();
             try c.pause(call, wait);
         } else |err| {
-            if (call.repeatable and isTransient(err, call.cause)) {
+            if (call.repeatable and call.hasBody() and isTransient(err, call.cause)) {
                 if (backoff.next(.now(io, .awake), err, null)) |wait| {
                     try c.pause(call, wait);
                     continue;
@@ -772,7 +810,9 @@ fn explain(arena: Allocator, cause: anyerror) Allocator.Error![]const u8 {
 fn attemptWithin(c: *Client, call: *Call) AttemptError!*Stream {
     const limit = call.request.timeout orelse c.timeout orelse return c.attempt(call);
     const io = c.client.io;
-    return withTimeout(io, limit, attempt, .{ c, call }, {}, discard) catch |err| switch (err) {
+    const quiet = .{ &call.activity, io, limit };
+    const result = download.within(io, Upload.Activity.quiet, quiet, attempt, .{ c, call }, {}, discard);
+    return result catch |err| switch (err) {
         error.ConcurrencyUnavailable => c.attempt(call),
         error.Timeout => {
             c.report(call.arena, .{ .failure = err }, call.secrets.items);
@@ -796,6 +836,8 @@ const Hop = struct {
     body: ?Body,
     /// Still at the server that may have the credentials.
     trusted: bool = true,
+    /// Whether to ask before a large body.
+    expect: bool = true,
 };
 
 fn attempt(c: *Client, call: *Call) AttemptError!*Stream {
@@ -814,6 +856,14 @@ fn attempt(c: *Client, call: *Call) AttemptError!*Stream {
             return err;
         };
         errdefer s.close();
+        if (s.head.status == .expectation_failed and hop.expect and call.hasBody()) {
+            if (s.upload) |upload| if (upload.expect) {
+                // "I never heard of that": the body as it is, then.
+                hop.expect = false;
+                s.close();
+                continue;
+            };
+        }
         const location = switch (s.head.status) {
             .moved_permanently,
             .found,
@@ -873,6 +923,8 @@ fn follow(call: *Call, from: Hop, status: http.Status, location: []const u8) Att
         break :bad null;
     } else null;
     if (bad) |why| return call.refused(error.UnsafeRedirect, why);
+    if (hop.body != null and !call.hasBody())
+        return call.refused(error.BodyFailed, "redirected, and the body cannot be sent again");
     return hop;
 }
 
@@ -895,15 +947,20 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
         .headers = headers.items,
         .body = hop.body,
     } }, call.secrets.items);
-    const bytes = if (hop.body) |body| body.bytes else "";
+    const body: Body = hop.body orelse .{ .content_type = "" };
+    const size = body.size();
     // std sends a body with some methods only; with the others it is written by hand.
-    if (bytes.len > 0 and !hop.method.requestHasBody()) try headers.append(arena, .{
+    if (size != 0 and !hop.method.requestHasBody()) try headers.append(arena, if (size) |n| .{
         .name = "content-length",
-        .value = try std.fmt.allocPrint(arena, "{d}", .{bytes.len}),
-    });
+        .value = try std.fmt.allocPrint(arena, "{d}", .{n}),
+    } else .{ .name = "transfer-encoding", .value = "chunked" });
+    const expect = hop.expect and body.pieces.len > 0 and
+        (size == null or size.? > Upload.expect_from) and
+        Response.find(headers.items, "expect") == null;
+    if (expect) try headers.append(arena, .{ .name = "expect", .value = "100-continue" });
 
     const uri = url.parse(target) catch unreachable; // `prepare`, `resolve`
-    try c.dropStale(uri);
+    const connection = try c.freshConnection(uri, call.repeatable);
     const s = try arena.create(Stream);
     s.* = .{
         .head = undefined,
@@ -915,6 +972,8 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
             // std would take credentials to a subdomain's sibling, and panics where http
             // leads to https (docs/zig-issues.md, issue 9).
             .redirect_behavior = .unhandled,
+            .handle_continue = false,
+            .connection = connection,
             .headers = .{
                 .authorization = .omit,
                 .user_agent = .omit,
@@ -925,16 +984,45 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
         }) catch |err| return call.failed(err),
     };
     errdefer s.close();
-    write(&s.request, bytes) catch |err| return call.failed(causeOf(&s.request, err));
+    // A server that hangs up on a body may have said why.
+    var unsent: ?anyerror = null;
+    if (body.pieces.len > 0) {
+        const upload = try arena.create(Upload);
+        upload.* = .{
+            .io = c.client.io,
+            .request = &s.request,
+            .body = body,
+            .buffer = try arena.alloc(u8, 64 << 10),
+            .progress = call.request.progress,
+            .activity = &call.activity,
+            .expect = expect,
+        };
+        s.upload = upload;
+        upload.start() catch |err| {
+            unsent = causeOf(&s.request, err);
+        };
+    } else write(&s.request, body.bytes) catch |err| {
+        unsent = causeOf(&s.request, err);
+        s.cut = true;
+    };
+    if (unsent) |err| if (err == error.Canceled) return error.Canceled;
     var response = while (true) {
-        const response = s.request.receiveHead(&.{}) catch |err|
-            return call.failed(causeOf(&s.request, err));
+        const response = s.request.receiveHead(&.{}) catch |err| {
+            const cause = causeOf(&s.request, err);
+            if (cause == error.Canceled) return error.Canceled;
+            try sourceFailure(call, s);
+            return call.failed(unsent orelse cause);
+        };
         // `iterateHeaders` would run past its end (docs/zig-issues.md, issue 12).
         if (!std.mem.endsWith(u8, response.head.bytes, "\r\n\r\n"))
             return call.failed(error.HttpHeadersInvalid);
         // 103 Early Hints comes before the answer.
         if (response.head.status.class() != .informational) break response;
+        if (response.head.status == .@"continue") if (s.upload) |upload|
+            upload.go.set(c.client.io);
     };
+    // One that goes well may still be reading, as one that sends back what it gets.
+    if (response.head.status.class() != .success) s.endUpload();
     const status = response.head.status;
     s.head = .{
         .status = status,
@@ -961,6 +1049,17 @@ fn exchange(c: *Client, call: *Call, hop: Hop) AttemptError!*Stream {
     return s;
 }
 
+/// error.BodyFailed if that is what ended the request.
+fn sourceFailure(call: *Call, s: *Stream) AttemptError!void {
+    s.endUpload();
+    const err = (s.upload orelse return).source_failed orelse return;
+    return call.refused(error.BodyFailed, switch (err) {
+        error.FileShrank => "the file got shorter while it was sent",
+        error.EndOfStream => "the body ended before the length it was said to have",
+        else => try std.fmt.allocPrint(call.arena, "the body could not be read ({t})", .{err}),
+    });
+}
+
 fn write(request: *http.Client.Request, bytes: []const u8) Io.Writer.Error!void {
     if (request.method.requestHasBody()) {
         request.transfer_encoding = .{ .content_length = bytes.len };
@@ -982,8 +1081,16 @@ fn readWhole(c: *Client, call: *Call, s: *Stream) AttemptError!void {
             error.TooLarge,
             try std.fmt.allocPrint(call.arena, "the answer is over {d} bytes", .{c.max_size}),
         ),
-        error.ReadFailed => return call.failed(causeOf(&s.request, err)),
+        error.ReadFailed => failed: {
+            const cause = causeOf(&s.request, err);
+            if (cause == error.Canceled) return call.failed(cause);
+            try sourceFailure(call, s);
+            // Its status is worth more than nothing.
+            if (s.cut and !s.head.isSuccess()) break :failed "";
+            return call.failed(cause);
+        },
     };
+    if (s.cut and !s.head.isSuccess()) return s.close();
     // Behind a compressed body, the end of the chunks is still to be read.
     if (!s.isWhole()) _ = s.request.reader.interface.discard(.limited(1)) catch |err|
         return call.failed(causeOf(&s.request, err));
@@ -991,27 +1098,48 @@ fn readWhole(c: *Client, call: *Call, s: *Stream) AttemptError!void {
     s.close();
 }
 
-/// Connections idle for longer than this are not used again: that a server has closed one is
-/// noticed only when the request fails, and one that must not be repeated is then lost.
-// shortcut: a server that closes sooner still loses it a POST; ask the socket whether it is at
-// its end before each, if one does.
+/// Connections idle for longer than this are not used again, since servers close them.
 const reuse_for: Io.Duration = .fromSeconds(2);
 
-fn dropStale(c: *Client, uri: std.Uri) Io.Cancelable!void {
+/// A connection to `uri`'s server that is open and not in use; null for a new one. That a server
+/// has closed one is noticed only when a request fails, and one that must not be repeated would
+/// be lost: so whether it has is asked first. It may still close it while the request is on
+/// its way, as any server may at any time.
+fn freshConnection(
+    c: *Client,
+    uri: std.Uri,
+    repeatable: bool,
+) Io.Cancelable!?*http.Client.Connection {
     const io = c.client.io;
-    if (c.last_used) |last| {
-        if (last.durationTo(.now(io, .awake)).nanoseconds < reuse_for.nanoseconds) return;
-    }
     var buffer: [HostName.max_len]u8 = undefined;
-    const host = HostName.fromUri(uri, &buffer) catch return; // `request` says so
+    const host = HostName.fromUri(uri, &buffer) catch return null; // `request` says so
+    const recent = if (c.last_used) |last|
+        last.durationTo(.now(io, .awake)).nanoseconds < reuse_for.nanoseconds
+    else
+        false;
     while (try c.client.connection_pool.findConnection(io, .{
         .host = host,
         .port = uri.port orelse if (url.isHttps(uri)) 443 else 80,
         .protocol = if (url.isHttps(uri)) .tls else .plain,
     })) |connection| {
+        if (recent and isIdle(connection, repeatable)) return connection;
         connection.closing = true;
         c.client.connection_pool.release(connection, io);
     }
+    return null;
+}
+
+/// Whether nothing has come on a connection nothing was asked on: not its end, nor an answer to
+/// nobody.
+fn isIdle(connection: *http.Client.Connection, repeatable: bool) bool {
+    // Windows' sockets are not Winsock's here, and cannot be asked.
+    if (builtin.os.tag == .windows) return repeatable;
+    var fds = [_]std.posix.pollfd{.{
+        .fd = connection.stream_reader.stream.socket.handle,
+        .events = std.posix.POLL.IN,
+        .revents = 0,
+    }};
+    return (std.posix.poll(&fds, 0) catch return repeatable) == 0;
 }
 
 /// The error under one of a reader's or writer's.

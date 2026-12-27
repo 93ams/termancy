@@ -350,8 +350,8 @@ fn leavePackaged(ctx: *cli.Context, target: Destination) !void {
         else => |e| e,
     };
     const owner = known orelse return;
-    return ctx.fail("{s} belongs to the {s} package {s}, and is left alone; update it with: {s}\n" ++
-        "(--force replaces it all the same)", .{
+    return ctx.fail("{s} belongs to the {s} package {s}, and is left alone; " ++
+        "update it with: {s}\n(--force replaces it all the same)", .{
         target.path, owner.manager.displayName(), owner.package, owner.command,
     });
 }

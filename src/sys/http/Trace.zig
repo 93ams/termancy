@@ -57,8 +57,13 @@ fn write(t: Trace, arena: Allocator, event: Event, secrets: []const []const u8) 
             try writeUrl(arena, w, request.url, secrets);
             try w.writeByte('\n');
             try writeHeaders(w, "> ", request.headers, secrets);
-            if (request.body) |body|
+            if (request.body) |body| {
                 try writeBody(arena, w, "> ", body.content_type, body.bytes, secrets);
+                if (body.pieces.len > 0) if (body.size()) |size|
+                    try w.print("> [{d} bytes, read as they are sent]\n", .{size - body.bytes.len})
+                else
+                    try w.writeAll("> [read as it is sent]\n");
+            }
         },
         .response => |response| {
             const status = response.head.status;

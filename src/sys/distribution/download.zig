@@ -148,6 +148,19 @@ pub fn withTimeout(
     context: anytype,
     comptime discard: fn (@TypeOf(context), Payload(function)) void,
 ) (TimeoutError || ErrorOf(function))!Payload(function) {
+    return within(io, Io.sleep, .{ io, duration, .awake }, function, args, context, discard);
+}
+
+/// `withTimeout` with an end of its own: when `expire`, given `expire_args`, returns.
+pub fn within(
+    io: Io,
+    comptime expire: anytype,
+    expire_args: std.meta.ArgsTuple(@TypeOf(expire)),
+    function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+    context: anytype,
+    comptime discard: fn (@TypeOf(context), Payload(function)) void,
+) (TimeoutError || ErrorOf(function))!Payload(function) {
     const Race = union(enum) { done: Return(function), expired: Io.Cancelable!void };
     var slots: [2]Race = undefined;
     var select: Io.Select(Race) = .init(io, &slots);
@@ -156,7 +169,7 @@ pub fn withTimeout(
         .expired => {},
     };
     try select.concurrent(.done, function, args);
-    select.async(.expired, Io.sleep, .{ io, duration, .awake });
+    select.async(.expired, expire, expire_args);
     return switch (try select.await()) {
         .done => |result| result,
         .expired => error.Timeout,
