@@ -207,6 +207,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             return ctx.fail("{s}: no keys this server can check", .{path});
     }
 
+    if (flags.anyone and flags.revoked_keys != null)
+        return ctx.usageError("--revoked-keys: no key is asked for with --anyone", .{});
     const revoked = if (flags.revoked_keys) |path| readRevoked(ctx, path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.UnknownLine => return ctx.fail(
@@ -681,6 +683,30 @@ test parseAddress {
     try std.testing.expect(parseAddress("[::1]:22") != null);
     try std.testing.expect(parseAddress(":2222") != null);
     try std.testing.expectEqual(null, parseAddress("localhost"));
+}
+
+test readRevoked {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
+    const path = try std.fs.path.join(arena.allocator(), &.{ dir, "revoked" });
+    var ctx: cli.Context = undefined;
+    ctx.arena = arena.allocator();
+    ctx.io = testing.io;
+    const blob = ssh.keys.KeyPair.fromSeed(@splat(1)).publicBlob();
+    var text: Io.Writer.Allocating = .init(arena.allocator());
+    try text.writer.writeAll("# gone\r\n\n");
+    try (try ssh.keys.PublicKey.parse(&blob)).writeLine(&text.writer, "ann");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "revoked", .data = text.written() });
+    const read = try readRevoked(&ctx, path);
+    try testing.expectEqual(1, read.len);
+    try testing.expectEqualSlices(u8, &blob, read[0].blob);
+    try text.writer.writeAll("\nssh-ed25519 AAAA cut\n");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "revoked", .data = text.written() });
+    try testing.expectError(error.UnknownLine, readRevoked(&ctx, path));
 }
 
 test withoutOptions {
