@@ -503,7 +503,7 @@ test "validate: regular expressions of a schema, and what it does not check" {
         \\{"patternProperties": {"^[a-z]+$": {"pattern": "^v[0-9]+"}},
         \\ "additionalProperties": false, "minProperties": 1}
     });
-    const values = "a = \"v1\"\nb = \"1\"\nC = 1\n";
+    const values = "a = \"v1\"\nb = \"1\"\nC = 1\nd = \"v1\\n\"\n";
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = values });
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir);
@@ -516,6 +516,7 @@ test "validate: regular expressions of a schema, and what it does not check" {
     try testing.expectEqual(1, run.status);
     for ([_][]const u8{
         "warning: not checked: the schema's minProperties\n",
+        "warning: not checked: the schema's pattern ^v[0-9]+\n", // of text with a line break
         "b: must match ^v[0-9]+\n",
         "C: unknown key\n",
     }) |part| try testing.expect(std.mem.indexOf(u8, run.err, part) != null);

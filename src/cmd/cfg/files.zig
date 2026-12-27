@@ -210,6 +210,8 @@ fn matches(
     pattern: []const u8,
     text: []const u8,
 ) std.mem.Allocator.Error!?bool {
+    // Its `^` and `$` are a line's, a schema's the text's.
+    if (std.mem.indexOfScalar(u8, text, '\n') != null) return null;
     const re = term.Regex.compile(arena, pattern) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.InvalidPattern => null,
