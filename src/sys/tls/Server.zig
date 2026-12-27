@@ -388,7 +388,14 @@ fn shakeWith(
         Hash.hash(first_hello, &digest, .{});
         transcript.update(&.{ @backingInt(tls.HandshakeType.message_hash), 0, 0, h_len });
         transcript.update(&digest);
-        const retry = serverHello(&small, suite, offer.session, &tls.hello_retry_request_sequence, group, null);
+        const retry = serverHello(
+            &small,
+            suite,
+            offer.session,
+            &tls.hello_retry_request_sequence,
+            group,
+            null,
+        );
         transcript.update(retry);
         try s.plain(.handshake, retry);
         try s.change();
@@ -414,7 +421,8 @@ fn shakeWith(
     const zeros: [h_len]u8 = @splat(0);
     const empty = tls.emptyHash(Hash);
     const early = Hkdf.extract("", &zeros);
-    const secret = Hkdf.extract(&hkdfExpandLabel(Hkdf, early, "derived", &empty, h_len), agreed.secret());
+    const salt = hkdfExpandLabel(Hkdf, early, "derived", &empty, h_len);
+    const secret = Hkdf.extract(&salt, agreed.secret());
     const greeted = transcript.peek();
     const theirs = hkdfExpandLabel(Hkdf, secret, "c hs traffic", &greeted, h_len);
     const ours = hkdfExpandLabel(Hkdf, secret, "s hs traffic", &greeted, h_len);

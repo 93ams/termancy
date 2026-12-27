@@ -441,7 +441,8 @@ fn greet(listener: *Io.net.Server, https: Https) !void {
     defer stream.close(io);
     var in: [512]u8 = undefined;
     var out: [512]u8 = undefined;
-    const c = https.vtable.accept(https, testing.allocator, io, stream, &in, &out, .fromSeconds(30)) catch
+    const timeout: Io.Duration = .fromSeconds(30);
+    const c = https.vtable.accept(https, testing.allocator, io, stream, &in, &out, timeout) catch
         return;
     https.vtable.close(c);
 }
@@ -510,7 +511,11 @@ test "a renewed certificate is for those who come later, and only with its key" 
     try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = files[1][1] });
     for (0..2) |_|
         try testing.expect(std.meta.isError(visit(&listener, https)));
-    try testing.expectEqualSlices(?anyerror, &.{ error.KeyMismatch, null }, heard.buffer[0..heard.len]);
+    try testing.expectEqualSlices(
+        ?anyerror,
+        &.{ error.KeyMismatch, null },
+        heard.buffer[0..heard.len],
+    );
     // The early one gets what was there when it came.
     try early.shake("localhost", null);
     try greeting.await(io);
@@ -546,7 +551,8 @@ test "certificates renewed while many shake hands" {
     const https = both.https();
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const hello = try helloOf(arena_state.allocator(), &.{ versions, groups, .{ 13, &.{ 0, 4, 4, 3, 5, 3 } }, share });
+    const both_curves: Extension = .{ 13, &.{ 0, 4, 4, 3, 5, 3 } };
+    const hello = try helloOf(arena_state.allocator(), &.{ versions, groups, both_curves, share });
     const Visitor = struct {
         fn run(h: Https, bytes: []const u8) !void {
             var in: [Server.min_input]u8 = undefined;
@@ -560,12 +566,13 @@ test "certificates renewed while many shake hands" {
                 var writer: Io.Writer = .fixed(&out);
                 var write_buffer: [64]u8 = undefined;
                 // As far as the client's answer: signed with a key that is still there.
-                try testing.expectError(error.TlsConnectionTruncated, Server.init(&limited.interface, &writer, .{
+                const shaken = Server.init(&limited.interface, &writer, .{
                     .identity = identity,
                     .io = io,
                     .read_buffer = &.{},
                     .write_buffer = &write_buffer,
-                }));
+                });
+                try testing.expectError(error.TlsConnectionTruncated, shaken);
             }
         }
     };

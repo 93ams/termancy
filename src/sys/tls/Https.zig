@@ -81,7 +81,8 @@ fn accept(
     c.is_ended = false;
     c.socket_reader = stream.reader(io, &c.in);
     c.socket_writer = stream.writer(io, &c.out);
-    try withTimeout(io, timeout, shake, .{ c, https.source, read_buffer, write_buffer }, {}, nothing);
+    const args = .{ c, https.source, read_buffer, write_buffer };
+    try withTimeout(io, timeout, shake, args, {}, nothing);
     return c;
 }
 
