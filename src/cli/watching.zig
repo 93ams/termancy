@@ -168,12 +168,24 @@ const Loop = struct {
     }
 };
 
-/// What the watched files hold, as one number, read again only where size or time changed.
+/// What the watched files hold, as one number, read again only where size or time changed, or
+/// the time is too new to tell.
 const Files = struct {
     gpa: Allocator,
     known: std.StringHashMapUnmanaged(Known) = .empty,
 
-    const Known = struct { size: u64, mtime: i96, inode: Io.File.INode, hash: u64 };
+    const Known = struct {
+        size: u64,
+        mtime: i96,
+        inode: Io.File.INode,
+        hash: u64,
+        /// Whether a later write must give another `mtime`: file systems count time in steps,
+        /// of up to 2 s (FAT), and a write in the same step as the one read shows only in what
+        /// the file holds.
+        settled: bool,
+    };
+
+    const time_step = 2 * std.time.ns_per_s;
 
     fn deinit(files: *Files) void {
         var it = files.known.keyIterator();
@@ -262,8 +274,9 @@ const Files = struct {
             return err;
         };
         const now = stat.mtime.nanoseconds;
+        const settled = Io.Timestamp.now(io, .real).nanoseconds - now > time_step;
         const known = slot.value_ptr;
-        if (slot.found_existing and known.size == stat.size and known.mtime == now and
+        if (slot.found_existing and known.settled and known.size == stat.size and known.mtime == now and
             known.inode == stat.inode) return known.hash;
         var hash: std.hash.Wyhash = .init(2);
         hash.update(path);
@@ -281,7 +294,13 @@ const Files = struct {
                 return if (err == error.Canceled) err else missing;
             }
         } else hash.update(std.mem.asBytes(&[_]i96{ now, stat.size }));
-        known.* = .{ .size = stat.size, .mtime = now, .inode = stat.inode, .hash = hash.final() };
+        known.* = .{
+            .size = stat.size,
+            .mtime = now,
+            .inode = stat.inode,
+            .hash = hash.final(),
+            .settled = settled,
+        };
         return known.hash;
     }
 };
@@ -328,4 +347,25 @@ test "contents count, times and hidden files do not" {
         try testing.expect(now != last);
         last = now;
     }
+}
+
+test "a write in the same step of the file system's clock is seen" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const roots = [_][]const u8{try tmp.dir.realPathFileAlloc(io, ".", arena)};
+    var files: Files = .{ .gpa = testing.allocator };
+    defer files.deinit();
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one" });
+    const written = (try tmp.dir.statFile(io, "a", .{})).mtime;
+    const first = try files.look(io, arena, &roots, null);
+    const file = try tmp.dir.openFile(io, "a", .{ .mode = .read_write });
+    defer file.close(io);
+    try file.writePositionalAll(io, "two", 0);
+    try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = written } });
+    try testing.expect(first != try files.look(io, arena, &roots, null));
 }
