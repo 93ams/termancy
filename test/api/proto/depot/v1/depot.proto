@@ -35,6 +35,13 @@ service DepotService {
   // Tells of what changes.
   rpc WatchItems(ListItemsRequest) returns (stream Item);
   rpc PutItems(stream Item) returns (Item);
+  rpc TailItems(ListItemsRequest) returns (stream Item) {
+    option (google.api.http) = {
+      get: "/v1/{parent=shelves/*}/items:tail"
+      additional_bindings { get: "/v1/{parent=rooms/*}/items:tail" }
+      additional_bindings { post: "/v1/items:tail" body: "*" }
+    };
+  }
 }
 
 message GetItemRequest { string name = 1 [(google.api.field_behavior) = REQUIRED]; }

@@ -247,8 +247,7 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
         \\//! The types of the API, for commands of your own: `sys.http.Client.json` reads an answer
         \\//! into one, and `std.json.Stringify` with `.emit_null_optional_fields = false` writes a
         \\//! body. Bytes stay in base64, as JSON has them. Read them with
-        \\//! `.ignore_unknown_fields = true`: an API may add some at any time. A name that an enum
-        \\//! here does not have is an error.
+        \\//! `.ignore_unknown_fields = true`: an API may add some at any time.
         \\//!
         \\//! Written by `termancy cli generate`, which refuses to replace it once it is edited.
         \\
@@ -256,14 +255,16 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
     );
     var needs_std = false;
     for (m.defs.items) |def| needs_std = needs_std or switch (def.shape) {
-        .pending => true,
-        .choices => false,
+        .pending, .choices => true,
         .alias => |t| usesStd(t),
         .record => |fields| for (fields) |f| {
             if (usesStd(f.type)) break true;
         } else false,
     };
     if (needs_std) try w.writeAll("const std = @import(\"std\");\n\n");
+    for (m.defs.items) |def| {
+        if (def.shape == .choices) break try w.writeAll(open_enum);
+    }
     for (m.defs.items) |def| {
         try w.print("pub const {s} = ", .{def.name});
         switch (def.shape) {
@@ -272,21 +273,26 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
             .record => |fields| try record(w, m, fields),
             .choices => |choices| {
                 const numbered = choices.numbers.len > 0;
-                try w.writeAll(if (numbered) "enum(i32) {\n" else "enum {\n");
+                try w.writeAll(if (numbered) "OpenEnum(enum(i32) {\n" else "OpenEnum(enum {\n");
                 for (choices.names, 0..) |name, i| {
-                    // `allow_alias`: another name of a tag before it.
-                    if (numbered and std.mem.findScalar(
-                        i32,
-                        choices.numbers[0..i],
-                        choices.numbers[i],
-                    ) != null) continue;
+                    if (aliasOf(choices.names, choices.numbers, i) != null) continue;
                     try w.writeAll("    ");
                     try identifier(w, name);
                     if (numbered) try w.print(" = {d}", .{choices.numbers[i]});
                     try w.writeAll(",\n");
                 }
-                if (numbered) try w.writeAll("    _,\n");
-                try w.writeByte('}');
+                try w.writeAll("}, &.{");
+                var has_alias = false;
+                for (choices.names, 0..) |name, i| {
+                    const first = aliasOf(choices.names, choices.numbers, i) orelse continue;
+                    try w.writeAll(if (has_alias) "    .{ " else "\n    .{ ");
+                    has_alias = true;
+                    try string(w, name);
+                    try w.writeAll(", ");
+                    try string(w, first);
+                    try w.writeAll(" },\n");
+                }
+                try w.writeAll("})");
             },
         }
         try w.writeAll(";\n\n");
@@ -296,6 +302,79 @@ pub fn types(w: *Writer, m: *const Model) Writer.Error!void {
     for (m.defs.items) |def| try w.print("    _ = @sizeOf({s});\n", .{def.name});
     try w.writeAll("}\n");
 }
+
+/// Of protobuf's `allow_alias`: the tag before `names[i]` that has the same number.
+fn aliasOf(names: []const []const u8, numbers: []const i32, i: usize) ?[]const u8 {
+    if (numbers.len == 0) return null;
+    const first = std.mem.findScalar(i32, numbers[0..i], numbers[i]) orelse return null;
+    return names[first];
+}
+
+const open_enum =
+    \\/// A name that the description has, or one that the API has added since. `aliases` are
+    \\/// other names, each with the one it stands for.
+    \\pub fn OpenEnum(comptime Known: type, comptime aliases: []const [2][]const u8) type {
+    \\    return union(enum) {
+    \\        known: Known,
+    \\        other: []const u8,
+    \\
+    \\        const Self = @This();
+    \\        /// Protobuf's: a number is as good as a name.
+    \\        const is_numbered = @typeInfo(Known).@"enum".tag_type == i32;
+    \\
+    \\        pub fn is(e: Self, known: Known) bool {
+    \\            return e == .known and e.known == known;
+    \\        }
+    \\
+    \\        pub fn of(name: []const u8) Self {
+    \\            if (std.meta.stringToEnum(Known, name)) |known| return .{ .known = known };
+    \\            inline for (aliases) |alias| {
+    \\                if (std.mem.eql(u8, name, alias[0])) return .{ .known = @field(Known, alias[1]) };
+    \\            }
+    \\            if (is_numbered) if (std.fmt.parseInt(i32, name, 10)) |number| {
+    \\                if (std.enums.fromInt(Known, number)) |known| return .{ .known = known };
+    \\            } else |_| {};
+    \\            return .{ .other = name };
+    \\        }
+    \\
+    \\        pub fn jsonParse(
+    \\            arena: std.mem.Allocator,
+    \\            source: anytype,
+    \\            options: std.json.ParseOptions,
+    \\        ) !Self {
+    \\            return jsonParseFromValue(arena, try .jsonParse(arena, source, options), options);
+    \\        }
+    \\
+    \\        pub fn jsonParseFromValue(
+    \\            arena: std.mem.Allocator,
+    \\            value: std.json.Value,
+    \\            _: std.json.ParseOptions,
+    \\        ) !Self {
+    \\            return switch (value) {
+    \\                .string => |name| .of(name),
+    \\                .integer => |number| if (is_numbered)
+    \\                    .of(try std.fmt.allocPrint(arena, "{d}", .{number}))
+    \\                else
+    \\                    error.UnexpectedToken,
+    \\                else => error.UnexpectedToken,
+    \\            };
+    \\        }
+    \\
+    \\        pub fn jsonStringify(e: Self, w: anytype) !void {
+    \\            const name = switch (e) {
+    \\                .known => |known| @tagName(known),
+    \\                .other => |name| name,
+    \\            };
+    \\            if (is_numbered and e == .other) if (std.fmt.parseInt(i32, name, 10)) |number| {
+    \\                return w.write(number);
+    \\            } else |_| {};
+    \\            try w.write(name);
+    \\        }
+    \\    };
+    \\}
+    \\
+    \\
+;
 
 /// Whether the tags of an enum can be `names`; if not, a text has to do.
 pub fn areTags(choices: []const []const u8) bool {
@@ -330,6 +409,16 @@ fn record(w: *Writer, m: *const Model, fields: []const Field) Writer.Error!void 
         const plain = f.zero or (f.required and !f.nullable);
         try w.writeAll(if (plain) ": " else ": ?");
         try typeName(w, m, f.type, .field);
+        if (f.zero and t == .def) {
+            const choices = m.defs.items[t.def].shape.choices;
+            try w.writeAll(" = .{ ");
+            if (std.mem.findScalar(i32, choices.numbers, 0)) |i| {
+                try w.writeAll(".known = .");
+                try identifier(w, choices.names[i]);
+            } else try w.writeAll(".other = \"0\"");
+            try w.writeAll(" },\n");
+            continue;
+        }
         try w.writeAll(if (f.zero) switch (t) {
             .string, .bytes, .file => " = \"\"",
             .bool => " = false",
@@ -337,7 +426,7 @@ fn record(w: *Writer, m: *const Model, fields: []const Field) Writer.Error!void 
             .list => " = &.{}",
             .map => " = .{}",
             .any => " = .null",
-            .def => " = @fromBackingInt(@as(i32, 0))",
+            .def => unreachable, // above
         } else if (f.required and !f.nullable) "" else " = null");
         try w.writeAll(",\n");
     }

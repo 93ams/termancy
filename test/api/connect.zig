@@ -140,10 +140,25 @@ test "the types read and write what the calls do" {
     , .{ .ignore_unknown_fields = true });
     try testing.expectEqual(-5, item.stock);
     try testing.expectEqual(0, item.sold);
-    try testing.expectEqual(.NEW, item.state);
+    try testing.expect(item.state.is(.NEW));
     try testing.expect(std.math.isNan(item.inside.?.ratio.?));
     try testing.expectEqualStrings("b", item.labels.map.get("a").?);
     try testing.expectEqual(null, item.help);
+
+    // Another name of a value, its number, and values that came later, which are kept.
+    const State = @TypeOf(item.state);
+    for ([_][2][]const u8{
+        .{ "\"FRESH\"", "\"NEW\"" }, .{ "-2", "\"error\"" }, .{ "7", "7" },
+        .{ "\"OLD\"", "\"OLD\"" },
+    }) |case| {
+        const state_read = try std.json.parseFromSliceLeaky(State, arena, case[0], .{});
+        const back = try std.json.Stringify.valueAlloc(arena, state_read, .{});
+        try testing.expectEqualStrings(case[1], back);
+    }
+    try testing.expectError(
+        error.UnexpectedToken,
+        std.json.parseFromSliceLeaky(State, arena, "[]", .{}),
+    );
 }
 
 test "a language model does not choose where the credentials go" {

@@ -1,4 +1,5 @@
-//! Reads an OpenAPI document, 3.0 to 3.2, into a `Model`.
+//! Reads an OpenAPI document, 3.0 to 3.2, or 2.0, which was called Swagger, into a `Model`.
+//! https://spec.openapis.org/oas/
 //!
 //! The document may be anybody's. A `$ref` leads into the document or to a file under its
 //! directory, and one to another place is never followed; schemas that contain themselves end
@@ -93,6 +94,8 @@ const Reader = struct {
     /// The types that have a definition, by where they are.
     defs: std.StringHashMapUnmanaged(u32) = .empty,
     steps: usize = 0,
+    /// The document's root when it is Swagger 2.0: what it says of all operations.
+    swagger: ?Node = null,
 
     fn fail(r: *Reader, comptime fmt: []const u8, args: anytype) Error {
         r.files.problem = try std.fmt.allocPrint(r.arena, fmt, args);
@@ -199,14 +202,12 @@ const Reader = struct {
         const value = try r.files.get(r.arena, path) orelse
             return if (r.files.problem.len > 0) error.InvalidApi else r.fail("cannot read it", .{});
         const root: Node = .{ .file = path, .at = "", .value = value };
-        if (root.has("swagger")) return r.fail(
-            "it is Swagger 2.0; convert it to OpenAPI 3 first, as with the converter at " ++
-                "https://converter.swagger.io",
+        if (root.has("swagger")) {
+            r.swagger = root;
+        } else if (!std.mem.startsWith(u8, root.text("openapi"), "3.")) return r.fail(
+            "it is not an OpenAPI document: there is no \"openapi: 3.x\", nor \"swagger: 2.0\"",
             .{},
         );
-        const version = root.text("openapi");
-        if (!std.mem.startsWith(u8, version, "3."))
-            return r.fail("it is not an OpenAPI 3 document: there is no \"openapi: 3.x\"", .{});
         if (try r.child(root, "info")) |info| {
             m.title = try prose.summary(r.arena, try prose.clean(r.arena, info.text("title")));
             m.description = try prose.clean(r.arena, info.text("description"));
@@ -223,7 +224,6 @@ const Reader = struct {
             for (methods) |method| {
                 const op = try r.child(item_node, method[0]) orelse continue;
                 if (op.value.* != .table) continue;
-                m.seen += 1;
                 const where = try std.fmt.allocPrint(r.arena, "{t} {s}", .{ method[1], key });
                 r.operationAt(where, key, method[1], item_node, op, &summaries) catch |err|
                     switch (err) {
@@ -243,6 +243,7 @@ const Reader = struct {
 
     /// The first server of `n`, or null when it names none.
     fn server(r: *Reader, n: Node) Error!?[]const u8 {
+        if (r.swagger) |root| return try r.usable(try r.hostOf(root, n) orelse return null);
         const servers = try r.child(n, "servers") orelse return null;
         if (servers.value.* != .array or servers.value.array.items.len == 0) return null;
         const first = try r.item(servers, 0) orelse return null;
@@ -256,7 +257,26 @@ const Reader = struct {
             try out.appendSlice(r.arena, (variable orelse return "").text("default"));
             try out.appendSlice(r.arena, piece[end + 1 ..]);
         }
-        const url = std.mem.trimEnd(u8, out.items, "/");
+        return try r.usable(out.items);
+    }
+
+    /// Where the operations of `n` are, a Swagger document or an operation of it, or null for
+    /// one that does not say.
+    fn hostOf(r: *Reader, root: Node, n: Node) Error!?[]const u8 {
+        const all = try r.texts(n, "schemes");
+        const host = root.text("host");
+        if (n.at.len > 0 and (all.len == 0 or host.len == 0)) return null;
+        const path = root.text("basePath");
+        if (host.len == 0) return path;
+        const scheme = for (all) |one| {
+            if (eql(one, "https")) break one;
+        } else if (all.len > 0) all[0] else "https";
+        return try std.mem.concat(r.arena, u8, &.{ scheme, "://", host, path });
+    }
+
+    /// `text` without a `/` at its end, or empty, with a note, if it is not a base URL.
+    fn usable(r: *Reader, text: []const u8) Error![]const u8 {
+        const url = std.mem.trimEnd(u8, text, "/");
         if (url.len == 0) return "";
         const known = url[0] == '/' or std.ascii.startsWithIgnoreCase(url, "https://") or
             std.ascii.startsWithIgnoreCase(url, "http://");
@@ -274,8 +294,10 @@ const Reader = struct {
         var envs: names.Names = .{};
         // `password` is the one beside a basic scheme's user.
         try envs.reserve(r.arena, &.{ "server", "password", "token" });
-        if (try r.child(root, "components")) |components| {
-            if (try r.child(components, "securitySchemes")) |all| if (all.table()) |table| {
+        const components = if (r.swagger != null) root else try r.child(root, "components");
+        const under = if (r.swagger != null) "securityDefinitions" else "securitySchemes";
+        if (components) |outer| {
+            if (try r.child(outer, under)) |all| if (all.table()) |table| {
                 var bearers: usize = 0;
                 for (table.keys()) |key| {
                     const s = try r.child(all, key) orelse continue;
@@ -283,7 +305,9 @@ const Reader = struct {
                     const kind = s.text("type");
                     const in = s.text("in");
                     const how = s.text("scheme");
-                    if (eql(kind, "http") and std.ascii.eqlIgnoreCase(how, "basic")) {
+                    if (eql(kind, "basic") or
+                        eql(kind, "http") and std.ascii.eqlIgnoreCase(how, "basic"))
+                    {
                         scheme.kind = .basic;
                     } else if (eql(kind, "http") and std.ascii.eqlIgnoreCase(how, "bearer") or
                         eql(kind, "oauth2") or eql(kind, "openIdConnect"))
@@ -367,7 +391,7 @@ const Reader = struct {
         comptime fmt: []const u8,
         args: anytype,
     ) OperationError {
-        try r.m.note(where, "left out: " ++ fmt, args);
+        try r.m.leaveOut(where, fmt, args);
         return error.Unsupported;
     }
 
@@ -382,6 +406,31 @@ const Reader = struct {
     ) OperationError!void {
         const m = r.m;
         const arena = r.arena;
+        var op: operation.Operation = .{ .name = "", .method = method, .path = path };
+        const description = try prose.clean(arena, node.text("description"));
+        const summary = try prose.clean(arena, node.text("summary"));
+        op.summary = try prose.summary(arena, if (summary.len > 0) summary else description);
+        if (op.summary.len == 0) op.summary = try prose.clean(arena, where);
+        op.description = if (description.len == 0) op.summary else description;
+        if (node.flag("deprecated") orelse false) op.deprecated = "the API means to remove it";
+        const id = node.text("operationId");
+        const group = try r.groupOf(path, node, summaries);
+        op.name = try operationName(arena, group, id, method, path);
+        op.name = try group.names.pick(arena, &.{
+            op.name,
+            try names.kebab(arena, if (id.len > 0) id else where),
+        }, "-", where);
+        if (!try m.offer(.{
+            .group = group.name,
+            .name = op.name,
+            .id = id,
+            .tags = try r.texts(node, "tags"),
+            .method = method,
+            .path = path,
+            .summary = op.summary,
+            .deprecated = op.deprecated != null,
+        })) return;
+
         if (method == .TRACE) return r.unsupported(where, "TRACE", .{});
         if (!std.mem.startsWith(u8, path, "/")) return r.unsupported(where, "its path", .{});
         for (path) |c| {
@@ -390,22 +439,16 @@ const Reader = struct {
                 return r.unsupported(where, "a '{c}' in its path", .{c});
         }
 
-        var op: operation.Operation = .{ .name = "", .method = method, .path = path };
-        const description = try prose.clean(arena, node.text("description"));
-        const summary = try prose.clean(arena, node.text("summary"));
-        op.summary = try prose.summary(arena, if (summary.len > 0) summary else description);
-        if (op.summary.len == 0) op.summary = try prose.clean(arena, where);
-        op.description = if (description.len == 0) op.summary else description;
-        if (node.flag("deprecated") orelse false) op.deprecated = "the API means to remove it";
         op.server = try r.server(node) orelse try r.server(item_node);
         op.security = try r.security(node);
-
-        const id = node.text("operationId");
         const hint = try names.pascal(arena, if (id.len > 0) id else where);
         var params: std.ArrayList(Param) = .empty;
-        try r.parameters(where, hint, &params, item_node, node);
+        var body: std.ArrayList(Node) = .empty;
+        try r.parameters(where, hint, &params, &body, item_node, node);
         try r.pathParams(where, path, &params);
-        try r.requestBody(where, hint, &op, &params, node);
+        if (r.swagger != null) {
+            try r.swaggerBody(where, hint, &op, &params, body.items, node);
+        } else try r.requestBody(where, hint, &op, &params, node);
         const answered = try r.responses(hint, &op, node);
         for (params.items) |p| if (p.name.len == 0)
             return r.unsupported(where, "a parameter without a name", .{});
@@ -420,12 +463,6 @@ const Reader = struct {
             (answered == null or (op.items.len == 0 and m.resolved(answered.?) != .list)))
             op.page = null;
 
-        const group = try r.groupOf(path, node, summaries);
-        op.name = try operationName(arena, group, id, method, path);
-        op.name = try group.names.pick(arena, &.{
-            op.name,
-            try names.kebab(arena, if (id.len > 0) id else where),
-        }, "-", where);
         try group.operations.append(arena, op);
     }
 
@@ -436,10 +473,8 @@ const Reader = struct {
         summaries: *const std.StringHashMapUnmanaged([]const u8),
     ) Error!*model.Group {
         const arena = r.arena;
-        var tag: []const u8 = "";
-        if (node.table().?.get("tags")) |list| if (list == .array and list.array.items.len > 0) {
-            if (list.array.items[0] == .string) tag = list.array.items[0].string;
-        };
+        const own = try r.texts(node, "tags");
+        var tag: []const u8 = if (own.len > 0) own[0] else "";
         if (tag.len == 0) {
             var segments = std.mem.tokenizeScalar(u8, path, '/');
             tag = while (segments.next()) |segment| {
@@ -457,12 +492,23 @@ const Reader = struct {
         return r.m.group(tag, &.{name}, summary);
     }
 
-    /// Adds the operation's parameters, those of its path that it does not replace among them.
+    /// The texts of the list under `key`.
+    fn texts(r: *Reader, n: Node, key: []const u8) Error![]const []const u8 {
+        const list = (n.table() orelse return &.{}).get(key) orelse return &.{};
+        if (list != .array) return &.{};
+        var out: std.ArrayList([]const u8) = .empty;
+        for (list.array.items) |one| if (one == .string) try out.append(r.arena, one.string);
+        return out.items;
+    }
+
+    /// Adds the operation's parameters, those of its path that it does not replace among them;
+    /// to `body` those of Swagger that are, or are in, the request's body.
     fn parameters(
         r: *Reader,
         where: []const u8,
         hint: []const u8,
         out: *std.ArrayList(Param),
+        body: *std.ArrayList(Node),
         item_node: Node,
         node: Node,
     ) OperationError!void {
@@ -476,7 +522,9 @@ const Reader = struct {
                 const parts = [_][]const u8{ p.text("in"), ":", p.text("name") };
                 const key = try std.mem.concat(r.arena, u8, &parts);
                 if ((try seen.getOrPut(r.arena, key)).found_existing) continue;
-                try r.parameter(where, hint, out, p);
+                if (r.swagger != null and (eql(parts[0], "body") or eql(parts[0], "formData"))) {
+                    try body.append(r.arena, p);
+                } else try r.parameter(where, hint, out, p);
             }
         }
     }
@@ -502,7 +550,7 @@ const Reader = struct {
         if ((in == .header or in == .cookie) and !isToken(name))
             return r.unsupported(where, "a {t} that cannot be one", .{in});
         const type_name = try std.mem.concat(r.arena, u8, &.{ hint, "-", name });
-        const schema = try r.child(node, "schema");
+        const schema = if (r.swagger != null) node else try r.child(node, "schema");
         const t: Type = if (schema) |s| try r.typeOf(s, type_name, 0) else .{ .any = .open };
         var p = m.param(name, t);
         p.in = in;
@@ -515,13 +563,12 @@ const Reader = struct {
             return out.append(r.arena, p);
         }
 
-        const style = node.text("style");
-        const explode = node.flag("explode") orelse (style.len == 0 or eql(style, "form"));
+        const style = r.styleOf(node);
         switch (in) {
             .path => {
-                if (style.len > 0 and !eql(style, "simple"))
+                if (r.swagger == null and node.has("style") and !eql(node.text("style"), "simple"))
                     return r.unsupported(where, "a path in the style \"{s}\"", .{
-                        try prose.clean(r.arena, style),
+                        try prose.clean(r.arena, node.text("style")),
                     });
                 // Typed as it goes into the path: `a,b`.
                 if (p.many != .one or p.kind == .json or p.kind == .any) {
@@ -532,7 +579,7 @@ const Reader = struct {
                 return out.append(r.arena, p);
             },
             .header, .cookie => {
-                if (p.many != .one) p.many = .comma;
+                if (p.many != .one) p.many = if (style == .repeat) .comma else style;
                 if (p.kind == .any) p.kind = .string;
                 if (p.kind == .json or p.kind == .pair)
                     return r.dropped(where, name, required, "an object in a header");
@@ -540,9 +587,9 @@ const Reader = struct {
             },
             .query, .body => {},
         }
-        const deep = eql(style, "deepObject");
+        const deep = style == .index;
         if (try r.recordIn(schema.?)) |object| {
-            if (!deep and !explode)
+            if (!deep and style != .repeat)
                 return r.dropped(where, name, required, "an object in one value");
             // Which of the fields a required one must have is not said.
             try r.inner(out, if (deep) name else "", object, type_name, deep, p.help, 0);
@@ -554,15 +601,28 @@ const Reader = struct {
         if (p.kind == .json or p.kind == .pair)
             return r.dropped(where, name, required, "an object whose fields are not said");
         if (p.kind == .any) p.kind = .string;
-        if (p.many != .one) p.many = if (deep)
-            .index
-        else if (explode)
-            .repeat
-        else if (eql(style, "spaceDelimited")) .space else if (eql(style, "pipeDelimited"))
-            .pipe
-        else
-            .comma;
+        if (p.many != .one) p.many = style;
         try out.append(r.arena, p);
+    }
+
+    /// How several values are written, of a parameter or of a field of a form.
+    fn styleOf(r: *const Reader, node: Node) @FieldType(Param, "many") {
+        if (r.swagger != null) {
+            const format = node.text("collectionFormat");
+            const Format = enum { csv, ssv, tsv, pipes, multi };
+            return switch (std.meta.stringToEnum(Format, format) orelse .csv) {
+                .csv => .comma,
+                .ssv => .space,
+                .tsv => .tab,
+                .pipes => .pipe,
+                .multi => .repeat,
+            };
+        }
+        const style = node.text("style");
+        if (eql(style, "deepObject")) return .index;
+        if (node.flag("explode") orelse (style.len == 0 or eql(style, "form"))) return .repeat;
+        if (eql(style, "spaceDelimited")) return .space;
+        return if (eql(style, "pipeDelimited")) .pipe else .comma;
     }
 
     /// A parameter that cannot be sent: a note, or without it, no operation.
@@ -667,51 +727,116 @@ const Reader = struct {
         const content = try r.child(body, "content") orelse return;
         const table = content.table() orelse return;
         if (table.count() == 0) return;
-        var chosen: []const u8 = table.keys()[0];
-        var kind: @FieldType(operation.Body, "kind") = .raw;
-        for (table.keys()) |key| {
-            const other = bodyKind(key);
-            // The enum has them in the order of what is best sent from a command line.
-            if (@backingInt(other) < @backingInt(kind)) {
-                kind = other;
-                chosen = key;
-            }
-        }
-        if (!isMediaType(chosen)) return r.unsupported(where, "its body's type", .{});
-        op.body = .{
-            .kind = kind,
-            .type = if (std.mem.findScalar(u8, chosen, '*') == null)
-                chosen
-            else if (kind == .json) "application/json" else "application/octet-stream",
-            .required = body.flag("required") orelse false,
-            .fields = false,
-        };
-        if (kind == .raw) return;
+        const chosen = best(table.keys());
+        op.body = try r.bodyAs(where, chosen);
+        op.body.?.required = body.flag("required") orelse false;
         const media = try r.child(content, chosen) orelse return;
         const schema = try r.child(media, "schema") orelse return;
+        const before = params.items.len;
+        try r.bodySchema(hint, op, params, schema, chosen);
+        const encoding = try r.child(media, "encoding") orelse return;
+        if (op.body.?.kind == .form) for (params.items[before..]) |*p| {
+            const outer = if (p.within.len > 0) p.within[0] else p.name;
+            const how = try r.child(encoding, outer) orelse continue;
+            const style = r.styleOf(how);
+            if (p.many != .one and (p.within.len == 0 or style == .index)) p.many = style;
+        };
+    }
+
+    /// The media type to send of several, the first of those that are as good.
+    fn best(types: []const []const u8) []const u8 {
+        var chosen = types[0];
+        for (types[1..]) |other| {
+            // The enum has them in the order of what is best sent from a command line.
+            if (@backingInt(bodyKind(other)) < @backingInt(bodyKind(chosen))) chosen = other;
+        }
+        return chosen;
+    }
+
+    fn bodyAs(r: *Reader, where: []const u8, media_type: []const u8) OperationError!operation.Body {
+        if (!isMediaType(media_type)) return r.unsupported(where, "its body's type", .{});
+        const kind = bodyKind(media_type);
+        return .{
+            .kind = kind,
+            .type = if (std.mem.findScalar(u8, media_type, '*') == null)
+                media_type
+            else if (kind == .json) "application/json" else "application/octet-stream",
+            .fields = false,
+        };
+    }
+
+    /// Adds a parameter for each field of a body that `schema` describes.
+    fn bodySchema(
+        r: *Reader,
+        hint: []const u8,
+        op: *operation.Operation,
+        params: *std.ArrayList(Param),
+        schema: Node,
+        media_type: []const u8,
+    ) OperationError!void {
+        const body = &op.body.?;
+        // Of any type at all: an object is sent as JSON.
+        const is_any = body.kind == .raw and eql(media_type, "*/*");
+        if (body.kind == .raw and !is_any) return;
         const type_name = try std.mem.concat(r.arena, u8, &.{ hint, "-request" });
         const t = try r.typeOf(schema, type_name, 0);
+        if (is_any) {
+            if (r.m.resolved(t) != .def) return;
+            body.kind = .json;
+            body.type = "application/json";
+        }
         const before = params.items.len;
-        op.body.?.fields = try r.m.bodyParams(params, t);
-        const fields = params.items[before..];
-        const encoding = try r.child(media, "encoding");
-        for (fields) |*p| switch (kind) {
-            .raw => unreachable,
-            .json => if (p.kind == .file) {
-                p.kind = .string;
-            },
-            .form => {
-                if (p.kind == .file) p.kind = .string;
-                const outer = if (p.within.len > 0) p.within[0] else p.name;
-                const e = if (encoding) |e| try r.child(e, outer) else null;
-                const style = if (e) |one| one.text("style") else "";
-                if (p.many == .repeat and eql(style, "deepObject")) p.many = .index;
-            },
+        body.fields = try r.m.bodyParams(params, t);
+        for (params.items[before..]) |*p| {
             // A file in an object would be text in JSON.
-            .multipart => if (p.kind == .file and p.within.len > 0) {
+            if (p.kind == .file and (body.kind != .multipart or p.within.len > 0))
                 p.kind = .string;
-            },
+        }
+    }
+
+    /// The body that the parameters `nodes` of a Swagger operation make.
+    fn swaggerBody(
+        r: *Reader,
+        where: []const u8,
+        hint: []const u8,
+        op: *operation.Operation,
+        params: *std.ArrayList(Param),
+        nodes: []const Node,
+        node: Node,
+    ) OperationError!void {
+        if (nodes.len == 0) return;
+        const types = if (node.has("consumes"))
+            try r.texts(node, "consumes")
+        else
+            try r.texts(r.swagger.?, "consumes");
+        if (eql(nodes[0].text("in"), "body")) {
+            const schema = try r.child(nodes[0], "schema");
+            const chosen = if (types.len > 0) best(types) else "application/json";
+            op.body = try r.bodyAs(where, chosen);
+            op.body.?.required = nodes[0].flag("required") orelse false;
+            return r.bodySchema(hint, op, params, schema orelse return, chosen);
+        }
+        op.body = .{ .kind = .form, .type = "application/x-www-form-urlencoded" };
+        for (types) |one| {
+            if (bodyKind(one) == .form) break;
+        } else if (types.len > 0) op.body.?.kind = .multipart;
+        for (nodes) |p| if (eql(p.text("type"), "file")) {
+            op.body.?.kind = .multipart;
         };
+        if (op.body.?.kind == .multipart) op.body.?.type = "multipart/form-data";
+        for (nodes) |one| {
+            if (!eql(one.text("in"), "formData")) continue;
+            const name = one.text("name");
+            const type_name = try std.mem.concat(r.arena, u8, &.{ hint, "-", name });
+            var p = r.m.param(name, try r.typeOf(one, type_name, 0));
+            p.in = .body;
+            p.required = one.flag("required") orelse false;
+            p.help = try r.helpFor(one, one);
+            if (p.kind == .any) p.kind = .string;
+            if (p.many != .one) p.many = r.styleOf(one);
+            if (p.required) op.body.?.required = true;
+            try params.append(r.arena, p);
+        }
     }
 
     fn bodyKind(content_type: []const u8) @FieldType(operation.Body, "kind") {
@@ -732,23 +857,32 @@ const Reader = struct {
     ) OperationError!?Type {
         const all = try r.child(node, "responses") orelse return null;
         const table = all.table() orelse return null;
-        var best: ?[]const u8 = null;
+        var first: ?[]const u8 = null;
         for (table.keys()) |key| {
             if (key.len != 3 or key[0] != '2') continue;
-            if (best == null or std.mem.lessThan(u8, key, best.?)) best = key;
+            if (first == null or std.mem.lessThan(u8, key, first.?)) first = key;
         }
-        const response = try r.child(all, best orelse "default") orelse return null;
-        const content = try r.child(response, "content") orelse return null;
-        const types = content.table() orelse return null;
+        const response = try r.child(all, first orelse "default") orelse return null;
+        const content = if (r.swagger == null)
+            try r.child(response, "content") orelse return null
+        else
+            null;
+        const types = if (content) |c|
+            (c.table() orelse return null).keys()
+        else if (!response.has("schema"))
+            return null
+        else if (node.has("produces"))
+            try r.texts(node, "produces")
+        else
+            try r.texts(r.swagger.?, "produces");
         var json: ?[]const u8 = null;
-        for (types.keys()) |key| {
+        for (types) |key| {
             if (std.ascii.startsWithIgnoreCase(key, "text/event-stream")) {
                 op.events = true;
             } else if (json == null and bodyKind(key) == .json) json = key;
         }
-        const chosen = json orelse {
-            if (!op.events and types.count() > 0 and isMediaType(types.keys()[0]))
-                op.accept = types.keys()[0];
+        const chosen = json orelse if (content == null and types.len == 0) "application/json" else {
+            if (!op.events and types.len > 0 and isMediaType(types[0])) op.accept = types[0];
             return null;
         };
         if (isMediaType(chosen) and !eql(chosen, "application/json") and !op.events and
@@ -758,7 +892,7 @@ const Reader = struct {
                 op.page = .link;
             };
         };
-        const media = try r.child(content, chosen) orelse return null;
+        const media = if (content) |c| try r.child(c, chosen) orelse return null else response;
         const schema = try r.child(media, "schema") orelse return null;
         return try r.typeOf(schema, try std.mem.concat(r.arena, u8, &.{ hint, "-response" }), 0);
     }
@@ -840,6 +974,8 @@ const Reader = struct {
             if (eql(format, "byte") or eql(schema.text("contentEncoding"), "base64")) return .bytes;
             return if (schema.has("contentMediaType")) .file else .string;
         }
+        // Swagger's.
+        if (eql(kind, "file")) return .file;
         if (eql(kind, "boolean")) return .bool;
         if (eql(kind, "integer"))
             return .{ .int = .{ .bits = if (eql(format, "int32")) 32 else 64 } };
@@ -902,7 +1038,8 @@ const Reader = struct {
 
     fn isNullable(r: *Reader, schema: Node) Error!bool {
         const table = schema.table() orelse return true;
-        if (schema.flag("nullable") orelse false) return true;
+        for ([_][]const u8{ "nullable", "x-nullable" }) |key|
+            if (schema.flag(key) orelse false) return true;
         if (table.get("type")) |t| switch (t) {
             .string => |s| if (eql(s, "null")) return true,
             .array => |list| for (list.items) |one| {
@@ -1193,6 +1330,73 @@ test "references, within the document and beside it" {
     try expectIn(text[1], "a: ?std.json.Value = null");
 }
 
+test "Swagger 2.0" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const text = try written(state.allocator(),
+        \\swagger: 2.0
+        \\host: api.example.com
+        \\basePath: /v2
+        \\schemes: [ http, https ]
+        \\consumes: [ application/json ]
+        \\produces: [ application/json ]
+        \\securityDefinitions:
+        \\  user: { type: basic }
+        \\  key: { type: apiKey, in: query, name: k }
+        \\  o: { type: oauth2, flow: implicit, authorizationUrl: "https://a.b/c", scopes: {} }
+        \\parameters:
+        \\  ids: { in: query, name: ids, type: array, items: {type: integer}, collectionFormat: tsv }
+        \\  pet: { in: body, name: pet, required: true, schema: { $ref: "#/definitions/Pet" } }
+        \\responses:
+        \\  pets: { description: x, schema: { type: array, items: { $ref: "#/definitions/Pet" } } }
+        \\paths:
+        \\  /pets:
+        \\    parameters: [ { $ref: "#/parameters/ids" } ]
+        \\    get:
+        \\      operationId: listPets
+        \\      tags: [ pets ]
+        \\      schemes: [ http ]
+        \\      parameters:
+        \\        - { in: query, name: tag, type: array, items: {type: string}, collectionFormat: multi }
+        \\        - { in: header, name: X-A, type: string, enum: [ a, b ], default: a }
+        \\      responses: { 200: { $ref: "#/responses/pets" } }
+        \\    post:
+        \\      operationId: addPet
+        \\      tags: [ pets ]
+        \\      parameters: [ { $ref: "#/parameters/pet" } ]
+        \\      responses: { 201: { description: x } }
+        \\  /photo:
+        \\    put:
+        \\      operationId: putPhoto
+        \\      tags: [ pets ]
+        \\      consumes: [ multipart/form-data ]
+        \\      produces: [ image/png ]
+        \\      parameters:
+        \\        - { in: formData, name: photo, type: file, required: true }
+        \\        - { in: formData, name: tags, type: array, items: { type: string } }
+        \\      responses: { 200: { description: x, schema: { type: file } } }
+        \\definitions:
+        \\  Pet: { properties: { name: { type: string, x-nullable: true } }, required: [ name ] }
+        \\
+    , "");
+    for ([_][]const u8{
+        ".server = \"https://api.example.com/v2\",",
+        ".server = \"http://api.example.com/v2\",",
+        ".{ .name = \"user\", .kind = .basic, .env = \"APP_USER\" }",
+        ".{ .name = \"o\", .env = \"APP_TOKEN\" }",
+        ".{ .flag = \"ids\", .name = \"ids\", .kind = .int, .many = .tab }",
+        ".{ .flag = \"tag\", .name = \"tag\", .many = .repeat }",
+        ".name = \"X-A\", .choices = &.{ \"a\", \"b\" }, .help = \"(default: a)\" }",
+        ".{ .flag = \"name\", .in = .body, .name = \"name\", .required = true }",
+        ".columns = &.{\"name\"}",
+        ".accept = \"image/png\"",
+        ".type = \"multipart/form-data\"",
+        ".{ .flag = \"photo\", .in = .body, .name = \"photo\", .kind = .file, .required = true }",
+        ".{ .flag = \"tags\", .in = .body, .name = \"tags\", .many = .comma }",
+    }) |part| try expectIn(text[0], part);
+    try expectIn(text[1], "name: ?[]const u8");
+}
+
 test "names of operations, and of groups with nothing to name them" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1233,7 +1437,7 @@ test "what is not an OpenAPI 3 document" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     for ([_][]const u8{
-        "", "[]", "a: 1", "swagger: '2.0'", "openapi: 4.0.0", "openapi: 3.1.0\npaths: []",
+        "", "[]", "a: 1", "openapi: 4.0.0", "openapi: 3.1.0\npaths: []",
     }) |text| try testing.expectError(error.InvalidApi, written(state.allocator(), text, ""));
 }
 

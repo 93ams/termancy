@@ -40,6 +40,8 @@ pub const Operation = struct {
         connect,
         /// The answer is one message after another.
         connect_stream,
+        /// The same, of a method that is called by its `google.api.http` rule.
+        http_stream,
     } = .http,
     method: std.http.Method = .GET,
     /// `/pets/{petId}`; in `{+name}` a `/` stays as it is.
@@ -74,7 +76,7 @@ pub const Param = struct {
     within: []const []const u8 = &.{},
     kind: Kind = .string,
     /// How several values are written; `one` takes one.
-    many: enum { one, repeat, index, comma, space, pipe } = .one,
+    many: enum { one, repeat, index, comma, space, pipe, tab } = .one,
     choices: []const []const u8 = &.{},
     help: []const u8 = "",
     required: bool = false,

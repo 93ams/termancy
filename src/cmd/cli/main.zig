@@ -38,6 +38,7 @@ test {
     std.testing.refAllDecls(@import("templates.zig"));
     std.testing.refAllDecls(@import("project.zig"));
     std.testing.refAllDecls(@import("mount.zig"));
+    std.testing.refAllDecls(@import("gen/choice.zig"));
     std.testing.refAllDecls(@import("gen/names.zig"));
     std.testing.refAllDecls(@import("gen/text.zig"));
     std.testing.refAllDecls(@import("gen/model.zig"));

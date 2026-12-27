@@ -5,7 +5,8 @@
 //!   for standard input, and flags then change it.
 //! - **Credentials** come from the environment (see the program's help), or from `configure`
 //!   in `src/client.zig`, never from the command line, where other users could read them.
-//! - **Protocols:** HTTP with JSON, forms, or files; server-sent events; Connect's unary and
+//! - **Protocols:** HTTP with JSON, forms, or files; server-sent events; JSON after JSON, as
+//!   grpc-gateway streams; Connect's unary and
 //!   server streaming calls, as JSON over HTTP/1.1. A server that speaks only native gRPC
 //!   cannot be called.
 //!
@@ -102,6 +103,7 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
                     flag_count += 1;
                 }
                 list[flag_count] = output_flag;
+                const is_endless = op.protocol == .connect_stream or op.protocol == .http_stream;
                 const flags_made = list[0 .. flag_count + 1].*;
                 const args_made = positionals[0..path_count].*;
                 const looks = op.effect == .none or op.method == .GET or op.method == .HEAD;
@@ -119,10 +121,10 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
                         .positionals = &args_made,
                     },
                     // A stream may never end, which a tool's call must.
-                    .mcp = if (op.protocol == .connect_stream) null else .{
+                    .mcp = if (is_endless) null else .{
                         .read_only = looks,
                         .destructive = if (looks) null else op.method == .DELETE or
-                            op.method == .PUT or op.method == .PATCH or op.protocol != .http,
+                            op.method == .PUT or op.method == .PATCH or isConnect(&op),
                         .idempotent = looks or op.effect == .idempotent or op.method.idempotent(),
                     },
                     .run = struct {
@@ -368,10 +370,11 @@ fn perform(ctx: *cli.Context, client: *sys.http.Client, op: *const Operation) an
         try given.append(ctx.arena, .{ .param = p, .value = record.value });
     };
     const text = if (own.body) |body| try contents(ctx, "--body", body) else null;
-    const request = try build(ctx, op, given.items, text);
+    const request = try build(ctx, client, op, given.items, text);
     if (own.all) return everyPage(ctx, client, op, &given, text, request);
     switch (op.protocol) {
         .connect_stream => return messages(ctx, client, op, request),
+        .http_stream => return manyValues(ctx, client, op, request),
         .http, .connect => {},
     }
     if (op.events) return eventsOf(ctx, client, op, request);
@@ -408,6 +411,7 @@ fn readFile(ctx: *cli.Context, path: []const u8) ![]const u8 {
 
 fn build(
     ctx: *cli.Context,
+    client: *const sys.http.Client,
     op: *const Operation,
     given: []const Given,
     text: ?[]const u8,
@@ -420,7 +424,7 @@ fn build(
     for (given, 0..) |g, i| {
         const p = g.param;
         if (p.in == .path) {
-            try parts.append(arena, .{ .name = p.name, .value = g.value });
+            try parts.append(arena, .{ .name = p.name, .value = try plain(ctx, p, g.value) });
             continue;
         }
         if (p.in == .body) continue;
@@ -436,15 +440,10 @@ fn build(
         } else if (!first and p.many != .repeat) continue;
         var values: std.ArrayList([]const u8) = .empty;
         for (if (p.many == .one or p.many == .repeat) given[i .. i + 1] else given[i..]) |other| {
-            if (other.param == p) try values.append(arena, try plain(p, other.value));
+            if (other.param == p) try values.append(arena, try plain(ctx, p, other.value));
         }
         const list = values.items;
-        const joined = switch (p.many) {
-            .one, .repeat, .index => list[0],
-            .comma => try std.mem.join(arena, ",", list),
-            .space => try std.mem.join(arena, " ", list),
-            .pipe => try std.mem.join(arena, "|", list),
-        };
+        const joined = if (separator(p)) |s| try std.mem.join(arena, s, list) else list[0];
         switch (p.in) {
             .path, .body => unreachable,
             .query => if (p.many == .index) {
@@ -460,9 +459,8 @@ fn build(
             },
         }
     }
-    // shortcut: replaces a credential that is a cookie; join the two once an API has both.
-    if (cookies.items.len > 0)
-        try headers.append(arena, .{ .name = "cookie", .value = cookies.items });
+    var auth: ?[]const sys.http.Client.Auth = null;
+    if (cookies.items.len > 0) auth = try withCookies(arena, client.auth, cookies.items);
     if (op.events) {
         try headers.append(arena, .{
             .name = "accept",
@@ -470,7 +468,7 @@ fn build(
         });
     } else if (op.accept.len > 0)
         try headers.append(arena, .{ .name = "accept", .value = op.accept });
-    if (op.protocol != .http)
+    if (isConnect(op))
         try headers.append(arena, .{ .name = "connect-protocol-version", .value = "1" });
     return .{
         .method = op.method,
@@ -483,15 +481,57 @@ fn build(
         },
         .query = try sys.http.query(arena, @as([]const sys.http.Param, params.items)),
         .headers = headers.items,
+        .auth = auth,
         .body = try bodyOf(ctx, op, given, text),
         .repeatable = if (op.effect == .by_method) null else true,
     };
 }
 
-/// A value outside of JSON, where a boolean is `true` or `false` however it was typed.
-fn plain(p: *const Param, value: []const u8) Allocator.Error![]const u8 {
-    if (p.kind != .bool) return value;
-    return if (cli.Flag.parseBool(value).?) "true" else "false";
+/// What is between the values of a parameter that has them all in one, or null.
+fn separator(p: *const Param) ?[]const u8 {
+    return switch (p.many) {
+        .one, .repeat, .index => null,
+        .comma => ",",
+        .space => " ",
+        .pipe => "|",
+        .tab => "\t",
+    };
+}
+
+/// `auth` with `cookies`, in the one header that all cookies go in.
+fn withCookies(
+    arena: Allocator,
+    auth: []const sys.http.Client.Auth,
+    cookies: []const u8,
+) Allocator.Error![]const sys.http.Client.Auth {
+    var out: std.ArrayList(sys.http.Client.Auth) = .empty;
+    var all = cookies;
+    for (auth) |one| {
+        if (one == .header and std.ascii.eqlIgnoreCase(one.header.name, "cookie")) {
+            all = try std.mem.concat(arena, u8, &.{ one.header.value, "; ", all });
+        } else try out.append(arena, one);
+    }
+    try out.append(arena, .{ .header = .{ .name = "cookie", .value = all } });
+    return out.items;
+}
+
+fn isConnect(op: *const Operation) bool {
+    return op.protocol == .connect or op.protocol == .connect_stream;
+}
+
+/// A value outside of JSON: a boolean is `true` or `false` however it was typed, and bytes
+/// are in base64 there too.
+fn plain(ctx: *cli.Context, p: *const Param, value: []const u8) ![]const u8 {
+    return switch (p.kind) {
+        .bool => if (cli.Flag.parseBool(value).?) "true" else "false",
+        .bytes => base64(ctx, p, value),
+        else => value,
+    };
+}
+
+fn base64(ctx: *cli.Context, p: *const Param, text: []const u8) ![]const u8 {
+    const flag = try std.fmt.allocPrint(ctx.arena, "--{s}", .{p.flag});
+    return std.fmt.allocPrint(ctx.arena, "{b64}", .{try contents(ctx, flag, text)});
 }
 
 fn bodyOf(
@@ -536,6 +576,15 @@ fn bodyOf(
         if (body.fields and text == null) tree = .{ .object = .empty };
     }
     if (text == null) try requireFields(ctx, op, tree, files.items);
+    if (body.kind != .json and tree == .object) for (op.params) |*p| {
+        if (p.in != .body or p.within.len > 0) continue;
+        const between = separator(p) orelse continue;
+        const slot = tree.object.getPtr(p.name) orelse continue;
+        if (slot.* != .array) continue;
+        const values = try arena.alloc([]const u8, slot.array.items.len);
+        for (slot.array.items, values) |item, *value| value.* = try textOf(arena, item);
+        slot.* = .{ .string = try std.mem.join(arena, between, values) };
+    };
     return switch (body.kind) {
         .raw => unreachable,
         .json => json: {
@@ -626,11 +675,7 @@ fn valueOf(ctx: *cli.Context, p: *const Param, text: []const u8) !Value {
             error.OutOfMemory => error.OutOfMemory,
             else => .{ .string = text },
         },
-        .bytes => bytes: {
-            const flag = try std.fmt.allocPrint(ctx.arena, "--{s}", .{p.flag});
-            const raw = try contents(ctx, flag, text);
-            break :bytes .{ .string = try std.fmt.allocPrint(ctx.arena, "{b64}", .{raw}) };
-        },
+        .bytes => .{ .string = try base64(ctx, p, text) },
         .file => unreachable, // kept apart
     };
 }
@@ -738,7 +783,7 @@ fn rowsOf(op: *const Operation, value: Value) ?[]const Value {
         value
     else if (value == .object)
         // Protobuf's JSON leaves an empty list out.
-        value.object.get(op.items) orelse return if (op.protocol == .http) null else &.{}
+        value.object.get(op.items) orelse return if (isConnect(op)) &.{} else null
     else
         return null;
     return if (list == .array) list.array.items else null;
@@ -820,8 +865,6 @@ fn nextToken(value: Value, name: []const u8) ?[]const u8 {
 }
 
 /// Shows the rows of every page as one list, or with `-o jsonl` as they come.
-// shortcut: every page stays in memory until the end; with `-o jsonl`, give each page an arena
-// of its own if a listing should not fit.
 fn everyPage(
     ctx: *cli.Context,
     client: *sys.http.Client,
@@ -830,18 +873,32 @@ fn everyPage(
     text: ?[]const u8,
     first: sys.http.Client.Request,
 ) !void {
+    const is_shown = ctx.output == .jsonl;
+    // Of rows that are shown as they come, only two pages are in memory at once: the next is
+    // asked for with what the one before had. In the context's arena, where a failure stays.
+    var states: [2]std.heap.ArenaAllocator = @splat(.init(ctx.arena));
+    var page = ctx.*;
     var all: std.json.Array = .init(ctx.arena);
     var pages = client.pages(ctx.arena, first);
     var last: []const u8 = "";
-    while (try pages.next()) |response| {
-        const value = parseJson(ctx.arena, response.body) catch |err| switch (err) {
+    const own = given.items.len;
+    var turn: usize = 0;
+    while (true) : (turn += 1) {
+        if (is_shown) {
+            const state = &states[turn % 2];
+            _ = state.reset(.retain_capacity);
+            page.arena = state.allocator();
+            pages.arena = page.arena;
+        }
+        const response = try pages.next() orelse break;
+        const value = parseJson(page.arena, response.body) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return ctx.fail("a page is not JSON", .{}),
         };
         const rows = rowsOf(op, value) orelse
             return ctx.fail("a page has no list \"{s}\"", .{op.items});
-        if (ctx.output == .jsonl) {
-            try ctx.render(rows);
+        if (is_shown) {
+            try page.render(rows);
             try ctx.out.flush();
         } else try all.appendSlice(rows);
         const token = switch (op.page.?) {
@@ -854,10 +911,11 @@ fn everyPage(
         const param = for (op.params) |*p| {
             if (std.mem.eql(u8, p.flag, token.flag)) break p;
         } else unreachable; // `termancy cli generate` names one of them
+        given.shrinkRetainingCapacity(own);
         try given.append(ctx.arena, .{ .param = param, .value = next });
-        pages = client.pages(ctx.arena, try build(ctx, op, given.items, text));
+        pages = client.pages(page.arena, try build(&page, client, op, given.items, text));
     }
-    if (ctx.output == .jsonl) return;
+    if (is_shown) return;
     if (ctx.output == .text) return render(ctx, try chosen(ctx.arena, op, all.items));
     try render(ctx, .{ .array = all });
 }
@@ -868,6 +926,10 @@ fn message(ctx: *cli.Context, arena: Allocator, bytes: []const u8) !void {
         error.OutOfMemory => return error.OutOfMemory,
         else => .{ .string = try arena.dupe(u8, bytes) },
     };
+    try showOne(ctx, arena, value);
+}
+
+fn showOne(ctx: *cli.Context, arena: Allocator, value: Value) !void {
     switch (ctx.output) {
         .json, .jsonl => {
             try std.json.Stringify.value(value, .{}, ctx.out);
@@ -922,6 +984,112 @@ fn eventsOf(
         }
     }
 }
+
+/// Shows the values of a stream that is JSON after JSON, or one long list, as they arrive.
+/// Of the first kind is grpc-gateway's, whose messages are within `result`, or an `error`.
+fn manyValues(
+    ctx: *cli.Context,
+    client: *sys.http.Client,
+    op: *const Operation,
+    request: sys.http.Client.Request,
+) !void {
+    const stream = try client.open(ctx.arena, request);
+    defer stream.close();
+    var state: std.heap.ArenaAllocator = .init(ctx.gpa);
+    defer state.deinit();
+    var splitter: Splitter = .{ .gpa = ctx.gpa };
+    defer splitter.text.deinit(ctx.gpa);
+    while (true) {
+        const c = stream.reader.takeByte() catch |err| {
+            if (err != error.EndOfStream or !stream.isWhole() or splitter.depth > 0)
+                return broken(ctx, stream, err);
+            break;
+        };
+        if (!try splitter.add(c)) {
+            if (splitter.text.items.len > max_message)
+                return ctx.fail("a message is too large", .{});
+            continue;
+        }
+        _ = state.reset(.retain_capacity);
+        try oneValue(ctx, state.allocator(), op, &splitter);
+    }
+    // A number has no end of its own.
+    if (splitter.text.items.len > 0) try oneValue(ctx, state.allocator(), op, &splitter);
+}
+
+fn oneValue(
+    ctx: *cli.Context,
+    arena: Allocator,
+    op: *const Operation,
+    splitter: *Splitter,
+) !void {
+    const text = splitter.text.items;
+    defer splitter.text.clearRetainingCapacity();
+    const value = parseJson(arena, text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return ctx.fail("the stream is not JSON", .{}),
+    };
+    if (value == .object and value.object.count() == 1) {
+        if (value.object.get("error")) |failed| if (failed == .object) {
+            const said = failed.object.get("message") orelse .null;
+            if (said == .string) return ctx.fail("{s}: {s}", .{
+                op.path, try tidyText(arena, said.string),
+            });
+        };
+        if (!splitter.is_list) if (value.object.get("result")) |result|
+            return showOne(ctx, arena, result);
+    }
+    try showOne(ctx, arena, value);
+}
+
+/// Finds where each value of a stream ends.
+const Splitter = struct {
+    gpa: Allocator,
+    text: std.ArrayList(u8) = .empty,
+    depth: usize = 0,
+    in_string: bool = false,
+    is_escaped: bool = false,
+    /// The values are those of one list.
+    is_list: bool = false,
+    is_first: bool = true,
+
+    /// Whether `text` is a whole value with `c`.
+    fn add(s: *Splitter, c: u8) Allocator.Error!bool {
+        if (s.depth == 0 and !s.in_string) switch (c) {
+            ' ', '\t', '\r', '\n', ',' => return s.text.items.len > 0,
+            ']' => if (s.is_list) return s.text.items.len > 0,
+            '[' => if (s.is_first) {
+                s.is_first = false;
+                s.is_list = true;
+                return false;
+            },
+            else => {},
+        };
+        s.is_first = false;
+        try s.text.append(s.gpa, c);
+        if (s.in_string) {
+            if (s.is_escaped) {
+                s.is_escaped = false;
+            } else if (c == '\\') {
+                s.is_escaped = true;
+            } else if (c == '"') {
+                s.in_string = false;
+                return s.depth == 0;
+            }
+            return false;
+        }
+        switch (c) {
+            '"' => s.in_string = true,
+            '{', '[' => s.depth += 1,
+            '}', ']' => {
+                s.depth -|= 1;
+                return s.depth == 0;
+            },
+            else => {},
+        }
+        return false;
+    }
+};
 
 fn broken(ctx: *cli.Context, stream: *const sys.http.Client.Stream, err: anyerror) anyerror {
     if (err == error.ReadFailed) switch (stream.readError()) {
@@ -982,6 +1150,26 @@ fn messages(
             if (failed.message.len > 0) ": " else "",
             try tidyText(state.allocator(), failed.message),
         });
+    }
+}
+
+test Splitter {
+    const cases = [_][2][]const u8{
+        .{ "{\"a\":\"}\\\"{\"}\n{\"b\":[1,{}]}\n", "{\"a\":\"}\\\"{\"}|{\"b\":[1,{}]}|" },
+        .{ "[{\"a\":[]}\n,\r\n[2] , \"x,]\",1.5 ]\n", "{\"a\":[]}|[2]|\"x,]\"|1.5|" },
+        .{ "[]", "" },
+        .{ "1 null\n", "1|null|" },
+    };
+    for (cases) |case| {
+        var splitter: Splitter = .{ .gpa = std.testing.allocator };
+        defer splitter.text.deinit(std.testing.allocator);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(std.testing.allocator);
+        for (case[0]) |c| if (try splitter.add(c)) {
+            try out.print(std.testing.allocator, "{s}|", .{splitter.text.items});
+            splitter.text.clearRetainingCapacity();
+        };
+        try std.testing.expectEqualStrings(case[1], out.items);
     }
 }
 

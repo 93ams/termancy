@@ -14,6 +14,8 @@ const InitFlags = struct {
     from: ?[]const u8 = null,
     proto_path: []const []const u8 = &.{},
     protocol: @FieldType(generate.Source, "protocol") = null,
+    include: []const []const u8 = &.{},
+    exclude: []const []const u8 = &.{},
     module_path: ?[]const u8 = null,
     fetch: ?[]const u8 = null,
     force: bool = false,
@@ -23,6 +25,8 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
     .from = .{ .help = generate.from_help ++ "; the commands are its operations" },
     .proto_path = .{ .help = generate.proto_path_help },
     .protocol = .{ .help = generate.protocol_help },
+    .include = .{ .help = generate.include_help },
+    .exclude = .{ .help = generate.exclude_help },
     .module_path = .{
         .help = "Depend on a termancy checkout at this path (for offline or local work)",
     },
@@ -32,6 +36,8 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
     .dir = .{ .value_name = "path" },
     .from = .{ .value_name = "path" },
     .proto_path = .{ .short = 'I', .value_name = "dir" },
+    .include = .{ .value_name = "pattern" },
+    .exclude = .{ .value_name = "pattern" },
     .module_path = .{ .value_name = "path" },
     .fetch = .{ .value_name = "url" },
 }, .exclusive = &.{&.{ .module_path, .fetch }} });
@@ -66,8 +72,11 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
     const name = ctx.args[0];
     const package = try packageName(ctx, name);
     const dir_path = flags.dir orelse name;
-    if (flags.from == null and (flags.proto_path.len > 0 or flags.protocol != null))
-        return ctx.usageError("--proto-path and --protocol are for --from", .{});
+    if (flags.from == null and (flags.proto_path.len > 0 or flags.protocol != null or
+        flags.include.len > 0 or flags.exclude.len > 0)) return ctx.usageError(
+        "--proto-path, --protocol, --include, and --exclude are for --from",
+        .{},
+    );
     try checkEmpty(ctx, dir_path, flags.force);
     // Checked before anything is created, so a bad path leaves nothing behind.
     const module_real = if (flags.module_path) |path| try checkModule(ctx, path) else null;
@@ -85,6 +94,10 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
         try generate.generate(ctx, dir, .{
             .name = name,
             .source = try .of(ctx, dir, from, flags.proto_path, flags.protocol),
+            .choice = .{
+                .include = try generate.patterns(ctx, flags.include),
+                .exclude = try generate.patterns(ctx, flags.exclude),
+            },
         })
     else
         null;

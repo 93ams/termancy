@@ -162,10 +162,51 @@ test "pages" {
     try all.expect(0, "{\"id\":1}\n{\"id\":2}\n", "");
     try server.expect(1, "GET /items?max_size=1", "", &.{});
     try server.expect(2, "GET /items?max_size=1&page_token=b", "", &.{});
-    const links = try server.run(&shop.root, &.{ "completion-api", "list", "--all" }, &.{});
+    // A credential and a parameter are both in the one header of cookies.
+    const links = try server.run(&shop.root, &.{
+        "completion-api", "list", "--all", "--theme=dark",
+    }, &.{.{ "SHOP_VISIT", "v" }});
     defer links.deinit();
     try links.expect(0, "NAME  URL\na     u\nb     \n", "");
-    try server.expect(4, "GET /links?p=2", "", &.{});
+    try server.expect(4, "GET /links?p=2", "", &.{
+        .{ .name = "cookie", .value = "visit=v; theme=dark" },
+    });
+}
+
+test "many pages, of which two at a time are in memory" {
+    const pages = 40;
+    var server: Server = undefined;
+    var answers: [2 * pages]Server.Answer = undefined;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var want: std.ArrayList(u8) = .empty;
+    const filler = try arena.alloc(u8, 100_000);
+    @memset(filler, 'x');
+    for (0..pages) |i| {
+        answers[i] = .{ .body = try std.fmt.allocPrint(
+            arena,
+            "{{\"items\":[{{\"id\":{d}}}],\"next_page_token\":\"{s}\",\"x\":\"{s}\"}}",
+            .{ i, if (i + 1 < pages) try std.fmt.allocPrint(arena, "t{d}", .{i}) else "", filler },
+        ) };
+        answers[pages + i] = .{
+            .body = try std.fmt.allocPrint(arena, "[{{\"id\":{d}}}]", .{i}),
+            .header = if (i + 1 < pages) .{
+                .name = "link",
+                .value = try std.fmt.allocPrint(arena, "</links?p={d}>; rel=\"next\"", .{i}),
+            } else null,
+        };
+        try want.print(arena, "{{\"id\":{d}}}\n", .{i});
+    }
+    try server.start(&answers);
+    defer server.stop();
+    for ([_][2][]const u8{ .{ "items", "list" }, .{ "completion-api", "list" } }) |command| {
+        const result = try server.run(&shop.root, &(command ++ .{ "--all", "-ojsonl" }), &.{});
+        defer result.deinit();
+        try result.expect(0, want.items, "");
+    }
+    try server.expect(pages - 1, "GET /items?page_token=t38", "", &.{});
+    try server.expect(2 * pages - 1, "GET /links?p=38", "", &.{});
 }
 
 test "events are shown one a line" {

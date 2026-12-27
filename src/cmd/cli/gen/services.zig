@@ -172,21 +172,26 @@ const Reader = struct {
         );
         const doc = try prose.clean(arena, s.doc);
         if (m.description.len == 0) m.description = doc;
-        for (s.methods) |*method| {
-            m.seen += 1;
-            const where = try std.mem.concat(arena, u8, &.{ s.full_name, ".", method.name });
-            if (method.is_client_streaming) {
-                try m.note(where, "left out: it takes a stream of messages", .{});
-                continue;
-            }
-            const rule = try ruleOf(arena, method);
-            if (protocol == .http and rule == null) {
-                try m.note(where, "left out: it has no google.api.http rule", .{});
-                continue;
-            }
-            const input = try r.typeNamed(where, s.full_name, method.input);
-            const output = try r.typeNamed(where, s.full_name, method.output);
-            var op: operation.Operation = .{ .name = "", .method = .POST, .path = "" };
+        const group = try m.group(s.full_name, &.{
+            short,
+            try names.kebab(arena, try std.mem.concat(arena, u8, &.{
+                lastPart(file.package), "-", short,
+            })),
+            try names.kebab(arena, s.full_name),
+        }, try prose.summary(arena, if (doc.len > 0)
+            doc
+        else
+            try std.fmt.allocPrint(arena, "The methods of {s}", .{s.full_name})));
+        // Before any of a method's additional rules gets one.
+        const own_names = try arena.alloc([]const u8, s.methods.len);
+        for (s.methods, own_names) |*method, *name| name.* = try group.names.pick(
+            arena,
+            &.{try names.kebab(arena, method.name)},
+            "-",
+            method.name,
+        );
+        for (s.methods, own_names) |*method, name| {
+            var op: operation.Operation = .{ .name = name, .method = .POST, .path = "" };
             const said = try prose.clean(arena, method.doc);
             op.summary = try prose.summary(arena, said);
             if (op.summary.len == 0) op.summary = method.name;
@@ -197,48 +202,69 @@ const Reader = struct {
                 if (eql(level.word, "NO_SIDE_EFFECTS")) op.effect = .none;
                 if (eql(level.word, "IDEMPOTENT")) op.effect = .idempotent;
             };
-            var params: std.ArrayList(Param) = .empty;
+            const where = try std.mem.concat(arena, u8, &.{ s.full_name, ".", method.name });
+            const call: Call = .{ .service = s, .method = method, .where = where, .group = group };
             switch (protocol) {
                 .connect => {
-                    op.protocol = if (method.is_server_streaming) .connect_stream else .connect;
                     op.path = try std.mem.concat(arena, u8, &.{
                         "/", s.full_name, "/", method.name,
                     });
-                    op.body = .{ .required = true };
-                    op.body.?.fields = try m.bodyParams(&params, input);
+                    try r.connect(call, op);
                 },
-                .http => if (!try r.transcoded(where, &op, &params, rule.?, s, method, input))
-                    continue,
+                .http => try r.transcoded(call, op),
             }
-            try m.nameParams(params.items);
-            op.params = params.items;
-            if (protocol == .http) op.server = try r.hostOf(s);
-            const answered = if (rule == null or protocol == .connect) output else field: {
-                const name = textOf(rule.?, "response_body");
-                break :field m.fieldType(output, try proto.jsonName(arena, name)) orelse output;
-            };
-            if (op.protocol != .connect_stream) {
-                try m.answer(&op, answered, false);
-                try m.tokenPage(&op, answered);
-            }
-            const group = try m.group(s.full_name, &.{
-                short,
-                try names.kebab(arena, try std.mem.concat(arena, u8, &.{
-                    lastPart(file.package), "-", short,
-                })),
-                try names.kebab(arena, s.full_name),
-            }, try prose.summary(arena, if (doc.len > 0)
-                doc
-            else
-                try std.fmt.allocPrint(arena, "The methods of {s}", .{s.full_name})));
-            op.name = try group.names.pick(
-                arena,
-                &.{try names.kebab(arena, method.name)},
-                "-",
-                method.name,
-            );
-            try group.operations.append(arena, op);
         }
+    }
+
+    const Call = struct {
+        service: *const proto.Service,
+        method: *const proto.Method,
+        where: []const u8,
+        group: *model.Group,
+    };
+
+    /// Whether to write `op`, at the path `shown`.
+    fn offer(
+        r: *Reader,
+        call: Call,
+        op: *const operation.Operation,
+        shown: []const u8,
+    ) Error!bool {
+        const is_chosen = try r.m.offer(.{
+            .group = call.group.name,
+            .name = op.name,
+            .id = call.where,
+            .tags = try r.arena.dupe([]const u8, &.{ call.service.full_name, call.service.name }),
+            .method = op.method,
+            .path = shown,
+            .summary = op.summary,
+            .deprecated = op.deprecated != null,
+        });
+        if (is_chosen and call.method.is_client_streaming) {
+            try r.m.leaveOut(call.where, "it takes a stream of messages", .{});
+            return false;
+        }
+        return is_chosen;
+    }
+
+    fn connect(r: *Reader, call: Call, base: operation.Operation) Error!void {
+        const m = r.m;
+        var op = base;
+        if (!try r.offer(call, &op, op.path)) return;
+        const method = call.method;
+        const input = try r.typeNamed(call.where, call.service.full_name, method.input);
+        const output = try r.typeNamed(call.where, call.service.full_name, method.output);
+        var params: std.ArrayList(Param) = .empty;
+        op.protocol = if (method.is_server_streaming) .connect_stream else .connect;
+        op.body = .{ .required = true };
+        op.body.?.fields = try m.bodyParams(&params, input);
+        try m.nameParams(params.items);
+        op.params = params.items;
+        if (op.protocol == .connect) {
+            try m.answer(&op, output, false);
+            try m.tokenPage(&op, output);
+        }
+        try call.group.operations.append(r.arena, op);
     }
 
     /// `shop` of `acme.shop.v1`.
@@ -262,48 +288,153 @@ const Reader = struct {
 
     // -- google.api.http ---------------------------------------------------------------------
 
-    /// The request a rule describes, or false with a note.
-    /// https://google.aip.dev/127, and google/api/http.proto
-    // shortcut: only the first binding is a command; give the additional ones names of their
-    // own if an API has some that say more than the first.
-    fn transcoded(
+    /// A way to call a method. https://google.aip.dev/127, and google/api/http.proto
+    const Route = struct {
+        method: std.http.Method,
+        /// As the rule has it.
+        template: []const u8,
+        /// `/v1/{+name}` of `/v1/{name=shelves/*}`.
+        path: []const u8,
+        vars: []Var,
+        /// A field, `*`, or nothing.
+        body: []const u8,
+        /// The field of the answer that is sent alone, or nothing.
+        answer: []const u8,
+
+        const Var = struct { name: []const u8, patterns: std.ArrayList([]const u8) = .empty };
+
+        fn has(route: *const Route, name: []const u8) bool {
+            for (route.vars) |v| if (eql(v.name, name)) return true;
+            return false;
+        }
+    };
+
+    /// A command for each way that the method's rule has to call it, but one for those that
+    /// differ only in what a variable of the path may be.
+    fn transcoded(r: *Reader, call: Call, base: operation.Operation) Error!void {
+        const arena = r.arena;
+        const rule = try ruleOf(arena, call.method) orelse {
+            if (try r.offer(call, &base, ""))
+                try r.m.leaveOut(call.where, "it has no google.api.http rule", .{});
+            return;
+        };
+        var rules: std.ArrayList([]const proto.Option) = .empty;
+        try rules.append(arena, rule);
+        for (rule) |o| if (eql(o.name, "additional_bindings")) {
+            const list = if (o.value == .list) o.value.list else &.{o.value};
+            for (list) |one| if (one == .message) try rules.append(arena, one.message);
+        };
+        var routes: std.ArrayList(Route) = .empty;
+        next: for (rules.items) |each| {
+            var why: []const u8 = "";
+            const route = try r.routeOf(each, &why) orelse {
+                var op = base;
+                if (routes.items.len > 0) op.name = try r.routeName(call, base.name, null, 0);
+                if (try r.offer(call, &op, "")) try r.m.leaveOut(call.where, "{s}", .{why});
+                continue;
+            };
+            for (routes.items) |*same| {
+                if (same.method != route.method or !eql(same.path, route.path) or
+                    !eql(same.body, route.body) or !eql(same.answer, route.answer)) continue;
+                for (same.vars, route.vars) |*to, from|
+                    try to.patterns.appendSlice(arena, from.patterns.items);
+                continue :next;
+            }
+            try routes.append(arena, route);
+        }
+        for (routes.items, 0..) |*route, i| {
+            var op = base;
+            op.method = route.method;
+            op.path = route.path;
+            if (i > 0) {
+                op.name = try r.routeName(call, base.name, routes.items, i);
+                op.summary = try std.fmt.allocPrint(arena, "{s} ({t} {s})", .{
+                    base.summary, route.method, route.template,
+                });
+            }
+            if (try r.offer(call, &op, route.template)) try r.routed(call, op, route);
+        }
+    }
+
+    /// What tells `routes[index]` from the first: `get-by-user-id`, `update-patch`.
+    fn routeName(
         r: *Reader,
-        where: []const u8,
-        op: *operation.Operation,
-        params: *std.ArrayList(Param),
-        rule: []const proto.Option,
-        s: *const proto.Service,
-        method: *const proto.Method,
-        input: Type,
-    ) Error!bool {
+        call: Call,
+        base: []const u8,
+        routes: ?[]const Route,
+        index: usize,
+    ) Error![]const u8 {
+        const arena = r.arena;
+        var candidates: std.ArrayList([]const u8) = .empty;
+        if (routes) |all| {
+            const first = &all[0];
+            const route = &all[index];
+            var added: std.ArrayList(u8) = .empty;
+            for (route.vars) |v| if (!first.has(v.name)) try added.print(arena, "-{s}", .{v.name});
+            var segments: std.ArrayList(u8) = .empty;
+            var parts = std.mem.tokenizeAny(u8, route.path, "/:");
+            next: while (parts.next()) |part| {
+                if (std.mem.findScalar(u8, part, '{') != null) continue;
+                var others = std.mem.tokenizeAny(u8, first.path, "/:");
+                while (others.next()) |other| if (eql(part, other)) continue :next;
+                try segments.print(arena, "-{s}", .{part});
+            }
+            var missing: std.ArrayList(u8) = .empty;
+            for (first.vars) |v| if (!route.has(v.name))
+                try missing.print(arena, "-{s}", .{v.name});
+            const ways = [_][2][]const u8{
+                .{ "-by", added.items },
+                .{ "", segments.items },
+                .{ "-", if (route.method != first.method) @tagName(route.method) else "" },
+                .{ "-without", missing.items },
+            };
+            for (ways) |way| if (way[1].len > 0) try candidates.append(arena, try names.kebab(
+                arena,
+                try std.mem.concat(arena, u8, &.{ base, way[0], way[1] }),
+            ));
+        }
+        for (2..10) |n| try candidates.append(
+            arena,
+            try std.fmt.allocPrint(arena, "{s}-{d}", .{ base, n }),
+        );
+        return call.group.names.pick(arena, candidates.items, "-", call.where);
+    }
+
+    /// Writes the command that calls a method as `route` says.
+    fn routed(r: *Reader, call: Call, base: operation.Operation, route: *const Route) Error!void {
         const m = r.m;
         const arena = r.arena;
-        const verbs = [_]struct { []const u8, std.http.Method }{
-            .{ "get", .GET },       .{ "put", .PUT },     .{ "post", .POST },
-            .{ "delete", .DELETE }, .{ "patch", .PATCH },
-        };
-        const template = for (verbs) |verb| {
-            op.method = verb[1];
-            const path = textOf(rule, verb[0]);
-            if (path.len > 0) break path;
-        } else {
-            try m.note(where, "left out: its google.api.http rule has another verb", .{});
-            return false;
-        };
-        const message = r.messageNamed(try r.fullName(s.full_name, method.input));
-        var in_path: std.ArrayList([]const u8) = .empty;
-        op.path = try r.pathOf(template, message, params, &in_path) orelse {
-            try m.note(where, "left out: its path is not one of google.api.http's", .{});
-            return false;
-        };
-        const body = textOf(rule, "body");
-        const body_name = try proto.jsonName(arena, body);
-        if (body.len > 0) {
-            const is_all = eql(body, "*");
-            const t = if (is_all) input else m.fieldType(input, body_name) orelse {
-                try m.note(where, "left out: its body is a field that is not there", .{});
-                return false;
-            };
+        const scope = call.service.full_name;
+        const input = try r.typeNamed(call.where, scope, call.method.input);
+        const output = try r.typeNamed(call.where, scope, call.method.output);
+        const message = r.messageNamed(try r.fullName(scope, call.method.input));
+        var op = base;
+        var params: std.ArrayList(Param) = .empty;
+        for (route.vars) |v| {
+            const f = try r.fieldAt(message, v.name);
+            var help: []const u8 = if (f) |found| try helpOf(arena, found) else "";
+            // The first few tell the form.
+            const patterns = v.patterns.items[0..@min(v.patterns.items.len, 5)];
+            if (patterns.len > 0) help = try std.fmt.allocPrint(arena, "{s}{s}({s}{s})", .{
+                help,
+                if (help.len > 0) " " else "",
+                try std.mem.join(arena, ", ", patterns),
+                if (patterns.len < v.patterns.items.len) ", ..." else "",
+            });
+            try params.append(arena, .{
+                .flag = "",
+                .in = .path,
+                .name = v.name,
+                .kind = if (f) |found| pathKind(found) else .string,
+                .help = help,
+                .required = true,
+            });
+        }
+        const is_all = eql(route.body, "*");
+        if (route.body.len > 0) {
+            const body_name = try proto.jsonName(arena, route.body);
+            const t = if (is_all) input else m.fieldType(input, body_name) orelse
+                return m.leaveOut(call.where, "its body is a field that is not there", .{});
             var all: std.ArrayList(Param) = .empty;
             op.body = .{ .required = true, .fields = try m.bodyParams(&all, t) };
             // What is in the path is not asked for twice.
@@ -313,28 +444,65 @@ const Reader = struct {
                     outer, p.within, &.{p.name},
                 });
                 const whole = try std.mem.join(arena, ".", path);
-                for (in_path.items) |name| {
-                    if (eql(try proto.jsonName(arena, name), whole)) continue :next;
-                }
+                for (route.vars) |v| if (eql(try proto.jsonName(arena, v.name), whole))
+                    continue :next;
                 try params.append(arena, p);
             }
-            if (is_all) return true;
         }
-        if (message) |found| {
-            try in_path.append(arena, body);
+        if (!is_all) if (message) |found| {
+            const taken = try arena.alloc([]const u8, route.vars.len + 1);
+            for (route.vars, taken[1..]) |v, *name| name.* = v.name;
+            taken[0] = route.body;
             var stack: std.ArrayList(*const proto.Message) = .empty;
-            try r.query(params, &stack, found, "", in_path.items);
+            try r.query(&params, &stack, found, "", taken);
+        };
+        try m.nameParams(params.items);
+        op.params = params.items;
+        op.server = try r.hostOf(call.service);
+        const part = try proto.jsonName(arena, route.answer);
+        const answered = m.fieldType(output, part) orelse output;
+        if (call.method.is_server_streaming) {
+            op.protocol = .http_stream;
+        } else {
+            try m.answer(&op, answered, false);
+            try m.tokenPage(&op, answered);
         }
-        return true;
+        try call.group.operations.append(arena, op);
     }
 
-    /// `/v1/{+name}` of `/v1/{name=shelves/*}`, with a parameter for each variable.
+    /// What `rule` says, without its additional ones; or null, and `why`.
+    fn routeOf(r: *Reader, rule: []const proto.Option, why: *[]const u8) Error!?Route {
+        const verbs = [_]struct { []const u8, std.http.Method }{
+            .{ "get", .GET },       .{ "put", .PUT },     .{ "post", .POST },
+            .{ "delete", .DELETE }, .{ "patch", .PATCH },
+        };
+        const method, const template = for (verbs) |verb| {
+            const path = textOf(rule, verb[0]);
+            if (path.len > 0) break .{ verb[1], path };
+        } else {
+            why.* = "its google.api.http rule has another verb";
+            return null;
+        };
+        var vars: std.ArrayList(Route.Var) = .empty;
+        const path = try r.pathOf(template, &vars) orelse {
+            why.* = "its path is not one of google.api.http's";
+            return null;
+        };
+        return .{
+            .method = method,
+            .template = template,
+            .path = path,
+            .vars = vars.items,
+            .body = textOf(rule, "body"),
+            .answer = textOf(rule, "response_body"),
+        };
+    }
+
+    /// `/v1/{+name}` of `/v1/{name=shelves/*}`, and its variables.
     fn pathOf(
         r: *Reader,
         template: []const u8,
-        message: ?Found,
-        params: *std.ArrayList(Param),
-        in_path: *std.ArrayList([]const u8),
+        vars: *std.ArrayList(Route.Var),
     ) Error!?[]const u8 {
         if (template[0] != '/') return null;
         for (template) |c| if (!std.ascii.isPrint(c) or
@@ -356,22 +524,9 @@ const Reader = struct {
             try out.print(r.arena, "{{{s}{s}}}{s}", .{
                 if (is_whole) "" else "+", name, piece[end + 1 ..],
             });
-            const f = try r.fieldAt(message, name);
-            var help: []const u8 = if (f) |found| try helpOf(r.arena, found) else "";
-            if (!is_whole and !eql(pattern, "**")) help = try std.fmt.allocPrint(
-                r.arena,
-                "{s}{s}({s})",
-                .{ help, if (help.len > 0) " " else "", pattern },
-            );
-            try in_path.append(r.arena, name);
-            try params.append(r.arena, .{
-                .flag = "",
-                .in = .path,
-                .name = name,
-                .kind = if (f) |found| pathKind(found) else .string,
-                .help = help,
-                .required = true,
-            });
+            var v: Route.Var = .{ .name = name };
+            if (!is_whole and !eql(pattern, "**")) try v.patterns.append(r.arena, pattern);
+            try vars.append(r.arena, v);
         }
         return out.items;
     }
@@ -437,8 +592,6 @@ const Reader = struct {
                 }
                 var p = r.m.param(name, try r.fieldType(message.full_name, f));
                 if (p.kind == .json or p.kind == .any or p.kind == .pair) continue;
-                // It is base64 there too, but nothing in the query says so.
-                if (p.kind == .bytes) p.kind = .string;
                 p.help = try helpOf(r.arena, f);
                 p.required = prefix.len == 0 and behaviour(f, "REQUIRED");
                 p.deprecated = proto.isTrue(f.options, "deprecated");
@@ -719,6 +872,39 @@ test "rules, and what they leave out" {
     try expectIn(text[0], ".name = \"c\"");
     for ([_][]const u8{ "\"b\",\n    .sum", "\"c\",\n    .sum", "\"/v1/{a\"" }) |gone|
         try testing.expectEqual(null, std.mem.find(u8, text[0], gone));
+}
+
+test "a method with several rules" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const text = try written(state.allocator(),
+        \\syntax = "proto3";
+        \\service S {
+        \\  // Gets it.
+        \\  rpc Get(M) returns (M) { option (google.api.http) = {
+        \\    get: "/v1/{name=shops/*}"
+        \\    additional_bindings { get: "/v1/{name=towns/*/shops/*}" }
+        \\    additional_bindings: [
+        \\      { get: "/v1/{name=shops/*}/of/{user}" },
+        \\      { post: "/v1/{name=shops/*}" body: "*" },
+        \\      { get: "/v2/{name=shops/*}" },
+        \\      { get: "/v1" },
+        \\      { get: "/v1/{" }
+        \\    ]
+        \\  }; }
+        \\  rpc GetByUser(M) returns (M) { option (google.api.http).get = "/x"; }
+        \\}
+        \\message M { string name = 1; string user = 2; }
+    , "", null);
+    for ([_][]const u8{
+        "@\"s get\"",
+        "(shops/*, towns/*/shops/*)",
+        "@\"s get-of\"",
+        "\"Gets it (GET /v1/{name=shops/*}/of/{user})\"",
+        "@\"s get-post\"",
+        "@\"s get-v2\"",
+        "@\"s get-without-name\"",
+    }) |part| try expectIn(text[0], part);
 }
 
 test "what cannot be read" {

@@ -81,6 +81,27 @@ test "fuzz: OpenAPI" {
         \\        m: { type: object, additionalProperties: { type: number } }
         ,
         \\{"openapi":"3.0.0","paths":{"/":{"get":{"responses":{}}}}}
+        ,
+        \\swagger: "2.0"
+        \\host: a.b
+        \\basePath: /v
+        \\schemes: [ http ]
+        \\consumes: [ "*/*" ]
+        \\securityDefinitions: { o: { type: oauth2, flow: accessCode, tokenUrl: "https://a.b/t" } }
+        \\parameters: { b: { in: body, name: b, schema: { $ref: "#/definitions/A" } } }
+        \\paths:
+        \\  /a/{id}:
+        \\    parameters: [ { in: path, name: id, type: array, collectionFormat: ssv } ]
+        \\    get:
+        \\      produces: [ text/plain ]
+        \\      parameters: [ { in: query, name: q, type: array, items: { enum: [ a ] } } ]
+        \\      responses: { 200: { schema: { type: file } } }
+        \\    post: { parameters: [ { $ref: "#/parameters/b" } ] }
+        \\    put:
+        \\      schemes: [ https ]
+        \\      consumes: [ multipart/form-data ]
+        \\      parameters: [ { in: formData, name: f, type: file, required: true } ]
+        \\definitions: { A: { properties: { a: { type: string, x-nullable: true } } } }
     }) });
 }
 
@@ -96,6 +117,7 @@ test "fuzz: proto" {
         \\    option (google.api.http) = {
         \\      get: "/v1/{name=s/*/i/**}:go"
         \\      additional_bindings { post: "/v1" body: "*" }
+        \\      additional_bindings: [ { get: "/v2/{m.name}" response_body: "m" }, { get: "/{" } ]
         \\    };
         \\  }
         \\  rpc Put(M) returns (M) { option (google.api.http) = { put: "/{m.name}" body: "m" }; };

@@ -6,6 +6,31 @@ const testing = std.testing;
 const depot = @import("depot_rest");
 const Server = @import("Server.zig");
 
+test "a stream of messages, and the way it ends" {
+    var server: Server = undefined;
+    try server.start(&.{
+        // As grpc-gateway has it, and as Google's own servers do.
+        .{ .body = "{\"result\":{\"name\":\"a\"}}\n" ++
+            "{\"error\":{\"code\":8,\"message\":\"en\\u001bough\"}}\n" },
+        .{ .body = "[{\"name\":\"a\"}\n,\r\n{\"name\":\"}\"}\n]" },
+    });
+    defer server.stop();
+    const failed = try server.run(&depot.root, &.{
+        "depot", "tail-items", "rooms/1", "-ojson",
+    }, &.{});
+    defer failed.deinit();
+    try testing.expectEqualStrings("{\"name\":\"a\"}\n", failed.out);
+    try testing.expectEqual(1, failed.status);
+    try testing.expect(std.mem.find(u8, failed.err, ":tail: en ough") != null);
+    try server.expect(0, "GET /v1/rooms/1/items:tail", "", &.{});
+    const listed = try server.run(&depot.root, &.{
+        "depot", "tail-items-post", "--parent=x", "-ojson",
+    }, &.{});
+    defer listed.deinit();
+    try listed.expect(0, "{\"name\":\"a\"}\n{\"name\":\"}\"}\n", "");
+    try server.expect(1, "POST /v1/items:tail", "{\"parent\":\"x\"}", &.{});
+}
+
 test "requests are made by the rules" {
     var server: Server = undefined;
     try server.start(&@as([4]Server.Answer, @splat(.{ .body = "{}" })));

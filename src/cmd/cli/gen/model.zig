@@ -6,6 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const operation = @import("api/operation.zig");
 const names = @import("names.zig");
+const choice = @import("choice.zig");
 const prose = @import("text.zig");
 const Names = names.Names;
 const Param = operation.Param;
@@ -99,8 +100,10 @@ pub const Model = struct {
     defs: std.ArrayList(Def) = .empty,
     type_names: Names = .{},
     notes: std.ArrayList(Note) = .empty,
-    /// How many operations the description has, those left out included.
-    seen: usize = 0,
+    /// Which operations to write.
+    choice: choice.Choice = .{},
+    /// Every operation of the description.
+    entries: std.ArrayList(choice.Entry) = .empty,
     /// The group that all others are in, or empty to have them at the program's root.
     within: []const u8 = "",
     /// The user's file with `configure`, beside `src/api/`.
@@ -113,6 +116,8 @@ pub const Model = struct {
         } };
         // `cli`'s own commands beside them, and those that a program often has.
         try m.group_names.reserve(arena, &.{ "help", "completion", "mcp", "version" });
+        // `emit.zig`'s own.
+        try m.type_names.reserve(arena, &.{"openenum"});
         return m;
     }
 
@@ -160,6 +165,26 @@ pub const Model = struct {
             try entry.value_ptr.names.reserve(m.arena, &.{"help"});
         }
         return entry.value_ptr;
+    }
+
+    /// Notes an operation, and says whether it is one to write.
+    pub fn offer(m: *Model, entry: choice.Entry) Allocator.Error!bool {
+        var own = entry;
+        own.is_chosen = m.choice.takes(&own);
+        try m.entries.append(m.arena, own);
+        return own.is_chosen;
+    }
+
+    /// Says why the operation offered last is not written.
+    pub fn leaveOut(
+        m: *Model,
+        where: []const u8,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) Allocator.Error!void {
+        const why = try std.fmt.allocPrint(m.arena, fmt, args);
+        m.entries.items[m.entries.items.len - 1].left_out = why;
+        try m.note(where, "left out: {s}", .{why});
     }
 
     /// A new type, `pending` until its shape is set.

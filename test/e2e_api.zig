@@ -25,6 +25,11 @@ const cases = [_]Case{
         .is_built = true,
     },
     .{
+        .name = "kiosk",
+        .from = "test/api/kiosk.yaml",
+        .tests = "test/api/swagger.zig",
+    },
+    .{
         .name = "depot",
         .from = "test/api/proto",
         .args = &.{"--protocol=connect"},

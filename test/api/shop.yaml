@@ -149,6 +149,8 @@ paths:
     get:
       operationId: list
       tags: [completion]
+      security: [ { visit: [] } ]
+      parameters: [ { name: theme, in: cookie, schema: { type: string } } ]
       responses:
         "200":
           headers: { Link: { schema: { type: string } } }
@@ -171,6 +173,7 @@ components:
     key: { type: http, scheme: bearer }
     login: { type: http, scheme: basic }
     tenant: { type: apiKey, in: query, name: tenant }
+    visit: { type: apiKey, in: cookie, name: visit }
   parameters:
     Verbose: { name: v, in: query, schema: { type: boolean } }
   schemas:

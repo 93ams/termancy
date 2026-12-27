@@ -20,6 +20,8 @@ const templates = @import("templates.zig");
 const emit = @import("gen/emit.zig");
 const openapi = @import("gen/openapi.zig");
 const services = @import("gen/services.zig");
+const choices = @import("gen/choice.zig");
+const Choice = choices.Choice;
 const Model = @import("gen/model.zig").Model;
 
 const GenerateFlags = struct {
@@ -27,7 +29,10 @@ const GenerateFlags = struct {
     from: ?[]const u8 = null,
     proto_path: []const []const u8 = &.{},
     protocol: ?services.Protocol = null,
+    include: []const []const u8 = &.{},
+    exclude: []const []const u8 = &.{},
     group: ?[]const u8 = null,
+    list: bool = false,
     force: bool = false,
 };
 const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateFlags){ .fields = .{
@@ -35,20 +40,27 @@ const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateF
     .from = .{ .help = from_help ++ " (default: the one src/api/api.zon names)" },
     .proto_path = .{ .help = proto_path_help },
     .protocol = .{ .help = protocol_help },
+    .include = .{ .help = include_help },
+    .exclude = .{ .help = exclude_help },
     .group = .{ .help = "Have the API's commands in a group of this name, not at the root" },
+    .list = .{ .help = "Print the operations of the description, and write nothing" },
     .force = .{ .help = "Replace files in src/api that were edited" },
 } }}), .{ .fields = .{
     .dir = .{ .short = 'C', .value_name = "path" },
     .from = .{ .value_name = "path" },
     .proto_path = .{ .short = 'I', .value_name = "dir" },
+    .include = .{ .value_name = "pattern" },
+    .exclude = .{ .value_name = "pattern" },
     .group = .{ .value_name = "name" },
-} });
+}, .exclusive = &.{&.{ .list, .force }} });
 
-pub const from_help = "The API's description: an OpenAPI 3 document (JSON or YAML), a .proto " ++
-    "file, or a directory of them";
+pub const from_help = "The API's description: an OpenAPI 3 or Swagger 2 document (JSON or " ++
+    "YAML), a .proto file, or a directory of them";
 pub const proto_path_help = "Where the files that .proto files import are";
 pub const protocol_help = "How the methods of .proto services are called: as Connect does, or " ++
     "by their google.api.http rules (default: by the rules, if there are any)";
+pub const include_help = "Only the operations of this tag, service, name, or path (repeatable)";
+pub const exclude_help = "Not the operations of this tag, service, name, or path (repeatable)";
 
 pub const command = cli.command(.{
     .name = "generate",
@@ -62,6 +74,12 @@ pub const command = cli.command(.{
     \\build.zig, where those are as termancy cli init writes them; if not, the lines to add are
     \\shown.
     \\
+    \\--include and --exclude choose operations, and are kept until they are given again; an
+    \\empty pattern is for all. A pattern is a tag, a service, an operationId, a full method
+    \\name, or a command, such as items or "items list", with * for anything. One that starts
+    \\with / or a method, such as "GET /v1/**", is a path, where * is anything but /. --list
+    \\prints what there is to choose from, and works outside of a project too.
+    \\
     \\The files in src/api/ are not to be edited; one that was is not replaced without --force.
     \\What is yours goes into src/client.zig, which is written once, and src/cmd/.
     \\
@@ -70,12 +88,22 @@ pub const command = cli.command(.{
     \\needs HTTP/2, cannot be called.
     \\
     \\To start a new application this way: termancy cli init NAME --from FILE.
+    \\
+    \\--list -o json prints one object, keys in this order:
+    \\  {"version": 1, "operations": [{"group": string, "command": string, "id": string,
+    \\     "tags": [string], "method": string, "path": string, "summary": string,
+    \\     "deprecated": bool, "chosen": bool, "left_out": string}]}
+    \\"left_out" says why no command can be written for an operation that is chosen. "version"
+    \\changes only when the shape does.
     ,
     .flags = generate_flags,
+    .output = true,
     .examples =
     \\termancy cli generate
     \\termancy cli generate --from ../api/openapi.yaml
     \\termancy cli generate --from proto/shop/v1 --proto-path proto
+    \\termancy cli generate --from openapi.yaml --list
+    \\termancy cli generate --include items --include '/v1/orders/**' --exclude 'DELETE /**'
     ,
     .run = run,
 });
@@ -90,6 +118,7 @@ pub const Record = struct {
     /// The program's name.
     name: []const u8 = "",
     source: Source,
+    choice: Choice = .{},
     /// The one group of the commands, if they are not at the root.
     group: []const u8 = "",
     /// The user's file in `src/`.
@@ -144,7 +173,7 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
             "--from is needed: there is no " ++ folder ++ record_name ++ " that names one",
             .{},
         );
-        break :none Record{
+        break :none if (flags.list) Record{ .name = "app", .source = .{ .from = "" } } else Record{
             .name = try projectName(ctx, &plan),
             .source = .{ .from = "" },
             .client = try clientName(ctx, &plan),
@@ -163,6 +192,10 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
                 "not help)", .{group});
         record.group = group;
     }
+    if (flags.include.len > 0) record.choice.include = try patterns(ctx, flags.include);
+    if (flags.exclude.len > 0) record.choice.exclude = try patterns(ctx, flags.exclude);
+    if (flags.list) return list(ctx, dir, record);
+    if (ctx.output != .text) return ctx.usageError("--output is for --list", .{});
     const made = try generate(ctx, dir, record);
 
     var edited: std.ArrayList(u8) = .empty;
@@ -198,6 +231,71 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
     plan.commit(ctx.out, "") catch |err|
         return ctx.fail("cannot write the project: {t}", .{err});
     try ctx.err.writeAll(advice);
+}
+
+/// `given` without the empty ones.
+pub fn patterns(ctx: *cli.Context, given: []const []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (given) |pattern| if (pattern.len > 0) try out.append(ctx.arena, pattern);
+    return out.items;
+}
+
+/// The shape of `--list -o json`; field order is the output order.
+const Listing = struct {
+    version: u32 = 1,
+    operations: []const Row,
+
+    const Row = struct {
+        group: []const u8,
+        command: []const u8,
+        id: []const u8,
+        tags: []const []const u8,
+        method: []const u8,
+        path: []const u8,
+        summary: []const u8,
+        deprecated: bool,
+        chosen: bool,
+        left_out: []const u8,
+    };
+};
+
+fn list(ctx: *cli.Context, dir: Io.Dir, given: Record) !void {
+    var record = given;
+    const m = try read(ctx, dir, &record);
+    if (ctx.output != .text) {
+        const rows = try ctx.arena.alloc(Listing.Row, m.entries.items.len);
+        for (m.entries.items, rows) |entry, *row| row.* = .{
+            .group = entry.group,
+            .command = entry.name,
+            .id = entry.id,
+            .tags = entry.tags,
+            .method = @tagName(entry.method),
+            .path = entry.path,
+            .summary = entry.summary,
+            .deprecated = entry.deprecated,
+            .chosen = entry.is_chosen,
+            .left_out = entry.left_out,
+        };
+        return ctx.render(Listing{ .operations = rows });
+    }
+    var command_width: usize = 0;
+    var path_width: usize = 0;
+    for (m.entries.items) |entry| {
+        command_width = @max(command_width, entry.group.len + entry.name.len + 1);
+        // One long path does not push all the summaries away.
+        path_width = @max(path_width, @min(60, entry.path.len));
+    }
+    for (m.entries.items) |entry| {
+        try ctx.out.print("{s} {s}", .{ entry.group, entry.name });
+        try ctx.out.splatByteAll(' ', command_width - entry.group.len - entry.name.len - 1);
+        try ctx.out.print("  {t:<6} {f}", .{ entry.method, plainText(entry.path) });
+        try ctx.out.splatByteAll(' ', path_width -| entry.path.len);
+        if (entry.left_out.len > 0) {
+            try ctx.out.print("  (left out: {f})\n", .{plainText(entry.left_out)});
+        } else if (!entry.is_chosen) {
+            try ctx.out.writeAll("  (not chosen)\n");
+        } else try ctx.out.print("  {f}\n", .{plainText(entry.summary)});
+    }
 }
 
 /// The file as planned or on disk, or null when there is none.
@@ -326,14 +424,10 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
     const name = root.table.get("name") orelse return error.InvalidManifest;
     const from = root.table.get("from") orelse return error.InvalidManifest;
     if (name != .string or from != .string) return error.InvalidManifest;
-    var source: Source = .{ .from = from.string };
-    if (root.table.get("proto_paths")) |list| {
-        if (list != .array) return error.InvalidManifest;
-        const paths = try arena.alloc([]const u8, list.array.items.len);
-        for (list.array.items, paths) |item, *path|
-            path.* = if (item == .string) item.string else return error.InvalidManifest;
-        source.proto_paths = paths;
-    }
+    var source: Source = .{
+        .from = from.string,
+        .proto_paths = try texts(arena, root, "proto_paths"),
+    };
     if (root.table.get("protocol")) |value| {
         if (value != .string) return error.InvalidManifest;
         source.protocol = std.meta.stringToEnum(services.Protocol, value.string) orelse
@@ -342,6 +436,10 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
     var record: Record = .{
         .name = name.string,
         .source = source,
+        .choice = .{
+            .include = try texts(arena, root, "include"),
+            .exclude = try texts(arena, root, "exclude"),
+        },
         .files = try manifest.parseFiles(arena, root),
     };
     if (root.table.get("group")) |group| {
@@ -357,15 +455,28 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
     return record;
 }
 
+fn texts(arena: Allocator, root: cfg.Value, key: []const u8) ![]const []const u8 {
+    const value = root.table.get(key) orelse return &.{};
+    if (value != .array) return error.InvalidManifest;
+    const out = try arena.alloc([]const u8, value.array.items.len);
+    for (value.array.items, out) |item, *text|
+        text.* = if (item == .string) item.string else return error.InvalidManifest;
+    return out;
+}
+
 fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
     var root: cfg.Value = .empty_table;
     try root.table.put(arena, "name", .{ .string = record.name });
     try root.table.put(arena, "from", .{ .string = record.source.from });
-    if (record.source.proto_paths.len > 0) {
-        var list: cfg.Array = .empty;
-        for (record.source.proto_paths) |path| try list.append(arena, .{ .string = path });
-        try root.table.put(arena, "proto_paths", .{ .array = list });
-    }
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "proto_paths", record.source.proto_paths },
+        .{ "include", record.choice.include },
+        .{ "exclude", record.choice.exclude },
+    }) |all| if (all[1].len > 0) {
+        var array: cfg.Array = .empty;
+        for (all[1]) |text| try array.append(arena, .{ .string = text });
+        try root.table.put(arena, all[0], .{ .array = array });
+    };
     if (record.source.protocol) |protocol|
         try root.table.put(arena, "protocol", .{ .string = @tagName(protocol) });
     if (record.group.len > 0) try root.table.put(arena, "group", .{ .string = record.group });
@@ -408,18 +519,18 @@ pub fn relativeTo(ctx: *cli.Context, dir: Io.Dir, path: []const u8) ![]const u8 
     return slashes;
 }
 
-/// The files of `src/api/` for the program that `given` names. Says on standard error what of
-/// the API is not in them.
-pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
-    const arena = ctx.arena;
-    var m: Model = try .init(arena, given.name);
-    m.within = given.group;
-    m.client = given.client;
-    var source = given.source;
+/// The API that `record` is for, whose protocol it gets. Says on standard error what of the API
+/// has no command.
+fn read(ctx: *cli.Context, dir: Io.Dir, record: *Record) !Model {
+    var m: Model = try .init(ctx.arena, record.name);
+    m.within = record.group;
+    m.client = record.client;
+    m.choice = record.choice;
+    const source = &record.source;
     const stat = dir.statFile(ctx.io, source.from, .{}) catch |err|
         return ctx.fail("{s}: cannot open: {t}", .{ source.from, err });
     if (stat.kind == .directory or std.mem.endsWith(u8, source.from, ".proto")) {
-        source.protocol = try readProtos(ctx, dir, source, stat.kind == .directory, &m);
+        source.protocol = try readProtos(ctx, dir, source.*, stat.kind == .directory, &m);
         try ctx.err.print("methods are called by {s}; a server that speaks only native gRPC " ++
             "cannot be called\n", .{switch (source.protocol.?) {
             .connect => "the Connect protocol",
@@ -427,8 +538,42 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         }});
     } else try readOpenApi(ctx, dir, source.from, &m);
     try report(ctx, &m);
-    if (m.groups.count() == 0)
-        return ctx.fail("{s}: no operation to write a command for", .{source.from});
+    if (m.choice.unmatched(m.entries.items)) |pattern| return unmatched(ctx, &m, pattern);
+    return m;
+}
+
+/// Fails, for a pattern that chooses nothing.
+fn unmatched(ctx: *cli.Context, m: *const Model, pattern: []const u8) anyerror {
+    var names: std.ArrayList([]const u8) = .empty;
+    const is_path = std.mem.findScalar(u8, pattern, '/') != null;
+    for (m.entries.items) |entry| {
+        if (is_path) try names.append(ctx.arena, entry.path);
+        try names.append(ctx.arena, entry.group);
+        try names.appendSlice(ctx.arena, entry.tags);
+        try names.append(ctx.arena, entry.id);
+        try names.append(ctx.arena, try std.mem.concat(ctx.arena, u8, &.{
+            entry.group, " ", entry.name,
+        }));
+    }
+    if (field.suggest(pattern, names.items)) |name| return ctx.fail(
+        "\"{s}\" is no operation of the API; did you mean \"{f}\"? (--list prints them all)",
+        .{ pattern, plainText(name) },
+    );
+    return ctx.fail("\"{s}\" is no operation of the API; --list prints them all", .{pattern});
+}
+
+/// The files of `src/api/` for the program that `given` names.
+pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
+    const arena = ctx.arena;
+    var record = given;
+    const m = try read(ctx, dir, &record);
+    var commands: std.ArrayList([]const u8) = .empty;
+    for (m.groups.values()) |group| {
+        if (group.operations.items.len > 0) try commands.append(arena, group.name);
+    }
+    if (commands.items.len == 0)
+        return ctx.fail("{s}: no operation to write a command for", .{record.source.from});
+    if (given.group.len > 0) commands.items = try arena.dupe([]const u8, &.{given.group});
 
     var operations: Io.Writer.Allocating = .init(arena);
     emit.operations(&operations.writer, &m) catch return error.OutOfMemory;
@@ -440,8 +585,6 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         .{ .path = "operation.zig", .content = @embedFile("gen/api/operation.zig") },
         .{ .path = "runtime.zig", .content = @embedFile("gen/api/runtime.zig") },
     };
-    var record = given;
-    record.source = source;
     record.files = .empty;
     var files: std.ArrayList(File) = .empty;
     for (contents) |file| {
@@ -455,12 +598,6 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         .path = folder ++ record_name,
         .content = try renderRecord(arena, record),
     });
-    var commands: std.ArrayList([]const u8) = .empty;
-    if (given.group.len > 0) {
-        try commands.append(arena, given.group);
-    } else for (m.groups.values()) |group| {
-        if (group.operations.items.len > 0) try commands.append(arena, group.name);
-    }
     return .{
         .files = files.items,
         .client = .{
@@ -476,10 +613,18 @@ fn report(ctx: *cli.Context, m: *const Model) !void {
         plainText(note.where), plainText(note.what),
     });
     var count: usize = 0;
-    for (m.groups.values()) |group| count += group.operations.items.len;
-    try ctx.err.print("{d} of {d} operations, in {d} groups\n", .{
-        count, m.seen, m.groups.count(),
+    var groups: usize = 0;
+    for (m.groups.values()) |group| {
+        count += group.operations.items.len;
+        groups += @intFromBool(group.operations.items.len > 0);
+    }
+    var others: usize = 0;
+    for (m.entries.items) |entry| others += @intFromBool(!entry.is_chosen);
+    try ctx.err.print("{d} of {d} operations, in {d} groups", .{
+        count, m.entries.items.len, groups,
     });
+    if (others > 0) try ctx.err.print("; {d} not chosen", .{others});
+    try ctx.err.writeByte('\n');
 }
 
 /// A text of the API's, without what a terminal would obey.
@@ -774,14 +919,84 @@ test "an API beside commands of the user's" {
         "    .subcommands = .{ @import(\"api/operations.zig\").command, ... },\n");
 }
 
+test "some of the operations" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const api =
+        \\openapi: "3.1.0"
+        \\paths:
+        \\  /v1/pets:
+        \\    get: { operationId: listPets, tags: [ pets ], summary: "All \u001b[2J pets" }
+        \\    delete: { operationId: dropPets, tags: [ pets, risky ] }
+        \\  /v1/pets/{id}/owner:
+        \\    get:
+        \\      tags: [ owners ]
+        \\      parameters: [ { name: id, in: path } ]
+        \\      responses:
+        \\        "200":
+        \\          content:
+        \\            application/json: { schema: { $ref: "#/components/schemas/Owner" } }
+        \\components:
+        \\  schemas: { Owner: { properties: { name: { type: string } } } }
+        \\
+    ;
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "api.yaml", .data = api });
+    const start = [_][]const u8{ "cli", "generate", "--from", "api.yaml", "--list" };
+    const all = try termancy(tmp.dir, &start);
+    defer all.deinit();
+    try all.expect(0,
+        \\pets list                    GET    /v1/pets             All [2J pets
+        \\pets drop                    DELETE /v1/pets             DELETE /v1/pets
+        \\owners get-pets-by-id-owner  GET    /v1/pets/{id}/owner  GET /v1/pets/{id}/owner
+        \\
+    , "3 of 3 operations, in 2 groups\n");
+    const some = try termancy(tmp.dir, &(start ++ .{
+        "-o",
+        "json",
+        "--include=pets",
+        "--exclude=DELETE /**",
+    }));
+    defer some.deinit();
+    try testing.expectEqualStrings("1 of 3 operations, in 1 groups; 2 not chosen\n", some.err);
+    try testing.expect(std.mem.find(u8, some.out,
+        \\"id": "dropPets",
+    ) != null);
+    const typo = try termancy(tmp.dir, &(start ++ .{ "--include=pets", "--include=owner" }));
+    defer typo.deinit();
+    try typo.expect(1, "", "2 of 3 operations, in 1 groups; 1 not chosen\n" ++
+        "termancy: \"owner\" is no operation of the API; did you mean \"owners\"? " ++
+        "(--list prints them all)\n");
+
+    // Kept until it is given again; what only the others use is not there.
+    const made = try termancy(tmp.dir, &.{
+        "cli", "init", "my-app", "--from", "api.yaml", "--exclude", "owners",
+    });
+    defer made.deinit();
+    try testing.expectEqual(0, made.status);
+    const types_path = "my-app/src/api/types.zig";
+    var types = try tmp.dir.readFileAlloc(testing.io, types_path, testing.allocator, .unlimited);
+    try testing.expect(std.mem.find(u8, types, "Owner") == null);
+    testing.allocator.free(types);
+    const same = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app" });
+    defer same.deinit();
+    try same.expect(0, "", "2 of 3 operations, in 1 groups; 1 not chosen\n");
+    const back = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app", "--exclude", "" });
+    defer back.deinit();
+    try testing.expectEqualStrings("3 of 3 operations, in 2 groups\n", back.err);
+    types = try tmp.dir.readFileAlloc(testing.io, types_path, testing.allocator, .unlimited);
+    defer testing.allocator.free(types);
+    try testing.expect(std.mem.find(u8, types, "Owner") != null);
+}
+
 test "what cannot be read is said" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "bad.yaml", .data = "a: 1\nb: [\n" });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "old.json", .data = "{\"swagger\":\"2.0\"}" });
+    const old = "{\"swaggerVersion\":\"1.2\"}";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "old.json", .data = old });
     for ([_][2][]const u8{
         .{ "bad.yaml", ": bad.yaml:2:4: " },
-        .{ "old.json", "Swagger 2.0" },
+        .{ "old.json", "it is not an OpenAPI document" },
         .{ "none.json", "cannot open" },
     }) |case| {
         const result = try termancy(tmp.dir, &.{ "cli", "init", "x", "--from", case[0] });
