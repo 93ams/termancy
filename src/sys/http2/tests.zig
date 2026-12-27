@@ -511,6 +511,60 @@ test "a server that reads nothing until all that it has to say is taken" {
     try giving.await(testing.io);
 }
 
+test "the last that a server said is read, though nothing can be sent to it any more" {
+    // It refuses what it was asked, and closes without reading the rest.
+    const Refusing = struct {
+        reader: *Io.Reader,
+        failed: Io.Event = .unset,
+
+        fn from(context: *anyopaque) *@This() {
+            return @ptrCast(@alignCast(context));
+        }
+        fn fill(context: *anyopaque) Io.Reader.Error!void {
+            const t = from(context);
+            t.failed.wait(testing.io) catch return error.ReadFailed;
+            // The writing task is through with its error by then.
+            testing.io.sleep(.fromMilliseconds(20), .awake) catch return error.ReadFailed;
+            return t.reader.fillMore();
+        }
+        fn write(context: *anyopaque, bytes: []const u8) Io.Writer.Error!void {
+            if (std.mem.find(u8, bytes, "body") == null) return;
+            from(context).failed.set(testing.io);
+            return error.WriteFailed;
+        }
+        fn finish(_: *anyopaque) void {}
+        fn cause(_: *anyopaque) ?anyerror {
+            return error.ConnectionResetByPeer;
+        }
+        fn deinit(_: *anyopaque) void {}
+    };
+    const said = settings ++ frame(1, end_headers, 1, ok) ++ frame(0, end_stream, 1, "no");
+    var in: Io.Reader = .fixed(said);
+    var buffer: [Transport.min_buffer]u8 = undefined;
+    var limited: Io.Reader.Limited = .init(&in, .unlimited, &buffer);
+    var refusing: Refusing = .{ .reader = &limited.interface };
+    const c: *Connection = try .init(testing.allocator, testing.io, .{
+        .context = &refusing,
+        .reader = &limited.interface,
+        .vtable = &.{
+            .fill = Refusing.fill,
+            .write = Refusing.write,
+            .finish = Refusing.finish,
+            .cause = Refusing.cause,
+            .deinit = Refusing.deinit,
+        },
+    }, .{});
+    defer c.deinit();
+    const s = try c.open(post, second);
+    defer c.close(s);
+    try testing.expect(try c.send(s, "body", false, second));
+    try c.waitHead(s, second);
+    var got: [10]u8 = undefined;
+    try testing.expectEqualStrings("no", got[0..try c.read(s, &got, second)]);
+    try testing.expectEqual(0, try c.read(s, &got, second));
+    try testing.expect(!c.isOpen());
+}
+
 test "a deadline, a cancellation, and a server that goes" {
     var p: Peer = try .init(struct {
         fn script(r: *Io.Reader, w: *Io.Writer) !void {

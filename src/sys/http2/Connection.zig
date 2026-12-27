@@ -80,8 +80,9 @@ pub fn deinit(c: *Connection) void {
     c.mutex.lockUncancelable(io);
     _ = c.session.fail(.no_error, "") catch {};
     c.wanted.signal(io);
+    const may_send = c.cause == null;
     c.mutex.unlock(io);
-    c.sent_all.waitTimeout(io, .{ .duration = .{
+    if (may_send) c.sent_all.waitTimeout(io, .{ .duration = .{
         .raw = .fromSeconds(1),
         .clock = .awake,
     } }) catch |err| if (err == error.Canceled) io.recancel();
@@ -105,7 +106,8 @@ pub const Error = error{
 pub fn isOpen(c: *Connection) bool {
     c.mutex.lockUncancelable(c.io);
     defer c.mutex.unlock(c.io);
-    return !c.over and c.session.failure == null and c.session.going_away == null;
+    if (c.over or c.cause != null) return false;
+    return c.session.failure == null and c.session.going_away == null;
 }
 
 /// Starts a stream, once the server takes another. `close` it.
@@ -118,7 +120,7 @@ pub fn open(
     try c.mutex.lock(c.io);
     defer c.mutex.unlock(c.io);
     while (true) {
-        if (c.over) return error.GoingAway;
+        if (c.over or c.cause != null) return error.GoingAway;
         const stream = c.session.open(fields) catch |err| switch (err) {
             error.Full => {
                 try c.changed.waitTimeout(c.io, &c.mutex, deadline);
@@ -147,6 +149,7 @@ pub fn send(
     while (true) {
         if (stream.ended) return false;
         try c.expectGoing(stream);
+        if (c.cause != null) return error.Broken;
         const sent = try c.session.send(stream, rest, end);
         rest = rest[sent..];
         if (sent > 0 or rest.len == 0) c.wanted.signal(c.io);
@@ -299,6 +302,11 @@ fn sendAll(c: *Connection) void {
         if (result) |_| {} else |err| {
             if (c.cause == null)
                 c.cause = c.transport.vtable.cause(c.transport.context) orelse err;
+            c.changed.broadcast(io);
+            // A server may answer and close without reading all: what it said is still read.
+            const until = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(1));
+            const deadline: Io.Timeout = .{ .deadline = until.withClock(.awake) };
+            while (!c.over) c.changed.waitTimeout(io, &c.mutex, deadline) catch return;
             return;
         }
         if (is_last) return;
