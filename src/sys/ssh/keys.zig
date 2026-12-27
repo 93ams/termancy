@@ -4,7 +4,8 @@
 //! which quantum computers do not forge; `authorized_keys` files;
 //! Ed25519 key pairs, generated, signed with, and kept in OpenSSH's private key format
 //! (optionally under a passphrase: bcrypt-pbkdf and AES-256-CTR, as `ssh-keygen` does); and
-//! private keys of every kind above read from that format, to log in with (`PrivateKey`).
+//! private keys of every kind above read from that format, under each cipher of `ssh-keygen -Z`
+//! but 3DES and AES-192, to log in with (`PrivateKey`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -365,7 +366,7 @@ fn writeFile(
         defer std.crypto.secureZero(u8, &key_iv);
         std.crypto.pwhash.bcrypt.opensshKdf(passphrase, &salt, &key_iv, rounds) catch
             unreachable;
-        aesCtr(key_iv[0..32].*, key_iv[32..48].*, private.list.items);
+        aesCtr(std.crypto.core.aes.Aes256, &key_iv, private.list.items);
     }
 
     var whole: wire.Builder = .init(gpa);
@@ -579,26 +580,25 @@ pub const PrivateKey = union(PublicKey.Kind) {
         const sealed = try r.string();
         // The private section is decrypted in place: `decoded` is the caller's copy.
         const private: []u8 = @constCast(sealed);
-        const cbc = std.mem.eql(u8, cipher, "aes256-cbc"); // before OpenSSH 7.6
-        if (cbc or std.mem.eql(u8, cipher, "aes256-ctr")) {
+        if (std.meta.stringToEnum(Sealing, cipher)) |sealing| {
             if (!std.mem.eql(u8, kdf, "bcrypt")) return error.UnsupportedKey;
             if (passphrase.len == 0) return error.PassphraseNeeded;
             var options: wire.Reader = .init(kdf_options);
             const salt = try options.string();
             const rounds = try options.int();
             if (rounds > max_rounds) return error.UnsupportedKey;
-            var key_iv: [48]u8 = undefined;
-            defer std.crypto.secureZero(u8, &key_iv);
-            std.crypto.pwhash.bcrypt.opensshKdf(passphrase, salt, &key_iv, rounds) catch
+            const tag = try r.take(sealing.tagLength());
+            // What is seen to be damaged is not taken for a wrong passphrase.
+            if (!r.done() or private.len == 0 or private.len % sealing.blockLength() != 0)
                 return error.InvalidKey;
-            if (!cbc)
-                aesCtr(key_iv[0..32].*, key_iv[32..48].*, private)
-            else if (private.len % 16 == 0)
-                aesCbcDecrypt(key_iv[0..32].*, key_iv[32..48].*, private)
-            else
+            var buffer: [Sealing.max_key_iv]u8 = undefined;
+            defer std.crypto.secureZero(u8, &buffer);
+            // No longer than needed: each byte depends on how many there are.
+            const key_iv = buffer[0..sealing.keyIvLength()];
+            std.crypto.pwhash.bcrypt.opensshKdf(passphrase, salt, key_iv, rounds) catch
                 return error.InvalidKey;
+            sealing.open(key_iv, private, tag) catch return error.WrongPassphrase;
         } else if (!std.mem.eql(u8, cipher, "none")) return error.UnsupportedKey;
-        // Only now: the ciphers that are not read here put their tag there.
         if (!r.done()) return error.InvalidKey;
         var p: wire.Reader = .init(private);
         if (try p.int() != try p.int()) return error.WrongPassphrase;
@@ -765,9 +765,95 @@ pub const Signer = struct {
     }
 };
 
-fn aesCbcDecrypt(key: [32]u8, iv: [16]u8, data: []u8) void {
-    const ctx = std.crypto.core.aes.Aes256.initDec(key);
-    var previous = iv;
+/// What a private key file is encrypted with, by OpenSSH's names (`ssh-keygen -Z`). Not among them:
+/// 3DES and AES-192, which std lacks.
+const Sealing = enum {
+    @"aes256-ctr",
+    @"aes128-ctr",
+    @"aes256-cbc", // the default before OpenSSH 7.6
+    @"aes128-cbc",
+    @"aes256-gcm@openssh.com",
+    @"aes128-gcm@openssh.com",
+    @"chacha20-poly1305@openssh.com",
+
+    const max_key_iv = 64;
+
+    /// The key, and after it the first block's counter or nonce.
+    fn keyIvLength(sealing: Sealing) usize {
+        return switch (sealing) {
+            .@"aes256-ctr", .@"aes256-cbc" => 32 + 16,
+            .@"aes128-ctr", .@"aes128-cbc" => 16 + 16,
+            .@"aes256-gcm@openssh.com" => 32 + 12,
+            .@"aes128-gcm@openssh.com" => 16 + 12,
+            .@"chacha20-poly1305@openssh.com" => 64,
+        };
+    }
+
+    fn blockLength(sealing: Sealing) usize {
+        return if (sealing == .@"chacha20-poly1305@openssh.com") 8 else 16;
+    }
+
+    /// Of what follows the private section, to tell that it is as it was written.
+    fn tagLength(sealing: Sealing) usize {
+        return switch (sealing) {
+            .@"aes256-ctr", .@"aes128-ctr", .@"aes256-cbc", .@"aes128-cbc" => 0,
+            .@"aes256-gcm@openssh.com",
+            .@"aes128-gcm@openssh.com",
+            .@"chacha20-poly1305@openssh.com",
+            => 16,
+        };
+    }
+
+    /// Decrypts `data`, whole blocks, in place. The lengths are those above.
+    fn open(
+        sealing: Sealing,
+        key_iv: []const u8,
+        data: []u8,
+        tag: []const u8,
+    ) error{AuthenticationFailed}!void {
+        const aes = std.crypto.core.aes;
+        const gcm = std.crypto.aead.aes_gcm;
+        switch (sealing) {
+            .@"aes256-ctr" => aesCtr(aes.Aes256, key_iv[0..48], data),
+            .@"aes128-ctr" => aesCtr(aes.Aes128, key_iv[0..32], data),
+            .@"aes256-cbc" => aesCbcDecrypt(aes.Aes256, key_iv[0..48], data),
+            .@"aes128-cbc" => aesCbcDecrypt(aes.Aes128, key_iv[0..32], data),
+            .@"aes256-gcm@openssh.com" => try gcm.Aes256Gcm.decrypt(
+                data,
+                data,
+                tag[0..16].*,
+                "",
+                key_iv[32..44].*,
+                key_iv[0..32].*,
+            ),
+            .@"aes128-gcm@openssh.com" => try gcm.Aes128Gcm.decrypt(
+                data,
+                data,
+                tag[0..16].*,
+                "",
+                key_iv[16..28].*,
+                key_iv[0..16].*,
+            ),
+            // As the protocol's packet number 0, without the length, whose key is the other half.
+            .@"chacha20-poly1305@openssh.com" => {
+                const ChaCha20 = std.crypto.stream.chacha.ChaCha20With64BitNonce;
+                const nonce: [8]u8 = @splat(0);
+                var poly_key: [32]u8 = @splat(0);
+                defer std.crypto.secureZero(u8, &poly_key);
+                ChaCha20.xor(&poly_key, &poly_key, 0, key_iv[0..32].*, nonce);
+                var expected: [16]u8 = undefined;
+                std.crypto.onetimeauth.Poly1305.create(&expected, data, &poly_key);
+                if (!std.crypto.timing_safe.eql([16]u8, expected, tag[0..16].*))
+                    return error.AuthenticationFailed;
+                ChaCha20.xor(data, data, 1, key_iv[0..32].*, nonce);
+            },
+        }
+    }
+};
+
+fn aesCbcDecrypt(comptime Aes: type, key_iv: *const [Aes.key_bits / 8 + 16]u8, data: []u8) void {
+    const ctx = Aes.initDec(key_iv[0 .. Aes.key_bits / 8].*);
+    var previous = key_iv[Aes.key_bits / 8 ..].*;
     var i: usize = 0;
     while (i < data.len) : (i += 16) {
         const block = data[i..][0..16];
@@ -778,9 +864,9 @@ fn aesCbcDecrypt(key: [32]u8, iv: [16]u8, data: []u8) void {
     }
 }
 
-fn aesCtr(key: [32]u8, iv: [16]u8, data: []u8) void {
-    const ctx = std.crypto.core.aes.Aes256.initEnc(key);
-    std.crypto.core.modes.ctr(@TypeOf(ctx), ctx, data, data, iv, .big);
+fn aesCtr(comptime Aes: type, key_iv: *const [Aes.key_bits / 8 + 16]u8, data: []u8) void {
+    const ctx = Aes.initEnc(key_iv[0 .. Aes.key_bits / 8].*);
+    std.crypto.core.modes.ctr(@TypeOf(ctx), ctx, data, data, key_iv[Aes.key_bits / 8 ..].*, .big);
 }
 
 const testing = std.testing;
@@ -1085,6 +1171,57 @@ test "a key under AES-256-CBC, as ssh-keygen made them once, and one that takes 
     );
     const refused = KeyPair.readPrivate(testing.allocator, slow, "pw", null, arena);
     try testing.expectError(error.UnsupportedKey, refused);
+}
+
+test "a key under each other cipher that ssh-keygen -Z has, and one that is damaged" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The same key again and again, under the name of its cipher.
+    const begin = "-----BEGIN OPENSSH PRIVATE KEY-----\n";
+    const end = "-----END OPENSSH PRIVATE KEY-----\n";
+    var rest: []const u8 = @embedFile("testdata/ed25519ciphers");
+    var count: usize = 0;
+    while (std.mem.cut(u8, rest, end)) |cut| : (count += 1) {
+        const text, rest = cut;
+        const name, const body = std.mem.cut(u8, text, "\n" ++ begin).?;
+        errdefer std.debug.print("{s}\n", .{name});
+        const decoder = std.base64.standard.decoderWithIgnore("\n");
+        const buffer = try arena.alloc(u8, body.len + 1);
+        const bytes = buffer[0..try decoder.decode(buffer, body)];
+        try testing.expect(std.mem.find(u8, bytes, name) != null);
+        const is_sealed = std.meta.stringToEnum(Sealing, name).?.tagLength() > 0;
+        buffer[bytes.len] = 0; // what comes after the end
+        for ([_]struct { []const u8, []const u8, ?anyerror }{
+            .{ "pw", bytes, null },
+            .{ "wrong", bytes, error.WrongPassphrase },
+            .{ "", bytes, error.PassphraseNeeded },
+            .{ "pw", bytes[0 .. bytes.len - 1], error.InvalidKey },
+            .{ "pw", buffer[0 .. bytes.len + 1], error.InvalidKey },
+        }) |case| {
+            var comment: []const u8 = "";
+            const file = try std.fmt.allocPrint(arena, begin ++ "{b64}\n" ++ end, .{case[1]});
+            const got = KeyPair.readPrivate(testing.allocator, file, case[0], &comment, arena);
+            if (case[2]) |err| {
+                try testing.expectError(err, got);
+                continue;
+            }
+            var line: Writer.Allocating = .init(arena);
+            const public: PublicKey = try .parse(&(try got).publicBlob());
+            try public.writeLine(&line.writer, comment);
+            const expected = @embedFile("testdata/ed25519ciphers.pub");
+            try testing.expectEqualStrings(std.mem.trimEnd(u8, expected, "\n"), line.written());
+        }
+        // Where it could not be told from a wrong passphrase, it is taken for one, as by OpenSSH.
+        if (is_sealed) for ([_]usize{ bytes.len - 1, bytes.len - 40 }) |at| {
+            bytes[at] ^= 1;
+            defer bytes[at] ^= 1;
+            const file = try std.fmt.allocPrint(arena, begin ++ "{b64}\n" ++ end, .{bytes});
+            const got = KeyPair.readPrivate(testing.allocator, file, "pw", null, arena);
+            try testing.expectError(error.WrongPassphrase, got);
+        };
+    }
+    try testing.expectEqual(5, count);
 }
 
 test "sign a message, and check it" {
