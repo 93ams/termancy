@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `Client` | base URL, credentials, JSON, retries, pages, streams, server-sent events |
 //! | `path`, `expand`, `query`, `joined` | the parts of a URL, escaped |
-//! | `Body` | JSON, a form, a multipart form, or any bytes |
+//! | `Body` | JSON, a form, any bytes; a file or a stream, sent without being held in memory |
 //! | `Response`, `Failure` | an answer, its links and rate limit; what went wrong |
 //! | `Revalidation` | answers kept in a `sys.Cache` and asked for again conditionally |
 //! | `Trace` | requests and answers shown without their secrets |

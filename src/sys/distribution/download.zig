@@ -169,7 +169,8 @@ pub fn within(
         .expired => {},
     };
     try select.concurrent(.done, function, args);
-    select.async(.expired, expire, expire_args);
+    // Not `async`: when many tasks run, that sleeps right here, and only then looks for a result.
+    try select.concurrent(.expired, expire, expire_args);
     return switch (try select.await()) {
         .done => |result| result,
         .expired => error.Timeout,
@@ -896,4 +897,23 @@ test rangeStart {
         "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 8-19/20\r\n\r\n",
     );
     try testing.expectEqual(8, rangeStart(head).?);
+}
+
+test "a time limit is no wait, however busy the program is" {
+    // An `Io` that has as many tasks as it runs with `async`.
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{ .async_limit = .nothing });
+    defer threaded.deinit();
+    const io = threaded.io();
+    const quick = struct {
+        fn quick() error{Never}!u8 {
+            return 7;
+        }
+        fn drop(_: void, _: u8) void {}
+    };
+    const started: Io.Timestamp = .now(io, .awake);
+    try std.testing.expectEqual(
+        7,
+        try withTimeout(io, .fromSeconds(5), quick.quick, .{}, {}, quick.drop),
+    );
+    try std.testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() < 4000);
 }
