@@ -44,6 +44,8 @@ const sse = @import("http/sse.zig");
 const Answer = @import("http/Response.zig");
 const McpServer = @import("mcp/Server.zig");
 const McpClient = @import("mcp/Client.zig");
+const mcp_login = @import("mcp/login.zig");
+const McpResponse = @import("http/Response.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1155,6 +1157,57 @@ test "fuzz: SFTP answers" {
         start ++ "\x00\x04\x00\x00\x00\x02" ++ "\x80\x0c\x00\x00\x00\x01" ++
             "\x00\x00\x00\x00\x00\x00\x00\x00" ++
             "\x20\x05\x00\x00\x00\x01h" ++ "\x40\x06\x00\x00\x00\x02hi",
+    });
+}
+
+/// Where a server and a provider say to log in: what is taken of it is shown to the user, and
+/// leads to no private address.
+fn fuzzMcpLogin(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const url = "https://a.example/v1/mcp";
+    const end = std.mem.findScalar(u8, bytes, '\n') orelse bytes.len;
+    const headers = [_]std.http.Header{.{ .name = "www-authenticate", .value = bytes[0..end] }};
+    for ([_][]const u8{ "resource_metadata", "scope", "error" }) |name|
+        _ = McpResponse.findChallenge(&headers, "Bearer", name);
+    const text = bytes[@min(end + 1, bytes.len)..];
+    const resource = mcp_login.parseResource(arena, text, url, "https://b.example") catch |err|
+        if (err == error.OutOfMemory) return err else null;
+    if (resource) |r| {
+        try testing.expect(std.mem.startsWith(u8, r.resource.?, "https://"));
+        for (r.scopes) |scope| for (scope) |c| try testing.expect(std.ascii.isGraphical(c));
+    }
+    const issuer = "https://b.example";
+    const provider = mcp_login.parseProvider(arena, text, issuer, false) catch |err|
+        if (err == error.OutOfMemory) return err else null;
+    const p = provider orelse return;
+    try testing.expect(std.mem.startsWith(u8, p.issuer, issuer));
+    for ([_]?[]const u8{
+        p.authorize_url, p.token_url, p.device_url, p.revoke_url, p.register_url,
+    }) |endpoint| if (endpoint) |u| {
+        try testing.expect(std.ascii.startsWithIgnoreCase(u, "https://"));
+        for (u) |c| try testing.expect(std.ascii.isGraphical(c));
+        for ([_][]const u8{ "//127.0.0.1/", "//localhost/", "//[::1]" }) |near|
+            try testing.expect(std.ascii.findIgnoreCase(u, near) != 6);
+    };
+    if (mcp_login.parseRegistration(arena, text, p)) |me|
+        try testing.expect(me.id.len > 0)
+    else |err| if (err == error.OutOfMemory) return err;
+}
+
+test "fuzz: where an MCP server and its provider say to log in" {
+    try fuzzWith(fuzzMcpLogin, &.{
+        "Basic realm=\"a, Bearer b=c\", Bearer error=\"insufficient_scope\", scope=\"a b\"\n" ++
+            "{\"resource\":\"https://a.example/v1\",\"scopes_supported\":[\"a\",\"\\u001b\"]," ++
+            "\"authorization_servers\":[\"https://c.example\",\"https://b.example\"]}",
+        "\n{\"issuer\":\"https://b.example/\",\"client_id\":\"a\",\"client_secret\":\"b\"," ++
+            "\"token_endpoint\":\"https://10.1/\",\"authorization_endpoint\":\"https://b/a\"," ++
+            "\"code_challenge_methods_supported\":[\"S256\"]," ++
+            "\"token_endpoint_auth_method\":\"client_secret_post\"}",
+        "\n{\"issuer\":\"https://b.example\",\"registration_endpoint\":\"https://[::1]/\"}",
     });
 }
 
