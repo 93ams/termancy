@@ -1448,7 +1448,7 @@ fn fuzzMcpAnswer(_: void, smith: *testing.Smith) anyerror!void {
     defer testing.allocator.free(bytes);
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try McpClient.receiveFrom(testing.allocator, testing.io, bytes, &out.writer);
+    try McpClient.receiveFrom(testing.allocator, bytes, &out.writer);
     // Nothing that a terminal would obey.
     var before: u8 = 0;
     for (out.written()) |b| {
