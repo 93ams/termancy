@@ -788,6 +788,61 @@ fn expectEcho(port: u16, text: []const u8, back: []const u8) !void {
     try testing.expectEqualStrings(back, got);
 }
 
+/// Sends nothing itself, and takes what comes more slowly than it is sent.
+fn takeSlowly(listener: *Io.net.Server, got: *usize) void {
+    const stream = listener.accept(testing.io) catch return;
+    defer stream.close(testing.io);
+    stream.shutdown(testing.io, .send) catch return;
+    var buffer: [64 * 1024]u8 = undefined;
+    var r = stream.reader(testing.io, &buffer);
+    while (true) {
+        r.interface.fill(buffer.len) catch {};
+        if (r.interface.bufferedLen() == 0) return;
+        got.* += r.interface.bufferedLen();
+        r.interface.tossBuffered();
+        testing.io.sleep(.fromMilliseconds(6), .awake) catch return;
+    }
+}
+
+test "forwarded data on its way when both sides are done still arrives" {
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .direct_tcpip = allowForward,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var target = try loopback.listen(testing.io, .{});
+    defer target.deinit(testing.io);
+    var got: usize = 0;
+    var taking = try testing.io.concurrent(takeSlowly, .{ &target, &got });
+    defer taking.cancel(testing.io);
+    var local = try loopback.listen(testing.io, .{});
+    defer local.deinit(testing.io);
+    const client = try f.connect(.{ .user = "erin", .verify_host_key = trust });
+    defer client.close();
+    const port = target.socket.address.getPort();
+    var forwarding = try testing.io.concurrent(forward, .{ client, &local, port });
+    defer forwarding.cancel(testing.io);
+    const stream = try local.socket.address.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    // More than the system keeps for the target: when the client is done, up to a window of
+    // it is still to be written there.
+    const data = try testing.allocator.alloc(u8, 5 * connection.window_size);
+    defer testing.allocator.free(data);
+    @memset(data, 'x');
+    var w = stream.writer(testing.io, &.{});
+    try w.interface.writeAll(data);
+    try stream.shutdown(testing.io, .send);
+    taking.await(testing.io);
+    try testing.expectEqual(data.len, got);
+}
+
 test "remote forwarding (ssh -R): refused, on a port the server chooses, and canceled" {
     var f: Fixture = .{
         .config = .{ .host_key = hostKey(), .handler = handler, .anyone = true },

@@ -208,7 +208,7 @@ const Served = struct {
     subsystem: bool = false,
     /// The task serving it.
     future: ?Io.Future(void) = null,
-    /// Set by a session's task at its very end.
+    /// Set by the task at its very end.
     done: std.atomic.Value(bool) = .init(false),
     /// A forwarded connection, whose task is canceled rather than awaited at the end.
     forward: bool = false,
@@ -446,6 +446,7 @@ const Connection = struct {
             switch (try conn.mux.dispatch(payload)) {
                 .done => continue,
                 .closed => |c| {
+                    conn.sweep();
                     conn.retire(c);
                     continue;
                 },
@@ -563,7 +564,10 @@ const Connection = struct {
             if (!s.forward) n += 1;
         };
         var left = conn.leaving;
-        while (left) |c| : (left = c.next_closed) n += 1;
+        while (left) |c| : (left = c.next_closed) {
+            const s: *const Served = @fieldParentPtr("channel", c);
+            if (!s.forward) n += 1;
+        }
         return n;
     }
 
@@ -580,6 +584,7 @@ const Connection = struct {
 
     /// `direct-tcpip`: connects, answers the open, and carries the data.
     fn connectForward(conn: *Connection, s: *Served, host: []const u8, port: u16) void {
+        defer s.done.store(true, .release);
         const c = &s.channel;
         const stream = connection.dial(conn.io, host, port) catch {
             conn.refuse(c.remote_id, 2, "cannot connect") catch {};
@@ -731,13 +736,26 @@ const Connection = struct {
         conn.gpa.destroy(s);
     }
 
-    /// Frees a channel the client closed, now or, if its handler goes on for a while, once
-    /// that is over: the other channels do not wait for it.
+    /// Frees a channel the client closed, now or, if its task goes on for a while (a handler,
+    /// or the last data of a forwarded connection on its way), once that is over: the other
+    /// channels do not wait for it.
     fn retire(conn: *Connection, c: *Channel) void {
         const s: *Served = @fieldParentPtr("channel", c);
-        if (s.forward or s.future == null or s.done.load(.acquire)) return conn.release(s);
+        if (s.future == null or s.done.load(.acquire)) return conn.release(s);
+        // Connections whose other end takes nothing do not pile up without end.
+        if (s.forward and conn.leavingForwards() >= conn.mux.max_channels) return conn.release(s);
         c.next_closed = conn.leaving;
         conn.leaving = c;
+    }
+
+    fn leavingForwards(conn: *const Connection) usize {
+        var n: usize = 0;
+        var next = conn.leaving;
+        while (next) |c| : (next = c.next_closed) {
+            const s: *const Served = @fieldParentPtr("channel", c);
+            if (s.forward) n += 1;
+        }
+        return n;
     }
 
     fn releaseAll(conn: *Connection, first: ?*Channel) void {
@@ -923,6 +941,8 @@ const Connection = struct {
     }
 
     fn forwardOpened(c: *Channel, stream: Io.net.Stream) void {
+        const s: *Served = @fieldParentPtr("channel", c);
+        defer s.done.store(true, .release);
         c.waitOpen() catch return stream.close(c.mux.io);
         connection.pump(c, stream, "");
     }
