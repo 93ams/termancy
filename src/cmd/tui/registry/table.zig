@@ -765,11 +765,21 @@ pub fn moveTo(table: *Table, index: usize) void {
 pub fn shown(table: *const Table) ?usize {
     if (table.height) |height| return @max(height, 1);
     const screen = table.screen_height orelse return null;
-    // The header, and with a border, the rules above, under, and below.
-    const chrome: usize = if (table.border != null) 4 else 1;
-    const refused: tui.Style = .{ .width = table.screen_width };
-    const said = if (table.refusal) |why| refused.size(why).height else 0;
-    return @max(screen -| table.reserved -| chrome -| said, 1);
+    const said = if (table.refusal == null) 0 else @max(table.refusalWraps(), 1);
+    return @max(screen -| table.reserved -| table.chrome() -| said, 1);
+}
+
+/// The header, and with a border, the rules above, under, and below.
+fn chrome(table: *const Table) usize {
+    return if (table.border != null) 4 else 1;
+}
+
+/// The rows the refusal wraps to; 0 when they leave the table none, for a cut one.
+fn refusalWraps(table: *const Table) usize {
+    const wrapped: tui.Style = .{ .width = table.screen_width };
+    const rows = wrapped.size(table.refusal orelse return 0).height;
+    const screen = table.screen_height orelse return rows;
+    return if (table.reserved + table.chrome() + rows < screen) rows else 0;
 }
 
 /// The highlighted (or chosen) row; null when there are none.
@@ -1139,7 +1149,9 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
     }
     if (table.refusal) |why| {
         try w.writeByte('\n');
-        try table.styles.refusal.paintWrapped(w, why, table.screen_width);
+        if (table.refusalWraps() > 0) {
+            try table.styles.refusal.paintWrapped(w, why, table.screen_width);
+        } else try table.styles.refusal.paintCut(w, why, table.screen_width);
     }
 }
 
@@ -1935,6 +1947,23 @@ test "undo and redo go through apply, and Edit.row is the row's index when sorte
     try d.press("ctrl+y");
     try testing.expectEqualStrings("99", sheet.cells[0][1]);
     try testing.expect(!d.model().history.canRedo());
+}
+
+test "a refusal that would take the table's rows is cut to one" {
+    var sheet: Sheet = .{};
+    defer sheet.deinit();
+    sheet.init();
+    var table = sheet.table();
+    table.border = .rounded;
+    table.refusal = "an even number of bytes, please";
+    var d: tui.testing.Driver(Table) = try .init(testing.allocator, table, .{
+        .program = .{ .size = .{ .width = 8, .height = 7 } },
+    });
+    defer d.deinit();
+    const text = try d.frameText(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expectEqual(6, std.mem.count(u8, text, "\n"));
+    try testing.expect(std.mem.endsWith(u8, text, "\nan even…"));
 }
 
 test "the mouse: a click focuses a cell, a second one opens its editor" {

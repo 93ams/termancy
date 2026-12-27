@@ -450,8 +450,11 @@ fn writeDirectory(picker: *const FilePicker, w: *Writer) Writer.Error!void {
     if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
 }
 
-/// Entry `index`: the cursor (or as much space), the permissions and size when shown,
-/// and the name, cut to the width.
+/// The columns a name keeps before the permissions and the size show beside it.
+const least_name = 8;
+
+/// Entry `index`: the cursor (or as much space), the permissions and size when shown (and
+/// there is room), and the name, cut to the width.
 fn writeEntry(picker: *const FilePicker, w: *Writer, index: usize) Writer.Error!void {
     const entry = picker.entries.items[index];
     const list = &picker.list;
@@ -463,18 +466,23 @@ fn writeEntry(picker: *const FilePicker, w: *Writer, index: usize) Writer.Error!
     const none: tui.Style = .{};
     if (is_cursor) try s.selected.writeSgr(w);
     var used = tui.width.of(prefix);
-    if (picker.show_permissions) {
+    // Where they would leave the name too few columns, it goes alone.
+    const permissions = if (picker.show_permissions) entry.permissions.len else 0;
+    const size_width = if (picker.show_size) picker.size_width else 0;
+    const beside = used + permissions + size_width + 1;
+    const details = beside + least_name <= list.width orelse std.math.maxInt(usize);
+    if (details and picker.show_permissions) {
         try (if (is_cursor) none else s.permissions).paint(w, &entry.permissions);
         used += entry.permissions.len;
     }
-    if (picker.show_size) {
+    if (details and picker.show_size) {
         var buffer: [16]u8 = undefined;
         const size = formatSize(&buffer, entry.size);
         try w.splatByteAll(' ', picker.size_width -| size.len);
         try (if (is_cursor) none else s.size).paint(w, size);
         used += @max(picker.size_width, size.len);
     }
-    if (picker.show_permissions or picker.show_size) {
+    if (details and (picker.show_permissions or picker.show_size)) {
         try w.writeByte(' ');
         used += 1;
     }

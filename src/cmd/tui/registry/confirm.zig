@@ -133,8 +133,14 @@ fn stacked(model: *const Confirm) bool {
 }
 
 fn buttonStyle(model: *const Confirm, label: []const u8, selected: bool) tui.Style {
-    const style = if (selected) model.styles.selected else model.styles.unselected;
-    return style.within(model.terminal_width, label);
+    var style = if (selected) model.styles.selected else model.styles.unselected;
+    // The label whole rather than its padding.
+    const columns = model.terminal_width orelse return style;
+    if (style.size(label).width > columns) {
+        style.padding.left = 0;
+        style.padding.right = 0;
+    }
+    return style.within(columns, label);
 }
 
 fn buttonSize(model: *const Confirm, label: []const u8, selected: bool) tui.layout.Size {
@@ -281,6 +287,17 @@ test "asked plainly: y or n, or the highlighted button" {
     try testing.expect(!try model.askPlainly(&lines));
     try testing.expectEqual(Status.canceled, model.status);
     try testing.expectEqualStrings("Deploy? (Y/n): Deploy? (y/N): Deploy? (y/N): ", out.written());
+}
+
+test "a terminal with no room for the buttons' padding shows their labels whole" {
+    var d: Driver = try .init(testing.allocator, .{ .prompt = "Go?" }, .{
+        .program = .{ .size = .{ .width = 6, .height = 8 } },
+    });
+    defer d.deinit();
+    try d.expectFrame("Go?\n\nYes\nNo");
+    try d.mouse(0, 3, .left, .press);
+    try testing.expect(d.done());
+    try testing.expect(!d.model().value);
 }
 
 test "the words come from messages unless given" {
