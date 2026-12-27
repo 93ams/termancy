@@ -1170,7 +1170,7 @@ fn fuzzReturn(_: void, smith: *testing.Smith) anyerror!void {
     const buffer = try testing.allocator.alloc(u8, target.len);
     defer testing.allocator.free(buffer);
     for ([_]?[]const u8{ null, "https://a" }) |issuer| {
-        const back = login.parseReturn(buffer, target, "s", issuer) orelse continue;
+        const back = login.parseReturn(buffer, target, "s", issuer, false) orelse continue;
         try testing.expect(std.mem.indexOf(u8, query, "state=") != null);
         if (issuer != null and back == .code)
             try testing.expect(std.mem.indexOf(u8, query, "iss=") != null);

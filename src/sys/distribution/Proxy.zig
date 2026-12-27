@@ -49,6 +49,11 @@ https: ?Server,
 /// `NO_PROXY`.
 exempt: []const u8,
 arena: std.heap.ArenaAllocator.State,
+/// Connect to public addresses only, for URLs that someone else chose: set it after `init`.
+/// The address connected to is what is looked at, so a name that leads elsewhere does not get
+/// around it; a proxy's own may be private. What a proxy connects to it alone knows: there,
+/// addresses are looked at and names are not.
+public_only: bool = false,
 /// Guards the fields below, and `arena`.
 mutex: Io.Mutex,
 /// The hosts given made-up addresses, by the number in the address.
@@ -162,7 +167,7 @@ pub fn deinit(p: *Proxy) void {
 
 /// The `Io` for the client: the one given to `init`, unchanged when no proxy is set.
 pub fn io(p: *Proxy) Io {
-    if (p.http == null and p.https == null) return p.inner;
+    if (p.http == null and p.https == null and !p.public_only) return p.inner;
     return .{ .userdata = p, .vtable = &vtable };
 }
 
@@ -302,6 +307,42 @@ fn matches(entry: []const u8, name: []const u8, ip: ?net.IpAddress, port: u16) b
     return pattern.len > 0 and ip == null and isWithin(name, pattern);
 }
 
+/// Whether `address` is one of the Internet's, by the registries of RFC 6890, and not of this
+/// machine, of a network of its own, or of nothing.
+pub fn isPublic(address: net.IpAddress) bool {
+    const ip4 = switch (address) {
+        .ip4 => |ip4| ip4.bytes,
+        .ip6 => |ip6| ip4: {
+            const b = ip6.bytes;
+            // An IPv4 address in it is the one that counts: `::ffff:a.b.c.d`, and NAT64's.
+            if (isIn(address, .{ "::ffff:0.0.0.0", 96 }) or isIn(address, .{ "64:ff9b::", 96 }))
+                break :ip4 b[12..16].*;
+            for ([_]Range{
+                .{ "2001::", 23 }, // Teredo among them
+                .{ "2001:db8::", 32 },
+                .{ "2002::", 16 }, // 6to4
+                .{ "3fff::", 20 },
+            }) |range| if (isIn(address, range)) return false;
+            return isIn(address, .{ "2000::", 3 });
+        },
+    };
+    const v4: net.IpAddress = .{ .ip4 = .{ .bytes = ip4, .port = 0 } };
+    for ([_]Range{
+        .{ "0.0.0.0", 8 },     .{ "10.0.0.0", 8 },      .{ "100.64.0.0", 10 },
+        .{ "127.0.0.0", 8 },   .{ "169.254.0.0", 16 },  .{ "172.16.0.0", 12 },
+        .{ "192.0.0.0", 24 },  .{ "192.0.2.0", 24 },    .{ "192.168.0.0", 16 },
+        .{ "198.18.0.0", 15 }, .{ "198.51.100.0", 24 }, .{ "203.0.113.0", 24 },
+        .{ "224.0.0.0", 3 },
+    }) |range| if (isIn(v4, range)) return false;
+    return true;
+}
+
+const Range = struct { []const u8, u8 };
+
+fn isIn(address: net.IpAddress, range: Range) bool {
+    return inRange(address, net.IpAddress.parse(range[0], 0) catch unreachable, range[1]);
+}
+
 /// Whether `name` is `domain`, or below it.
 fn isWithin(name: []const u8, domain: []const u8) bool {
     if (!std.ascii.endsWithIgnoreCase(name, domain)) return false;
@@ -324,7 +365,8 @@ fn inRange(a: net.IpAddress, range: net.IpAddress, bits: u8) bool {
 
 /// Whether connections to `host:port` need nothing from this `Proxy`.
 fn isDirect(p: *const Proxy, host: []const u8, port: u16) bool {
-    return (port == 443 and p.https == null) or isExempt(p.exempt, host, port);
+    const unproxied = p.https == null and (port == 443 or p.http == null);
+    return unproxied or isExempt(p.exempt, host, port);
 }
 
 // Made-up addresses: `100::<n>`, in the prefix RFC 6666 keeps for discarding, with a flow
@@ -541,6 +583,13 @@ fn establish(p: *Proxy, s: *Socket, first: u8) (WriteError || ConnectError)!void
         p.forgetFailure();
         return;
     }
+    if (p.public_only) {
+        // `dial` would look the name up where no address is looked at.
+        // shortcut: only https on a port other than 443 past a proxy for http alone comes
+        // here; give `dial` an `Io` that checks if someone has that.
+        p.note("cannot tell where a connection to {f} would go without a proxy", .{s.target});
+        return error.HostUnreachable;
+    }
     s.real = p.dial(s.target.host, s.target.port, options) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         p.note("cannot connect to {f}: {t}", .{ s.target, err });
@@ -627,6 +676,13 @@ const overrides = struct {
         options: net.HostName.LookupOptions,
     ) net.HostName.LookupError!void {
         const p = self(userdata);
+        if (p.public_only) if (net.IpAddress.parse(host.bytes, 0)) |address| {
+            if (!isPublic(address)) {
+                resolved.close(p.inner);
+                p.note("{s} is not a public address", .{host.bytes});
+                return error.UnknownHostName;
+            }
+        } else |_| {};
         if (p.isDirect(host.bytes, options.port))
             return p.inner.vtable.netLookup(p.inner.userdata, host, resolved, options);
         defer resolved.close(p.inner);
@@ -653,8 +709,13 @@ const overrides = struct {
         options: net.IpAddress.ConnectOptions,
     ) ConnectError!net.Socket {
         const p = self(userdata);
-        const target = try p.targetOf(address) orelse
+        const target = try p.targetOf(address) orelse {
+            if (p.public_only and !isPublic(address.*)) {
+                p.note("{f} is not a public address", .{address.*});
+                return error.HostUnreachable;
+            }
             return p.inner.vtable.netConnectIp(p.inner.userdata, address, options);
+        };
         if (target.port == 443) return p.tunnel(p.https.?, target, options);
         return p.track(target) catch |err| switch (err) {
             error.OutOfMemory => error.SystemResources,
@@ -1148,6 +1209,63 @@ test "NO_PROXY, loopback hosts, and schemes without a proxy are connected to dir
         try origin.expectSeen("GET / HTTP/1.1\r\n");
     }
     try testing.expectEqual(0, server.connections);
+}
+
+test isPublic {
+    for ([_][]const u8{
+        "8.8.8.8",          "172.32.0.1", "100.128.0.1", "2606:4700::1", "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+    }) |text| try testing.expect(isPublic(try .parse(text, 0)));
+    for ([_][]const u8{
+        "127.0.0.1",        "10.1.2.3",       "172.31.0.1",      "192.168.0.1", "169.254.169.254",
+        "100.64.0.1",       "0.0.0.0",        "255.255.255.255", "224.0.0.1",   "::1",
+        "::",               "fe80::1",        "fd00::1",         "ff02::1",     "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::",    "2001::1",     "2001:db8::1",
+    }) |text| try testing.expect(!isPublic(try .parse(text, 0)));
+}
+
+test "public addresses only: looked at when connecting, whatever the name" {
+    var server: TestServer = undefined;
+    var serving = try server.start(&.{ hi, TestServer.tunnel_ok });
+    defer server.listener.deinit(testing.io);
+    defer serving.cancel(testing.io) catch {};
+    var buffer: [64]u8 = undefined;
+    const here = try proxyUrl(&buffer, "", &server);
+    var url_buffer: [64]u8 = undefined;
+    const elsewhere = try std.fmt.bufPrint(&url_buffer, "http://rebound.test:{d}/", .{
+        server.port(),
+    });
+    {
+        var c: TestClient = undefined;
+        try c.start(&.{});
+        defer c.stop();
+        try testing.expectEqual(.ok, try c.get(elsewhere));
+    }
+    // What a proxy is asked for by name, it alone can look up: no such case is here.
+    for ([_][]const [2][]const u8{
+        &.{},
+        &.{ .{ "ALL_PROXY", here }, .{ "NO_PROXY", "rebound.test" } },
+    }) |variables| {
+        var c: TestClient = undefined;
+        try c.start(variables);
+        defer c.stop();
+        c.proxy.public_only = true;
+        c.client.io = c.proxy.io();
+        for ([_][]const u8{
+            elsewhere,                 here,                 "https://10.0.0.1/",
+            "https://rebound.test:1/", "https://[fd00::1]/", "http://169.254.169.254/",
+        }) |url| {
+            if (c.get(url)) |_| return error.TestUnexpectedResult else |_| {}
+            try testing.expect(c.proxy.failure() != null);
+        }
+    }
+    try testing.expectEqual(1, server.connections);
+    var c: TestClient = undefined;
+    try c.start(&.{.{ "ALL_PROXY", here }});
+    defer c.stop();
+    c.proxy.public_only = true;
+    try testing.expectError(error.TlsInitializationFailed, c.get("https://a.test/"));
+    try server.expectSeen("CONNECT a.test:443 ");
 }
 
 test "each redirect is asked about anew" {

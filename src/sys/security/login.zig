@@ -33,9 +33,6 @@
 //!
 //! No token, code, or provider's message is in an error or in what is shown; `failure` has
 //! the standard code of the provider's last refusal.
-//!
-//! shortcut: public clients only, as RFC 8252 section 8.4 has it; a provider that wants a
-//! `client_secret` of installed programs too needs a field for it here.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -64,6 +61,15 @@ pub const Provider = struct {
     /// The issuer that every answer to the browser must name in `iss` (RFC 9207): give it
     /// when the provider sends it.
     issuer: ?[]const u8 = null,
+    /// An answer without `iss` will do; one with another than `issuer` never does.
+    may_omit_issuer: bool = false,
+    /// For a provider that gives installed programs one too, though it is no secret there
+    /// (RFC 8252 section 8.5).
+    client_secret: ?[]const u8 = null,
+    /// How `client_secret` is sent: with the form, or as HTTP's Basic authentication.
+    secret_in: enum { form, header } = .form,
+    /// The service that the tokens are for, where a provider has several (RFC 8707).
+    resource: ?[]const u8 = null,
 };
 
 /// How `login` reaches the user.
@@ -121,6 +127,9 @@ pub fn Login(comptime Store: type) type {
         /// Keep the tokens in a file of `dir` (mode 0600) where `store` does not work.
         allow_file: bool = false,
         opener: Opener = .system,
+        /// Listens on 127.0.0.1 for the browser to come back, in place of a port of `login`'s
+        /// own: for a provider that has to be told the port first.
+        listener: ?*Io.net.Server = null,
         /// How long `login` waits for the browser.
         timeout: Io.Duration = .fromSeconds(5 * 60),
         /// The code of the provider's last refusal, after error.LoginFailed.
@@ -201,14 +210,17 @@ pub fn Login(comptime Store: type) type {
         fn byBrowser(l: *Self, arena: Allocator, ui: anytype, may_give_up: bool) !oauth.Token {
             const io = l.io;
             const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-            var listener = try address.listen(io, .{});
-            defer listener.deinit(io);
-            const redirect_uri = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}{s}", .{
-                listener.socket.address.getPort(), callback_path,
-            });
+            var own: ?Io.net.Server = if (l.listener == null) try address.listen(io, .{}) else null;
+            defer if (own) |*o| o.deinit(io);
+            const listener = l.listener orelse &own.?;
+            const redirect_uri = try redirectUri(arena, listener);
             const verifier: oauth.Nonce = .generate(io);
             const state: oauth.Nonce = .generate(io);
             const challenge = oauth.challengeS256(verifier.slice());
+            const resource: []const oauth.Param = if (l.provider.resource) |resource|
+                &.{.{ .name = "resource", .value = resource }}
+            else
+                &.{};
             const url = try (oauth.AuthorizationRequest{
                 .endpoint = l.provider.authorize_url,
                 .client_id = l.provider.client_id,
@@ -216,12 +228,17 @@ pub fn Login(comptime Store: type) type {
                 .scopes = l.provider.scopes,
                 .state = state.slice(),
                 .code_challenge = &challenge,
-                .extra = l.provider.extra,
+                .extra = try std.mem.concat(arena, oauth.Param, &.{ l.provider.extra, resource }),
             }).allocUrl(arena);
 
             const callback = try arena.create(Callback);
-            callback.* = .{ .io = io, .state = state.slice(), .issuer = l.provider.issuer };
-            var serving = try io.concurrent(Callback.serve, .{ callback, &listener });
+            callback.* = .{
+                .io = io,
+                .state = state.slice(),
+                .issuer = l.provider.issuer,
+                .may_omit_issuer = l.provider.may_omit_issuer,
+            };
+            var serving = try io.concurrent(Callback.serve, .{ callback, listener });
             defer serving.cancel(io);
             try ui.showUrl(url);
             // An opener may return only when the browser ends.
@@ -252,10 +269,10 @@ pub fn Login(comptime Store: type) type {
         fn byDevice(l: *Self, arena: Allocator, ui: anytype) !oauth.Token {
             const io = l.io;
             var body: Io.Writer = .fixed(try arena.alloc(u8, max_response));
-            _ = withTimeout(io, request_timeout, oauth.requestDeviceAuthorization, .{
-                l.client,             arena,             l.provider.device_url.?,
-                l.provider.client_id, l.provider.scopes, &body,
-            }, {}, dropStatus) catch |err| return unreachableOr(err);
+            const p = l.provider;
+            var form: Io.Writer.Allocating = .init(arena);
+            try oauth.writeDeviceAuthorizationForm(&form.writer, p.client_id, p.scopes);
+            _ = l.post(arena, p.device_url.?, &form, &body) catch |err| return unreachableOr(err);
             const asked = l.now();
             const device = oauth.parseDeviceAuthorization(arena, body.buffered()) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -307,9 +324,10 @@ pub fn Login(comptime Store: type) type {
         /// answer of OAuth's.
         fn request(l: *Self, arena: Allocator, grant: oauth.Grant) !oauth.TokenResponse {
             var body: Io.Writer = .fixed(try arena.alloc(u8, max_response));
-            _ = withTimeout(l.io, request_timeout, oauth.requestToken, .{
-                l.client, arena, l.provider.token_url, l.provider.client_id, grant, &body,
-            }, {}, dropStatus) catch |err| return unreachableOr(err);
+            const p = l.provider;
+            var form: Io.Writer.Allocating = .init(arena);
+            try grant.writeBody(&form.writer, p.client_id);
+            _ = l.post(arena, p.token_url, &form, &body) catch |err| return unreachableOr(err);
             const answer = oauth.parseTokenResponse(arena, body.buffered(), l.now()) catch |err|
                 return unreachableOr(err);
             // The token goes into a header as it is, so it must fit there.
@@ -331,10 +349,52 @@ pub fn Login(comptime Store: type) type {
                 .{ .name = "client_id", .value = l.provider.client_id },
             });
             var body: Io.Writer.Discarding = .init(&.{});
-            const status = try withTimeout(l.io, request_timeout, oauth.post, .{
-                l.client, url, form.written(), &body.writer,
-            }, {}, dropStatus);
-            return status.class() == .success;
+            return (try l.post(arena, url, &form, &body.writer)).class() == .success;
+        }
+
+        /// Sends `form` to one of the provider's endpoints, with what it wants to know besides.
+        fn post(
+            l: *Self,
+            arena: Allocator,
+            url: []const u8,
+            form: *Io.Writer.Allocating,
+            response: *Io.Writer,
+        ) !std.http.Status {
+            const p = l.provider;
+            const w = &form.writer;
+            if (p.resource) |resource| {
+                try w.writeByte('&');
+                try oauth.writeForm(w, &.{.{ .name = "resource", .value = resource }});
+            }
+            var headers: std.http.Client.Request.Headers = .{
+                .content_type = .{ .override = "application/x-www-form-urlencoded" },
+            };
+            if (p.client_secret) |secret| switch (p.secret_in) {
+                .form => {
+                    try w.writeByte('&');
+                    try oauth.writeForm(w, &.{.{ .name = "client_secret", .value = secret }});
+                },
+                .header => {
+                    var both: Io.Writer.Allocating = .init(arena);
+                    try oauth.writePercentEncoded(&both.writer, p.client_id);
+                    try both.writer.writeByte(':');
+                    try oauth.writePercentEncoded(&both.writer, secret);
+                    const value = try std.fmt.allocPrint(arena, "Basic {b64}", .{both.written()});
+                    headers.authorization = .{ .override = value };
+                },
+            };
+            const result = try withTimeout(l.io, request_timeout, std.http.Client.fetch, .{
+                l.client,
+                std.http.Client.FetchOptions{
+                    .location = .{ .url = url },
+                    .method = .POST,
+                    .payload = form.written(),
+                    .response_writer = response,
+                    .headers = headers,
+                    .extra_headers = &.{.{ .name = "accept", .value = "application/json" }},
+                },
+            }, {}, dropResult);
+            return result.status;
         }
 
         fn tokenOtherThan(l: *Self, out: Allocator, rejected: ?[]const u8) ![]const u8 {
@@ -494,7 +554,14 @@ pub fn Login(comptime Store: type) type {
     };
 }
 
-fn dropStatus(_: void, _: std.http.Status) void {}
+fn dropResult(_: void, _: std.http.Client.FetchResult) void {}
+
+/// Where the browser comes back to.
+pub fn redirectUri(arena: Allocator, listener: *const Io.net.Server) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "http://127.0.0.1:{d}{s}", .{
+        listener.socket.address.getPort(), callback_path,
+    });
+}
 
 fn unreachableOr(err: anyerror) error{ ProviderUnreachable, OutOfMemory, Canceled } {
     return switch (err) {
@@ -616,6 +683,7 @@ const Callback = struct {
     io: Io,
     state: []const u8,
     issuer: ?[]const u8,
+    may_omit_issuer: bool,
     claimed: std.atomic.Value(bool) = .init(false),
     connections: std.atomic.Value(u32) = .init(0),
     done: Io.Event = .unset,
@@ -661,7 +729,7 @@ const Callback = struct {
         var query: [max_code * 4]u8 = undefined;
         defer secure.wipe(&query);
         const returned = if (request.head.method == .GET)
-            parseReturn(&query, request.head.target, c.state, c.issuer)
+            parseReturn(&query, request.head.target, c.state, c.issuer, c.may_omit_issuer)
         else
             null;
         // Neither a wrong `state` nor a stray request ends the wait: any page could make the
@@ -722,6 +790,7 @@ pub fn parseReturn(
     target: []const u8,
     state: []const u8,
     issuer: ?[]const u8,
+    may_omit_issuer: bool,
 ) ?Return {
     const prefix = callback_path ++ "?";
     if (!std.mem.startsWith(u8, target, prefix)) return null;
@@ -741,7 +810,7 @@ pub fn parseReturn(
     }
     // Decoded, they take no more room than they had.
     var fixed: std.heap.FixedBufferAllocator = .init(buffer);
-    return parseValues(fixed.allocator(), sent, state, issuer) catch null;
+    return parseValues(fixed.allocator(), sent, state, issuer, may_omit_issuer) catch null;
 }
 
 fn parseValues(
@@ -749,13 +818,15 @@ fn parseValues(
     query: []const u8,
     state: []const u8,
     issuer: ?[]const u8,
+    may_omit_issuer: bool,
 ) Allocator.Error!?Return {
     const returned = try formValue(arena, query, "state") orelse return null;
     oauth.checkState(state, returned) catch return null;
     // Another provider's answer to this request: a mix-up attack (RFC 9207 section 2.4).
     if (issuer) |expected| {
-        const got = try formValue(arena, query, "iss") orelse return .{ .failed = .other };
-        if (!std.mem.eql(u8, expected, got)) return .{ .failed = .other };
+        const got = try formValue(arena, query, "iss");
+        const is_theirs = if (got) |g| std.mem.eql(u8, expected, g) else may_omit_issuer;
+        if (!is_theirs) return .{ .failed = .other };
     }
     if (try formValue(arena, query, "error")) |code|
         return .{ .failed = (oauth.ErrorResponse{ .code = code }).kind() };
@@ -844,6 +915,9 @@ const TestProvider = struct {
     broken: bool = false,
     redirects: bool = false,
     pad: usize = 0,
+    /// What every request must have in its authorization or its form.
+    wants: ?[]const []const u8 = null,
+    satisfied: u32 = 0,
     visits: enum { back, strays_first, never, fails } = .back,
 
     fn serve(p: *TestProvider) void {
@@ -874,11 +948,20 @@ const TestProvider = struct {
         var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
+        var it = request.iterateHeaders();
+        const authorization = while (it.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, "authorization")) break try arena.dupe(u8, h.value);
+        } else "none";
         var body_buffer: [1024]u8 = undefined;
         const body = request.readerExpectNone(&body_buffer);
         const form = try body.allocRemaining(arena, .limited(16384));
         try p.lock.lock(testing.io);
         defer p.lock.unlock(testing.io);
+        if (p.wants) |wanted| {
+            const sent = try std.fmt.allocPrint(arena, "{s} {s}", .{ authorization, form });
+            for (wanted) |text| try testing.expect(std.mem.indexOf(u8, sent, text) != null);
+            p.satisfied += 1;
+        }
         var status: std.http.Status = .ok;
         if (p.redirects) return request.respond("", .{
             .status = .temporary_redirect,
@@ -1091,6 +1174,34 @@ test "in the browser: logged in, renewed, and out" {
     try testing.expectEqual(null, try entries.next(testing.io));
 }
 
+test "a client secret and a resource go to each endpoint" {
+    var f: Fixture = undefined;
+    var l = try f.start();
+    defer f.stop();
+    var ui: TestUi = .{};
+    l.provider.resource = "https://api.example/mcp";
+    l.provider.client_secret = "a:b c";
+    const resource = "&resource=https%3A%2F%2Fapi.example%2Fmcp";
+    for ([_][]const []const u8{
+        &.{ "none ", resource, "&client_secret=a%3Ab%20c", "client_id=app" },
+        // app:a%3Ab%20c
+        &.{ "Basic YXBwOmElM0FiJTIwYw== ", resource, "client_id=app" },
+    }) |wants| {
+        f.provider.wants = wants;
+        for ([_]Method{ .browser, .device }) |method| {
+            f.provider.satisfied = 0;
+            f.provider.expires_in = 1;
+            try l.login(method, &ui);
+            testing.allocator.free(try l.accessToken(testing.allocator));
+            try testing.expectEqual(.done, try l.logout());
+            // The code or the device, the token, its renewal, and its end.
+            const least: u32 = if (method == .browser) 3 else 4;
+            try testing.expect(f.provider.satisfied >= least);
+        }
+        l.provider.secret_in = .header;
+    }
+}
+
 test "a refresh token the provider no longer takes ends the login" {
     var f: Fixture = undefined;
     var l = try f.start();
@@ -1245,7 +1356,7 @@ test "endpoints: https, or the loopback" {
 test parseReturn {
     var buffer: [256]u8 = undefined;
     const target = "/callback?iss=https%3A%2F%2Fa&code=c&state=s";
-    const good = parseReturn(&buffer, target, "s", "https://a");
+    const good = parseReturn(&buffer, target, "s", "https://a", false);
     try testing.expectEqualStrings("c", good.?.code);
     for ([_]struct { []const u8, ?[]const u8, ?oauth.ErrorCode }{
         .{ "/callback?code=c", null, null },
@@ -1261,11 +1372,16 @@ test parseReturn {
         .{ "/callback?iss=x%26code%3Dc&state=s", null, .other },
         .{ "/callback?error=access_denied&code=c&state=s", null, .access_denied },
     }) |case| {
-        const got = parseReturn(&buffer, case[0], "s", case[1]);
+        const got = parseReturn(&buffer, case[0], "s", case[1], false);
         if (case[2]) |code| {
             try testing.expectEqual(code, got.?.failed);
         } else try testing.expectEqual(null, got);
     }
+    // An issuer that may be left out, but not be another.
+    const without = parseReturn(&buffer, "/callback?code=c&state=s", "s", "https://a", true);
+    try testing.expectEqualStrings("c", without.?.code);
+    const other = parseReturn(&buffer, "/callback?code=c&state=s&iss=b", "s", "https://a", true);
+    try testing.expectEqual(.other, other.?.failed);
 }
 
 test "what is kept reads back, whatever the token holds" {
