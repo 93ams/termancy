@@ -72,6 +72,12 @@ pub const Library = struct {
         if (path.len > wide.len) return error.NameTooLong;
         const len = try std.unicode.wtf8ToWtf16Le(&wide, path);
         wide[len] = 0;
+        // Else Windows shows a dialog about a damaged library, and waits for a click.
+        var mode: u32 = 0;
+        const quiet = win32.SetThreadErrorMode(win32.no_dialogs, &mode).toBool();
+        defer if (quiet) {
+            _ = win32.SetThreadErrorMode(mode, null);
+        };
         return win32.LoadLibraryW(wide[0..len :0].ptr) orelse
             switch (std.os.windows.GetLastError()) {
                 .FILE_NOT_FOUND, .PATH_NOT_FOUND, .MOD_NOT_FOUND => error.FileNotFound,
@@ -82,6 +88,11 @@ pub const Library = struct {
 
 const win32 = struct {
     const windows = std.os.windows;
+    const no_dialogs = 0x1 | 0x8000; // SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+    extern "kernel32" fn SetThreadErrorMode(
+        mode: windows.DWORD,
+        old: ?*windows.DWORD,
+    ) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn LoadLibraryW(name: [*:0]const u16) callconv(.winapi) ?windows.HMODULE;
     extern "kernel32" fn FreeLibrary(module: windows.HMODULE) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn GetProcAddress(
