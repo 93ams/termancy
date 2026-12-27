@@ -49,11 +49,11 @@ https: ?Server,
 /// `NO_PROXY`.
 exempt: []const u8,
 arena: std.heap.ArenaAllocator.State,
-/// Connect to public addresses only, for URLs that someone else chose: set it after `init`.
-/// The address connected to is what is looked at, so a name that leads elsewhere does not get
-/// around it; a proxy's own may be private. What a proxy connects to it alone knows: there,
-/// addresses are looked at and names are not.
-public_only: bool = false,
+/// Which addresses may be connected to, for URLs that someone else chose: `isPublic`, set after
+/// `init`. The address connected to is what is looked at, so a name that leads elsewhere does
+/// not get around it; a proxy's own may be private. What a proxy connects to it alone knows:
+/// there, addresses are looked at and names are not.
+allows: ?*const fn (address: net.IpAddress) bool = null,
 /// Guards the fields below, and `arena`.
 mutex: Io.Mutex,
 /// The hosts given made-up addresses, by the number in the address.
@@ -167,7 +167,7 @@ pub fn deinit(p: *Proxy) void {
 
 /// The `Io` for the client: the one given to `init`, unchanged when no proxy is set.
 pub fn io(p: *Proxy) Io {
-    if (p.http == null and p.https == null and !p.public_only) return p.inner;
+    if (p.http == null and p.https == null and p.allows == null) return p.inner;
     return .{ .userdata = p, .vtable = &vtable };
 }
 
@@ -307,8 +307,8 @@ fn matches(entry: []const u8, name: []const u8, ip: ?net.IpAddress, port: u16) b
     return pattern.len > 0 and ip == null and isWithin(name, pattern);
 }
 
-/// How `failure` ends for what `public_only` keeps from.
-pub const not_public = " is not a public address";
+/// How `failure` ends for what `allows` keeps from.
+pub const not_allowed = " is not one to connect to: it is in a private network";
 
 /// Whether `address` is one of the Internet's, by the registries of RFC 6890, and not of this
 /// machine, of a network of its own, or of nothing.
@@ -586,7 +586,7 @@ fn establish(p: *Proxy, s: *Socket, first: u8) (WriteError || ConnectError)!void
         p.forgetFailure();
         return;
     }
-    if (p.public_only) {
+    if (p.allows != null) {
         // `dial` would look the name up where no address is looked at.
         // shortcut: only https on a port other than 443 past a proxy for http alone comes
         // here; give `dial` an `Io` that checks if someone has that.
@@ -679,10 +679,10 @@ const overrides = struct {
         options: net.HostName.LookupOptions,
     ) net.HostName.LookupError!void {
         const p = self(userdata);
-        if (p.public_only) if (net.IpAddress.parse(host.bytes, 0)) |address| {
-            if (!isPublic(address)) {
+        if (p.allows) |allows| if (net.IpAddress.parse(host.bytes, 0)) |address| {
+            if (!allows(address)) {
                 resolved.close(p.inner);
-                p.note("{s}" ++ not_public, .{host.bytes});
+                p.note("{s}" ++ not_allowed, .{host.bytes});
                 return error.UnknownHostName;
             }
         } else |_| {};
@@ -713,10 +713,10 @@ const overrides = struct {
     ) ConnectError!net.Socket {
         const p = self(userdata);
         const target = try p.targetOf(address) orelse {
-            if (p.public_only and !isPublic(address.*)) {
-                p.note("{f}" ++ not_public, .{address.*});
+            if (p.allows) |allows| if (!allows(address.*)) {
+                p.note("the address" ++ not_allowed, .{});
                 return error.HostUnreachable;
-            }
+            };
             return p.inner.vtable.netConnectIp(p.inner.userdata, address, options);
         };
         if (target.port == 443) return p.tunnel(p.https.?, target, options);
@@ -1252,7 +1252,7 @@ test "public addresses only: looked at when connecting, whatever the name" {
         var c: TestClient = undefined;
         try c.start(variables);
         defer c.stop();
-        c.proxy.public_only = true;
+        c.proxy.allows = isPublic;
         c.client.io = c.proxy.io();
         for ([_][]const u8{
             elsewhere,                 here,                 "https://10.0.0.1/",
@@ -1266,7 +1266,7 @@ test "public addresses only: looked at when connecting, whatever the name" {
     var c: TestClient = undefined;
     try c.start(&.{.{ "ALL_PROXY", here }});
     defer c.stop();
-    c.proxy.public_only = true;
+    c.proxy.allows = isPublic;
     try testing.expectError(error.TlsInitializationFailed, c.get("https://a.test/"));
     try server.expectSeen("CONNECT a.test:443 ");
 }

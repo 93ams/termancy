@@ -518,7 +518,7 @@ const Net = struct {
     /// In place, as `http` points into it. `l` is a `*Login`.
     fn init(net: *Net, l: anytype, near: bool) !void {
         try net.proxy.init(l.gpa, l.io, l.environ);
-        net.proxy.public_only = !near;
+        if (!near) net.proxy.allows = Proxy.isPublic;
         net.http = .{ .allocator = l.gpa, .io = net.proxy.io() };
         net.near = near;
     }
@@ -558,7 +558,7 @@ const Net = struct {
             else => {
                 const why = net.proxy.failure() orelse return unreachableOr(err);
                 // A name of a private network's.
-                if (std.mem.endsWith(u8, why, Proxy.not_public)) return error.UnsafeUrl;
+                if (std.mem.endsWith(u8, why, Proxy.not_allowed)) return error.UnsafeUrl;
                 return unreachableOr(err);
             },
         };
@@ -592,7 +592,7 @@ fn unreachableOr(err: anyerror) error{ ProviderUnreachable, OutOfMemory, Cancele
 }
 
 /// Whether to go where someone else points: https, and an address of the Internet if it is
-/// one (what a name resolves to, `Proxy.public_only` sees to); `near` this machine, http on it
+/// one (what a name resolves to, `Proxy.allows` sees to); `near` this machine, http on it
 /// too.
 fn isAllowed(url: []const u8, near: bool) bool {
     const uri = urls.parse(url) catch return false;
