@@ -536,25 +536,26 @@ fn writeNumber(dv: *const DiffView, w: *Writer, line: ?Line, width: usize) !void
 
 fn writeUnified(dv: *const DiffView, w: *Writer, r: usize, number_width: usize) !void {
     const row = dv.rows()[r];
-    var line: [4096]u8 = undefined;
-    var lw: Writer = .fixed(&line);
-    dv.writeNumber(&lw, row.old, number_width) catch {};
-    dv.writeNumber(&lw, row.new, number_width) catch {};
+    var line: Writer.Allocating = .init(dv.arena.child_allocator);
+    defer line.deinit();
+    const lw = &line.writer;
+    try dv.writeNumber(lw, row.old, number_width);
+    try dv.writeNumber(lw, row.new, number_width);
     const s = dv.styles;
     if (!row.changed) {
-        lw.writeAll("  ") catch {};
+        try lw.writeAll("  ");
         const text = dv.old_lines[row.old.?.index];
-        dv.writeSide(&lw, 2 * r, text, &.{}, s.same, s.same) catch {};
+        try dv.writeSide(lw, 2 * r, text, &.{}, s.same, s.same);
     } else if (row.old) |old| {
-        s.removed.paint(&lw, "- ") catch {};
+        try s.removed.paint(lw, "- ");
         const text = dv.old_lines[old.index];
-        dv.writeSide(&lw, 2 * r, text, old.words, s.removed, s.removed_word) catch {};
+        try dv.writeSide(lw, 2 * r, text, old.words, s.removed, s.removed_word);
     } else if (row.new) |new| {
-        s.added.paint(&lw, "+ ") catch {};
+        try s.added.paint(lw, "+ ");
         const text = dv.new_lines[new.index];
-        dv.writeSide(&lw, 2 * r + 1, text, new.words, s.added, s.added_word) catch {};
+        try dv.writeSide(lw, 2 * r + 1, text, new.words, s.added, s.added_word);
     }
-    try dv.writeCut(w, lw.buffered(), dv.columns(), false);
+    try dv.writeCut(w, line.written(), dv.columns(), false);
 }
 
 fn writeSplit(dv: *const DiffView, w: *Writer, r: usize, number_width: usize) !void {
@@ -568,28 +569,27 @@ fn writeSplit(dv: *const DiffView, w: *Writer, r: usize, number_width: usize) !v
     for (sides, 0..) |side, i| {
         if (i == 1) try s.separator.paint(w, " │ ");
         const line, const texts, const changed, const word = side;
-        var buffer: [4096]u8 = undefined;
-        var lw: Writer = .fixed(&buffer);
-        dv.writeNumber(&lw, line, number_width) catch {};
+        var side_line: Writer.Allocating = .init(dv.arena.child_allocator);
+        defer side_line.deinit();
+        const lw = &side_line.writer;
+        try dv.writeNumber(lw, line, number_width);
         if (line) |l| {
             const style = if (row.changed) changed else s.same;
             const words_ = if (row.changed) l.words else &.{};
-            dv.writeSide(&lw, 2 * r + i, texts[l.index], words_, style, word) catch {};
+            try dv.writeSide(lw, 2 * r + i, texts[l.index], words_, style, word);
         }
-        try dv.writeCut(w, lw.buffered(), half, i == 0);
+        try dv.writeCut(w, side_line.written(), half, i == 0);
     }
 }
 
 /// Writes `styled` from `x_offset`, `width` columns of it, padded to the width when `pad`.
 fn writeCut(dv: *const DiffView, w: *Writer, styled: []const u8, width: usize, pad: bool) !void {
-    var buffer: [4096]u8 = undefined;
-    var cw: Writer = .fixed(&buffer);
-    // shortcut: a line past 4 KiB of styled text is cut short; raise the buffers for
-    // longer lines.
-    tui.width.cut(&cw, styled, dv.x_offset, dv.x_offset + width) catch {};
-    try w.writeAll(cw.buffered());
+    var cut: Writer.Allocating = .init(dv.arena.child_allocator);
+    defer cut.deinit();
+    try tui.width.cut(&cut.writer, styled, dv.x_offset, dv.x_offset + width);
+    try w.writeAll(cut.written());
     try w.writeAll(tui.ansi.reset);
-    if (pad) try w.splatByteAll(' ', width -| tui.width.of(cw.buffered()));
+    if (pad) try w.splatByteAll(' ', width -| tui.width.of(cut.written()));
 }
 
 /// `writeText` for side `item` of a row, or with the search's matches in their styles
@@ -651,6 +651,19 @@ const after =
     \\eight
     \\
 ;
+
+test "a line of any length is there to its end" {
+    const long: [6000]u8 = @splat('x');
+    var model: DiffView = try .init(testing.allocator, long ++ "a", long ++ "b");
+    model.layout = .unified;
+    model.height = 4;
+    model.width = 20;
+    model.x_offset = 5995;
+    var d: Driver = try .init(testing.allocator, model, .{});
+    defer d.deinit();
+    try d.expectFrameContains("xxxa");
+    try d.expectFrameContains("xxxb");
+}
 
 test "side by side, line numbers, and the status line" {
     var model: DiffView = try .init(testing.allocator, before, after);
