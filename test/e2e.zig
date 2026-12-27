@@ -3086,6 +3086,8 @@ const ShellCase = struct {
 /// The help of a style group's color flags, as completion describes them.
 const color_help = "Text color (0-255, #rrggbb, or a name such as red or bright-blue)\n";
 
+const cfg_layers = "default\nfile\nprofile\nenv\nflag\noverride\n";
+
 const bash_cases = [_]ShellCase{
     .{
         .words = &.{ "cfg", "" },
@@ -3112,6 +3114,13 @@ const bash_cases = [_]ShellCase{
         .stdout = "--config=seeds.toml\n--config=servers.toml\n",
     },
     .{ .words = &.{ "cfg", "--config", "=", "se" }, .stdout = "seeds.toml\nservers.toml\n" },
+    // Right after the `=`, bash replaces nothing: the candidates come without it.
+    .{ .words = &.{ "cfg", "show", "--layer", "=" }, .stdout = cfg_layers },
+    .{ .words = &.{ "cfg", "show", "--layer", "=", "f" }, .stdout = "file\nflag\n" },
+    // A `key=value` that is no flag's, and the same with spaces, where each is a word.
+    .{ .words = &.{ "cfg", "validate", "key", "=", "va" }, .stdout = "value.toml\n" },
+    .{ .words = &.{ "cfg", "validate", "key", "=" }, .stdout = "value.toml\n" },
+    .{ .words = &.{ "cfg", "validate", "key", " =", " se" }, .stdout = "seeds.toml\nservers.toml\n" },
     .{ .words = &.{ "cli", "docs", "--dir=y" }, .stdout = "--dir=yaml/\n" },
     .{
         .words = &.{ "cli", "completion", "" },

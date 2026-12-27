@@ -50,8 +50,6 @@ pub const Complete = struct {
     /// first the keys, dotted inside groups (`server.port=`), with their help from the
     /// specs `S` (`field.none` for none); after the `=`, a bool's `true` and `false` and
     /// an enum's choices.
-    // shortcut: bash splits a word at `=` only after a flag, so there `port=<TAB>` offers
-    // keys again; type a key's value by hand in bash, or teach the script to join any `=`.
     pub fn settings(comptime T: type, comptime S: type) Complete {
         const keys = comptime settingKeys(T, S, "");
         return .from(struct {

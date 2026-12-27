@@ -384,21 +384,25 @@ const bash_script =
     \\    local glob=1
     \\    [[ $- == *f* ]] && glob=0
     \\    set -f
-    \\    # bash splits `--flag=value` at the `=`; join the pieces back into one word.
+    \\    # bash splits `--flag=value` and `key=value` at the `=`; join the pieces back into one
+    \\    # word, unless the line has a space there.
     \\    local -a words=()
-    \\    local i n=0 joined=0
+    \\    local i n=0 word last="" rest=${COMP_LINE#*"${COMP_WORDS[0]}"}
     \\    for ((i = 1; i <= COMP_CWORD; i++)); do
-    \\        if [[ ${COMP_WORDS[i]} == "=" && $n -gt 0 && ${words[n-1]} == -* ]]; then
-    \\            words[n-1]+="="; joined=1
-    \\        elif ((joined)); then
-    \\            words[n-1]+=${COMP_WORDS[i]}; joined=0
+    \\        word=${COMP_WORDS[i]}
+    \\        if [[ $word == "=" || $last == "=" ]] &&
+    \\            [[ $n -gt 0 && -n $word && $rest == "$word"* ]]; then
+    \\            words[n-1]+=$word
     \\        else
-    \\            words[n]=${COMP_WORDS[i]}; n=$((n + 1))
+    \\            words[n]=$word; n=$((n + 1))
     \\        fi
+    \\        rest=${rest#*"$word"}; last=$word
     \\    done
     \\    local full=${words[n-1]}
     \\    # What bash replaces is `cur`, the end of `full`; candidates lose the rest.
     \\    local strip=${full%"$cur"}
+    \\    # Right after the `=`, that is `cur`, but what bash replaces is empty.
+    \\    [[ $cur == "=" ]] && strip=$full
     \\    # The words before `full`, without a slice: bash 3.2 (macOS's) joins a slice into one
     \\    # word when IFS has no space.
     \\    local -a before=("${words[@]}") lines found
@@ -420,13 +424,15 @@ const bash_script =
     \\                for path in "${found[@]}"; do
     \\                    # Behind a prefix, bash cannot tell a directory: mark it here.
     \\                    [[ -n $prefix && -d $path ]] && path+=/
-    \\                    COMPREPLY+=("${prefix#"$strip"}$path")
+    \\                    path=$prefix$path
+    \\                    COMPREPLY+=("${path#"$strip"}")
     \\                done
     \\                ;;
     \\            *) line=${line%%$'\t'*}; COMPREPLY+=("${line#"$strip"}") ;;
     \\        esac
     \\    done
-    \\    if [[ -n $prefix ]]; then
+    \\    # No space after a `key=`: its value comes next.
+    \\    if [[ -n $prefix || ${COMPREPLY[0]-} == *= ]]; then
     \\        compopt -o nospace 2>/dev/null
     \\    elif ((paths)); then
     \\        compopt -o filenames 2>/dev/null
