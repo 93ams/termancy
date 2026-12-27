@@ -442,6 +442,8 @@ test "ownerFromPath: managers with a directory for each package" {
 }
 
 test "the databases of dpkg, pacman, and apk; the quick look sees packages named like the file" {
+    // Their names have a colon, which Windows has for something else.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var t: TestRoot = try .init(&.{
         .{ "var/lib/dpkg/info/app:amd64.list", "/.\n/usr\n/usr/bin\n/usr/bin/app\n" },
         .{ "var/lib/dpkg/info/tools.list", "/usr/bin/apple\n/bin/old\n/usr/bin/tool" },

@@ -167,7 +167,9 @@ fn environFor(
     try map.put("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
     try map.put("OTEL_TRACES_EXPORTER", "otlp");
     // Some HTTP clients would ask a proxy even for the loopback.
-    for ([_][]const u8{ "NO_PROXY", "no_proxy" }) |name| {
+    const names = [_][]const u8{ "NO_PROXY", "no_proxy" };
+    // Windows takes both for one.
+    for (names[0..if (builtin.os.tag == .windows) 1 else 2]) |name| {
         const hosts = map.get(name) orelse "";
         const comma = if (hosts.len > 0) "," else "";
         try map.put(name, try std.mem.concat(arena, u8, &.{ hosts, comma, "127.0.0.1" }));
@@ -224,12 +226,17 @@ test "the command's environment: the receiver over what was there, the rest kept
     const expected = [_][2][]const u8{
         .{ "PATH", "/bin" },
         .{ "NO_PROXY", "a.test,127.0.0.1" },
-        .{ "no_proxy", "127.0.0.1" },
+        // One variable to Windows, where names ignore case.
+        .{ "no_proxy", if (builtin.os.tag == .windows)
+            "a.test,127.0.0.1"
+        else
+            "127.0.0.1" },
         .{ "OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4000" },
         .{ "OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf" },
         .{ "OTEL_TRACES_EXPORTER", "otlp" },
     };
-    try testing.expectEqual(expected.len, map.count());
+    const count = expected.len - @intFromBool(builtin.os.tag == .windows);
+    try testing.expectEqual(count, map.count());
     for (expected) |pair| try testing.expectEqualStrings(pair[1], map.get(pair[0]).?);
 }
 

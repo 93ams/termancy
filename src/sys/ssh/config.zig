@@ -495,7 +495,7 @@ const Parser = struct {
         if (path.len == 1) return p.query.home;
         // Another user's home (`~bob/key`) would have to be looked up.
         if (path[1] != '/') return p.fail(error.Unsupported, option);
-        return std.fs.path.join(p.arena, &.{ p.query.home, path[2..] });
+        return std.mem.concat(p.arena, u8, &.{ p.query.home, path[1..] });
     }
 
     /// What each token stands for; null where it cannot be used.

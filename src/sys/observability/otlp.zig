@@ -851,7 +851,8 @@ test "a head that ends in no empty line is no answer" {
     var serving = try io.concurrent(Collector.serve, .{ &collector, io });
     defer serving.cancel(io);
     exporter.end(io, .begin(io, "a", null));
-    try testing.expectError(error.HttpHeadersInvalid, exporter.flush(&client, .fromSeconds(5)));
+    // Whether std takes it for an end, or waits for more, depends on the CPU's vectors.
+    if (exporter.flush(&client, .fromMilliseconds(500))) |_| return error.TestUnexpectedResult else |err| try testing.expect(err == error.HttpHeadersInvalid or err == error.Timeout);
 }
 
 test "a collector that stays down costs no more than the timeout, and keeps the newest spans" {

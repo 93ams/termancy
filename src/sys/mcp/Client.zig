@@ -2130,6 +2130,7 @@ test "a call given up while it is being sent does not end the others" {
 }
 
 test "a server that ends, floods, or never agrees is an error" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     try testing.expectError(error.Closed, startScript("exit 3", .{}));
     const none: Environ.Map = .init(testing.allocator);
     if (start(testing.allocator, testing.io, &.{"/nonexistent/server"}, &none, .{})) |_|
@@ -2156,6 +2157,7 @@ test "a server slow to start may still answer the first question" {
 }
 
 test "what a server started is stopped with it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;

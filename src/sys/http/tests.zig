@@ -1,6 +1,7 @@
 //! `Client` against a server on the loopback that does what each test tells it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -659,7 +660,7 @@ test "a POST does not go to a connection that the server may have closed" {
     _ = try f.api.send(arena, .{ .path = "/", .method = .POST });
     try testing.expectEqual(2, f.server.connections);
     // Nor right after, once it has: a POST that is lost would not be sent again.
-    if (@import("builtin").os.tag != .windows) try testing.io.sleep(.fromMilliseconds(50), .awake);
+    if (builtin.os.tag != .windows) try testing.io.sleep(.fromMilliseconds(50), .awake);
     _ = try f.api.send(arena, .{ .path = "/", .method = .POST });
     try testing.expectEqual(3, f.server.connections);
 }
@@ -722,8 +723,9 @@ test "bodies from a file, a stream, and a form of both, counted as they go" {
         try testing.expectEqual(size == null, chunked);
         try testing.expectEqualDeep(Count{ .done = 6, .total = size }, count);
     };
-    // Every byte of it went, so the connection is as good as new.
-    try testing.expectEqual(1, f.server.connections);
+    // Every byte of it went, so the connection is as good as new. (On Windows a request that
+    // cannot be sent twice gets a connection of its own: `freshConnection`.)
+    if (builtin.os.tag != .windows) try testing.expectEqual(1, f.server.connections);
 
     _ = try f.api.send(arena, .{ .path = "/", .method = .POST, .body = try .multipart(
         arena,
@@ -1034,7 +1036,9 @@ test "a head that ends in no empty line is no answer" {
     }.answer);
     defer f.deinit();
     f.api.retry.attempts = 1;
-    try testing.expectError(error.RequestFailed, f.api.send(arena, .{ .path = "/" }));
+    f.api.timeout = .fromMilliseconds(500);
+    // Whether std takes it for an end, or waits for more, depends on the CPU's vectors.
+    if (f.api.send(arena, .{ .path = "/" })) |_| return error.TestUnexpectedResult else |err| try testing.expect(err == error.RequestFailed or err == error.Timeout);
 }
 
 test "a call can be canceled, between attempts too" {
