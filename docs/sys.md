@@ -110,9 +110,10 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 | | |
 |---|---|
 | `keys` | public keys, fingerprints, `authorized_keys`; Ed25519, ECDSA, and RSA signatures checked; Ed25519 keys made and kept in OpenSSH's format, under a passphrase or not (`KeyPair`), and ECDSA (P-256, P-384) and RSA ones read from it to log in with (`PrivateKey`; RSA signs with SHA-2 only); `ssh-keygen -Y` signatures made and checked |
-| `Server` | logins by key, password, or OpenSSH user certificate from a trusted CA, terminals, resizes, signals, exit statuses, opt-in `ssh -L` and `ssh -R` forwarding, opt-in agent forwarding (`ssh -A`, a socket per connection for the handler), an opt-in SFTP subsystem; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange; re-keys when either side asks, and itself after 1 GiB or an hour under one key (`Config.rekey`) |
-| `Client` | host keys and host certificates checked against `known_hosts`; logins with keys and user certificates from files or the ssh-agent, answers to the server's questions (`Config.interactive`: `keyboard-interactive`, as for two-factor codes), passwords, or several of these where the server wants several; commands and terminals, `ssh -L` (`forwardLocal`) and `ssh -R` (`forwardRemote`), with `Config.forward_failure` told of connections that fail, `wait` for the end of the connection, and `hangUp` to end it whatever waits on it, the agent forwarded on request; `connectThrough` reaches a server through another client, as `ssh -J` (no local port is opened), and `connectCommand` through a program, as a `ProxyCommand`; re-keys as `Server` does |
+| `Server` | logins by key, password, or OpenSSH user certificate from a trusted CA, terminals, resizes, signals, exit statuses, opt-in `ssh -L`, `-D`, and `-R` forwarding (at most `Config.max_channels` connections, 64, and 8 sessions), opt-in agent forwarding (`ssh -A`, a socket per connection for the handler), an opt-in SFTP subsystem; ML-KEM hybrid post-quantum key exchange, ChaCha20-Poly1305 and AES-GCM, strict key exchange; re-keys when either side asks, and itself after 1 GiB or an hour under one key (`Config.rekey`) |
+| `Client` | host keys and host certificates checked against `known_hosts`; logins with keys and user certificates from files or the ssh-agent, answers to the server's questions (`Config.interactive`: `keyboard-interactive`, as for two-factor codes), passwords, or several of these where the server wants several; commands and terminals, `ssh -L` (`forwardLocal`), `ssh -D` (`forwardDynamic`: a SOCKS 5, 4, and 4a proxy without authentication, names resolved by the server), and `ssh -R` (`forwardRemote`), at most `Config.max_channels` (64) at once, each holding some 3 MiB at worst and none in the way of another, with `Config.forward_failure` told of connections that fail, `wait` for the end of the connection, and `hangUp` to end it whatever waits on it, the agent forwarded on request; `connectThrough` reaches a server through another client, as `ssh -J` (no local port is opened), and `connectCommand` through a program, as a `ProxyCommand`; re-keys as `Server` does |
 | `Agent` | ssh-agent at `$SSH_AUTH_SOCK` |
+| `forwarding`, `socks` | what `-L`, `-R`, and `-D` take, parsed; the proxy's side of SOCKS |
 | `known_hosts` | which keys are whose: hashed names, wildcards, `@revoked`, and `@cert-authority`, whose certificates pass for the hosts named in them whole (an empty list of names is refused, where OpenSSH 10.0 takes it for any); several files at once (`Verifier.more_paths`) |
 | `config` | OpenSSH's `~/.ssh/config` for one host (`resolve`), or it and its jump hosts in the order to connect (`route`), checked against `ssh -G`. The caller names the file; nothing else is read but its `Include`s, and nothing in it is run: a `ProxyCommand` is returned with its tokens put in (`Host.proxy_command`), `error.UnsafeName` if a host or user name in it holds what a shell could run. A `CanonicalizeHostname` or `Match exec` (and other criteria not evaluated) that applies to the host is `error.Unsupported`, with the file and line; other options not followed are in `Host.ignored` |
 | `certificate` | OpenSSH certificates of Ed25519, ECDSA, and RSA keys. Users': CA signature, principals, validity, `force-command`, `source-address`; other critical options refused; the `permit-*` extensions for agent and port forwarding and terminals, which `Server` enforces. Hosts' (`checkHost`): the same but for names, and no critical option |
@@ -134,14 +135,44 @@ network.
 
 | | |
 |---|---|
-| `http.Client` | on your `std.http.Client`, which may go through a `sys.Proxy`: `json` (the answer as a Zig type), `send` (any 2xx answer), `fetch` (any answer), `pages` (`Link: rel="next"`), `open` (the body as it arrives, any bytes), `events` (server-sent events). Bearer tokens, renewed once on a 401, basic, and keys in a header or the query; they stay with the scheme, host, and port of `base_url`, whatever it redirects to, and never go over plain http except to this machine. Retries of what is safe to repeat, honoring `Retry-After` and rate limit headers; a timeout per attempt; `failure` says what went wrong, in the server's words and without a secret |
+| `http.Client` | on your `std.http.Client`, which may go through a `sys.Proxy`: `json` (the answer as a Zig type), `send` (any 2xx answer), `fetch` (any answer), `pages` (`Link: rel="next"`), `open` (the body as it arrives, any bytes), `events` (server-sent events). Bearer tokens, renewed once on a 401, basic, and keys in a header or the query; they stay with the scheme, host, and port of `base_url`, whatever it redirects to, and never go over plain http except to this machine. Retries of what is safe to repeat, honoring `Retry-After` and rate limit headers; a timeout per attempt, which a body or an answer that moves does not use up; `failure` says what went wrong, in the server's words and without a secret |
 | `http.path`, `query`, `joined` | `path(arena, "/shops/{shop}", .{ .shop = s })` and `query(arena, .{ .page = 2, .tag = tags })`, escaped; a value that would be another path (empty, `.`, `..`) is refused, and a field that is null is left out |
 | `http.expand` | a path template known only at run time: `expand(arena, "/v1/{+name}", params)`, where `{+name}` may hold several segments; escaped and refused as by `path` |
-| `http.Body` | `.json`, `.form`, `.multipart`, or any bytes with their type |
+| `http.Body` | `.json`, `.form`, `.multipart`, or any bytes with their type; `.file` and `.stream`, and parts of a form made with `Body.Piece`, are read as they are sent ([below](#large-bodies)) |
 | `http.Response` | status, headers, body; `json`, `link`, `rateLimit` (`RateLimit`, `X-RateLimit-*`). `Failure` reads problem+json (RFC 9457), OAuth's errors, and the common shapes of `message`, `error`, and `errors` |
 | `http.Revalidation` | `.cache = .in(cache)`: answers with an `ETag` or `Last-Modified` kept in a `sys.Cache` and asked for again conditionally, apart for each user |
 | `http.Trace` | `.trace = .to(ctx.err)`: requests and answers as they go, for a `--debug-http`, with credentials and what is named like one redacted |
 | `http.sse` | the parser of server-sent events alone, as the WHATWG has it: pieces of any size in, events out |
+
+### Large bodies
+
+```zig
+const file = try dir.openFile(io, "disk.img", .{});
+defer file.close(io);
+_ = try api.send(arena, .{
+    .method = .PUT,
+    .path = "/images/7",
+    .body = try .file(arena, io, file, "application/octet-stream"),
+    .progress = .{ .report = report }, // (context, done, total)
+});
+// Any reader: of a known length, or null for one sent in chunks.
+const body: sys.http.Body = try .stream(arena, &reader, null, "text/plain");
+// A file within a form.
+const form: sys.http.Body = try .multipart(arena, io, &.{
+    .{ .name = "f", .filename = "disk.img", .piece = try .from(arena, io, file) },
+});
+```
+
+- A body takes 64 KiB of memory, however long it is.
+- A file is read from its start, and again for a retry, a renewed token, or a
+  307 or 308. A stream that was read from cannot be: the failure is reported, and a redirect is
+  `error.BodyFailed`. So is a file that got shorter or a stream that ends too soon, and the
+  request with it; of a file that grew, the length announced is sent.
+- From 1 MiB on, or without a length, the server is asked first (`Expect: 100-continue`) and
+  has a second to refuse, or to want another token, before anything is read. An `expect` header
+  of your own turns that off.
+- An answer that comes before the body is through is heard at once: the rest is not sent if it
+  is a refusal, and goes on beside the answer if it is not.
 
 ## MCP
 
@@ -224,13 +255,14 @@ const log = try result.as(Log, arena); // or result.content, result.structured, 
 | | |
 |---|---|
 | `version` | semver |
-| `update` | release lookup (`latest`) with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, signed patches from the running version with a fallback to the whole asset, atomic swap with rollback |
+| `package_owner` | `find`: the package manager an executable belongs to, and the command that updates it: Homebrew, Nix, Snap, and Scoop by its path; dpkg, rpm, pacman, and apk by a file `packages` put beside it or by their databases ([below](#executables-of-a-package-manager)) |
+| `update` | release lookup (`latest`) with or without pre-releases, SHA-256 and Ed25519 verification, bare, `.tar.gz`, or `.zip` assets, signed patches from the running version with a fallback to the whole asset, atomic swap with rollback; not over a package manager's file, unless `Options.replace_packaged` |
 | `delta` | binary patches between versions of a file: rsync-style block matching grown bsdiff-style, gzip; `apply` checks the old and new files' hashes and bounds every copy |
 | `manifests` | Homebrew, Scoop, winget, PKGBUILD, Debian control |
-| `packages` | `.deb` and `.rpm` files from an executable already built: `packages.deb(gpa, package, .{ .arch, .files, .depends, .mtime })`, `packages.rpm`, `packages.archOf` ([below](#deb-and-rpm-packages)) |
+| `packages` | `.deb` and `.rpm` files from an executable already built: `packages.deb(gpa, package, .{ .arch, .files, .depends, .update_command, .mtime })`, `packages.rpm`, `packages.archOf` ([below](#deb-and-rpm-packages)) |
 | `sbom` | `sbom.write(writer, .{ .name, .version, .dependencies, .files })`: a CycloneDX 1.6 bill of materials |
 | `remote` | a file over HTTP with an ETag cache that serves the last copy offline |
-| `update_notice` | "brew 1.3.0 is available" on standard error after a command: a lookup at most once per `interval` (a day), concurrent with the command and never waited for, its result cached in the state directory for the next run; only at a terminal, never in CI, off with `<APP>_NO_UPDATE_NOTICE` or `NO_UPDATE_NOTIFIER` ([cookbook](cookbook.md#telling-users-a-new-version-is-out)) |
+| `update_notice` | "brew 1.3.0 is available" on standard error after a command: a lookup at most once per `interval` (a day), concurrent with the command and never waited for, its result cached in the state directory for the next run; the package's own command in place of `command` when a package manager owns the executable; only at a terminal, never in CI, off with `<APP>_NO_UPDATE_NOTICE` or `NO_UPDATE_NOTIFIER` ([cookbook](cookbook.md#telling-users-a-new-version-is-out)) |
 | `download` | `sys.download(client, url, dir, path, .{ .sha256, .progress, .@"resume", .retries, .timeout, .max_size })`: a URL to `<path>.part`, renamed into place once whole and matching its SHA-256; resumed with `Range` and `If-Range` (a strong `ETag` or `Last-Modified`, kept in `<path>.part.meta`) after a dropped connection or an earlier run, from zero when the file changed; retried with doubling backoff on network errors, timeouts, and 5xx, waiting out a 5xx's `Retry-After` up to a minute; progress through a callback (`term.live` can draw it). `update` and `remote` make their requests through it |
 | `Proxy` | `proxy.init(gpa, io, environ)`, then `proxy.io()` for a `std.http.Client`: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY` (domains, addresses, `10.0.0.0/8`, `:port`, `*`) as curl reads them. https in a `CONNECT` tunnel with its own TLS, http forwarded, credentials sent to the proxy only, `NO_PROXY` asked for each redirect, loopback hosts always direct. A refused or broken tunnel is an error (`proxy.failure()` says why), never a direct or unencrypted request; proxies other than `http://` are refused ([cookbook](cookbook.md#going-through-an-http-proxy)) |
 
@@ -244,15 +276,37 @@ const log = try result.as(Log, arena); // or result.content, result.structured, 
 | zsh completion | `/usr/share/zsh/vendor-completions/` | `/usr/share/zsh/site-functions/` |
 | licenses | in full in `/usr/share/doc/<name>/copyright` | `/usr/share/licenses/<name>/` |
 | systemd units | `/usr/lib/systemd/system/` | the same |
+| whose it is, and what updates it | `/usr/share/<name>/package` | the same |
 
 - **Versions:** `1.0.0-rc.1` becomes `1.0.0~rc.1`, which both sort before `1.0.0`.
 - **Dependencies** are what you give (`libc6 >= 2.36`), in the distribution's words; none are
   guessed. A static executable (`-Dtarget=x86_64-linux-musl`) needs none.
 - **Units** are installed, not enabled. An upgrade restarts those that run, a removal stops and
   disables them.
+- **Updates:** without `.update_command`, `sys.update` and `sys.update_notice` name `apt install
+  --only-upgrade <name>` or `dnf upgrade <name>`, which are right for a package from a
+  repository. Give the command that is right for yours (`--update-command` of `termancy release
+  package`), such as the `curl` line that fetches the next file.
 - **Reproducible:** entries are sorted, owned by root, and dated `mtime` (`$SOURCE_DATE_EPOCH` for
   `termancy release package`). Compression is gzip, the one `std` writes.
 - **Not signed inside.** apt and dnf install a local file all the same; plain `rpm -i` of rpm 6
   wants `--nosignature`. Repositories, and their signatures, are up to you.
 - lintian and rpmlint still remark on what a program outside a distribution lacks (a changelog,
   an extended description) and on a static or unstripped executable.
+
+### Executables of a package manager
+
+`update.apply` refuses to replace one with `error.PackageManaged`, before it downloads anything,
+and `package_owner.find` says whose it is:
+
+- by the path, links followed: `Cellar/<formula>/`, `/nix/store/`, `/snap/<name>/`,
+  `scoop\apps\<name>\`;
+- in `/usr` (without `/usr/local`), `/opt`, `/bin`, `/sbin`, and `/lib`: by the file that
+  `packages` puts beside it, then by the databases of dpkg, pacman, and apk, which are text, or by
+  `rpm -qf`. A file there that nobody owns is replaced;
+- when a database is there and cannot be asked, `error.OwnerUnknown`: nothing is replaced then
+  either.
+
+An executable in `~/.local/bin` or `/usr/local/bin` is nobody's, and updates itself. The notice
+asks only when it has a line to print, and runs nothing: where only `rpm` could tell, it names your
+`command`. winget and Chocolatey are not known.

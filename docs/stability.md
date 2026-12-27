@@ -44,12 +44,13 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
-  (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`,
+  (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.package_owner`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
-  `connectCommand`, `forwardRemote`, `ForwardFailure`, `wait`,
-  `hangUp`, `Interactive`, and the fields of `Config` for keys and
-  certificates, `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`,
-  `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and `more_paths`,
+  `connectCommand`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
+  `Interactive`, `max_channels`, and the fields of `Config` for keys and certificates,
+  `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`, `sys.ssh.forwarding`,
+  `sys.ssh.socks`, `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and
+  `more_paths`,
   `sys.ctap.register`, `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
   `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
   and a `sys.watch` path that names a directory's contents (`"src/."`).

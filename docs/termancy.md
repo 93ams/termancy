@@ -428,10 +428,10 @@ status 1. `--timeout` is a minute unless you say. `sys.mcp.Client` is
 | command | |
 |---|---|
 | `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
-| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L` and `-R` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
+| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
 | `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
-| `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys.md#deb-and-rpm-packages)) |
+| `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`, `--update-command`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys.md#deb-and-rpm-packages)) |
 | `release sbom` (`--sums`, `--license`) | a CycloneDX 1.6 bill of materials from `build.zig.zon` and `SHA256SUMS` |
 
 ### Forwarding ports
@@ -440,27 +440,37 @@ status 1. `--timeout` is a minute unless you say. `sys.mcp.Client` is
 termancy ssh run -L 5432:localhost:5432 ann@db.example.com            # until Ctrl-C, as ssh -N
 termancy ssh run -L 5432:db:5432 ann@bastion -- 'pg_isready -p 5432'  # while a command runs
 termancy ssh run -R 0:localhost:8080 ann@example.com                  # says which port it got
+termancy ssh run -D 1080 ann@bastion                                  # a SOCKS proxy
+curl --proxy socks5h://localhost:1080 http://intranet/                # through it
 ```
 
-`[bind:]port:host:hostport`, IPv6 addresses in brackets, each flag as often as wanted. What
-listens does so on the loopback unless a bind address is given (`*` or nothing before the first
-`:` for every address); for `-R`, the server's `GatewayPorts` has the last word. Other than `ssh`:
+`[bind:]port:host:hostport`, for `-D` `[bind:]port`, IPv6 addresses in brackets, each flag as often
+as wanted. What listens does so on the loopback unless a bind address is given (`*` or nothing
+before the first `:` for every address); for `-R`, the server's `GatewayPorts` has the last word.
+
+`-D` is a SOCKS proxy (versions 5, 4, and 4a) for programs that take one, a browser say: each
+connection goes from the server to where the program asks. With names left to the proxy, as
+`socks5h://` tells curl to, it is the server that resolves them. It asks for no password, so
+whoever reaches the port reaches what the server does: think before binding it to `*`.
+
+Other than `ssh`:
 
 - A port that cannot be had, here or there, is an error (status 1), as with
   `ExitOnForwardFailure=yes`.
-- `-L` listens on 127.0.0.1 and not on ::1 as well, `*` is every IPv4 address, and port 0 has the
-  system choose, as for `-R`.
+- `-L` and `-D` listen on 127.0.0.1 and not on ::1 as well, `*` is every IPv4 address, and port 0
+  has the system choose, as for `-R`.
 - Without a command, Ctrl-C ends it with status 130, and a lost connection with 255. With one,
   connections still open are cut when it ends; `ssh` waits for them.
-- At most 8 are open at once, the command's included; the next is refused, with a warning.
-- No Unix sockets, no SOCKS (`-D`, or `-R` with a port alone), and `-F` does not follow the
-  configuration's `LocalForward` and `RemoteForward`.
+- At most 64 are open at once (`--max-channels`), the command's included; the next is refused,
+  with a warning. One that nobody reads from holds some 3 MiB and does not slow the others.
+- No Unix sockets, no proxy on the server's side (`-R` with a port alone), and `-F` does not
+  follow the configuration's `LocalForward`, `RemoteForward`, and `DynamicForward`.
 
 ## System
 
 | command | |
 |---|---|
-| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one). At a terminal, termancy says after a command when a newer release is out, from a lookup made at most once a day while a command runs; `update.notice = false` in its config.toml, `TERMANCY_NO_UPDATE_NOTICE=1`, or `NO_UPDATE_NOTIFIER=1` turns that off. `update`, `md`, and `cfg` with a URL go through the proxy `HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` names (`http://` ones only), except to hosts in `NO_PROXY`, as curl does; a proxy that refuses is an error, never gone around |
+| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one). `update` leaves an executable that apt, dnf, brew, or another package manager installed alone, and says what updates it ([how it knows](sys.md#executables-of-a-package-manager)); `--force` replaces it all the same. At a terminal, termancy says after a command when a newer release is out, from a lookup made at most once a day while a command runs; `update.notice = false` in its config.toml, `TERMANCY_NO_UPDATE_NOTICE=1`, or `NO_UPDATE_NOTIFIER=1` turns that off. `update`, `md`, and `cfg` with a URL go through the proxy `HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` names (`http://` ones only), except to hosts in `NO_PROXY`, as curl does; a proxy that refuses is an error, never gone around |
 | `install` (`--dir`, `--no-path`, `--completions`, `--man`), `uninstall` | copy termancy into `~/.local/bin` (`%LOCALAPPDATA%\Programs\termancy` on Windows) with its completion script and man pages, say how to put it on `PATH` (and at a terminal offer to add the line to the shell's startup file), and take back exactly what was recorded |
 | `service install -- args...`, `show`, `status`, `start`, `stop`, `uninstall` | termancy as a per-user background service: a systemd user unit, a launchd agent, or a Windows logon task, with a log in the state directory and a restart policy |
 | `service schedule <when> --name <name> -- command...` | any command at times (`every 15m`, `every 6h`, `03:00`, `mon-fri 09:30`), with a systemd timer, launchd, or Task Scheduler ([how they differ](sys.md#schedules)); `--dry-run` prints the definition; `service status --name <name>` says when it last ran and runs next, `start` runs it now |

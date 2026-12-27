@@ -238,6 +238,8 @@ pub fn main(init: std.process.Init) u8 {
   day old (`interval`); a command that ends first cancels it;
 - the line shows what an earlier lookup found, cached in `update-check` in the app's state
   directory;
+- where a package manager owns the executable, the line names its command (`apt install
+  --only-upgrade brew`) in place of `command`, as `sys.update` would refuse to replace it;
 - nothing runs off a terminal, in CI, or with `BREW_NO_UPDATE_NOTICE` or
   `NO_UPDATE_NOTIFIER` set; give users a config setting too, as `termancy` does
   (`update.notice = false`).

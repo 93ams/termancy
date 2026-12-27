@@ -43,7 +43,7 @@ curl -fLO $base/termancy-amd64.deb && sudo apt install ./termancy-amd64.deb    #
 curl -fLO $base/termancy-x86_64.rpm && sudo dnf install ./termancy-x86_64.rpm  # or aarch64
 ```
 
-Update those the same way: `termancy update` would replace a file the package manager owns.
+Update those the same way: `termancy update` leaves them to the package manager, and says so.
 `gh attestation verify termancy-amd64.deb --repo 93ams/termancy` checks that the release workflow
 built a file, from this repository; `termancy.cdx.json` is the bill of materials (CycloneDX).
 
