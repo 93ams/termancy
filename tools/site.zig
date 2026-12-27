@@ -623,7 +623,7 @@ const stylesheet =
     \\  padding: .75rem; overflow-x: auto; line-height: 1.4;
     \\}
     \\.copy { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
-    \\.copy code { overflow-x: auto; }
+    \\.copy code { white-space: pre-wrap; }
     \\.copy button {
     \\  font: inherit; font-size: .8rem; color: var(--fg); background: var(--bg);
     \\  border: 1px solid var(--line); border-radius: 4px; padding: .15rem .5rem; cursor: pointer;
