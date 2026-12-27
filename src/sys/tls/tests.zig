@@ -219,6 +219,16 @@ const versions: Extension = .{ 43, &.{ 2, 3, 4 } };
 const groups: Extension = .{ 10, &.{ 0, 4, 0, 23, 0, 29 } };
 const signatures: Extension = .{ 13, &.{ 0, 4, 4, 3, 8, 4 } };
 const share: Extension = .{ 51, &([_]u8{ 0, 36, 0, 29, 0, 32, 9 } ++ @as([31]u8, @splat(0))) };
+const hybrid: Extension = .{ 10, &.{ 0, 4, 0, 29, 0x11, 0xec } };
+
+/// `len` bytes for X25519MLKEM768.
+fn hybridShare(comptime len: u16, comptime byte: u8) Extension {
+    const all = comptime all: {
+        const entry = [_]u8{ 0x11, 0xec } ++ tls.int(u16, len) ++ @as([len]u8, @splat(byte));
+        break :all tls.int(u16, entry.len) ++ entry;
+    };
+    return .{ 51, &all };
+}
 const no_share: Extension = .{ 51, &.{ 0, 0 } };
 
 /// A ClientHello in a record of its own.
@@ -269,6 +279,12 @@ test "what is refused, and that the client is told" {
     std.mem.writeInt(u16, trailing[3..5], @intCast(good.len - 4), .big);
     var long_session = try arena.dupe(u8, good);
     long_session[43] = 33;
+    // A good key of ML-KEM's before an X25519 of zeros.
+    const MlKem768 = std.crypto.kem.ml_kem.MLKem768;
+    const zero_point = try std.mem.concat(arena, u8, &.{
+        &tls.int(u16, 1220),                                 &.{ 0x11, 0xec },        &tls.int(u16, 1216),
+        &MlKem768.KeyPair.generate(io).public_key.toBytes(), &@as([32]u8, @splat(0)),
+    });
     const cases = [_]struct { []const u8, anyerror, ?u8 }{
         .{ "", error.TlsConnectionTruncated, null },
         .{ "GET / HTTP/1.1\r\n\r\n", error.NotTls, null },
@@ -285,8 +301,13 @@ test "what is refused, and that the client is told" {
         .{ try helloOf(arena, &.{ versions, versions, groups, signatures, share }), error.TlsIllegalParameter, 47 },
         .{ try helloOf(arena, &.{ versions, .{ 10, &.{ 0, 2, 0, 23 } }, signatures, no_share }), error.TlsNothingInCommon, 40 },
         .{ try helloOf(arena, &.{ versions, groups, .{ 13, &.{ 0, 2, 8, 4 } }, share }), error.TlsNothingInCommon, 40 },
+        // A key that is none, one that is too short, and two for one group.
+        .{ try helloOf(arena, &.{ versions, hybrid, signatures, hybridShare(1216, 0xff) }), error.TlsIllegalParameter, 47 },
+        .{ try helloOf(arena, &.{ versions, hybrid, signatures, hybridShare(1215, 1) }), error.TlsIllegalParameter, 47 },
+        .{ try helloOf(arena, &.{ versions, groups, signatures, .{ 51, &(.{ 0, 72 } ++ share[1][2..].* ++ share[1][2..].*) } }), error.TlsIllegalParameter, 47 },
         // All zeros: the secret would be known to everyone.
         .{ try helloOf(arena, &.{ versions, groups, signatures, .{ 51, &([_]u8{ 0, 36, 0, 29, 0, 32 } ++ @as([32]u8, @splat(0))) } }), error.TlsIllegalParameter, 47 },
+        .{ try helloOf(arena, &.{ versions, hybrid, signatures, .{ 51, zero_point } }), error.TlsIllegalParameter, 47 },
     };
     for (cases, 0..) |case, i| {
         errdefer std.debug.print("case {d}\n", .{i});
@@ -320,6 +341,42 @@ test "two connections with the same hello have nothing in common" {
     try testing.expect(!std.mem.eql(u8, a[11..43], b[11..43]));
     const end = 5 + std.mem.readInt(u16, a[3..5], .big);
     try testing.expect(!std.mem.eql(u8, a[end - 32 .. end], b[end - 32 .. end]));
+}
+
+test "OpenSSL agrees on the best group that both have" {
+    const listed = std.process.run(testing.allocator, io, .{
+        .argv = &.{ "openssl", "list", "-kem-algorithms" },
+    }) catch return error.SkipZigTest;
+    defer testing.allocator.free(listed.stdout);
+    defer testing.allocator.free(listed.stderr);
+    if (std.mem.find(u8, listed.stdout, "X25519MLKEM768") == null) return error.SkipZigTest;
+    var identity: Identity = try .parse(testing.allocator, files[0][0], files[0][1]);
+    defer identity.deinit();
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    var buffer: [32]u8 = undefined;
+    const port = listener.socket.address.getPort();
+    const address = try std.fmt.bufPrint(&buffer, "127.0.0.1:{d}", .{port});
+    for ([_][2][]const u8{
+        .{ "X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768\n" },
+        .{ "X25519", "Peer Temp Key: X25519," },
+        // `*` marks what it sends a share of: asked again, for the better one.
+        .{ "*X25519:X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768\n" },
+        .{ "*P-256:X25519", "Peer Temp Key: X25519," },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var client = try io.concurrent(std.process.run, .{ testing.allocator, io, std.process.RunOptions{
+            .argv = &.{ "openssl", "s_client", "-connect", address, "-groups", case[0] },
+        } });
+        defer if (client.cancel(io)) |got| {
+            testing.allocator.free(got.stdout);
+            testing.allocator.free(got.stderr);
+        } else |_| {};
+        try echo(try listener.accept(io), &identity);
+        const said = (try client.await(io)).stdout;
+        errdefer std.debug.print("{s}\n", .{said});
+        try testing.expect(std.mem.find(u8, said, case[1]) != null);
+    }
 }
 
 test "a client that guessed another group is asked again" {

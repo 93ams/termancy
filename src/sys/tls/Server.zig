@@ -1,10 +1,12 @@
 //! The server's side of TLS 1.3 (RFC 8446), which every browser since 2018 and curl speak: an
 //! encrypted `reader` and `writer` over another pair, as std's client is.
 //!
-//! It takes X25519 and the three common suites, and has the client ask again (HelloRetryRequest)
-//! when it guessed another group. Left out, for being weaker or for want of a need: TLS 1.2,
-//! resumption and early data (so there are no tickets to keep secret), client certificates, and
-//! ALPN. A certificate is not chosen by name: there is one.
+//! It takes X25519MLKEM768, which keeps what is said now from a quantum computer later, and X25519
+//! from clients without it, with the three common suites, and has the client ask again
+//! (HelloRetryRequest) when it guessed another group than the better one of the two. Left out, for
+//! being weaker or for want of a need: TLS 1.2, resumption and early data (so there are no tickets
+//! to keep secret), client certificates, and ALPN. A certificate is not chosen by name: there is
+//! one.
 //!
 //! One task may read while another writes, as a WebSocket's do: reading never writes. That is
 //! why what goes wrong is told to the client (an alert) during the handshake only, and why the
@@ -18,6 +20,7 @@ const Io = std.Io;
 const Reader = Io.Reader;
 const Writer = Io.Writer;
 const X25519 = std.crypto.dh.X25519;
+const MlKem768 = std.crypto.kem.ml_kem.MLKem768;
 const Suite = record.Suite;
 const Keys = record.Keys;
 const hkdfExpandLabel = tls.hkdfExpandLabel;
@@ -71,7 +74,7 @@ pub const Error = error{
     NotTls,
     /// The client speaks TLS 1.2 or older only.
     TlsVersionTooOld,
-    /// The client takes none of the suites, or not X25519, or no signature of the certificate's
+    /// The client takes none of the suites, or neither group, or no signature of the certificate's
     /// key.
     TlsNothingInCommon,
     TlsAlert,
@@ -157,8 +160,14 @@ const Offer = struct {
     suites: []const u8,
     signatures: []const u8 = "",
     is_1_3: bool = false,
-    takes_x25519: bool = false,
-    x25519: ?[32]u8 = null,
+    groups: std.EnumSet(Group) = .empty,
+    shares: std.EnumArray(Group, ?[]const u8) = .initFill(null),
+
+    /// The best that both take, whether its share came along or not.
+    fn group(offer: *const Offer) ?Group {
+        for (std.enums.values(Group)) |one| if (offer.groups.contains(one)) return one;
+        return null;
+    }
 
     /// `message` is a whole one, its header included.
     fn parse(message: []const u8) Error!Offer {
@@ -195,14 +204,16 @@ const Offer = struct {
                     if (try values.int(u16) == 0x0304) offer.is_1_3 = true;
                 },
                 .supported_groups => while (values.rest.len > 0) {
-                    if (try values.int(u16) == x25519) offer.takes_x25519 = true;
+                    const one = std.enums.fromInt(Group, try values.int(u16)) orelse continue;
+                    offer.groups.insert(one);
                 },
                 .key_share => while (values.rest.len > 0) {
-                    const group = try values.int(u16);
+                    const number = try values.int(u16);
                     const share = try values.list(u16);
-                    if (group != x25519) continue;
-                    if (share.len != 32 or offer.x25519 != null) return error.TlsIllegalParameter;
-                    offer.x25519 = share[0..32].*;
+                    const one = std.enums.fromInt(Group, number) orelse continue;
+                    if (share.len != one.shareLength() or offer.shares.get(one) != null)
+                        return error.TlsIllegalParameter;
+                    offer.shares.set(one, share);
                 },
             }
         }
@@ -231,7 +242,65 @@ const Offer = struct {
     }
 };
 
-const x25519 = @backingInt(tls.NamedGroup.x25519);
+/// The key exchanges, the best first.
+const Group = enum(u16) {
+    /// draft-ietf-tls-ecdhe-mlkem: ML-KEM's half before X25519's, in the shares and the secret.
+    x25519_ml_kem768 = @backingInt(tls.NamedGroup.x25519_ml_kem768),
+    x25519 = @backingInt(tls.NamedGroup.x25519),
+
+    /// The client's.
+    fn shareLength(group: Group) usize {
+        return switch (group) {
+            .x25519_ml_kem768 => MlKem768.PublicKey.encoded_length + X25519.public_length,
+            .x25519 => X25519.public_length,
+        };
+    }
+
+    const Agreed = struct {
+        share_buffer: [max_share]u8,
+        share_len: usize,
+        secret_buffer: [MlKem768.shared_length + X25519.shared_length]u8,
+        secret_len: usize,
+
+        const max_share = MlKem768.ciphertext_length + X25519.public_length;
+
+        fn share(a: *const Agreed) []const u8 {
+            return a.share_buffer[0..a.share_len];
+        }
+
+        fn secret(a: *const Agreed) []const u8 {
+            return a.secret_buffer[0..a.secret_len];
+        }
+    };
+
+    /// The answer to the client's share, `theirs`, and the secret both then have. Wipe it.
+    fn agree(group: Group, io: Io, theirs: []const u8) error{TlsIllegalParameter}!Agreed {
+        var a: Agreed = undefined;
+        errdefer std.crypto.secureZero(u8, &a.secret_buffer);
+        var share: Writer = .fixed(&a.share_buffer);
+        var secret: Writer = .fixed(&a.secret_buffer);
+        const point = theirs[theirs.len - X25519.public_length ..][0..X25519.public_length];
+        if (group == .x25519_ml_kem768) {
+            const key = MlKem768.PublicKey.fromBytes(
+                theirs[0..MlKem768.PublicKey.encoded_length],
+            ) catch return error.TlsIllegalParameter;
+            var sealed = key.encaps(io);
+            defer std.crypto.secureZero(u8, &sealed.shared_secret);
+            share.writeAll(&sealed.ciphertext) catch unreachable;
+            secret.writeAll(&sealed.shared_secret) catch unreachable;
+        }
+        // Random, and new for each connection: whoever could guess the pair, could read all of it.
+        var pair: X25519.KeyPair = .generate(io);
+        defer std.crypto.secureZero(u8, &pair.secret_key);
+        var x = X25519.scalarmult(pair.secret_key, point.*) catch return error.TlsIllegalParameter;
+        defer std.crypto.secureZero(u8, &x);
+        share.writeAll(&pair.public_key) catch unreachable;
+        secret.writeAll(&x) catch unreachable;
+        a.share_len = share.end;
+        a.secret_len = secret.end;
+        return a;
+    }
+};
 
 const Cursor = struct {
     rest: []const u8,
@@ -310,44 +379,42 @@ fn shakeWith(
     const h_len = Hash.digest_length;
     var transcript: Hash = .init(.{});
     var offer = first;
-    var small: [128]u8 = undefined;
-    if (offer.x25519 == null) {
-        if (!offer.takes_x25519) return error.TlsNothingInCommon;
+    var small: [max_server_hello]u8 = undefined;
+    const group = offer.group() orelse return error.TlsNothingInCommon;
+    const is_retry = offer.shares.get(group) == null;
+    if (is_retry) {
         // In the transcript, a hash stands for the first hello.
         var digest: [h_len]u8 = undefined;
         Hash.hash(first_hello, &digest, .{});
         transcript.update(&.{ @backingInt(tls.HandshakeType.message_hash), 0, 0, h_len });
         transcript.update(&digest);
-        const retry = serverHello(&small, suite, offer.session, &tls.hello_retry_request_sequence, null);
+        const retry = serverHello(&small, suite, offer.session, &tls.hello_retry_request_sequence, group, null);
         transcript.update(retry);
         try s.plain(.handshake, retry);
         try s.change();
         try s.output.flush();
         const second = try s.readHello(buffer, false);
         offer = try .parse(second);
-        if (!offer.has(suite) or offer.x25519 == null) return error.TlsIllegalParameter;
+        if (!offer.has(suite) or offer.shares.get(group) == null) return error.TlsIllegalParameter;
         transcript.update(second);
     } else transcript.update(first_hello);
     const identity = options.identity;
     const scheme = identity.schemeIn(offer.signatures) orelse return error.TlsNothingInCommon;
 
-    // Random, and new for each connection: whoever could guess the pair, could read all of it.
-    const pair: X25519.KeyPair = .generate(options.io);
-    var shared = X25519.scalarmult(pair.secret_key, offer.x25519.?) catch
-        return error.TlsIllegalParameter;
-    defer std.crypto.secureZero(u8, &shared);
+    var agreed = try group.agree(options.io, offer.shares.get(group).?);
+    defer std.crypto.secureZero(u8, &agreed.secret_buffer);
     var random: [32]u8 = undefined;
     options.io.random(&random);
-    const hello = serverHello(&small, suite, offer.session, &random, &pair.public_key);
+    const hello = serverHello(&small, suite, offer.session, &random, group, agreed.share());
     transcript.update(hello);
     try s.plain(.handshake, hello);
     // It means nothing in TLS 1.3, and makes boxes on the way that know only 1.2 let it pass.
-    if (first.x25519 != null) try s.change();
+    if (!is_retry) try s.change();
 
     const zeros: [h_len]u8 = @splat(0);
     const empty = tls.emptyHash(Hash);
     const early = Hkdf.extract("", &zeros);
-    const secret = Hkdf.extract(&hkdfExpandLabel(Hkdf, early, "derived", &empty, h_len), &shared);
+    const secret = Hkdf.extract(&hkdfExpandLabel(Hkdf, early, "derived", &empty, h_len), agreed.secret());
     const greeted = transcript.peek();
     const theirs = hkdfExpandLabel(Hkdf, secret, "c hs traffic", &greeted, h_len);
     const ours = hkdfExpandLabel(Hkdf, secret, "s hs traffic", &greeted, h_len);
@@ -397,18 +464,24 @@ fn finishedKey(comptime Hkdf: type, comptime Hmac: type, secret: [Hkdf.prk_lengt
     return hkdfExpandLabel(Hkdf, secret, "finished", "", Hmac.key_length);
 }
 
-/// A ServerHello, or without a `share`, the HelloRetryRequest that asks for one of X25519.
+/// With a client's session number of 32 bytes.
+const max_server_hello = 128 + Group.Agreed.max_share;
+
+/// A ServerHello, or without a `share`, the HelloRetryRequest that asks for one of `group`.
 fn serverHello(
-    buffer: *[128]u8,
+    buffer: *[max_server_hello]u8,
     suite: Suite,
     session: []const u8,
     random: *const [32]u8,
-    share: ?*const [32]u8,
+    group: Group,
+    share: ?[]const u8,
 ) []const u8 {
     var w: Writer = .fixed(buffer);
-    const shares: u16 = if (share != null) 2 + 2 + 32 else 2;
-    const len = 2 + 32 + 1 + session.len + 2 + 1 + 2 + 6 + 4 + shares;
-    w.writeAll(&.{ @backingInt(tls.HandshakeType.server_hello), 0, 0, @intCast(len), 3, 3 }) catch unreachable;
+    const shares: u16 = if (share) |s| @intCast(2 + 2 + s.len) else 2;
+    const len: u16 = @intCast(2 + 32 + 1 + session.len + 2 + 1 + 2 + 6 + 4 + shares);
+    w.writeAll(&.{ @backingInt(tls.HandshakeType.server_hello), 0 }) catch unreachable;
+    w.writeInt(u16, len, .big) catch unreachable;
+    w.writeAll(&.{ 3, 3 }) catch unreachable;
     w.writeAll(random) catch unreachable;
     w.writeByte(@intCast(session.len)) catch unreachable;
     w.writeAll(session) catch unreachable;
@@ -418,9 +491,9 @@ fn serverHello(
     w.writeAll(&.{ 0, @backingInt(tls.ExtensionType.supported_versions), 0, 2, 3, 4 }) catch unreachable;
     w.writeInt(u16, @backingInt(tls.ExtensionType.key_share), .big) catch unreachable;
     w.writeInt(u16, shares, .big) catch unreachable;
-    w.writeInt(u16, x25519, .big) catch unreachable;
+    w.writeInt(u16, @backingInt(group), .big) catch unreachable;
     if (share) |bytes| {
-        w.writeInt(u16, bytes.len, .big) catch unreachable;
+        w.writeInt(u16, @intCast(bytes.len), .big) catch unreachable;
         w.writeAll(bytes) catch unreachable;
     }
     return w.buffered();

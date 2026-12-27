@@ -135,7 +135,9 @@ name.
 ## TLS
 
 `tls.https` is what the `tls` of `web.Server` and `mcp.Server` takes: a certificate, and TLS 1.3
-from Zig's own cryptography.
+from Zig's own cryptography. With browsers, curl, and OpenSSL 3.5 the keys are agreed on with
+X25519MLKEM768, so that who records it cannot read it later with a quantum computer; older clients
+get X25519.
 
 ```zig
 var identity: sys.tls.Identity = try .load(gpa, io, .cwd(), "fullchain.pem", "privkey.pem");

@@ -152,8 +152,9 @@ in `src/sys/tls/testdata` against others too:
 
 - `curl --cacert ca.pem`, and a browser with a certificate of mkcert's.
 - `openssl s_client -CAfile ca.pem -verify_return_error`: with each of `-ciphersuites`, with
-  `-groups P-256:X25519` (asked again) and `-record_padding 512`, and `K` and `k` typed (new
-  keys) must work; `-tls1_2` and `-groups P-256` must be refused with an alert.
+  `-groups X25519MLKEM768`, `-groups P-256:X25519` (asked again) and `-record_padding 512`, and
+  `K` and `k` typed (new keys) must work; `-tls1_2` and `-groups P-256` must be refused with an
+  alert.
 - for client certificates, a grpc-go server with `tls.RequireAndVerifyClientCert`: each kind of
   key gets in, and no certificate, or a stranger's, is refused in words.
 
