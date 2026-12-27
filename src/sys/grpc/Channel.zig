@@ -18,6 +18,8 @@ io: Io,
 url: []const u8,
 /// `&sys.grpc.tls`, which an `https` URL needs. An app that does not name it has none of it.
 tls: ?*const Tls = null,
+/// Authorities that a server's certificate must be from (PEM), instead of the system's.
+ca_file: ?[]const u8 = null,
 connection: http2.Connection.Options = .{},
 /// The longest that making a connection may take.
 connect_timeout: Io.Duration = .fromSeconds(20),
@@ -26,6 +28,9 @@ changed: Io.Condition = .init,
 /// The one that new calls take.
 current: ?*Shared = null,
 is_connecting: bool = false,
+/// How many attempts at a connection failed, and why the last one did.
+failures: usize = 0,
+failure: anyerror = error.Unexpected,
 
 /// Makes `stream`, which it takes over, one that nobody on the way can read or change.
 pub const Tls = struct {
@@ -34,6 +39,7 @@ pub const Tls = struct {
         io: Io,
         stream: Io.net.Stream,
         host: []const u8,
+        ca_file: ?[]const u8,
     ) anyerror!http2.Transport,
 };
 
@@ -61,6 +67,8 @@ pub const Error = error{
     TlsNotSet,
     /// The server does not speak HTTP/2, or not over TLS.
     Http2NotAgreed,
+    /// `ca_file`, or the system's list of authorities, cannot be read.
+    AuthoritiesNotRead,
     Timeout,
 };
 
@@ -72,6 +80,7 @@ pub fn acquire(c: *Channel, timeout: Io.Timeout) anyerror!*Shared {
     {
         try c.mutex.lock(c.io);
         defer c.mutex.unlock(c.io);
+        const failures = c.failures;
         while (true) {
             if (c.current) |shared| {
                 if (shared.connection.isOpen()) {
@@ -82,6 +91,8 @@ pub fn acquire(c: *Channel, timeout: Io.Timeout) anyerror!*Shared {
                 old = shared;
                 c.current = null;
             }
+            // For all who waited for it: one after another, each would wait for all before it.
+            if (c.failures != failures) return c.failure;
             if (!c.is_connecting) break;
             try c.changed.waitTimeout(c.io, &c.mutex, deadline);
         }
@@ -92,7 +103,14 @@ pub fn acquire(c: *Channel, timeout: Io.Timeout) anyerror!*Shared {
     defer c.mutex.unlock(c.io);
     c.is_connecting = false;
     c.changed.broadcast(c.io);
-    const connection = try made;
+    const connection = made catch |err| {
+        // What says nothing about the server is this call's own.
+        if (err != error.Timeout and err != error.Canceled) {
+            c.failures +%= 1;
+            c.failure = err;
+        }
+        return err;
+    };
     const shared = c.gpa.create(Shared) catch |err| {
         connection.deinit();
         return err;
@@ -143,7 +161,7 @@ fn dial(c: *Channel, uri: std.Uri) anyerror!http2.Transport {
         const name = Io.net.HostName.init(host) catch return error.InvalidUrl;
         break :name try name.connect(c.io, port, options);
     };
-    if (is_https) return c.tls.?.connect(c.gpa, c.io, stream, bare);
+    if (is_https) return c.tls.?.connect(c.gpa, c.io, stream, bare, c.ca_file);
     return http2.Transport.plain(c.gpa, c.io, stream) catch |err| {
         stream.close(c.io);
         return err;

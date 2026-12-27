@@ -1,4 +1,4 @@
-//! What a `Connection` runs over: a socket, or TLS on one (`secure.zig`). One task reads and
+//! What a `Connection` runs over: a socket, or TLS on one (`sys.grpc.tls`). One task reads and
 //! another writes.
 
 const std = @import("std");

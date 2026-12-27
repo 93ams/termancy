@@ -197,8 +197,8 @@ pub const Call = struct {
     is_compressed: bool = false,
     is_over: bool = false,
 
-    /// Sends one message, as fast as the server takes them. Returns false when it has ended the
-    /// call already: `receive` says how.
+    /// Sends one message, as fast as the server takes them. Returns false when the call is over
+    /// already: `receive` says how. Another task may do this than the one that receives.
     pub fn send(call: *Call, message: []const u8) Error!bool {
         return call.sendFrame(message, false);
     }
@@ -226,23 +226,26 @@ pub const Call = struct {
         if (bytes.len <= 1024) {
             const whole = try std.mem.concat(scratch.allocator(), u8, &.{ &head, bytes });
             return connection.send(call.stream, whole, last, call.deadline) catch |err|
-                call.ended(err);
+                unsent(err);
         }
         return (connection.send(call.stream, &head, false, call.deadline) catch |err|
-            return call.ended(err)) and
+            return unsent(err)) and
             (connection.send(call.stream, bytes, last, call.deadline) catch |err|
-                return call.ended(err));
+                return unsent(err));
+    }
+
+    /// `failure` is for the task that receives to set.
+    fn unsent(err: http2.Connection.Error) Error!bool {
+        return switch (err) {
+            error.OutOfMemory, error.Canceled => |e| e,
+            error.Timeout, error.Broken, error.Reset => false,
+        };
     }
 
     /// No more messages come from here. The server's may go on.
     pub fn finish(call: *Call) Error!void {
-        const connection = call.shared.connection;
-        _ = connection.send(call.stream, "", true, call.deadline) catch |err|
-            return switch (call.ended(err)) {
-                // `receive` says it, with what came before.
-                error.RequestFailed => {},
-                else => |e| e,
-            };
+        _ = call.shared.connection.send(call.stream, "", true, call.deadline) catch |err|
+            try unsent(err);
     }
 
     /// What the server sent before its first message; waits for it. As it came: see
@@ -707,6 +710,10 @@ fn noConnection(c: *Client, attempt: *const Attempt, cause: anyerror) Error {
         error.GoingAway => "the server is ending the connection",
         error.TlsNotSet => "this program was made without TLS",
         error.Http2NotAgreed => "the server does not speak HTTP/2 over TLS",
+        error.CertificateHostMismatch => "the server's certificate is for another host",
+        error.CertificateExpired => "the server's certificate has expired",
+        error.TlsCertificateNotVerified => "the server's certificate is from no known authority",
+        error.AuthoritiesNotRead => "the authorities for certificates cannot be read",
         error.InvalidUrl => "not a URL to connect to",
         else => try std.fmt.allocPrint(arena, "no connection could be made ({t})", .{cause}),
     };

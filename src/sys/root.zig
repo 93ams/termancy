@@ -103,6 +103,7 @@ test {
     std.testing.refAllDecls(http2);
     std.testing.refAllDecls(grpc);
     std.testing.refAllDecls(protobuf);
+    _ = @import("tls/root.zig");
     std.testing.refAllDecls(mcp);
     _ = @import("fuzz.zig");
 }

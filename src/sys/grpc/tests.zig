@@ -462,9 +462,9 @@ test "messages both ways, and a call that is left" {
 
 test "a server that keeps the deadline itself is as late" {
     var f: Fixture = undefined;
-    try f.start(&.{&.{ .{ .pause = .fromMilliseconds(20) }, .{ .reset = .cancel } }});
+    try f.start(&.{&.{ .{ .pause = .fromMilliseconds(600) }, .{ .reset = .cancel } }});
     defer f.stop();
-    f.client.timeout = .fromMilliseconds(10);
+    f.client.timeout = .fromMilliseconds(400);
     try f.expectFailure(error.Timeout, "DEADLINE_EXCEEDED: the call took longer than it may");
 }
 
@@ -493,4 +493,99 @@ test "a server that is not there is tried again, and then given up" {
     try testing.expectEqualStrings("the connection was refused", client.failure.?.message);
     try testing.expectEqual(3, std.mem.count(u8, trace.written(), "* ConnectionRefused"));
     try testing.expectEqual(2, std.mem.count(u8, trace.written(), "* again in"));
+}
+
+/// Reads what a client says first over TLS, and refuses it as a server without HTTP/2 does.
+fn refuseHello(server: *Io.net.Server, hello: *std.ArrayList(u8)) anyerror!void {
+    const io = testing.io;
+    const stream = try server.accept(io);
+    defer stream.close(io);
+    var in: [std.crypto.tls.max_ciphertext_record_len]u8 = undefined;
+    var reader = stream.reader(io, &in);
+    const head = try reader.interface.takeArray(5);
+    const len = std.mem.readInt(u16, head[3..5], .big);
+    try hello.appendSlice(testing.allocator, try reader.interface.take(len));
+    var writer = stream.writer(io, &.{});
+    // A fatal alert, no_application_protocol.
+    try writer.interface.writeAll("\x15\x03\x03\x00\x02\x02\x78");
+}
+
+test "TLS asks for HTTP/2, and a server without it is refused" {
+    const io = testing.io;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    // Not the system's authorities, whatever they are.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "none.pem", .data = "" });
+    var hello: std.ArrayList(u8) = .empty;
+    defer hello.deinit(testing.allocator);
+    var refusing = try io.concurrent(refuseHello, .{ &server, &hello });
+    defer refusing.cancel(io) catch {};
+    var channel: Channel = .{
+        .gpa = testing.allocator,
+        .io = io,
+        .url = try std.fmt.allocPrint(arena, "https://localhost:{d}", .{
+            server.socket.address.getPort(),
+        }),
+        .tls = &@import("root.zig").tls,
+        .ca_file = try tmp.dir.realPathFileAlloc(io, "none.pem", arena),
+    };
+    defer channel.deinit();
+    var client: Client = .{ .channel = &channel, .retry = .{ .attempts = 1 } };
+    try testing.expectError(error.RequestFailed, client.unary(arena, .{ .path = "/a.B/C" }, ""));
+    try testing.expectEqualStrings(
+        "the server does not speak HTTP/2 over TLS",
+        client.failure.?.message,
+    );
+    try refusing.await(io);
+    try testing.expect(std.mem.indexOf(u8, hello.items, "\x00\x10\x00\x05\x00\x03\x02h2") != null);
+}
+
+/// TLS that fails after some time.
+const Failing = struct {
+    var attempts: std.atomic.Value(usize) = .init(0);
+
+    fn connect(
+        _: std.mem.Allocator,
+        io: Io,
+        stream: Io.net.Stream,
+        _: []const u8,
+        _: ?[]const u8,
+    ) anyerror!http2.Transport {
+        defer stream.close(io);
+        _ = attempts.fetchAdd(1, .monotonic);
+        try io.sleep(.fromMilliseconds(300), .awake);
+        return error.CertificateExpired;
+    }
+
+    fn acquire(channel: *Channel) anyerror!void {
+        channel.release(try channel.acquire(.none));
+    }
+};
+
+test "all who wait for a connection learn why there is none" {
+    const io = testing.io;
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+    var buffer: [64]u8 = undefined;
+    var channel: Channel = .{
+        .gpa = testing.allocator,
+        .io = io,
+        .url = try std.fmt.bufPrint(&buffer, "https://127.0.0.1:{d}", .{
+            listener.socket.address.getPort(),
+        }),
+        .tls = &.{ .connect = Failing.connect },
+    };
+    defer channel.deinit();
+    var waiting: [8]Io.Future(anyerror!void) = undefined;
+    for (&waiting) |*one| one.* = try io.concurrent(Failing.acquire, .{&channel});
+    for (&waiting) |*one| try testing.expectError(error.CertificateExpired, one.await(io));
+    // One after another would have been 8; a task that a busy machine starts late makes 2.
+    try testing.expect(Failing.attempts.load(.monotonic) < 8);
 }

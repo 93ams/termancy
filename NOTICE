@@ -12,3 +12,8 @@ This product includes data from:
 - The Public Suffix List (https://publicsuffix.org), under the Mozilla Public License 2.0
   (https://mozilla.org/MPL/2.0/): src/sys/security/public_suffix.txt, where its source
   is named.
+
+This product includes a changed copy of code from:
+
+- Zig (https://ziglang.org), Copyright (c) Zig contributors, under the MIT License
+  (third-party/Zig-MIT.txt): src/sys/tls/Client.zig, where its origin and changes are named.
