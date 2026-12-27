@@ -134,10 +134,13 @@ fn printable(ctx: *Context, text: []const u8) ![]const u8 {
     const copy = try ctx.arena.dupe(u8, text);
     var i: usize = 0;
     while (i < copy.len) {
-        const len = std.unicode.utf8ByteSequenceLength(copy[i]) catch 1;
-        const bytes = copy[i..@min(i + len, copy.len)];
+        const len = std.unicode.utf8ByteSequenceLength(copy[i]) catch 0;
+        const whole = len > 0 and i + len <= copy.len;
+        const point = if (whole) std.unicode.utf8Decode(copy[i..][0..len]) catch null else null;
+        // Of what is not UTF-8, only the first byte is known to be wrong.
+        const bytes = copy[i..][0..if (point == null) 1 else len];
         i += bytes.len;
-        switch (std.unicode.utf8Decode(bytes) catch 0) {
+        switch (point orelse 0) {
             0...0x1f, 0x7f...0x9f, 0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => {
                 @memset(bytes, ' ');
             },
@@ -155,8 +158,8 @@ test printable {
     defer arena.deinit();
     var ctx: Context = undefined;
     ctx.arena = arena.allocator();
-    const shown = try printable(&ctx, "a\x1b[2J\xc2\x9b\xe2\x80\xaeb\xc3\xa9\xff");
-    try testing.expectEqualStrings("a [2J     b\xc3\xa9 ", shown);
+    const shown = try printable(&ctx, "a\x1b[2J\xc2\x9b\xe2\x80\xaeb\xc3\xa9\xff\xe2\x1b[");
+    try testing.expectEqualStrings("a [2J     b\xc3\xa9   [", shown);
 }
 
 const TestHooks = struct {
