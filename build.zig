@@ -424,15 +424,18 @@ const Modules = struct {
     /// `src/proctree`: child processes stopped with what they started, shared by `cli`
     /// (`cli.mcp`, `.watch`), `tui`, and `sys` (`sys.process.Tree`) in the same way.
     proctree: *std.Build.Module,
+    /// `src/replace`: a user's file replaced whole, shared by the same four as `watch`
+    /// (`sys.files.replace`).
+    replace: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 3]*std.Build.Module {
-        return m.libs ++ [_]*std.Build.Module{ m.watch, m.proctree, m.termancy };
+    fn all(m: Modules) [libraries.len + 4]*std.Build.Module {
+        return m.libs ++ [_]*std.Build.Module{ m.watch, m.proctree, m.replace, m.termancy };
     }
 };
 
-/// The libraries that import `watch`.
-fn importsWatch(comptime name: []const u8) bool {
+/// The libraries that import `watch` and `replace`.
+fn importsFiles(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "cli") or
         std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
 }
@@ -464,6 +467,11 @@ fn modules(
         .target = target,
         .optimize = optimize,
     });
+    const replace = b.createModule(.{
+        .root_source_file = b.path("src/replace/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -474,7 +482,10 @@ fn modules(
         inline for (comptime libraryImports(name)) |dependency| {
             lib.*.addImport(dependency, libs[library(dependency)]);
         }
-        if (importsWatch(name)) lib.*.addImport("watch", watch);
+        if (importsFiles(name)) {
+            lib.*.addImport("watch", watch);
+            lib.*.addImport("replace", replace);
+        }
         if (importsProctree(name)) lib.*.addImport("proctree", proctree);
         import.* = .{ .name = name, .module = lib.* };
     }
@@ -485,7 +496,13 @@ fn modules(
         .imports = b.allocator.dupe(std.Build.Module.Import, &imports) catch @panic("OOM"),
     });
     termancy.addImport("build_options", build_options);
-    return .{ .libs = libs, .watch = watch, .proctree = proctree, .termancy = termancy };
+    return .{
+        .libs = libs,
+        .watch = watch,
+        .proctree = proctree,
+        .replace = replace,
+        .termancy = termancy,
+    };
 }
 
 /// The fuzz tests of `cli`, a module of their own that imports it.

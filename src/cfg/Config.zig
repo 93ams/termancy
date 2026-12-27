@@ -35,6 +35,7 @@ const decoding = @import("decode.zig");
 const settings_ = @import("settings.zig");
 const cfg_settings = settings_;
 const field = @import("field");
+const replace = @import("replace");
 const dotenv = @import("dotenv.zig");
 const path = @import("path.zig");
 const schema = @import("schema.zig");
@@ -1241,8 +1242,7 @@ pub const FileEditError = error{
     NotEditable,
     /// No file is loaded, and `FileEditOptions.file` names none.
     NoFile,
-} || LoadError || SetError || Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
-    Io.File.Atomic.ReplaceError;
+} || LoadError || SetError || ReplaceError;
 
 /// Sets `key_path` to `value` in a file and writes it, keeping its comments and layout
 /// (`cfg.edit`), then reads the file's new contents into the `file` layer, as `reload`
@@ -1315,6 +1315,9 @@ fn editFile(
     } else .cwd();
     const format = if (index) |i| config.files.items[i].format else Format.fromPath(name) orelse
         return config.notEditable(diag, name, "not a known format");
+    // Another program that sets a key now would lose this one's, or this one's its.
+    const held = try replace.hold(io, dir, name);
+    defer if (held) |file| file.close(io);
     const source = dir.readFileAlloc(io, name, s, .limited(max_file_size)) catch |err|
         switch (err) {
             error.FileNotFound => if (index == null) "" else return err,
@@ -1527,8 +1530,7 @@ fn fileFromText(
 }
 
 /// What `replaceFile` can fail with.
-pub const ReplaceError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
-    Io.File.Atomic.ReplaceError;
+pub const ReplaceError = replace.Error;
 
 /// Internal, for `migrate`: replaces `name` in `dir` (what it links to, for a link) with
 /// `bytes` atomically, keeping its permissions, or creates it and its directories.
@@ -1538,24 +1540,7 @@ pub fn replaceFile(
     name: []const u8,
     bytes: []const u8,
 ) ReplaceError!void {
-    // A link, as dotfile managers make, stays one: the file it leads to is replaced.
-    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-    const target = if (dir.realPathFile(io, name, &buffer)) |n| buffer[0..n] else |err| name: {
-        keepCancel(io, err);
-        break :name name;
-    };
-    const permissions = if (dir.statFile(io, name, .{})) |stat| stat.permissions else |err| new: {
-        keepCancel(io, err);
-        break :new Io.File.Permissions.default_file;
-    };
-    var atomic = try dir.createFileAtomic(io, target, .{
-        .permissions = permissions,
-        .make_path = true,
-        .replace = true,
-    });
-    defer atomic.deinit(io);
-    try atomic.file.writeStreamingAll(io, bytes);
-    try atomic.replace(io);
+    return replace.file(io, dir, name, bytes, .default_file);
 }
 
 /// Where `findFile` looks.
@@ -5456,6 +5441,38 @@ fn expectSetInFile(name: []const u8, text: []const u8, expected: []const u8) !vo
     try testing.expectEqualStrings(expected, written);
     try testing.expectEqual(9090, (try config.getInt(u16, "server.port")).?);
     try testing.expect(!config.changed(io));
+}
+
+test "setInFile from several programs at once loses none of their changes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no `replace.hold`
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before = "a = 0\nb = 0\nc = 0\nd = 0\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = before });
+    const Program = struct {
+        fn run(dir: Io.Dir, key: []const u8) !void {
+            const Letters = struct { a: u8, b: u8, c: u8, d: u8 };
+            for (1..6) |i| {
+                var config: Config = .init(testing.allocator);
+                defer config.deinit();
+                try config.loadFile(testing.io, dir, "app.toml", null, null);
+                try config.setInFile(testing.io, Letters, key, i, .{}, null);
+            }
+        }
+    };
+    var tasks: [4]Io.Future(@typeInfo(@TypeOf(Program.run)).@"fn".return_type.?) = undefined;
+    for (&tasks, [_][]const u8{ "a", "b", "c", "d" }) |*task, key| {
+        task.* = try io.concurrent(Program.run, .{ tmp.dir, key });
+    }
+    var failed: ?anyerror = null;
+    for (&tasks) |*task| task.await(io) catch |err| {
+        failed = err;
+    };
+    if (failed) |err| return err;
+    const text = try tmp.dir.readFileAlloc(io, "app.toml", testing.allocator, .unlimited);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("a = 5\nb = 5\nc = 5\nd = 5\n", text);
 }
 
 test "setInFile edits each format in place" {

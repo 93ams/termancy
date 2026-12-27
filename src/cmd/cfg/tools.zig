@@ -310,8 +310,13 @@ fn runEdit(ctx: *cli.Context) !void {
         .{ std.fs.path.stem(file), std.fs.path.extension(file) },
     ) });
     // The copy is as private as the file it stands for.
-    try load.writeFileAs(ctx, copy, original, load.permissionsOf(ctx, file));
-    defer std.Io.Dir.cwd().deleteFile(ctx.io, copy) catch {};
+    const cwd = std.Io.Dir.cwd();
+    const stat = cwd.statFile(ctx.io, file, .{}) catch |err|
+        return ctx.fail("{s}: {s}", .{ file, @errorName(err) });
+    sys.files.writeAtomic(ctx.io, cwd, copy, original, .{ .permissions = stat.permissions }) catch |err|
+        return ctx.fail("{s}: cannot write: {s}", .{ copy, @errorName(err) });
+    var keep = false;
+    defer if (!keep) cwd.deleteFile(ctx.io, copy) catch {};
 
     var buffer: [256]u8 = undefined;
     var answers = stdin.readerStreaming(ctx.io, &buffer);
@@ -328,7 +333,17 @@ fn runEdit(ctx: *cli.Context) !void {
         var diag: cfg.Diagnostic = .{};
         if (format.parse(ctx.arena, edited, &diag)) |_| {
             if (std.mem.eql(u8, edited, original)) return;
-            return load.writeFileAtomic(ctx, file, edited);
+            // Until it is in the file, the copy is all there is of it.
+            keep = true;
+            putBack(ctx.io, ctx.arena, cwd, file, original, edited) catch |err| switch (err) {
+                error.FileChanged => return ctx.fail("{s} was changed while you edited it, and " ++
+                    "is left as it is now; your edit is in {s}", .{ file, copy }),
+                else => return ctx.fail("{s}: cannot write: {s}; your edit is in {s}", .{
+                    file, @errorName(err), copy,
+                }),
+            };
+            keep = false;
+            return;
         } else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.SyntaxError => {},
@@ -344,6 +359,22 @@ fn runEdit(ctx: *cli.Context) !void {
     }
 }
 
+/// Replaces what `file` holds, still `original`, with `edited`.
+fn putBack(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    dir: std.Io.Dir,
+    file: []const u8,
+    original: []const u8,
+    edited: []const u8,
+) !void {
+    const held = try sys.files.hold(io, dir, file);
+    defer if (held) |h| h.close(io);
+    const now = try dir.readFileAlloc(io, file, arena, .limited(cfg.Config.max_file_size));
+    if (!std.mem.eql(u8, now, original)) return error.FileChanged;
+    try sys.files.replace(io, dir, file, edited, .default_file);
+}
+
 const testing = std.testing;
 
 fn readTmp(tmp: testing.TmpDir, name: []const u8) ![]u8 {
@@ -353,6 +384,38 @@ fn readTmp(tmp: testing.TmpDir, name: []const u8) ![]u8 {
 fn termancy(args: []const []const u8) !cli.testing.Run {
     const app: cli.App = .{ .root = &@import("../../main.zig").root, .completion_command = false };
     return cli.testing.run(app, args, .{});
+}
+
+test "an edit does not undo what was written to the file meanwhile" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = "a = 1\nc = 3\n" });
+    const put = putBack(testing.io, arena.allocator(), tmp.dir, "a.toml", "a = 1\n", "a = 2\n");
+    try testing.expectError(error.FileChanged, put);
+}
+
+test "set keeps the file's permissions, and a link to it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const link = try std.fs.path.join(testing.allocator, &.{ dir, "app.toml" });
+    defer testing.allocator.free(link);
+    try tmp.dir.writeFile(io, .{ .sub_path = "real.toml", .data = "port = 1\n" });
+    try tmp.dir.setFilePermissions(io, "real.toml", .fromMode(0o600), .{});
+    try tmp.dir.symLink(io, "real.toml", "app.toml", .{});
+    const set = try termancy(&.{ "cfg", "set", "-c", link, "port", "2" });
+    defer set.deinit();
+    try set.expect(0, "", "");
+    const text = try readTmp(tmp, "real.toml");
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("port = 2\n", text);
+    const stat = try tmp.dir.statFile(io, "real.toml", .{});
+    try testing.expectEqual(0o600, stat.permissions.toMode() & 0o777);
 }
 
 test "init writes a starter file, from a schema too, and will not replace one" {

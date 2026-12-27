@@ -252,7 +252,7 @@ fn save(ctx: *cli.Context, state: *Setup) !void {
     };
     const text = try cfg.edit.applyAll(ctx.arena, format, before, &changes) orelse
         return ctx.fail("{s}: cannot change it in place; edit the file by hand", .{path});
-    sys.files.writeAtomic(ctx.io, cwd, path, text, .{ .make_path = true }) catch |err|
+    sys.files.replace(ctx.io, cwd, path, text, .default_file) catch |err|
         return ctx.fail("{s}: {t}", .{ path, err });
     if (ctx.output == .text) try ctx.out.print("wrote {s}\n", .{path});
 }

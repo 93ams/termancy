@@ -16,6 +16,7 @@
 const std = @import("std");
 const sets = @import("sets.zig");
 const field = @import("field");
+const replace = @import("replace");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
@@ -700,9 +701,7 @@ pub fn installScript(ctx: *Context, shell: Shell, generator: []const u8) !?[]con
     }
     var text: std.Io.Writer.Allocating = .init(ctx.arena);
     try script(&text.writer, shell, ctx.app_name, generator);
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(target)) |parent| try cwd.createDirPath(ctx.io, parent);
-    try cwd.writeFile(ctx.io, .{ .sub_path = target, .data = text.written() });
+    try replace.file(ctx.io, .cwd(), target, text.written(), .default_file);
     try ctx.out.print("wrote {s}\n", .{target});
     return target;
 }

@@ -9,6 +9,7 @@ const std = @import("std");
 const cli = @import("cli");
 const field = @import("field");
 const cfg = @import("cfg");
+const sys = @import("sys");
 const load = @import("load.zig");
 
 const group = "Edit Commands";
@@ -49,6 +50,9 @@ pub const set = cli.command(.{
 fn runSet(ctx: *cli.Context, flags: SetFlags) !void {
     const global = try ctx.flags(load.Global);
     const file = try load.targetFile(ctx, global);
+    // Two of these at once: the second reads what the first wrote.
+    const held = try sys.files.hold(ctx.io, .cwd(), file);
+    defer if (held) |h| h.close(ctx.io);
     var document = try Document.read(ctx, file, .create);
     const key = ctx.args[0];
     const value: cfg.Value = if (flags.string)
@@ -79,6 +83,9 @@ pub const unset = cli.command(.{
 fn runUnset(ctx: *cli.Context) !void {
     const global = try ctx.flags(load.Global);
     const file = try load.targetFile(ctx, global);
+    // Two of these at once: the second reads what the first wrote.
+    const held = try sys.files.hold(ctx.io, .cwd(), file);
+    defer if (held) |h| h.close(ctx.io);
     var document = try Document.read(ctx, file, .must_exist);
     const key = ctx.args[0];
     if (!document.tree.remove(key)) {

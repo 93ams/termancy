@@ -33,6 +33,7 @@ const Io = std.Io;
 const Environ = std.process.Environ;
 const Os = std.Target.Os.Tag;
 const field = @import("field");
+const replace = @import("replace");
 const Command = @import("Command.zig");
 const Context = @import("Context.zig");
 const Messages = @import("Messages.zig");
@@ -315,14 +316,15 @@ fn sameFile(io: Io, a: []const u8, b: []const u8) bool {
 
 fn appendLine(io: Io, arena: Allocator, path: []const u8, line: []const u8) !void {
     const cwd = Io.Dir.cwd();
+    const held = try replace.hold(io, cwd, path);
+    defer if (held) |h| h.close(io);
     const old = cwd.readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| switch (err) {
         error.FileNotFound => "",
         else => |e| return e,
     };
     const sep: []const u8 = if (old.len > 0 and old[old.len - 1] != '\n') "\n" else "";
-    if (std.fs.path.dirname(path)) |parent| try cwd.createDirPath(io, parent);
     const text = try std.mem.concat(arena, u8, &.{ old, sep, line, "\n" });
-    try cwd.writeFile(io, .{ .sub_path = path, .data = text });
+    try replace.file(io, cwd, path, text, .default_file);
 }
 
 /// `text` without the line `line`, or null when it has none.
@@ -366,9 +368,7 @@ fn saveManifest(ctx: *Context, entries: []const Entry) !void {
         .file => |file| try text.writer.print("file {s}\n", .{file}),
         .line => |l| try text.writer.print("line {s}\t{s}\n", .{ l.file, l.text }),
     };
-    const cwd = Io.Dir.cwd();
-    if (std.fs.path.dirname(path)) |parent| try cwd.createDirPath(ctx.io, parent);
-    cwd.writeFile(ctx.io, .{ .sub_path = path, .data = text.written() }) catch |err|
+    replace.file(ctx.io, .cwd(), path, text.written(), .default_file) catch |err|
         return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
 }
 
@@ -436,14 +436,20 @@ fn runUninstall(ctx: *Context) !void {
         },
         .line => |l| {
             const limit: Io.Limit = .limited(1 << 20);
-            const text = cwd.readFileAlloc(ctx.io, l.file, ctx.arena, limit) catch continue;
+            const held = try replace.hold(ctx.io, cwd, l.file);
+            defer if (held) |h| h.close(ctx.io);
+            const text = cwd.readFileAlloc(ctx.io, l.file, ctx.arena, limit) catch |err|
+                switch (err) {
+                    error.FileNotFound => continue,
+                    else => return ctx.fail("{s}: {s}", .{ l.file, @errorName(err) }),
+                };
             const without = try removeLine(ctx.arena, text, l.text) orelse continue;
             if (ctx.dry_run) {
                 try Messages.render(ctx.out, m.uninstall_would_remove_line, &.{ l.text, l.file });
                 try ctx.out.writeByte('\n');
                 continue;
             }
-            cwd.writeFile(ctx.io, .{ .sub_path = l.file, .data = without }) catch |err|
+            replace.file(ctx.io, cwd, l.file, without, .default_file) catch |err|
                 return ctx.fail("{s}: {s}", .{ l.file, @errorName(err) });
             try Messages.render(ctx.out, m.uninstall_removed_line, &.{ l.text, l.file });
             try ctx.out.writeByte('\n');
@@ -509,6 +515,34 @@ test "removeLine takes out one line, and leaves the rest as it was" {
     const out = (try removeLine(arena.allocator(), "a\nexport X\nb\n", "export X")).?;
     try testing.expectEqualStrings("a\nb\n", out);
     try testing.expectEqual(null, try removeLine(arena.allocator(), "a\n", "export X"));
+}
+
+/// An `Io` whose disk is full: files open, and take nothing.
+fn fullDisk(vtable: *Io.VTable) Io {
+    vtable.* = testing.io.vtable.*;
+    vtable.operate = struct {
+        fn operate(userdata: ?*anyopaque, op: Io.Operation) Io.Cancelable!Io.Operation.Result {
+            if (op == .file_write_streaming) return .{ .file_write_streaming = error.NoSpaceLeft };
+            return testing.io.vtable.operate(userdata, op);
+        }
+    }.operate;
+    return .{ .userdata = testing.io.userdata, .vtable = vtable };
+}
+
+test "a full disk leaves the shell's startup file as it was" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const rc = try std.fs.path.join(a, &.{ dir, ".bashrc" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".bashrc", .data = "alias x=y\n" });
+    var vtable: Io.VTable = undefined;
+    const io = fullDisk(&vtable);
+    try testing.expectError(error.NoSpaceLeft, appendLine(io, a, rc, "PATH=x"));
+    const kept = try tmp.dir.readFileAlloc(testing.io, ".bashrc", a, .limited(256));
+    try testing.expectEqualStrings("alias x=y\n", kept);
 }
 
 test "install copies and records, and uninstall removes exactly that" {

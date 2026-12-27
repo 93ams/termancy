@@ -4,6 +4,9 @@
 //! - `writeAtomic` writes to an unnamed or temporary file and renames it over the target,
 //!   so readers see the old contents or the new, never a torn mix; with `sync` (the
 //!   default) it also syncs the directory, so a write that returned survives a crash.
+//! - `replace` does so to a file that is the user's, such as a config file: a symbolic link
+//!   to it stays one, and its permissions stay. `hold` keeps other processes that ask too
+//!   from changing it between a program's reading and replacing it.
 //! - `syncDir` makes the entries of a directory (creations, renames, deletions) durable.
 //! - `Lock` is a lock file created exclusively with the owner's PID inside. A lock whose
 //!   PID is no longer running is stale and is broken on the next `acquire`, as is one
@@ -22,6 +25,10 @@ const process = @import("process.zig");
 const dirs = @import("dirs.zig");
 
 const Permissions = Io.File.Permissions;
+
+/// See `src/replace`, which `cfg`, `cli`, and `tui` use too.
+pub const replace = @import("replace").file;
+pub const hold = @import("replace").hold;
 const has_modes = @hasDecl(Permissions, "fromMode");
 
 /// `0600` on POSIX: read and write for the owner only. The default elsewhere.

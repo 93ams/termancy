@@ -256,7 +256,7 @@ fn set(ctx: *cli.Context, args: SetArgs) !void {
         const before = try format.parse(ctx.arena, source, null);
         return printChanges(ctx, before, tree);
     }
-    try sys.files.writeAtomic(ctx.io, .cwd(), global.file, edited, .{});
+    try sys.files.replace(ctx.io, .cwd(), global.file, edited, .default_file);
 }
 
 // -- diff --------------------------------------------------------------------------------

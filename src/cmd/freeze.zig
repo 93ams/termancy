@@ -213,7 +213,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         defer img.deinit(ctx.gpa);
         try term.image.writePng(ctx.gpa, w, &img);
     }
-    sys.files.writeAtomic(ctx.io, Io.Dir.cwd(), flags.output, drawn.written(), .{}) catch |err| {
+    sys.files.replace(ctx.io, .cwd(), flags.output, drawn.written(), .default_file) catch |err| {
         try display.clear();
         return ctx.fail("{s}: cannot write it: {s}", .{ flags.output, @errorName(err) });
     };

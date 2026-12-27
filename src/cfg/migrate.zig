@@ -35,6 +35,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Value = @import("value.zig").Value;
 const Config = @import("Config.zig");
+const replace = @import("replace");
 const Diagnostic = @import("Diagnostic.zig");
 const Format = @import("format.zig").Format;
 const differ = @import("diff.zig");
@@ -496,10 +497,10 @@ pub const File = struct {
     pub fn write(file: File, io: Io, arena: Allocator) WriteError![]const u8 {
         const text = file.text orelse return error.Declined;
         const limit: Io.Limit = .limited(Config.max_file_size);
-        // shortcut: a write between this and the replacing below is lost from the file (it
-        // is not in the copy either); take a lock where other programs write it too.
-        const now = try file.dir.readFileAlloc(io, file.name, arena, limit);
-        if (!std.mem.eql(u8, now, file.source)) return error.FileChanged;
+        // Keeps out `Config.setInFile`, and another migration.
+        const held = try replace.hold(io, file.dir, file.name);
+        defer if (held) |h| h.close(io);
+        try file.expectSame(io, arena);
         const permissions = (try file.dir.statFile(io, file.name, .{})).permissions;
         var copy = try std.mem.concat(arena, u8, &.{ file.name, ".bak" });
         var n: usize = 1;
@@ -530,8 +531,19 @@ pub const File = struct {
             try out.sync(io);
             break;
         }
+        // Again, as an editor asks for no lock and flushing the copy took a while.
+        // shortcut: what one writes between this and the rename is lost; no file system has
+        // a rename that asks first.
+        try file.expectSame(io, arena);
         try Config.replaceFile(io, file.dir, file.name, text);
         return copy;
+    }
+
+    /// Fails unless the file still holds what `plan` read.
+    fn expectSame(file: File, io: Io, arena: Allocator) WriteError!void {
+        const limit: Io.Limit = .limited(Config.max_file_size);
+        const now = try file.dir.readFileAlloc(io, file.name, arena, limit);
+        if (!std.mem.eql(u8, now, file.source)) return error.FileChanged;
     }
 
     /// Prints what `write` would do, a line for each key that differs: `- port = 80`,
@@ -919,6 +931,35 @@ test "a document that no step changes is not given a version" {
         "mode = 'x'\nschema_version = 1\n",
         "mode = 'x'\nschema_version = 3\n",
     );
+}
+
+/// Where an editor saves `app.toml` while its copy is flushed.
+const Editor = struct {
+    var dir: Io.Dir = undefined;
+
+    fn sync(_: ?*anyopaque, _: Io.File) Io.File.SyncError!void {
+        dir.writeFile(testing.io, .{ .sub_path = "app.toml", .data = "port = 7\n" }) catch
+            return error.InputOutput;
+    }
+};
+
+test "what an editor saves while a migration is written stays" {
+    const io = testing.io;
+    var t: TestDir = try .init(&.{.{ "app.toml", "port = 1\n" }});
+    defer t.tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var config: Config = try .initFor(test_settings, testing.allocator);
+    defer config.deinit();
+    config.useMigrations(&file_migrations, .{});
+    try config.loadFile(io, t.tmp.dir, "app.toml", null, null);
+    const files = try plan(test_settings, &config, io, arena.allocator(), .{}, null);
+    Editor.dir = t.tmp.dir;
+    var vtable = io.vtable.*;
+    vtable.fileSync = Editor.sync;
+    const saving: Io = .{ .userdata = io.userdata, .vtable = &vtable };
+    try testing.expectError(error.FileChanged, files[0].write(saving, arena.allocator()));
+    try t.expect("app.toml", "port = 7\n");
 }
 
 test "what cannot be changed in place is refused, or written whole" {

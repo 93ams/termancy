@@ -23,6 +23,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Writer = Io.Writer;
+const replace = @import("replace");
 
 /// The largest state file `load` reads.
 pub const max_bytes = 1 << 20;
@@ -56,20 +57,16 @@ pub fn load(comptime T: type, io: Io, arena: Allocator, path: []const u8) ?T {
     return read(T, arena, bytes);
 }
 
-pub const SaveError = Io.Dir.CreateFileAtomicError || Io.File.Atomic.ReplaceError ||
-    Io.File.Writer.Error;
+pub const SaveError = replace.Error || Allocator.Error;
 
 /// Writes `value` to the file at `path`, making its directory, by replacing the file
-/// whole: a crash midway leaves the old one.
+/// whole: a crash midway, or a full disk, leaves the old one. The file keeps its
+/// permissions, and a link to it stays one.
 pub fn save(io: Io, path: []const u8, value: anytype) SaveError!void {
-    const options: Io.Dir.CreateFileAtomicOptions = .{ .make_path = true, .replace = true };
-    var atomic = try Io.Dir.cwd().createFileAtomic(io, path, options);
-    defer atomic.deinit(io);
-    var buffer: [1024]u8 = undefined;
-    var file_writer = atomic.file.writer(io, &buffer);
-    write(value, &file_writer.interface) catch return file_writer.err.?;
-    file_writer.interface.flush() catch return file_writer.err.?;
-    try atomic.replace(io);
+    var text: Writer.Allocating = .init(std.heap.page_allocator);
+    defer text.deinit();
+    write(value, &text.writer) catch return error.OutOfMemory;
+    return replace.file(io, .cwd(), path, text.written(), .default_file);
 }
 
 const testing = std.testing;

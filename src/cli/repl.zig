@@ -27,6 +27,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const term = @import("term");
+const replace = @import("replace");
 const App = @import("App.zig");
 const shell = @import("field").shell;
 const LineEditor = @import("LineEditor.zig");
@@ -116,6 +117,8 @@ pub const Repl = struct {
     options: Options,
     /// Earlier lines, oldest first, without repeats of the line before.
     history: std.ArrayList([]const u8) = .empty,
+    /// How many were remembered since the history was loaded, the last ones of it. Internal.
+    fresh: usize = 0,
     /// The status of the last line run.
     status: u8 = 0,
     /// The default reader's editor and terminal, at a terminal.
@@ -164,6 +167,7 @@ pub const Repl = struct {
             repl.env.gpa.free(repl.history.orderedRemove(0));
         }
         try repl.history.append(repl.env.gpa, try repl.env.gpa.dupe(u8, line));
+        repl.fresh += 1;
     }
 
     /// Reads the history from `file`, if there is one.
@@ -177,23 +181,45 @@ pub const Repl = struct {
             const trimmed = std.mem.trimEnd(u8, line, "\r");
             if (trimmed.len > 0) repl.remember(trimmed) catch return;
         }
+        repl.fresh = 0;
     }
 
-    /// Writes the history to `file`, creating its directory. A history that cannot be
-    /// written is not worth failing the shell for, so errors are dropped.
+    /// Adds the lines run here to `file`, creating it and its directory: after those other
+    /// shells saved meanwhile. A history that cannot be written is not worth failing the
+    /// shell for, so errors are dropped, and one that cannot be read is left as it is.
     fn save(repl: *Repl, file: []const u8) void {
+        const run_here = repl.history.items[repl.history.items.len -| repl.fresh..];
+        if (run_here.len == 0) return;
         const io = repl.env.io;
         const cwd = Io.Dir.cwd();
-        if (std.fs.path.dirname(file)) |parent| cwd.createDirPath(io, parent) catch return;
-        var text: Io.Writer.Allocating = .init(repl.env.gpa);
-        defer text.deinit();
-        for (repl.history.items) |line| {
+        var arena: std.heap.ArenaAllocator = .init(repl.env.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const held = replace.hold(io, cwd, file) catch return;
+        defer if (held) |h| h.close(io);
+        const old = cwd.readFileAlloc(io, file, a, .limited(16 << 20)) catch |err| switch (err) {
+            error.FileNotFound => "",
+            else => return,
+        };
+        var kept: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.tokenizeAny(u8, old, "\r\n");
+        while (lines.next()) |line| kept.append(a, line) catch return;
+        for (run_here) |line| {
             // shortcut: a line that went on to others is not saved, since the file keeps
             // one per line; escape the breaks if multi-line history should last.
             if (std.mem.indexOfScalar(u8, line, '\n') != null) continue;
-            text.writer.print("{s}\n", .{line}) catch return;
+            if (kept.getLastOrNull()) |last| if (std.mem.eql(u8, last, line)) continue;
+            kept.append(a, line) catch return;
         }
-        cwd.writeFile(io, .{ .sub_path = file, .data = text.written() }) catch return;
+        const from = kept.items.len -| repl.options.history_limit;
+        kept.append(a, "") catch return;
+        const text = std.mem.join(a, "\n", kept.items[from..]) catch return;
+        // Lines may hold secrets.
+        const private: Io.File.Permissions = if (@hasDecl(Io.File.Permissions, "fromMode"))
+            .fromMode(0o600)
+        else
+            .default_file;
+        replace.file(io, cwd, file, text, private) catch return;
     }
 
     /// Writes a shell-integration mark where the prompt goes: the editor's terminal, or
@@ -463,6 +489,43 @@ test "history_path keeps the history between runs" {
     const saved = try tmp.dir.readFileAlloc(testing.io, "state/history", gpa, .unlimited);
     defer gpa.free(saved);
     try testing.expectEqualStrings("hello a\nhello b\nhello c\n", saved);
+}
+
+test "shells that run at once keep each other's history, readable by its user alone" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(dir);
+    const file = try std.fs.path.join(gpa, &.{ dir, "history" });
+    defer gpa.free(file);
+    var environ: std.process.Environ.Map = .init(gpa);
+    defer environ.deinit();
+    var sink: Io.Writer.Discarding = .init(&.{});
+    var shells: [2]Repl = undefined;
+    for (&shells) |*repl| repl.* = .{
+        .app = .{ .root = &root },
+        .env = .{
+            .io = testing.io,
+            .gpa = gpa,
+            .environ = &environ,
+            .out = &sink.writer,
+            .err = &sink.writer,
+        },
+        .options = .{},
+    };
+    defer for (&shells) |*repl| repl.deinit();
+    for (&shells) |*repl| repl.load(file);
+    try shells[0].remember("one");
+    try shells[1].remember("two");
+    for (&shells) |*repl| repl.save(file);
+    const saved = try tmp.dir.readFileAlloc(testing.io, "history", gpa, .unlimited);
+    defer gpa.free(saved);
+    try testing.expectEqualStrings("one\ntwo\n", saved);
+    if (@hasDecl(Io.File.Permissions, "fromMode")) {
+        const stat = try tmp.dir.statFile(testing.io, "history", .{});
+        try testing.expectEqual(0o600, stat.permissions.toMode() & 0o777);
+    }
 }
 
 test "complete answers from the command tree" {

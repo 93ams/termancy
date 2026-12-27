@@ -162,17 +162,12 @@ pub const Plan = struct {
 
     fn write(plan: *Plan, file: File) !void {
         const io = plan.io;
+        if (file.existed)
+            return sys.files.replace(io, plan.root, file.path, file.content, .default_file);
         if (std.fs.path.dirname(file.path)) |dir| try plan.root.createDirPath(io, dir);
-        if (file.existed) {
-            var atomic = try plan.root.createFileAtomic(io, file.path, .{ .replace = true });
-            defer atomic.deinit(io);
-            try atomic.file.writeStreamingAll(io, file.content);
-            try atomic.replace(io);
-        } else {
-            const handle = try plan.root.createFile(io, file.path, .{ .exclusive = true });
-            defer handle.close(io);
-            try handle.writeStreamingAll(io, file.content);
-        }
+        const handle = try plan.root.createFile(io, file.path, .{ .exclusive = true });
+        defer handle.close(io);
+        try handle.writeStreamingAll(io, file.content);
     }
 };
 
