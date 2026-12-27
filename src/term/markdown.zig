@@ -662,6 +662,13 @@ const Normalizer = struct {
         // A tab takes the most room.
         try out.ensureUnusedCapacity(gpa, source.len + 3 * std.mem.count(u8, source, "\t"));
         for (source) |c| {
+            // U+0080 to U+009F, which some terminals obey: 0xc2 before these bytes.
+            if (c >= 0x80 and c < 0xa0 and out.items.len > 0 and
+                out.items[out.items.len - 1] == 0xc2)
+            {
+                _ = out.pop();
+                continue;
+            }
             const after_cr = n.after_cr;
             n.after_cr = c == '\r';
             switch (c) {
@@ -674,6 +681,15 @@ const Normalizer = struct {
         }
     }
 };
+
+test Normalizer {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    var n: Normalizer = .{};
+    try n.write(std.testing.allocator, &out, "a\x1b[2J\xc2\x9b2J\xc2\xa0\xc3\x9b\r\nb\xc2");
+    try n.write(std.testing.allocator, &out, "\x9dc"); // cut between two writes
+    try std.testing.expectEqualStrings("a[2J2J\xc2\xa0\xc3\x9b\nbc", out.items);
+}
 
 const Block = union(enum) {
     heading: struct { level: u3, text: []const u8 },

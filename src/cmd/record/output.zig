@@ -4,6 +4,7 @@
 //! screenshots a tape took.
 
 const std = @import("std");
+const sys = @import("sys");
 const term = @import("term");
 const session = @import("session.zig");
 const Allocator = std.mem.Allocator;
@@ -172,21 +173,19 @@ pub fn writeScreenshots(
     }
 }
 
-fn createFile(io: Io, path: []const u8) Error!Io.File {
-    if (std.fs.path.dirname(path)) |dir| Io.Dir.cwd().createDirPath(io, dir) catch {};
-    return Io.Dir.cwd().createFile(io, path, .{}) catch return error.WriteFailed;
+/// Whole: a drawing that fails leaves the one that was there.
+fn save(io: Io, path: []const u8, bytes: []const u8) Error!void {
+    sys.files.replace(io, .cwd(), path, bytes, .default_file) catch return error.WriteFailed;
 }
 
 fn savePng(gpa: Allocator, io: Io, path: []const u8, img: *const term.image.Image) Error!void {
-    const file = try createFile(io, path);
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var w = file.writer(io, &buffer);
-    term.image.writePng(gpa, &w.interface, img) catch |err| switch (err) {
+    var w: Io.Writer.Allocating = .init(gpa);
+    defer w.deinit();
+    term.image.writePng(gpa, &w.writer, img) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.WriteFailed => return error.WriteFailed,
     };
-    w.interface.flush() catch return error.WriteFailed;
+    try save(io, path, w.written());
 }
 
 fn writeGif(
@@ -197,16 +196,14 @@ fn writeGif(
     timeline: *const Timeline,
     drawing: *Drawing,
 ) Error!void {
-    const file = try createFile(io, path);
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var w = file.writer(io, &buffer);
+    var w: Io.Writer.Allocating = .init(gpa);
+    defer w.deinit();
     var first = try drawing.draw(&recording.frames.items[0], true);
     const dims = .{ first.width, first.height };
     first.deinit(gpa);
     var encoder = term.image.GifEncoder.init(
         gpa,
-        &w.interface,
+        &w.writer,
         dims[0],
         dims[1],
         true,
@@ -238,7 +235,7 @@ fn writeGif(
         error.OutOfMemory => return error.OutOfMemory,
         error.WriteFailed => return error.WriteFailed,
     };
-    w.interface.flush() catch return error.WriteFailed;
+    try save(io, path, w.written());
 }
 
 fn writeFrames(
@@ -316,9 +313,7 @@ fn writeText(gpa: Allocator, io: Io, path: []const u8, recording: *const Recordi
         previous = text;
     }
     out.writer.writeByte('\n') catch return error.OutOfMemory;
-    const file = try createFile(io, path);
-    defer file.close(io);
-    file.writeStreamingAll(io, out.written()) catch return error.WriteFailed;
+    try save(io, path, out.written());
 }
 
 /// An asciicast v2 file: the changes from each frame to the next, as the escape sequences
@@ -328,9 +323,7 @@ fn writeCast(gpa: Allocator, io: Io, path: []const u8, recording: *const Recordi
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     formatCast(gpa, &out.writer, recording) catch return error.OutOfMemory;
-    const file = try createFile(io, path);
-    defer file.close(io);
-    file.writeStreamingAll(io, out.written()) catch return error.WriteFailed;
+    try save(io, path, out.written());
 }
 
 fn formatCast(gpa: Allocator, w: *Io.Writer, recording: *const Recording) !void {
@@ -418,9 +411,7 @@ fn writeSvg(
         .{ width, height, pad, total_s },
     ) catch return error.OutOfMemory;
     _ = bg;
-    const file = try createFile(io, path);
-    defer file.close(io);
-    file.writeStreamingAll(io, out.written()) catch return error.WriteFailed;
+    try save(io, path, out.written());
 }
 
 fn writeSvgInner(

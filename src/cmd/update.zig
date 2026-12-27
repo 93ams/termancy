@@ -372,12 +372,12 @@ fn runsVersion(
     const gpa = accept.gpa;
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const len = dir.realPathFile(io, exe_path, &path_buffer) catch return error.Rejected;
-    const result = std.process.run(gpa, io, .{
-        .argv = &.{ path_buffer[0..len], "--version" },
+    // A virus scanner may look at it first.
+    const result = sys.process.capture(gpa, io, &.{ path_buffer[0..len], "--version" }, .{
+        .timeout = .fromSeconds(60),
     }) catch return error.Rejected;
-    defer gpa.free(result.stdout);
-    defer gpa.free(result.stderr);
-    if (!result.term.success() or !reports(result.stdout, accept.expected)) return error.Rejected;
+    defer result.deinit(gpa);
+    if (!result.success() or !reports(result.stdout, accept.expected)) return error.Rejected;
 }
 
 /// Whether `stdout` of `termancy --version` names `expected`: `termancy <version>`, then a space,

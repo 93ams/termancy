@@ -92,6 +92,13 @@ pub const Channel = struct {
         c.taken.deinit(gpa);
     }
 
+    /// Whether `next` will say `.closed`, once it has given what came before.
+    pub fn isClosed(c: *Channel) bool {
+        c.mux.lock.lockUncancelable(c.mux.io);
+        defer c.mux.lock.unlock(c.mux.io);
+        return c.closed;
+    }
+
     /// Waits for data, an event, or the end, at most until `timeout`.
     pub fn next(c: *Channel, timeout: Io.Timeout) Io.Cancelable!Event {
         var adjust: u32 = 0;

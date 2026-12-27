@@ -113,6 +113,46 @@ pub const WriteOptions = struct {
 pub const AtomicWriteError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
     Io.File.SyncError || Io.File.Atomic.ReplaceError || SyncDirError;
 
+/// Errors from `create`.
+pub const CreateError = Io.Dir.CreateFileAtomicError || Io.File.Writer.Error ||
+    Io.File.SyncError || Io.File.Atomic.LinkError || SyncDirError;
+
+/// Makes `sub_path` in `dir` with `bytes`, whole or not at all: on failure there is no file under
+/// that name, nor was there ever part of one. One that exists is kept: `PathAlreadyExists`.
+pub fn create(
+    io: Io,
+    dir: Io.Dir,
+    sub_path: []const u8,
+    bytes: []const u8,
+    options: WriteOptions,
+) CreateError!void {
+    var atomic = try dir.createFileAtomic(io, sub_path, .{
+        .permissions = options.permissions,
+        .make_path = options.make_path,
+    });
+    defer atomic.deinit(io);
+    try atomic.file.writeStreamingAll(io, bytes);
+    if (options.sync) try atomic.file.sync(io);
+    try atomic.link(io);
+    if (options.sync) try syncDir(io, dir, sub_path);
+}
+
+test create {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try create(testing.io, tmp.dir, "a/f", "one", .{ .make_path = true });
+    const again = create(testing.io, tmp.dir, "a/f", "two", .{});
+    try testing.expectError(error.PathAlreadyExists, again);
+    var buffer: [8]u8 = undefined;
+    try testing.expectEqualStrings("one", try tmp.dir.readFile(testing.io, "a/f", &buffer));
+    var a = try tmp.dir.openDir(testing.io, "a", .{ .iterate = true });
+    defer a.close(testing.io);
+    var entries = a.iterate();
+    var count: usize = 0;
+    while (try entries.next(testing.io)) |_| count += 1;
+    try testing.expectEqual(1, count);
+}
+
 /// Replaces `sub_path` in `dir` with `bytes` atomically: the data goes to a temporary
 /// file in the same directory, which is then renamed over the target. On failure the
 /// target is untouched and the temporary file is removed.
@@ -188,7 +228,7 @@ pub const Lock = struct {
     pub fn acquire(io: Io, dir: Io.Dir, sub_path: []const u8) AcquireError!Lock {
         const pid = process.currentId();
         for (0..2) |_| {
-            if (try create(io, dir, sub_path, pid)) return .{
+            if (try createOwned(io, dir, sub_path, pid)) return .{
                 .dir = dir,
                 .sub_path = sub_path,
                 .pid = pid,
@@ -225,7 +265,7 @@ pub const Lock = struct {
 };
 
 /// Creates the lock file exclusively. `false` when it already exists.
-fn create(io: Io, dir: Io.Dir, sub_path: []const u8, pid: process.Pid) Lock.AcquireError!bool {
+fn createOwned(io: Io, dir: Io.Dir, sub_path: []const u8, pid: process.Pid) Lock.AcquireError!bool {
     var file = dir.createFile(io, sub_path, .{ .exclusive = true }) catch |err| switch (err) {
         error.PathAlreadyExists => return false,
         else => |e| return e,

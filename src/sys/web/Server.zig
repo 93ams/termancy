@@ -188,6 +188,11 @@ pub const Session = struct {
         return s.conn.next(timeout);
     }
 
+    /// Whether they left, though input they sent before may still wait for `next`.
+    pub fn isClosed(s: *Session) bool {
+        return s.conn.closed.load(.acquire);
+    }
+
     /// Writes to their terminal.
     pub fn write(s: *Session, bytes: []const u8) error{Disconnected}!void {
         return s.conn.send(bytes, .binary);

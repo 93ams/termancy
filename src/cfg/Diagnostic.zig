@@ -69,8 +69,11 @@ fn shown(text: []const u8) std.fmt.Alt([]const u8, writeShown) {
 }
 
 fn writeShown(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    for (text) |c| {
-        if (std.ascii.isControl(c) and c != '\n' and c != '\t') {
+    for (text, 0..) |c, i| {
+        // 0xc2 before 0x80 to 0x9f: the C1 control characters, which some terminals obey.
+        const c1 = c == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] < 0xa0;
+        const after = i > 0 and text[i - 1] == 0xc2 and c >= 0x80 and c < 0xa0;
+        if ((std.ascii.isControl(c) and c != '\n' and c != '\t') or c1 or after) {
             try writer.print("\\x{x:0>2}", .{c});
         } else try writer.writeByte(c);
     }

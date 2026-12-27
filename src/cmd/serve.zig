@@ -587,7 +587,11 @@ fn runOnPty(
             break;
         };
         switch (event) {
-            .data => |bytes| child.write(bytes) catch break,
+            .data => |bytes| feed(io, child.input, session, bytes) catch {
+                child.kill();
+                gone = true;
+                break;
+            },
             .resize => |new| child.resize(.{ .width = new.width, .height = new.height }) catch {},
             .signal => |name| if (isStopSignal(name)) child.kill(),
             .eof, .timeout => {},
@@ -598,12 +602,36 @@ fn runOnPty(
             },
         }
     }
+    // Its output also ends when there is nobody left to send it to.
+    if (!gone and session.isClosed()) {
+        child.kill();
+        gone = true;
+    }
     pump.cancel(io);
     // Nobody is left to tell the status, and a program ignoring SIGHUP would hold `wait`
     // forever: `deinit` ends it instead.
     if (gone) return 255;
     const status = child.wait() catch term.Pty.Exit{ .exited = 255 };
     return status.status();
+}
+
+/// Gives `bytes` to the program. Waits while it does not read, but not once they have left:
+/// that would keep it, and their place, for as long as it runs.
+fn feed(io: Io, input: Io.File, session: anytype, bytes: []const u8) Io.Cancelable!void {
+    const Wait = struct {
+        fn untilLeft(i: Io, s: @TypeOf(session)) Io.Cancelable!void {
+            while (!s.isClosed()) try i.sleep(.fromMilliseconds(100), .awake);
+        }
+        fn nothing(_: void, _: void) void {}
+    };
+    const download = sys.distribution.download;
+    download.within(io, Wait.untilLeft, .{ io, session }, Io.File.writeStreamingAll, .{
+        input, io, bytes,
+    }, {}, Wait.nothing) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        // It ended, or closed its input: its output says when it is over.
+        else => {},
+    };
 }
 
 /// The program's output to `Session` (an SSH or a web session), until it ends.
@@ -647,7 +675,11 @@ fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Envi
             break;
         };
         switch (event) {
-            .data => |bytes| if (stdin) |f| f.writeStreamingAll(io, bytes) catch {},
+            .data => |bytes| if (stdin) |f| feed(io, f, session, bytes) catch {
+                stop(&child);
+                stopped = true;
+                break;
+            },
             .eof => if (stdin) |f| {
                 f.close(io);
                 stdin = null;
@@ -663,6 +695,10 @@ fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Envi
                 break;
             },
         }
+    }
+    if (!stopped and session.isClosed()) {
+        stop(&child);
+        stopped = true;
     }
     if (stdin) |f| f.close(io);
     child.stdin = null;

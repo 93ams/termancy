@@ -148,15 +148,24 @@ fn isUrl(file: []const u8) bool {
 /// directory: fetched again only when it changed, and read from the cache (with a
 /// warning) when the server cannot be reached.
 fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
-    const path = (std.Uri.parse(url) catch return ctx.fail("{s}: not a URL", .{url})).path;
+    const uri = std.Uri.parse(url) catch return ctx.fail("not a URL (it is not shown: it may hold " ++
+        "a password)", .{});
+    // Without the password and the query, which may hold a token.
+    const shown = try std.fmt.allocPrint(ctx.arena, "{f}", .{uri.fmt(.{
+        .scheme = true,
+        .authority = true,
+        .path = true,
+    })});
     var path_buffer: [512]u8 = undefined;
-    const path_text = path.toRaw(&path_buffer) catch "";
+    const path_text = uri.path.toRaw(&path_buffer) catch "";
     const format = cfg.Format.fromPath(path_text) orelse
-        return ctx.fail("{s}: " ++ unknown_format, .{url});
+        return ctx.fail("{s}: " ++ unknown_format, .{shown});
     const cache_root = sys.dirs.nativePath(ctx.arena, ctx.environ, .cache, "termancy") catch
-        return ctx.fail("{s}: no cache directory (HOME is not set)", .{url});
+        return ctx.fail("{s}: no cache directory (HOME is not set)", .{shown});
     const cache_path = try std.fs.path.join(ctx.arena, &.{ cache_root, "remote" });
-    var cache = std.Io.Dir.cwd().createDirPathOpen(ctx.io, cache_path, .{}) catch |err|
+    var cache = std.Io.Dir.cwd().createDirPathOpen(ctx.io, cache_path, .{
+        .permissions = sys.files.private_dir,
+    }) catch |err|
         return ctx.fail("{s}: {s}", .{ cache_path, @errorName(err) });
     defer cache.close(ctx.io);
     var proxy: sys.Proxy = undefined;
@@ -176,9 +185,9 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
     ) catch |err|
         return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
-            error.NotFound => ctx.fail("{s}: not found", .{url}),
-            error.TooLarge => ctx.fail("{s}: too large", .{url}),
-            error.FetchFailed => ctx.fail("{s}: cannot be fetched, and is not cached", .{url}),
+            error.NotFound => ctx.fail("{s}: not found", .{shown}),
+            error.TooLarge => ctx.fail("{s}: too large", .{shown}),
+            error.FetchFailed => ctx.fail("{s}: cannot be fetched, and is not cached", .{shown}),
         };
     defer ctx.gpa.free(file.bytes);
     if (file.stale) {
@@ -186,8 +195,8 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
         proxies.explain(ctx, &proxy);
     }
     var diag: cfg.Diagnostic = .{};
-    config.loadText(url, file.bytes, format, &diag) catch |err| switch (err) {
-        error.SyntaxError => return ctx.fail("{s}:{f}", .{ url, diag }),
+    config.loadText(shown, file.bytes, format, &diag) catch |err| switch (err) {
+        error.SyntaxError => return ctx.fail("{s}:{f}", .{ shown, diag }),
         error.OutOfMemory => return error.OutOfMemory,
     };
 }

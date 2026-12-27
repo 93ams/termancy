@@ -5,6 +5,7 @@
 //! on Linux and macOS, the first FIDO key plugged in.
 
 const std = @import("std");
+const ssh = @import("ssh.zig");
 const builtin = @import("builtin");
 const cli = @import("cli");
 const field = @import("field");
@@ -105,9 +106,7 @@ fn runGet(ctx: *cli.Context, flags: GetFlags) !void {
             var key: Key = undefined;
             var channel = try openKey(ctx, &key, options.rp_id);
             defer key.close();
-            break :get ctap.assert(ctx.arena, &channel, options, flags.origin, .{
-                .pin = pinOf(flags.pin),
-            }) catch |err| return keyFailed(ctx, err);
+            break :get try withPin(ctx, &channel, options, flags, ctap.assert);
         },
         else => return ctx.fail("passkey get is not supported on this system yet", .{}),
     };
@@ -127,9 +126,7 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
             var key: Key = undefined;
             var channel = try openKey(ctx, &key, options.rp.id);
             defer key.close();
-            break :create ctap.register(ctx.arena, &channel, options, flags.origin, .{
-                .pin = pinOf(flags.pin),
-            }) catch |err| return keyFailed(ctx, err);
+            break :create try withPin(ctx, &channel, options, flags, ctap.register);
         },
         else => return ctx.fail("passkey create is not supported on this system yet", .{}),
     };
@@ -223,8 +220,24 @@ fn plugIn(ctx: *cli.Context, key: *Key) !void {
 
 const busy = "another program is using the security key";
 
-fn pinOf(flag: []const u8) ?[]const u8 {
-    return if (flag.len > 0) flag else null;
+/// Has the key do `ask`. One that wants a PIN nobody gave gets it from the terminal.
+fn withPin(
+    ctx: *cli.Context,
+    channel: *ctap.Channel,
+    options: anytype,
+    flags: anytype,
+    comptime ask: anytype,
+) !@typeInfo(@typeInfo(@TypeOf(ask)).@"fn".return_type.?).error_union.payload {
+    const given: ?[]const u8 = if (flags.pin.len > 0) flags.pin else null;
+    return ask(ctx.arena, channel, options, flags.origin, .{ .pin = given }) catch |err| {
+        if (err != error.PinRequired or given != null or !ssh.canAsk(ctx))
+            return keyFailed(ctx, err);
+        try ctx.err.writeAll("The security key's PIN: ");
+        const pin = try ssh.readHidden(ctx) orelse return keyFailed(ctx, err);
+        defer std.crypto.secureZero(u8, pin);
+        return ask(ctx.arena, channel, options, flags.origin, .{ .pin = pin }) catch |again|
+            return keyFailed(ctx, again);
+    };
 }
 
 fn keyFailed(

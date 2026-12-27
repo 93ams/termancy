@@ -173,6 +173,11 @@ pub const Session = struct {
         };
     }
 
+    /// Whether they left, though input they sent before may still wait for `next`.
+    pub fn isClosed(s: *Session) bool {
+        return s.channel.isClosed();
+    }
+
     /// Writes to their terminal (standard output), waiting for the window as needed.
     pub fn write(s: *Session, bytes: []const u8) transport.Error!void {
         return s.channel.write(msg.channel_data, bytes);

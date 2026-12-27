@@ -860,7 +860,7 @@ fn textOf(arena: Allocator, value: Value) Allocator.Error![]const u8 {
 
 // -- Answers -------------------------------------------------------------------------------
 
-/// Shows an answer: JSON as `-o` asks, and anything else byte for byte.
+/// Shows an answer: JSON as `-o` asks, and anything else as it is.
 fn show(ctx: *cli.Context, op: *const Operation, response: sys.http.Response) !void {
     if (response.body.len == 0) return;
     const kind = response.header("content-type") orelse "";
@@ -873,7 +873,17 @@ fn show(ctx: *cli.Context, op: *const Operation, response: sys.http.Response) !v
             error.OutOfMemory => return error.OutOfMemory,
             else => null,
         };
-    } orelse return ctx.out.writeAll(response.body);
+    } orelse {
+        // To a file byte for byte; to a terminal without what it would obey.
+        const seen = Io.File.stdout().isTty(ctx.io) catch false;
+        if (!seen) return ctx.out.writeAll(response.body);
+        var lines = std.mem.splitScalar(u8, response.body, '\n');
+        while (lines.next()) |line| {
+            try ctx.out.writeAll(try tidyText(ctx.arena, line));
+            if (lines.peek() != null) try ctx.out.writeByte('\n');
+        }
+        return;
+    };
     if (ctx.output != .text) return render(ctx, value);
     const rows = rowsOf(op, value) orelse return render(ctx, value);
     try render(ctx, try chosen(ctx.arena, op, rows));

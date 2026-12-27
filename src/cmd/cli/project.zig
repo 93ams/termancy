@@ -164,10 +164,10 @@ pub const Plan = struct {
         const io = plan.io;
         if (file.existed)
             return sys.files.replace(io, plan.root, file.path, file.content, .default_file);
-        if (std.fs.path.dirname(file.path)) |dir| try plan.root.createDirPath(io, dir);
-        const handle = try plan.root.createFile(io, file.path, .{ .exclusive = true });
-        defer handle.close(io);
-        try handle.writeStreamingAll(io, file.content);
+        try sys.files.create(io, plan.root, file.path, file.content, .{
+            .make_path = true,
+            .sync = false, // many files, and a crash loses nothing that cannot be made again
+        });
     }
 };
 

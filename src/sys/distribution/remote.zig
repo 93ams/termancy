@@ -114,11 +114,13 @@ pub fn get(
 
 /// Writes the body, then its digest and the ETag.
 fn keep(io: Io, cache: Io.Dir, names: *Names, body: []const u8, etag: ?[]const u8) !void {
-    try files.writeAtomic(io, cache, names.body(), body, .{});
+    // The owner's alone: a configuration may hold secrets.
+    const how: files.WriteOptions = .{ .permissions = files.private_file };
+    try files.writeAtomic(io, cache, names.body(), body, how);
     const tag = etag orelse return cache.deleteFile(io, names.etag());
     var buffer: [1024]u8 = undefined;
     const note = try std.fmt.bufPrint(&buffer, "{s} {s}", .{ digestOf(body), tag });
-    try files.writeAtomic(io, cache, names.etag(), note, .{});
+    try files.writeAtomic(io, cache, names.etag(), note, how);
 }
 
 fn digestOf(body: []const u8) [64]u8 {
@@ -155,6 +157,9 @@ pub const HttpFetcher = struct {
     client: *std.http.Client,
     max_redirects: u16 = 5,
     user_agent: []const u8 = "termancy",
+    /// How long one fetch may take, body included; null for no limit. Not kept by an `Io`
+    /// without concurrency.
+    timeout: ?Io.Duration = .fromSeconds(60),
 
     pub fn fetcher(http: *HttpFetcher) Fetcher {
         return .{ .context = http, .fetchFn = fetchErased };
@@ -171,8 +176,39 @@ pub const HttpFetcher = struct {
         return http.fetch(gpa, url, etag, limit);
     }
 
-    /// One GET, following redirects, with `If-None-Match` when `etag` is given.
+    /// One GET, following redirects (from https to https only), with `If-None-Match` when
+    /// `etag` is given; `.not_modified` only then.
     pub fn fetch(
+        http: *HttpFetcher,
+        gpa: Allocator,
+        url: []const u8,
+        etag: ?[]const u8,
+        limit: usize,
+    ) Error!Response {
+        const args = .{ http, gpa, url, etag, limit };
+        const io = http.client.io;
+        const result = if (http.timeout) |t|
+            download.withTimeout(io, t, fetchOnce, args, gpa, discard)
+        else
+            fetchOnce(http, gpa, url, etag, limit);
+        return result catch |err| switch (err) {
+            error.ConcurrencyUnavailable => fetchOnce(http, gpa, url, etag, limit),
+            error.Timeout => error.FetchFailed,
+            error.Canceled => {
+                io.recancel();
+                return error.FetchFailed;
+            },
+            else => |e| e,
+        };
+    }
+
+    fn discard(gpa: Allocator, response: Response) void {
+        if (response == .not_modified) return;
+        gpa.free(response.body.bytes);
+        if (response.body.etag) |e| gpa.free(e);
+    }
+
+    fn fetchOnce(
         http: *HttpFetcher,
         gpa: Allocator,
         url: []const u8,
@@ -185,7 +221,7 @@ pub const HttpFetcher = struct {
         const how: download.Request = .{
             .max_redirects = http.max_redirects,
             .user_agent = http.user_agent,
-            .https_only = false,
+            .https_only = std.ascii.startsWithIgnoreCase(url, "https:"),
         };
         const extra: []const std.http.Header = if (etag != null) &conditional else &.{};
         var request = download.open(http.client, url, how, extra) catch |err|
@@ -195,18 +231,14 @@ pub const HttpFetcher = struct {
         var response = download.receive(&request, &redirect_buffer, how) catch |err|
             return failure(err);
         switch (response.head.status) {
-            .not_modified => return .not_modified,
+            .not_modified => return if (etag != null) .not_modified else error.FetchFailed,
             .not_found => return error.NotFound,
             else => |status| if (status.class() != .success) return error.FetchFailed,
         }
         if (response.head.content_length) |length| if (length > limit) return error.TooLarge;
-        var new_etag: ?[]u8 = null;
+        const sent = download.header(response.head, "etag");
+        const new_etag: ?[]u8 = if (sent) |value| try gpa.dupe(u8, value) else null;
         errdefer if (new_etag) |e| gpa.free(e);
-        var headers = response.head.iterateHeaders();
-        while (headers.next()) |header| {
-            if (std.ascii.eqlIgnoreCase(header.name, "etag"))
-                new_etag = try gpa.dupe(u8, header.value);
-        }
         var transfer_buffer: [64]u8 = undefined;
         const body = response.reader(&transfer_buffer);
         const bytes = body.allocRemaining(gpa, .limited(limit)) catch |err| return switch (err) {
@@ -367,4 +399,25 @@ test "a 304 without a length does not wait for the server to hang up" {
     const response = try http.fetch(testing.allocator, url, "\"1\"", 100);
     try testing.expectEqual(.not_modified, std.meta.activeTag(response));
     try testing.expect(!gave_up.load(.acquire));
+}
+
+test "a 304 nobody asked for is a failure, and so is a server that says nothing" {
+    const io = testing.io;
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://{f}/", .{listener.socket.address});
+    // Nobody accepts: the system does, and then nothing comes.
+    var silent: HttpFetcher = .{ .client = &client, .timeout = .fromMilliseconds(50) };
+    try testing.expectError(error.FetchFailed, silent.fetch(testing.allocator, url, null, 100));
+    const left = try listener.accept(io);
+    left.close(io);
+    var gave_up: std.atomic.Value(bool) = .init(false);
+    var serving = try io.concurrent(answerNotModified, .{ io, &listener, &gave_up });
+    defer serving.cancel(io) catch {};
+    var http: HttpFetcher = .{ .client = &client };
+    try testing.expectError(error.FetchFailed, http.fetch(testing.allocator, url, null, 100));
 }

@@ -11,6 +11,7 @@ const term = @import("term");
 const keys = sys.ssh.keys;
 const forwarding = sys.ssh.forwarding;
 const mnemonic = sys.mnemonic;
+const glob = sys.ssh.known_hosts.glob;
 const Io = std.Io;
 
 /// What every `--passphrase` means; each command spells it the same.
@@ -371,13 +372,13 @@ fn openKey(
     return keyFailed(ctx, path, error.WrongPassphrase, unsupported);
 }
 
-fn canAsk(ctx: *const cli.Context) bool {
+pub fn canAsk(ctx: *const cli.Context) bool {
     return ctx.interactive and ctx.in != null and ctx.terminal != null;
 }
 
 /// A line typed at the terminal, which does not show it; null at the end of input (Ctrl-D).
 /// Wipe it once used.
-fn readHidden(ctx: *cli.Context) !?[]u8 {
+pub fn readHidden(ctx: *cli.Context) !?[]u8 {
     try ctx.err.flush();
     // Never shown because it could not be hidden.
     const saved = term.Terminal.echoOff(ctx.io, ctx.terminal.?) orelse return error.NotATerminal;
@@ -422,11 +423,6 @@ fn writePair(
     force: bool,
 ) !void {
     const cwd = Io.Dir.cwd();
-    if (!force) {
-        if (cwd.access(ctx.io, path, .{})) |_| {
-            return ctx.fail("{s} exists (--force replaces it)", .{path});
-        } else |_| {}
-    }
     // Room for the whole: growing would leave copies of the key behind.
     var private: Io.Writer.Allocating = try .initCapacity(ctx.arena, 16 << 10);
     defer std.crypto.secureZero(u8, private.written());
@@ -437,10 +433,15 @@ fn writePair(
     try public_key.writeLine(&public.writer, comment);
     try public.writer.writeByte('\n');
     const pub_path = try std.fmt.allocPrint(ctx.arena, "{s}.pub", .{path});
-    sys.files.writeAtomic(ctx.io, cwd, path, private.written(), .{
-        .permissions = sys.files.private_file,
-    }) catch |err|
-        return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
+    const how: sys.files.WriteOptions = .{ .permissions = sys.files.private_file };
+    (if (force)
+        sys.files.writeAtomic(ctx.io, cwd, path, private.written(), how)
+    else
+        sys.files.create(ctx.io, cwd, path, private.written(), how)) catch |err|
+        return if (err == error.PathAlreadyExists)
+            ctx.fail("{s} exists (--force replaces it)", .{path})
+        else
+            ctx.fail("{s}: {s}", .{ path, @errorName(err) });
     sys.files.writeAtomic(ctx.io, cwd, pub_path, public.written(), .{}) catch |err|
         return ctx.fail("{s}: {s}", .{ pub_path, @errorName(err) });
     var fp: [50]u8 = undefined;
@@ -489,14 +490,16 @@ fn fingerprint(ctx: *cli.Context, flags: FileFlags) !void {
             const kp = try readPrivate(ctx, path, flags.passphrase, &comment);
             const blob = kp.publicBlob();
             const key = keys.PublicKey.parse(&blob) catch unreachable;
-            try ctx.out.print("{s} {s} ({s})\n", .{ key.fingerprint(&fp), comment, path });
+            try ctx.out.print("{s} {f} ({s})\n", .{
+                key.fingerprint(&fp), Plain{ .text = comment }, path,
+            });
             continue;
         }
         const list = try keys.parseAuthorizedKeys(ctx.arena, text);
         if (list.len == 0) return ctx.fail("{s}: no public keys", .{path});
-        for (list) |entry| try ctx.out.print("{s} {s} ({s})\n", .{
+        for (list) |entry| try ctx.out.print("{s} {f} ({s})\n", .{
             entry.key.fingerprint(&fp),
-            entry.comment,
+            Plain{ .text = entry.comment },
             entry.key.algorithm(),
         });
     }
@@ -579,16 +582,17 @@ fn verify(ctx: *cli.Context, flags: VerifyFlags) !void {
     if (flags.signers) |signers_path| {
         const allowed = try keys.parseAuthorizedKeys(ctx.arena, try readFile(ctx, signers_path));
         const now = Io.Timestamp.now(ctx.io, .real).toSeconds();
+        const zone = sys.timezone.local(ctx.arena, ctx.io, ctx.environ.get("TZ"));
         // As ssh-keygen -Y verify: any line for the key whose options allow it will do.
         var refused: ?SignerError = null;
         for (allowed) |a| if (a.key.eql(key)) {
             const signer_line = parseSigner(a);
-            checkSigner(signer_line.options, flags.namespace, now) catch |err| {
+            checkSigner(signer_line.options, flags.namespace, now, &zone) catch |err| {
                 refused = err;
                 continue;
             };
-            try ctx.out.print("good signature by {s} ({s})\n", .{
-                signer_line.principals,
+            try ctx.out.print("good signature by {f} ({s})\n", .{
+                Plain{ .text = signer_line.principals },
                 key.fingerprint(&fp),
             });
             return;
@@ -649,7 +653,12 @@ const SignerError = error{
 /// (seconds since the epoch), as ssh-keygen -Y verify decides: `namespaces="a,b*"`
 /// (patterns, `!` to exclude), `valid-after=` and `valid-before=` (YYYYMMDD[HHMM[SS]][Z]).
 /// `cert-authority` and unknown options refuse, as certificates are not supported.
-fn checkSigner(options: []const u8, namespace: []const u8, now: i64) SignerError!void {
+fn checkSigner(
+    options: []const u8,
+    namespace: []const u8,
+    now: i64,
+    zone: *const sys.timezone.Zone,
+) SignerError!void {
     var i: usize = 0;
     while (i < options.len) {
         const start = i;
@@ -669,15 +678,9 @@ fn checkSigner(options: []const u8, namespace: []const u8, now: i64) SignerError
         } else if (std.ascii.eqlIgnoreCase(name, "namespaces")) {
             if (!patternListMatches(value, namespace)) return error.WrongNamespace;
         } else if (std.ascii.eqlIgnoreCase(name, "valid-after")) {
-            const t = try parseTime(value);
-            // shortcut: a time without Z is local time, unknown here; it is taken at the
-            // latest it can be (UTC-12), so it never lets in what ssh-keygen keeps out.
-            // Upgrade if the time zone becomes readable.
-            if (now < t.seconds + @as(i64, if (t.utc) 0 else 12 * 3600)) return error.NotYetValid;
+            if (now < (try parseTime(value)).in(zone)) return error.NotYetValid;
         } else if (std.ascii.eqlIgnoreCase(name, "valid-before")) {
-            const t = try parseTime(value);
-            // Likewise taken at the earliest (UTC+14) without Z.
-            if (now > t.seconds - @as(i64, if (t.utc) 0 else 14 * 3600)) return error.Expired;
+            if (now > (try parseTime(value)).in(zone)) return error.Expired;
         } else return error.UnknownOption;
     }
 }
@@ -689,26 +692,28 @@ fn patternListMatches(list: []const u8, text: []const u8) bool {
     var patterns = std.mem.splitScalar(u8, list, ',');
     while (patterns.next()) |pattern| {
         if (pattern.len > 0 and pattern[0] == '!') {
-            if (glob(pattern[1..], text)) return false;
-        } else if (glob(pattern, text)) matched = true;
+            if (glob(pattern[1..], text, false)) return false;
+        } else if (glob(pattern, text, false)) matched = true;
     }
     return matched;
 }
 
-/// `*` (any run) and `?` (one byte) wildcards.
-fn glob(pattern: []const u8, text: []const u8) bool {
-    if (pattern.len == 0) return text.len == 0;
-    if (pattern[0] == '*') {
-        for (0..text.len + 1) |i| if (glob(pattern[1..], text[i..])) return true;
-        return false;
-    }
-    if (text.len == 0 or (pattern[0] != '?' and pattern[0] != text[0])) return false;
-    return glob(pattern[1..], text[1..]);
-}
+/// A time in an allowed_signers line: seconds since the epoch, as if UTC.
+const SignerTime = struct {
+    seconds: i64,
+    utc: bool,
 
-/// YYYYMMDD, YYYYMMDDHHMM, or YYYYMMDDHHMMSS, then Z for UTC: seconds since the epoch,
-/// as if UTC.
-fn parseTime(text: []const u8) error{InvalidTime}!struct { seconds: i64, utc: bool } {
+    /// The seconds since the epoch, one without Z being local time.
+    fn in(t: SignerTime, zone: *const sys.timezone.Zone) i64 {
+        if (t.utc) return t.seconds;
+        // The offset there is then, which may not be the one there would be were it UTC.
+        const near = t.seconds - zone.at(t.seconds).seconds;
+        return t.seconds - zone.at(near).seconds;
+    }
+};
+
+/// YYYYMMDD, YYYYMMDDHHMM, or YYYYMMDDHHMMSS, then Z for UTC.
+fn parseTime(text: []const u8) error{InvalidTime}!SignerTime {
     const utc = std.mem.endsWith(u8, text, "Z") or std.mem.endsWith(u8, text, "z");
     const digits = if (utc) text[0 .. text.len - 1] else text;
     if (digits.len != 8 and digits.len != 12 and digits.len != 14) return error.InvalidTime;
@@ -722,14 +727,7 @@ fn parseTime(text: []const u8) error{InvalidTime}!struct { seconds: i64, utc: bo
     const year, const month, const day, const hour, const minute, const second = fields;
     if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 59)
         return error.InvalidTime;
-    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
-    const y: i64 = @as(i64, year) - @intFromBool(month <= 2);
-    const era = @divFloor(y, 400);
-    const yoe = y - era * 400;
-    const m: i64 = month;
-    const doy = @divFloor(153 * (if (m > 2) m - 3 else m + 9) + 2, 5) + day - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    const days = era * 146097 + doe - 719468;
+    const days = sys.timezone.daysFromCivil(year, @intCast(month), @intCast(day));
     return .{ .seconds = days * 86400 + hour * 3600 + minute * 60 + second, .utc = utc };
 }
 
@@ -747,22 +745,29 @@ test parseTime {
 
 test checkSigner {
     const now = (try parseTime("20260601Z")).seconds;
-    try checkSigner("", "file", now);
-    try checkSigner("namespaces=\"git,file\"", "file", now);
-    try checkSigner("namespaces=\"f*\"", "file", now);
-    try std.testing.expectError(error.WrongNamespace, checkSigner("namespaces=\"git\"", "file", now));
-    try std.testing.expectError(error.WrongNamespace, checkSigner("namespaces=\"*,!file\"", "file", now));
-    try checkSigner("valid-after=\"20260101Z\",valid-before=\"20270101Z\"", "file", now);
-    try std.testing.expectError(error.NotYetValid, checkSigner("valid-after=20260602Z", "file", now));
-    try std.testing.expectError(error.Expired, checkSigner("valid-before=20260531Z", "file", now));
-    // Local times are taken at their strictest.
-    try std.testing.expectError(error.NotYetValid, checkSigner("valid-after=20260601", "file", now));
-    try checkSigner("valid-after=20260531", "file", now);
-    try std.testing.expectError(error.Expired, checkSigner("valid-before=20260601", "file", now));
-    try std.testing.expectError(error.InvalidTime, checkSigner("valid-before=soon", "file", now));
-    try std.testing.expectError(error.CertAuthority, checkSigner("cert-authority", "file", now));
-    try std.testing.expectError(error.UnknownOption, checkSigner("from=\"10.0.0.1\"", "file", now));
-    try std.testing.expectError(error.UnknownOption, checkSigner("restrict", "file", now));
+    const utc: sys.timezone.Zone = .utc;
+    try checkSigner("", "file", now, &utc);
+    try checkSigner("namespaces=\"git,file\"", "file", now, &utc);
+    try checkSigner("namespaces=\"f*\"", "file", now, &utc);
+    try std.testing.expectError(error.WrongNamespace, checkSigner("namespaces=\"git\"", "file", now, &utc));
+    try std.testing.expectError(error.WrongNamespace, checkSigner("namespaces=\"*,!file\"", "file", now, &utc));
+    try checkSigner("valid-after=\"20260101Z\",valid-before=\"20270101Z\"", "file", now, &utc);
+    try std.testing.expectError(error.NotYetValid, checkSigner("valid-after=20260602Z", "file", now, &utc));
+    try std.testing.expectError(error.Expired, checkSigner("valid-before=20260531Z", "file", now, &utc));
+    // Local times: midnight there was at 22:00 UTC.
+    const berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+    const there: sys.timezone.Zone = .{ .rule = try .parse(berlin) };
+    try std.testing.expectEqual(now - 7200, (try parseTime("20260601")).in(&there));
+    try std.testing.expectEqual(now, (try parseTime("20260601")).in(&utc));
+    try checkSigner("valid-after=20260601", "file", now - 7200, &there);
+    const early = checkSigner("valid-after=20260601", "file", now - 7201, &there);
+    try std.testing.expectError(error.NotYetValid, early);
+    const late = checkSigner("valid-before=20260601", "file", now - 7199, &there);
+    try std.testing.expectError(error.Expired, late);
+    try std.testing.expectError(error.InvalidTime, checkSigner("valid-before=soon", "file", now, &utc));
+    try std.testing.expectError(error.CertAuthority, checkSigner("cert-authority", "file", now, &utc));
+    try std.testing.expectError(error.UnknownOption, checkSigner("from=\"10.0.0.1\"", "file", now, &utc));
+    try std.testing.expectError(error.UnknownOption, checkSigner("restrict", "file", now, &utc));
 }
 
 /// A server logged in to, and those it is reached through.

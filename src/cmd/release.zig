@@ -55,19 +55,13 @@ fn runKeygen(ctx: *cli.Context) !void {
     _ = base64.Encoder.encode(text[0 .. text.len - 1], &seed);
     text[text.len - 1] = '\n';
     defer std.crypto.secureZero(u8, &text);
-    // Written whole under another name, then linked into place only if `path` is still
-    // free: a failure leaves no empty key file behind, and an existing key is never replaced.
-    var atomic = std.Io.Dir.cwd().createFileAtomic(ctx.io, path, .{
+    // Whole or not at all, and never in place of a key.
+    sys.files.create(ctx.io, .cwd(), path, &text, .{
         .permissions = sys.files.private_file,
-    }) catch |err| return ctx.fail("{s}: cannot create: {t}", .{ path, err });
-    defer atomic.deinit(ctx.io);
-    atomic.file.writeStreamingAll(ctx.io, &text) catch |err|
-        return ctx.fail("{s}: cannot write: {t}", .{ path, err });
-    atomic.file.sync(ctx.io) catch |err| return ctx.fail("{s}: cannot write: {t}", .{ path, err });
-    atomic.link(ctx.io) catch |err| switch (err) {
-        error.PathAlreadyExists => return ctx.fail("{s}: exists; not replacing a key", .{path}),
-        else => return ctx.fail("{s}: cannot create: {t}", .{ path, err }),
-    };
+    }) catch |err| return if (err == error.PathAlreadyExists)
+        ctx.fail("{s}: exists; not replacing a key", .{path})
+    else
+        ctx.fail("{s}: cannot create: {t}", .{ path, err });
     try writeBase64Line(ctx.out, &pair.public_key.toBytes());
 }
 
