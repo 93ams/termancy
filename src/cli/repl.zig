@@ -253,6 +253,7 @@ pub fn run(app: App, env: App.Environment, options: Options) u8 {
             .continuation = options.continuation_prompt,
             .hint = if (options.hints and env.err_color != .none) LineEditor.historyHint else null,
             .vi = if (editingMode(app, env, options) == .vi) .{} else null,
+            .reflows = term.capability.detect(env.environ, .{ .is_tty = true }).reflows,
         };
     }
     const marking = marks(options, env, repl.editor != null);

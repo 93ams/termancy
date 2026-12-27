@@ -18,7 +18,8 @@
 //! line typed while the terminal was not raw ends in LF, which reads as ctrl+j). `hint`
 //! suggests the rest of the line, drawn dimmed after the cursor; right or end (ctrl+f,
 //! ctrl+e) at the end of the line takes it. A line wider than the terminal wraps, and is
-//! redrawn from its first row.
+//! redrawn from its first row, also after the terminal was resized; of one taller than the
+//! terminal, the rows around the cursor show until it is submitted.
 //!
 //! With `vi` set, vi's keys: the line starts in insert mode, where readline's keys work;
 //! esc goes to normal mode, which moves with h l w b e 0 $ and f t F T (a character),
@@ -60,11 +61,13 @@ hint: ?*const fn (e: *const LineEditor) ?[]const u8 = null,
 /// The terminal's width, for wrapping a long line; 0 when unknown (nothing wraps).
 /// `readLine` reads it before each draw.
 columns: usize = 0,
-/// The row of the cursor after the last draw, counted from the prompt's: where the next
-/// draw goes up from.
-cursor_row: usize = 0,
-/// The last row the last draw wrote.
-end_row: usize = 0,
+/// The terminal's height, which a line is cut to; 0 when unknown (nothing is cut). Read
+/// with `columns`.
+rows: usize = 0,
+/// Whether the terminal rewraps lines when its width changes (`Capability.reflows`).
+reflows: bool = true,
+/// What the last draw left on the screen, which the next goes up over.
+drawn: Drawn = .{},
 /// A reverse search (ctrl+r), while one runs.
 search: ?Search = null,
 /// What a reverse search looks for.
@@ -81,6 +84,31 @@ last: Last = .other,
 yanked: struct { start: usize = 0, end: usize = 0, index: usize = 0 } = .{},
 /// Vi's keys, and where they are; null for readline's alone.
 vi: ?Vi = null,
+
+/// What a draw left on the screen.
+pub const Drawn = struct {
+    /// `columns` then.
+    columns: usize = 0,
+    /// The row of the cursor, counted from the first one drawn.
+    row: usize = 0,
+    /// The lines from the first row to the cursor's, as broken by the draw and not by the
+    /// terminal, and the columns each takes: in the cursor's, those up to the character
+    /// under it. shortcut: lines past the first 256 count as a row each; enough while `rows`
+    /// keeps a draw to the terminal's height.
+    lines: usize = 0,
+    widths: [256]u16 = undefined,
+
+    /// `row`, once the terminal is `columns` wide and has rewrapped the lines.
+    fn rowAt(d: *const Drawn, columns: usize) usize {
+        if (columns == 0 or columns == d.columns) return d.row;
+        var rows: usize = 0;
+        for (0..d.lines) |i| {
+            const width: usize = if (i < d.widths.len) d.widths[i] else 1;
+            rows += @max((width + columns - 1) / columns, 1);
+        }
+        return rows -| 1;
+    }
+};
 
 /// Vi's state: the mode, a command waiting for more keys, the last change for `.`.
 pub const Vi = struct {
@@ -686,66 +714,109 @@ fn walk(e: *LineEditor, direction: enum { older, newer }) Allocator.Error!void {
 /// A place on the screen, counted from the start of the prompt's row.
 const Spot = struct { row: usize = 0, column: usize = 0 };
 
-/// Where `draw` leaves the cursor, and the end of what it writes. `full`: the last row
-/// written is full, so `draw` starts the next one (the terminal's cursor would otherwise
-/// wait past the last column).
-const Layout = struct { cursor: Spot, end: Spot, full: bool };
+/// Follows the terminal's cursor through what a draw writes, and writes the rows from
+/// `first` to `last`.
+const Rows = struct {
+    columns: usize,
+    /// Null to measure only.
+    out: ?*Io.Writer = null,
+    first: usize = 0,
+    last: usize = std.math.maxInt(usize),
+    at: Spot = .{},
+    /// For `Drawn`: the columns shown of the line `at` is in, those of the lines above it,
+    /// and how many these are.
+    width: usize = 0,
+    widths: *[256]u16,
+    lines: usize = 0,
 
-/// Moves `at` past `text` as the terminal moves its cursor printing it, `columns` wide:
-/// a cluster that does not fit in the row wraps whole. A full row leaves `at.column` at
-/// `columns`, where the terminal waits to wrap.
-fn advance(e: *const LineEditor, at: *Spot, text: []const u8) void {
-    var it: term.width.Iterator = .init(text);
-    while (it.next()) |cluster| {
-        if (e.columns > 0 and at.column + cluster.width > e.columns) at.* = .{ .row = at.row + 1 };
-        at.column += cluster.width;
+    fn shows(r: *const Rows) bool {
+        return r.at.row >= r.first and r.at.row <= r.last;
     }
-}
 
-fn layout(e: *const LineEditor, label: []const []const u8, hint: []const u8) Layout {
-    var at: Spot = .{};
-    for (label) |part| e.advance(&at, part);
-    var cursor: Spot = .{};
+    /// Moves past `text` as the terminal does printing it: a cluster that does not fit in
+    /// the row wraps whole. A full row leaves `at.column` at `columns`, where the terminal
+    /// waits to wrap.
+    fn write(r: *Rows, text: []const u8) Io.Writer.Error!void {
+        var it: term.width.Iterator = .init(text);
+        while (it.next()) |cluster| {
+            if (r.columns > 0 and r.at.column + cluster.width > r.columns) {
+                r.at = .{ .row = r.at.row + 1 };
+            }
+            r.at.column += cluster.width;
+            // An escape sequence counts for what comes after it too.
+            if (r.shows()) r.width += cluster.width else if (!cluster.escape) continue;
+            if (r.out) |w| try w.writeAll(cluster.bytes);
+        }
+    }
+
+    fn breakLine(r: *Rows) Io.Writer.Error!void {
+        if (r.shows() and r.at.row < r.last) {
+            if (r.lines < r.widths.len) r.widths[r.lines] = std.math.lossyCast(u16, r.width);
+            r.lines += 1;
+            r.width = 0;
+            if (r.out) |w| try w.writeAll("\r\n");
+        }
+        r.at = .{ .row = r.at.row + 1 };
+    }
+};
+
+/// Writes the label, the line, and the hint to `r`, and returns where it is at the cursor,
+/// `width` with the character under it.
+fn flow(
+    e: *const LineEditor,
+    r: *Rows,
+    label: []const []const u8,
+    hint: []const u8,
+) Io.Writer.Error!Rows {
+    for (label) |part| try r.write(part);
+    var cursor: Rows = undefined;
     var start: usize = 0;
     var lines = std.mem.splitScalar(u8, e.line.items, '\n');
     while (lines.next()) |text| {
         if (start > 0) {
-            at = .{ .row = at.row + 1 };
-            e.advance(&at, e.continuation);
+            try r.breakLine();
+            try r.write(e.continuation);
         }
         const end = start + text.len;
         if (e.cursor >= start and e.cursor <= end) {
-            cursor = at;
-            e.advance(&cursor, text[0 .. e.cursor - start]);
+            cursor = r.*;
+            cursor.out = null;
+            try cursor.write(text[0 .. e.cursor - start]);
             // The cursor is where the next character goes: past a full row, on the next.
+            const last = end == e.line.items.len;
             var rest: term.width.Iterator = .init(text[e.cursor - start ..]);
-            const next: usize = if (rest.next()) |c| @max(c.width, 1) else 1;
-            if (e.columns > 0 and cursor.column + next > e.columns) {
-                if (e.cursor == end and end < e.line.items.len) {
+            var after: term.width.Iterator = .init(if (last) hint else "");
+            const under = rest.next() orelse after.next();
+            const next: usize = if (under) |c| @max(c.width, 1) else 1;
+            if (e.columns > 0 and cursor.at.column + next > e.columns) {
+                if (under == null and !last) {
                     // The end of a full row before a line break: no next row to go to.
-                    cursor.column = e.columns - 1;
-                } else cursor = .{ .row = cursor.row + 1 };
+                    cursor.at.column = e.columns - 1;
+                } else cursor.at = .{ .row = cursor.at.row + 1 };
             }
+            if (under != null) cursor.width += next;
         }
-        e.advance(&at, text);
+        try r.write(text);
         start = end + 1;
     }
-    e.advance(&at, hint);
-    const full = e.columns > 0 and at.column >= e.columns;
-    if (full) at = .{ .row = at.row + 1 };
-    return .{ .cursor = cursor, .end = at, .full = full };
+    if (hint.len > 0) {
+        try r.write("\x1b[2m");
+        try r.write(hint);
+        try r.write("\x1b[22m");
+    }
+    // The terminal's cursor would otherwise wait past the last column.
+    if (e.columns > 0 and r.at.column >= e.columns) try r.breakLine();
+    return if (e.cursor == e.line.items.len and hint.len == 0) r.* else cursor;
 }
 
 /// Draws `prompt` and the line over what the last draw wrote, the cursor in place: from
-/// its first row, however many rows a line wider than `columns` wraps onto. During a
-/// search, the search and its query stand in for `prompt`.
+/// its first row, however many rows a line wider than `columns` wraps onto; no more than
+/// `rows` of them, the last ones or those from the cursor's down. During a search, the
+/// search and its query stand in for `prompt`.
 pub fn draw(e: *LineEditor, w: *Io.Writer, prompt: []const u8) Io.Writer.Error!void {
     return e.render(w, prompt, e.currentHint() orelse "");
 }
 
-// shortcut: rows are counted at the width of the last draw; a terminal narrowed between two
-// draws rewraps them and the redraw starts too low, and a line taller than the screen
-// scrolls its top away. Recount from the drawn widths (as term.live does) if that matters.
 fn render(
     e: *LineEditor,
     w: *Io.Writer,
@@ -758,28 +829,37 @@ fn render(
         e.query.items,
         "': ",
     };
-    if (e.cursor_row > 0) try w.print("\x1b[{d}A", .{e.cursor_row});
+    const above = if (e.reflows) e.drawn.rowAt(e.columns) else e.drawn.row;
+    if (above > 0) try w.print("\x1b[{d}A", .{above});
     // The mode, as the cursor's shape: a bar to insert, a block in normal mode.
     if (e.vi) |v| try w.writeAll(if (v.mode == .insert) "\x1b[6 q" else "\x1b[2 q");
-    try w.writeAll("\r\x1b[J");
-    for (label) |part| try w.writeAll(part);
-    var lines = std.mem.splitScalar(u8, e.line.items, '\n');
-    try w.writeAll(lines.first());
-    while (lines.next()) |text| try w.print("\r\n{s}{s}", .{ e.continuation, text });
-    if (hint.len > 0) try w.print("\x1b[2m{s}\x1b[22m", .{hint});
-    const at = e.layout(&label, hint);
-    if (at.full) try w.writeAll("\r\n");
-    if (at.cursor.row != at.end.row or at.cursor.column != at.end.column) {
-        if (at.end.row > at.cursor.row) try w.print("\x1b[{d}A", .{at.end.row - at.cursor.row});
-        try w.writeByte('\r');
-        if (at.cursor.column > 0) try w.print("\x1b[{d}C", .{at.cursor.column});
+    // Erased from the second column: tmux takes erasing the whole screen for a `clear`, and
+    // keeps what was there in its history.
+    try w.writeAll("\r \x1b[J\r");
+    var all: Rows = .{ .columns = e.columns, .widths = &e.drawn.widths };
+    const at = (try e.flow(&all, &label, hint)).at;
+    var shown: Rows = .{ .columns = e.columns, .widths = &e.drawn.widths, .out = w };
+    if (e.rows > 0) {
+        shown.first = @min(all.at.row + 1 -| e.rows, at.row);
+        shown.last = shown.first + e.rows - 1;
     }
-    e.cursor_row = at.cursor.row;
-    e.end_row = at.end.row;
+    const cursor = try e.flow(&shown, &label, hint);
+    if (!std.meta.eql(at, all.at)) {
+        const up = @min(all.at.row, shown.last) - at.row;
+        if (up > 0) try w.print("\x1b[{d}A", .{up});
+        try w.writeByte('\r');
+        if (at.column > 0) try w.print("\x1b[{d}C", .{at.column});
+    }
+    if (cursor.lines < e.drawn.widths.len) {
+        e.drawn.widths[cursor.lines] = std.math.lossyCast(u16, cursor.width);
+    }
+    e.drawn.lines = cursor.lines + 1;
+    e.drawn.row = at.row - shown.first;
+    e.drawn.columns = e.columns;
 }
 
-/// Draws the line one last time, without a hint and the cursor at its end, then writes
-/// `mark` and goes to the start of the next row.
+/// Draws the line one last time, all of its rows, without a hint and the cursor at its end,
+/// then writes `mark` and goes to the start of the next row.
 fn leave(
     e: *LineEditor,
     w: *Io.Writer,
@@ -787,18 +867,23 @@ fn leave(
     mark: []const u8,
 ) Io.Writer.Error!void {
     const cursor = e.cursor;
+    const rows = e.rows;
     e.cursor = e.line.items.len;
+    e.rows = 0;
     try e.render(w, prompt, "");
     e.cursor = cursor;
+    e.rows = rows;
     try w.print("{s}\r\n", .{mark});
     if (e.vi != null) try w.writeAll("\x1b[0 q");
-    e.cursor_row = 0;
-    e.end_row = 0;
+    e.drawn = .{};
 }
 
-/// Reads the terminal's width into `columns`, keeping the last one when it has none.
+/// Reads the terminal's size into `columns` and `rows`, keeping the last one when it has none.
 fn measure(e: *LineEditor, terminal: *const term.Terminal) void {
-    if (terminal.size()) |size| e.columns = size.width else |_| {}
+    const size = terminal.size() catch return;
+    e.columns = size.width;
+    // A terminal that does not know its height says 1.
+    e.rows = if (size.height > 1) size.height else 0;
 }
 
 /// Reads one line from `terminal` in raw mode, with `prompt`. Null at ctrl+d on an empty
@@ -818,8 +903,7 @@ pub fn readLine(
     e.cursor = 0;
     e.browsing = null;
     e.search = null;
-    e.cursor_row = 0;
-    e.end_row = 0;
+    e.drawn = .{};
     e.last = .other;
     e.forgetUndos();
     if (e.vi) |*v| {
@@ -1083,7 +1167,7 @@ test "draw puts the cursor back over what follows it" {
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try e.draw(&out.writer, "> ");
-    try testing.expectEqualStrings("\r\x1b[J> ab界\r\x1b[3C", out.written());
+    try testing.expectEqualStrings("\r \x1b[J\r> ab界\r\x1b[3C", out.written());
 }
 
 /// A 10-column screen, with `e` drawn on it after each key.
@@ -1100,6 +1184,50 @@ const Shown = struct {
         };
         s.e.columns = 10;
         return s;
+    }
+
+    /// The terminal takes another size and rewraps its lines, the cursor staying with its
+    /// character, or past the last one of its line (as tmux does).
+    fn resize(s: *Shown, width: u16, height: u16) !void {
+        const old = &s.screen;
+        const history: term.vt.Options = .{ .scrollback = 1000 };
+        var new: term.vt.Screen =
+            try .initOptions(testing.allocator, .{ .width = width, .height = height }, history);
+        errdefer new.deinit();
+        var last: usize = old.row;
+        for (last..old.size.height) |row| {
+            if (!old.rowIsBlank(row)) last = row;
+        }
+        var row: usize = 0;
+        var column: usize = 0;
+        for (0..last + 1) |at| {
+            const cells = old.rowCells(at);
+            var end = cells.len;
+            while (end > 0 and cells[end - 1].len == 0 and !cells[end - 1].tail) end -= 1;
+            for (cells[0..end], 0..) |*cell, i| {
+                if (cell.tail) continue;
+                new.write(if (cell.len == 0) " " else cell.bytes());
+                if (at == old.row and i <= old.column) {
+                    row = new.row + new.scrollback.items.len;
+                    column = new.column - @intFromBool(cell.wide);
+                }
+            }
+            if (at == old.row and old.column >= end) {
+                row = new.row + new.scrollback.items.len;
+                column = if (new.pending_wrap) width - 1 else new.column;
+            }
+            if (at < last and !old.main.wrapped[at]) new.write("\r\n");
+        }
+        s.out.clearRetainingCapacity();
+        try s.out.writer.print("\x1b[{d};{d}H", .{
+            row -| new.scrollback.items.len + 1,
+            column + 1,
+        });
+        new.write(s.out.written());
+        s.screen.deinit();
+        s.screen = new;
+        s.e.columns = width;
+        s.e.rows = height;
     }
 
     fn deinit(s: *Shown) void {
@@ -1231,5 +1359,107 @@ test "leaving a wrapped line goes below its last row" {
     try s.e.leave(&s.out.writer, "> ", "^C");
     s.screen.write(s.out.written());
     try s.expect("> abcdefgh\ni^C", 2, 0);
-    try testing.expectEqual(0, s.e.cursor_row);
+    try testing.expectEqual(0, s.e.drawn.row);
 }
+
+test "after the terminal is resized, the line is redrawn from its first row" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    s.screen.write("above\r\n");
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "alt+enter", "k", "l" });
+    try s.expect("above\n> abcdefgh\nij\n... kl", 3, 6);
+    try s.resize(5, 10);
+    try s.expect("above\n> abc\ndefgh\nij\n... k\nl", 5, 1);
+    try s.keys(&.{"m"});
+    try s.expect("above\n> abc\ndefgh\nij\n... k\nlm", 5, 2);
+    try s.keys(&.{ "home", "right", "right", "right", "right", "right" });
+    try s.expect("above\n> abc\ndefgh\nij\n... k\nlm", 2, 2);
+    try s.resize(30, 6);
+    try s.keys(&.{"X"});
+    try s.expect("above\n> abcdeXfghij\n... klm", 1, 8);
+}
+
+test "a terminal that cuts its lines keeps their rows" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator, .reflows = false });
+    defer s.deinit();
+    s.screen.write("above\r\n");
+    try s.keys(&.{ "a", "b", "c", "d", "e", "f", "g", "h", "i" });
+    try s.screen.resize(.{ .width = 5, .height = 6 });
+    s.e.columns = 5;
+    try s.keys(&.{"j"});
+    try s.expect("above\n> abc\ndefgh\nij", 3, 2);
+}
+
+test "of a line taller than the screen, the rows around the cursor show" {
+    var s: Shown = try .init(.{ .gpa = testing.allocator });
+    defer s.deinit();
+    try s.resize(5, 3);
+    for ("abcdefghijklmnopqrstu") |c| try s.keys(&.{&.{c}});
+    try s.expect("ijklm\nnopqr\nstu", 2, 3);
+    try s.keys(&.{ "home", "right" });
+    try s.expect("> abc\ndefgh\nijklm", 0, 3);
+    try s.keys(&.{ "right", "right", "right" });
+    try s.expect("defgh\nijklm\nnopqr", 0, 1);
+    // Nothing went by on the way.
+    try testing.expectEqual(0, s.screen.scrollback.items.len);
+    try s.resize(9, 3);
+    try s.keys(&.{"X"});
+    try s.expect("> abcdXef\nghijklmno\npqrstu", 0, 7);
+    try s.resize(5, 3);
+    try s.keys(&.{"Y"});
+    s.out.clearRetainingCapacity();
+    try s.e.leave(&s.out.writer, "> ", "");
+    s.screen.write(s.out.written());
+    s.out.clearRetainingCapacity();
+    try s.screen.writeHistory(&s.out.writer);
+    try testing.expect(std.mem.endsWith(u8, s.out.written(), "> abcdXYefghijklmnopqrstu"));
+}
+
+test "any line, edited and resized, looks as when drawn for the first time" {
+    const seed = testing.random_seed;
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    const names = [_][]const u8{
+        "a",       "b",  "c", "d",    "e",   "f",     "g",      "h",         "i",      "alt+enter",
+        "left",    "up", " ", "home", "end", "right", "ctrl+w", "backspace", "\u{e9}",
+        // Not resized: how a terminal rewraps a wide character is its own affair.
+        "界",
+        "\u{301}",
+    };
+    for (0..property_rounds) |round| {
+        errdefer std.debug.print("seed {d}, round {d}\n", .{ seed, round });
+        const tall = random.boolean();
+        var s: Shown = try .init(.{
+            .gpa = testing.allocator,
+            .history = &.{"abc def\nghi abc def abc def"},
+            .hint = if (random.boolean()) historyHint else null,
+        });
+        defer s.deinit();
+        try s.resize(12, if (tall) 4 else 100);
+        if (!tall) s.screen.write("above\r\n");
+        for (0..60) |_| {
+            if (!tall and random.uintLessThan(u8, 4) == 0) {
+                try s.resize(random.intRangeAtMost(u16, 6, 40), 100);
+            }
+            const count = if (tall) names.len else names.len - 2;
+            try s.keys(&.{names[random.uintLessThan(usize, count)]});
+            try testing.expectEqual(0, s.screen.scrollback.items.len);
+            // The same line on a clean screen.
+            const size = s.screen.size;
+            var clean: term.vt.Screen = try .init(testing.allocator, size);
+            defer clean.deinit();
+            if (!tall) clean.write("above\r\n");
+            const drawn = s.e.drawn;
+            defer s.e.drawn = drawn;
+            s.e.drawn = .{};
+            s.out.clearRetainingCapacity();
+            try s.e.draw(&s.out.writer, "> ");
+            clean.write(s.out.written());
+            const want = try clean.text(testing.allocator);
+            defer testing.allocator.free(want);
+            try s.expect(want, clean.row, clean.column);
+        }
+    }
+}
+
+const property_rounds = 30;
