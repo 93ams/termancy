@@ -1,8 +1,8 @@
 //! A "new version available" line for a program's users, printed on standard error after
 //! a command, opt-in. The lookup (`update.latest`) runs at most once per `interval`, while
-//! the command runs, and is never waited for: the line shows what an earlier lookup found,
-//! kept in `update-check` in the program's state directory, and what this one finds is
-//! saved for the next run.
+//! the command runs; a command that ends first waits for it at most `Options.wait`, half a
+//! second. The line shows what an earlier lookup found, kept in `update-check` in the
+//! program's state directory, and what this one finds is saved for the next run.
 //!
 //! ```zig
 //! var client: std.http.Client = .{ .allocator = init.gpa, .io = init.io };
@@ -24,9 +24,9 @@
 //! Nothing is looked up or printed unless standard error is a terminal, outside CI (`CI`
 //! and the services `env.ci` knows), and neither `NO_UPDATE_NOTIFIER` nor
 //! `<APP>_NO_UPDATE_NOTICE` (the name upper-cased, `-` as `_`) is set to a true value.
-// shortcut: a lookup the command outlives is canceled, and the attempt still counts for
-// the interval, so a user who only runs quick commands sees a new release late or never;
-// wait a moment in `finish`, or look up in a detached process, if that matters.
+// shortcut: a lookup slower than the command and `wait` is canceled, and the attempt still
+// counts for the interval, so over a slow connection a user of quick commands sees a new
+// release late; look up in a detached process if that matters.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,6 +52,9 @@ pub const Options = struct {
     allow_prerelease: bool = false,
     /// The least time between two lookups.
     interval: Io.Duration = .fromSeconds(24 * 60 * 60),
+    /// How long `finish` waits for a lookup the command did not outlast: without it, one who
+    /// runs only quick commands would never hear of a release. At most once per `interval`.
+    wait: Io.Duration = .fromMilliseconds(500),
     /// What the line tells the user to run, such as `brew update`; nothing when null. For a
     /// program a package manager installed it is that one's command instead (`package_owner`,
     /// asked only when there is a line to write).
@@ -93,6 +96,7 @@ pub const Notice = struct {
     /// The newer version an earlier lookup found, as written in the cache.
     newer: ?[]const u8 = null,
     lookup: ?Io.Future(void) = null,
+    looked: Io.Event = .unset,
     buffer: [128]u8 = undefined,
 
     /// Reads the cache and, when the last lookup is `interval` old (or there was none),
@@ -133,10 +137,17 @@ pub const Notice = struct {
         n.lookup = io.concurrent(lookUp, .{n}) catch null;
     }
 
-    /// Cancels a lookup still running (one that finished has saved what it found), then
-    /// writes the line when an earlier lookup found a newer release.
+    /// Gives a lookup still running `Options.wait` to finish and save what it found, then
+    /// writes the line when an earlier one found a newer release.
     pub fn finish(n: *Notice, writer: *Io.Writer) void {
-        if (n.lookup) |*future| future.cancel(n.io);
+        if (n.lookup) |*future| {
+            const wait: Io.Timeout = .{ .duration = .{ .raw = n.options.wait, .clock = .awake } };
+            n.looked.waitTimeout(n.io, wait) catch |err| switch (err) {
+                error.Timeout => {},
+                error.Canceled => n.io.recancel(),
+            };
+            future.cancel(n.io);
+        }
         n.lookup = null;
         defer if (n.own_dir) n.dir.?.close(n.io);
         const newer = n.newer orelse return;
@@ -160,6 +171,7 @@ pub const Notice = struct {
     }
 
     fn lookUp(n: *Notice) void {
+        defer n.looked.set(n.io);
         var arena: std.heap.ArenaAllocator = .init(n.gpa);
         defer arena.deinit();
         const release = update.latest(arena.allocator(), n.transport, n.options.source, .{
@@ -211,6 +223,8 @@ const day = 24 * 60 * 60;
 const FakeDiscovery = struct {
     tag: []const u8 = "v1.3.0",
     block: bool = false,
+    /// How long an answer takes.
+    delay: Io.Duration = .zero,
     requests: std.atomic.Value(u32) = .init(0),
 
     fn transport(f: *FakeDiscovery) update.Transport {
@@ -228,6 +242,7 @@ const FakeDiscovery = struct {
         if (f.block) {
             testing.io.sleep(.fromSeconds(60), .awake) catch return error.Timeout;
         }
+        testing.io.sleep(f.delay, .awake) catch return error.Timeout;
         return std.fmt.allocPrint(gpa, "{{\"tag_name\":\"{s}\",\"assets\":[]}}", .{f.tag});
     }
 };
@@ -346,7 +361,15 @@ test "a program Homebrew installed is updated with brew" {
     );
 }
 
-test "a lookup still running when the command ends is canceled, not waited for" {
+test "one who runs only quick commands hears of a release too" {
+    var t: Test = .init();
+    defer t.deinit();
+    t.discovery.delay = .fromMilliseconds(50);
+    try testing.expectEqualStrings("", try t.run(1000, true, true));
+    try testing.expect((try t.run(1001, true, true)).len > 0);
+}
+
+test "a lookup that takes long after the command has ended is canceled" {
     var t: Test = .init();
     defer t.deinit();
     t.discovery.block = true;
