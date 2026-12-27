@@ -1,4 +1,4 @@
-//! The code of docs/cfg.md, cli.md, field.md, sys.md, term.md, and tui.md, which `check.zig`
+//! The code of docs/cfg.md, cli.md, field.md, term.md, tui.md, and docs/sys/, which `check.zig`
 //! compares with them.
 
 const std = @import("std");
@@ -633,6 +633,60 @@ pub const tui_state = struct {
         return status;
     }
 };
+
+pub fn system(ctx: *cli.Context) !void {
+    const gpa = ctx.gpa;
+    const io = ctx.io;
+    const result = try sys.process.capture(gpa, io, &.{ "git", "rev-parse", "HEAD" }, .{});
+    defer result.deinit(gpa);
+    if (!result.success()) return ctx.fail("not a git repository", .{});
+    try ctx.out.writeAll(result.stdout);
+}
+
+pub fn security(io: Io, path: []const u8) !void {
+    // Where a program that writes files for someone else may write them.
+    const policy: sys.sandbox.Policy = .{ .roots = &.{"src"} };
+    try policy.check(io, .cwd(), path); // "src/../build.zig": error.Traversal
+}
+
+pub fn observability(ctx: *cli.Context) !void {
+    var logger: sys.log.Logger = .{ .writer = ctx.err, .level = try sys.log.parseLevel("debug") };
+    logger.info("listening", .{ .port = 8080, .token = "abc" });
+    // INFO listening port=8080 token=[REDACTED]
+}
+
+pub fn ssh(
+    gpa: Allocator,
+    io: Io,
+    address: Io.net.IpAddress,
+    key: sys.ssh.keys.KeyPair,
+    verifier_: sys.ssh.known_hosts.Verifier,
+) !void {
+    var verifier = verifier_;
+    const stream = try std.Io.net.IpAddress.connect(&address, io, .{ .mode = .stream });
+    var client = try sys.ssh.Client.connect(gpa, io, stream, .{
+        .user = "alice",
+        .identity = .{ .ed25519 = key },
+        .verify_host_key = sys.ssh.known_hosts.Verifier.check, // nothing is trusted silently
+        .context = &verifier,
+    });
+    defer client.close();
+    const result = try client.run(gpa, "uname -a");
+    defer result.deinit(gpa);
+    try std.testing.expect(result.status == 0);
+}
+
+pub fn web_api(io: Io, gpa: Allocator, arena: Allocator, id: []const u8) ![]const u8 {
+    var http: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer http.deinit();
+    var api: sys.http.Client = .{ .client = &http, .base_url = "https://api.example.com/v1" };
+    const Shop = struct { name: []const u8 };
+    const shop = try api.json(Shop, arena, .{
+        .path = try sys.http.path(arena, "/shops/{shop}", .{ .shop = id }),
+        .query = try sys.http.query(arena, .{ .page = 2 }),
+    });
+    return shop.name;
+}
 
 test {
     inline for (.{
