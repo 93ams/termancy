@@ -49,6 +49,9 @@ pub const Error = error{InvalidPattern} || Allocator.Error;
 /// The most capture groups a pattern may have.
 pub const max_groups = 255;
 
+/// The most groups a pattern may have one within another.
+pub const max_nesting = 250;
+
 const Start = enum { anywhere, text_start, anchor };
 
 const Node = union(enum) {
@@ -236,6 +239,7 @@ const Parser = struct {
     groups: u8 = 0,
     max_backref: u8 = 0,
     names: std.ArrayList(struct { []const u8, u8 }) = .empty,
+    depth: u16 = 0,
 
     fn free(p: *Parser) void {
         freeNodes(p.gpa, p.nodes.items);
@@ -269,6 +273,9 @@ const Parser = struct {
     }
 
     fn alternation(p: *Parser) Error!u32 {
+        if (p.depth == max_nesting) return error.InvalidPattern;
+        p.depth += 1;
+        defer p.depth -= 1;
         var branches: std.ArrayList(u32) = .empty;
         defer branches.deinit(p.gpa);
         try branches.append(p.gpa, try p.sequence());
@@ -1248,6 +1255,16 @@ fn expectSearch(pattern: []const u8, text: []const u8, expected: ?[]const u8) !v
     } else if (got) |m| {
         std.debug.print("/{s}/ matched \"{s}\" unexpectedly\n", .{ pattern, text[m.start..m.end] });
         return error.TestUnexpectedResult;
+    }
+}
+
+test "a pattern nested deeper than anyone writes is refused, not followed off the stack" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "(?:", "(?=", "(?>", "(?i:" }) |open| {
+        const pattern = try gpa.alloc(u8, 400_000);
+        defer gpa.free(pattern);
+        for (pattern, 0..) |*c, i| c.* = open[i % open.len];
+        try testing.expectError(error.InvalidPattern, compile(gpa, pattern));
     }
 }
 
