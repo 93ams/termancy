@@ -628,8 +628,19 @@ pub fn taskbar(items: []const Item) ansi.Progress {
     return if (busy) .indeterminate else .none;
 }
 
-/// The longest line drawn; anything past it is lost.
-const line_max = 2048;
+/// The longest line drawn, in bytes: 600 columns that each have a color of their own, as a
+/// bar's gradient gives them.
+const line_max = 16 * 1024;
+
+/// `line`, cut to fit a buffer, without the part of a character or an escape sequence that
+/// may be left at its end.
+fn whole(line: []const u8) []const u8 {
+    const text = line[0 .. line.len - width.partialEnd(line)];
+    var last: usize = 0;
+    var it: width.Iterator = .init(text);
+    while (it.next()) |cluster| last = if (cluster.escape) cluster.bytes.len else 0;
+    return text[0 .. text.len - last];
+}
 
 /// Lines redrawn in place, or logged as they change. See the top of the file.
 pub const Live = struct {
@@ -743,13 +754,14 @@ pub const Live = struct {
             try ansi.eraseLine(w, .all);
             var buffer: [line_max]u8 = undefined;
             var line: Writer = .fixed(&buffer);
-            // shortcut: a line past `line_max` bytes is cut there, maybe mid-sequence.
-            item.writeLine(&line, f, i) catch {};
+            const fits = if (item.writeLine(&line, f, i)) true else |_| false;
+            const text = if (fits) line.buffered() else whole(line.buffered());
             // One column short: a full row would leave the cursor waiting to wrap.
             const room_columns = l.columns -| 1;
-            try width.truncate(w, line.buffered(), room_columns, if (l.ascii) "~" else "…");
+            try width.truncate(w, text, room_columns, if (l.ascii) "~" else "…");
+            if (!fits) try w.writeAll(ansi.reset);
             if (row < l.widths.len) {
-                l.widths[row] = @intCast(@min(width.of(line.buffered()), room_columns));
+                l.widths[row] = @intCast(@min(width.of(text), room_columns));
             }
             row += 1;
         };
@@ -858,7 +870,8 @@ pub const Live = struct {
             .animate = l.animate,
             .ascii = l.ascii,
             .color = l.color,
-            .columns = l.columns,
+            // As a line is cut: one short of the terminal.
+            .columns = l.columns -| 1,
         };
     }
 
@@ -1314,6 +1327,37 @@ test "lines are cut to the terminal's width, wide graphemes whole" {
     try live.draw(ms(0));
     // 7 columns usable: three wide characters and the ellipsis.
     try expectScreen("日本語…", bytes.written(), 8);
+}
+
+test "a line too long for the buffer ends between sequences, in no color" {
+    var bytes: Writer.Allocating = .init(testing.allocator);
+    defer bytes.deinit();
+    const piece = "\x1b[31ma";
+    var long: [line_max + 7]u8 = undefined;
+    for (&long, 0..) |*c, i| c.* = piece[i % piece.len];
+    var text: Text = .{ .text = &long };
+    const items = [_]Item{.{ .text = &text }};
+    var live: Live = .init(&bytes.writer, .{ .color = .basic, .escapes = true }, &items);
+    live.columns = 9999;
+    try live.draw(ms(0));
+    const reset = std.mem.lastIndexOf(u8, bytes.written(), ansi.reset).?;
+    try testing.expectEqual('a', bytes.written()[reset - 1]);
+}
+
+test "a bar across a wide terminal keeps its gradient and its numbers" {
+    var bytes: Writer.Allocating = .init(testing.allocator);
+    defer bytes.deinit();
+    var bar: Bar = .{
+        .total = 10,
+        .current = 9,
+        .gradient = &.{ .hex(0x656667), .hex(0xc9cacb) },
+        .width = null,
+    };
+    const items = [_]Item{.{ .bar = &bar }};
+    var live: Live = .init(&bytes.writer, .{ .color = .truecolor, .escapes = true }, &items);
+    live.columns = 250;
+    try live.draw(ms(0));
+    try testing.expect(std.mem.indexOf(u8, bytes.written(), "90%") != null);
 }
 
 test "only the rows that fit are drawn, the last ones" {
