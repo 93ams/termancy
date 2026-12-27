@@ -50,7 +50,7 @@ test "Change is Edit" {
     try std.testing.expect(Change == Edit);
 }
 
-/// `source` with `change` applied in place, or null when that is not possible: the format
+/// `source` with `given` applied in place, or null when that is not possible: the format
 /// has no in-place editor, `source` does not parse, the key cannot be set or is not there
 /// to unset, or the edited text would not read back as intended. All memory comes from
 /// `arena`.
@@ -58,8 +58,16 @@ pub fn apply(
     arena: Allocator,
     format: Format,
     source: []const u8,
-    change: Edit,
+    given: Edit,
 ) Allocator.Error!?[]const u8 {
+    // As its variables are read: else `PORT` would be another key than the file's.
+    const change: Edit = if (format != .dotenv) given else switch (given) {
+        .set => |set| .{ .set = .{
+            .key = try dotenv.nestedPath(arena, set.key),
+            .value = set.value,
+        } },
+        .unset => |key| .{ .unset = try dotenv.nestedPath(arena, key) },
+    };
     const before = format.parse(arena, source, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.SyntaxError => return null,
@@ -3260,6 +3268,10 @@ test "dotenv: set and unset in place" {
     try expectEdit(.dotenv, source, .{ .unset = "db" }, "DEBUG=true\n");
     try expectEdit(.dotenv, "A=1\nA=2\n", setTo("a", .{ .int = 3 }), "A=1\nA=3\n");
     try expectEdit(.dotenv, "A=1", setTo("b", .{ .int = 2 }), "A=1\nB=2\n");
+    // A variable by its own name.
+    try expectEdit(.dotenv, "A=1\n", setTo("A", .{ .int = 2 }), "A=2\n");
+    try expectEdit(.dotenv, "A=1\nB=2\n", .{ .unset = "A" }, "B=2\n");
+    try expectEdit(.dotenv, "A__B=1\n", setTo("A__B", .{ .int = 2 }), "A__B=2\n");
 }
 
 test "dotenv: what cannot be done in place returns null" {

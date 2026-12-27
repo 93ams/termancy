@@ -54,7 +54,7 @@ fn runSet(ctx: *cli.Context, flags: SetFlags) !void {
     const held = try sys.files.hold(ctx.io, .cwd(), file);
     defer if (held) |h| h.close(ctx.io);
     var document = try Document.read(ctx, file, .create);
-    const key = ctx.args[0];
+    const key = try document.keyOf(ctx.arena, ctx.args[0]);
     const value: cfg.Value = if (flags.string)
         .{ .string = ctx.args[1] }
     else
@@ -87,7 +87,7 @@ fn runUnset(ctx: *cli.Context) !void {
     const held = try sys.files.hold(ctx.io, .cwd(), file);
     defer if (held) |h| h.close(ctx.io);
     var document = try Document.read(ctx, file, .must_exist);
-    const key = ctx.args[0];
+    const key = try document.keyOf(ctx.arena, ctx.args[0]);
     if (!document.tree.remove(key)) {
         return ctx.fail("key \"{s}\" is not set in {s}", .{ key, file });
     }
@@ -101,6 +101,11 @@ pub const Document = struct {
     /// Empty for a file that does not exist yet.
     source: []const u8,
     tree: cfg.Value,
+
+    /// `typed` as this file has it: the variables of a `.env` go by their own names too.
+    fn keyOf(d: *const Document, arena: std.mem.Allocator, typed: []const u8) ![]const u8 {
+        return if (d.format == .dotenv) cfg.dotenv.nestedPath(arena, typed) else typed;
+    }
 
     const Missing = enum { create, must_exist };
 
