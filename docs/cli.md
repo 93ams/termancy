@@ -143,7 +143,7 @@ wrong and returns `error.Invalid` (`field.fail` does both). Specs are keyed by t
 | `.hidden` | accepted, not shown |
 | `.aliases = &.{"colour"}` | other names, for renames that keep scripts working |
 | `.requires = &.{.cert}` | sibling fields that must be given with this one |
-| `.complete = .from(fn)` | values for shell completion, beyond an enum's choices, or `.files("toml")` / `.directories`; `.settings(Settings, Specs)` completes `key=value` for a `--set` flag: the settings' keys with their help, then a bool's or an enum's values |
+| `.complete = .from(fn)` | values for shell completion, beyond an enum's choices, or `.files("toml")` / `.directories`; `.settings(Settings, Specs)` completes `key=value`, for a `--set` flag say: the settings' keys with their help, then a bool's or an enum's values |
 | `.prompt = "Port"` | ask for a missing required flag when the run is interactive |
 | `.from_file = true` | for a `.secret` flag: `--token -` reads it from standard input, and an added `--token-file path` from a file. See [Secrets off the command line](#secrets-off-the-command-line) |
 | `.feature = "APP_BETA"` | hidden until the feature is on |
@@ -519,7 +519,12 @@ again, until Ctrl-C.
 
 - **What is watched:** `.args`, the positionals, or what a function returns, asked again before
   each run. No paths mean the working directory. A directory stands for every file under it,
-  but for hidden ones (names that start with a dot). A path need not exist yet.
+  but for hidden ones (names that start with a dot) and those git ignores: by `.gitignore`
+  files, the repository's `info/exclude`, and the user's own file where git has it by default
+  (`~/.config/git/ignore`; `core.excludesFile` is not read). A file git tracks although a rule
+  ignores it is left out as well. A path that is named is watched, ignored or not; in an ignored
+  directory that is named, only the rules for what is in it still leave files out. A path need
+  not exist yet.
 - **Each run is a new process** of the app with the same arguments and no standard input, so it
   cannot ask: give what it needs as flags, and `--yes` where it confirms. `ssh` or `sudo` asking
   for a password in it at `/dev/tty` stops it on POSIX.
@@ -533,8 +538,8 @@ again, until Ctrl-C.
   and time). A command that ends by writing among the files it watches runs once more, and then
   rests if it wrote the same again. One that goes on after such a write is stopped by it, and
   one whose output is new each time, with a date in it say, never rests: return paths without
-  the output. Leave out `zig-out` and `node_modules` too: every file is looked at after each
-  change, and every five seconds.
+  the output, or have git ignore it. Every file watched is looked at after each change, and
+  every five seconds.
 - The kernel's notifications are used where there are any; network file systems are looked at
   each second.
 - An MCP client is not offered `--watch`, `cli.testing` runs the command once, and WASI, without
@@ -600,7 +605,9 @@ Two more ways to run a tree:
   each line with readline's keys (`cli.LineEditor`): up and down walk the history, tab
   completes from the command tree, ctrl+r searches the history backwards (ctrl+r again for
   an older match, enter runs it, esc or ctrl+g puts the line back), and a line wider than
-  the terminal wraps and redraws in place. Ctrl+w, alt+d, ctrl+u, and ctrl+k kill onto a
+  the terminal wraps and redraws in place, also when the terminal is resized; of one taller
+  than the terminal, the rows around the cursor show until it is submitted. Ctrl+w,
+  alt+d, ctrl+u, and ctrl+k kill onto a
   kill ring (kills in a row join), ctrl+y yanks the newest back and alt+y after it an older
   one, and ctrl+_ (or ctrl+/) undoes, typing a word at a time. `.editing_mode = .vi`, or
   `APP_EDITING_MODE=vi` in the environment, gives vi's keys instead: esc to normal mode
@@ -610,8 +617,9 @@ Two more ways to run a tree:
   right or end takes it (`.hints = false` turns this off). A line with an open quote or a trailing backslash
   goes on to the next, after `.continuation_prompt` (`"... "`); `.continues` decides that
   instead, or null runs every line as read. Alt+enter breaks a line by hand; ctrl+j
-  submits, as enter does. `.history_path` keeps the history in a file between runs (lines
-  that went on to others are not saved). At a terminal each prompt, command, and its output are marked for
+  submits, as enter does. `.history_path` keeps the history in a file between runs, one
+  line each; one that went on to others is a tab and then its lines, joined by `\n`, with a
+  backslash as `\\`. At a terminal each prompt, command, and its output are marked for
   the terminal (OSC 133, with the exit status), so terminals with shell integration jump
   between prompts and flag failed commands; `.shell_integration` turns it on or off. Piped input is read as plain lines, joined the
   same way. A `read_line` of your own (such as the `shell` component, `termancy tui add
