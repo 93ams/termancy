@@ -262,6 +262,174 @@ fn expectClient(
     try waitForSilence(io, file);
 }
 
+/// A server that wants a login, and says that it gives them out itself.
+const Guarded = struct {
+    listener: Io.net.Server,
+    arena: std.mem.Allocator,
+    url: []const u8,
+    /// Request lines, and the bodies.
+    seen: std.ArrayList(u8) = .empty,
+
+    fn serve(g: *Guarded, io: Io) anyerror!void {
+        while (true) {
+            const stream = try g.listener.accept(io);
+            defer stream.close(io);
+            var buffer: [8192]u8 = undefined;
+            var reader = stream.reader(io, &buffer);
+            var http: std.http.Server = .init(&reader.interface, undefined);
+            const request = try http.receiveHead();
+            const head = try g.arena.dupe(u8, request.head_buffer);
+            const length = request.head.content_length orelse 0;
+            const body = try reader.interface.readAlloc(g.arena, length);
+            try g.seen.print(g.arena, "{s}{s}\n", .{ head, body });
+            const path = head[std.mem.findScalar(u8, head, ' ').? + 1 ..];
+            const has = std.mem.find(u8, head, "authorization: Bearer t0ken\r\n") != null;
+            var status: []const u8 = "200 OK";
+            const answer = if (std.mem.startsWith(u8, path, "/mcp"))
+                if (!has) refused: {
+                    status = "401 No\r\nWWW-Authenticate: Bearer scope=\"read\"";
+                    break :refused "";
+                } else if (std.mem.find(u8, body, "server/discover") != null)
+                    \\{"id":1,"result":{"supportedVersions":["2026-07-28"]}}
+                else
+                    \\{"id":2,"result":{"tools":[{"name":"kept","inputSchema":{}}]}}
+            else if (std.mem.startsWith(u8, path, "/.well-known/oauth-protected-resource/mcp"))
+                try std.fmt.allocPrint(g.arena,
+                    \\{{"resource":"{0s}/mcp","authorization_servers":["{0s}"]}}
+                , .{g.url})
+            else if (std.mem.startsWith(u8, path, "/.well-known/oauth-authorization-server"))
+                try std.fmt.allocPrint(g.arena,
+                    \\{{"issuer":"{0s}","authorization_endpoint":"{0s}/authorize",
+                    \\"token_endpoint":"{0s}/token","registration_endpoint":"{0s}/register",
+                    \\"code_challenge_methods_supported":["S256"]}}
+                , .{g.url})
+            else if (std.mem.startsWith(u8, path, "/register"))
+                \\{"client_id":"me"}
+            else if (std.mem.startsWith(u8, path, "/token"))
+                \\{"access_token":"t0ken","token_type":"Bearer"}
+            else missing: {
+                status = "404 Not Found";
+                break :missing "";
+            };
+            var writer = stream.writer(io, &.{});
+            try writer.interface.print("HTTP/1.1 {s}\r\nConnection: close\r\n" ++
+                "Content-Type: application/json\r\nContent-Length: {d}\r\n\r\n{s}", .{
+                status, answer.len, answer,
+            });
+        }
+    }
+};
+
+/// `termancy mcp login` and `logout`, with a browser and a keychain that are scripts: the only
+/// programs in its `PATH`.
+fn withLogin(arena: std.mem.Allocator, io: Io, dir: []const u8, termancy: []const u8) !void {
+    if (builtin.os.tag != .linux) return;
+    const bin = try std.fs.path.join(arena, &.{ dir, "bin" });
+    const place = try Io.Dir.cwd().createDirPathOpen(io, bin, .{});
+    defer place.close(io);
+    for ([_][]const u8{ "opened", "secrets/none" }) |name|
+        place.deleteFile(io, name) catch {};
+    try place.deleteTree(io, "secrets");
+    try place.createDir(io, "secrets", .default_dir);
+    for ([_][2][]const u8{
+        .{ "xdg-open", "echo \"$1\" > \"$KEPT/../opened\"\n" },
+        .{
+            "secret-tool",
+            \\case $1 in
+            \\store) IFS= read -r line; printf %s "$line" > "$KEPT/$7" ;;
+            \\lookup) [ -s "$KEPT/$5" ] || exit 1
+            \\  IFS= read -r line < "$KEPT/$5"; printf %s "$line" ;;
+            \\clear) [ -s "$KEPT/$5" ] || exit 1; : > "$KEPT/$5" ;;
+            \\esac
+        },
+    }) |script| {
+        const text = try std.mem.concat(arena, u8, &.{ "#!/bin/sh\n", script[1] });
+        try place.writeFile(io, .{
+            .sub_path = script[0],
+            .data = text,
+            .flags = .{ .permissions = .executable_file },
+        });
+    }
+    var environ: std.process.Environ.Map = .init(arena);
+    for ([_][2][]const u8{
+        .{ "HOME", bin },                                               .{ "PATH", bin },
+        .{ "KEPT", try std.fs.path.join(arena, &.{ bin, "secrets" }) }, .{ "DISPLAY", ":none" },
+        .{ "TERMANCY_NO_UPDATE_NOTICE", "1" },
+    }) |pair| try environ.put(pair[0], pair[1]);
+
+    const any: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var guarded: Guarded = .{
+        .listener = try any.listen(io, .{}),
+        .arena = arena,
+        .url = undefined,
+    };
+    defer guarded.listener.deinit(io);
+    const port = guarded.listener.socket.address.getPort();
+    guarded.url = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{port});
+    var serving = try io.concurrent(Guarded.serve, .{ &guarded, io });
+    defer serving.cancel(io) catch {};
+    const url = try std.mem.concat(arena, u8, &.{ guarded.url, "/mcp" });
+
+    const program = struct {
+        arena: std.mem.Allocator,
+        io: Io,
+        exe: []const u8,
+        environ: *const std.process.Environ.Map,
+        url: []const u8,
+
+        fn run(p: @This(), command: []const []const u8, status: u8, text: []const u8) !void {
+            const argv = try std.mem.concat(p.arena, []const u8, &.{
+                &.{ p.exe, "mcp" }, command, &.{ "--url", p.url },
+            });
+            const ran = try std.process.run(p.arena, p.io, .{
+                .argv = argv,
+                .environ_map = p.environ,
+            });
+            errdefer std.debug.print("{s}{s}", .{ ran.stdout, ran.stderr });
+            try expect(ran.term == .exited and ran.term.exited == status);
+            try expectContains(try std.mem.concat(p.arena, u8, &.{ ran.stdout, ran.stderr }), text);
+        }
+
+        /// What the user does: goes where the browser was sent, and comes back.
+        fn visit(p: @This(), opened: Io.Dir) anyerror!void {
+            const target = while (true) {
+                const text = opened.readFileAlloc(p.io, "opened", p.arena, .limited(4096)) catch "";
+                if (std.mem.endsWith(u8, text, "\n")) break text;
+                try p.io.sleep(.fromMilliseconds(20), .awake);
+            };
+            const callback = "redirect_uri=http%3A%2F%2F127.0.0.1%3A";
+            const at = std.mem.find(u8, target, callback).? + callback.len;
+            const its_port = target[at..std.mem.findScalarPos(u8, target, at, '%').?];
+            const state_at = std.mem.find(u8, target, "&state=").? + 7;
+            const state = target[state_at..std.mem.findScalarPos(u8, target, state_at, '&').?];
+            var client: std.http.Client = .{ .allocator = p.arena, .io = p.io };
+            defer client.deinit();
+            _ = try client.fetch(.{ .location = .{ .url = try std.fmt.allocPrint(
+                p.arena,
+                "http://127.0.0.1:{s}/callback?code=c0de&state={s}",
+                .{ its_port, state },
+            ) } });
+        }
+    }{ .arena = arena, .io = io, .exe = termancy, .environ = &environ, .url = url };
+
+    const wanted = "the server wants a login: run 'termancy mcp login'";
+    try program.run(&.{"tools"}, 1, wanted);
+    // Nobody said yes, and so nothing was registered or opened.
+    try program.run(&.{"login"}, 1, "wants you to log in at http://127.0.0.1:");
+    try expect(std.mem.find(u8, guarded.seen.items, "POST /register") == null);
+    {
+        var visiting = try io.concurrent(@TypeOf(program).visit, .{ program, place });
+        defer visiting.cancel(io) catch {};
+        try program.run(&.{ "login", "--yes" }, 0, "It asks for: read\n");
+        try visiting.await(io);
+    }
+    try expectContains(guarded.seen.items, "code=c0de");
+    try program.run(&.{"tools"}, 0, "kept\n");
+    try program.run(&.{"logout"}, 0, "logged out\n");
+    try program.run(&.{"tools"}, 1, wanted);
+    try program.run(&.{"logout"}, 0, "not logged in\n");
+}
+
 /// Waits until `path` has something in it: the command writing it runs.
 fn waitForBeat(io: Io, path: []const u8) !void {
     for (0..3000) |_| {
@@ -560,6 +728,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try expectClient(arena, io, dir, args[3], &environ, &.{ "--", args[2], "mcp" });
+    try withLogin(arena, io, dir, args[3]);
     try overHttp(arena, io, dir, args[2], args[3], &environ);
 
     // A client of an earlier revision.
