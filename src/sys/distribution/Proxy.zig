@@ -19,7 +19,8 @@
 //! - **https** goes through a `CONNECT` tunnel. The proxy sees the host and port, and nothing
 //!   of the request. The target's name is resolved by the proxy.
 //! - **http** is forwarded in the proxy's absolute form (`GET http://host/path`), as curl
-//!   does, since many proxies refuse tunnels to port 80.
+//!   does, since many proxies refuse tunnels to port 80. Only HTTP/2 without TLS
+//!   (`sys.http2`) goes through a tunnel to the proxy for http.
 //! - Credentials in the proxy's URL go to the proxy alone, as `Proxy-Authorization`.
 //! - `NO_PROXY` and loopback hosts (`localhost`, `*.localhost`, `127.0.0.0/8`) are connected
 //!   to directly. It is asked for every host, those a redirect leads to too.
@@ -573,16 +574,18 @@ fn tracked(p: *Proxy, handle: net.Socket.Handle) ?*Socket {
 const WriteError = Io.Operation.NetWrite.Error || Io.Cancelable;
 
 /// Makes the connection a first write of `first` needs.
-fn establish(p: *Proxy, s: *Socket, first: u8) (WriteError || ConnectError)!void {
+fn establish(p: *Proxy, s: *Socket, first: []const u8) (WriteError || ConnectError)!void {
     s.state = .failed;
-    const tls = first == 0x16; // a TLS handshake record
+    const tls = first[0] == 0x16; // a TLS handshake record
+    // HTTP/2 cannot be forwarded as HTTP/1.1 is.
+    const tunneled = tls or std.mem.startsWith(u8, first, "PRI * HTTP/2.0");
     const options: net.IpAddress.ConnectOptions = .{ .mode = .stream };
     if (if (tls) p.https else p.http) |server| {
-        s.real = if (tls)
+        s.real = if (tunneled)
             try p.tunnel(server, s.target, options)
         else
             try p.dialServer(server, options);
-        s.state = if (tls) .raw else .method;
+        s.state = if (tunneled) .raw else .method;
         p.forgetFailure();
         return;
     }
@@ -605,7 +608,7 @@ fn write(p: *Proxy, s: *Socket, op: Io.Operation.NetWrite) WriteError!usize {
     const bytes: []const u8 = if (op.header.len > 0) op.header else for (op.data, 1..) |data, i| {
         if (data.len > 0 and (i < op.data.len or op.splat > 0)) break data;
     } else return 0;
-    if (s.state == .unused) p.establish(s, bytes[0]) catch |err| return switch (err) {
+    if (s.state == .unused) p.establish(s, bytes) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.AccessDenied, error.ConnectionRefused => error.ConnectionRefused,
         error.ConnectionResetByPeer => error.ConnectionResetByPeer,
@@ -1143,6 +1146,24 @@ test "a proxy that is not there is an error" {
     const start = "cannot connect to the proxy 127.0.0.1:";
     try testing.expect(std.mem.startsWith(u8, c.proxy.failure().?, start));
     try testing.expectError(error.WriteFailed, c.get("http://a.test/"));
+}
+
+test "HTTP/2 without TLS goes through a tunnel to the proxy for http" {
+    var server: TestServer = undefined;
+    var serving = try server.start(&.{TestServer.tunnel_ok});
+    defer server.listener.deinit(testing.io);
+    defer serving.cancel(testing.io) catch {};
+    var buffer: [64]u8 = undefined;
+    var c: TestClient = undefined;
+    try c.start(&.{.{ "HTTP_PROXY", try proxyUrl(&buffer, "", &server) }});
+    defer c.stop();
+    const host: net.HostName = try .init("a.test");
+    const stream = try host.connect(c.proxy.io(), 50051, .{ .mode = .stream });
+    defer stream.close(c.proxy.io());
+    var out = stream.writer(c.proxy.io(), &.{});
+    try out.interface.writeAll("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    try serving.await(testing.io);
+    try server.expectSeen("CONNECT a.test:50051 HTTP/1.1\r\nHost: a.test:50051\r\n\r\nPRI * HTTP/2.0");
 }
 
 test "http is forwarded in the absolute form, over a kept connection" {

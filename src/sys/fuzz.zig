@@ -8,7 +8,8 @@
 //! cache entries; OTLP's variables, and the lines of a log sent with it; the text of
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
 //! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
-//! and errors; requests to an MCP server, and what one says to a client.
+//! and errors; requests to an MCP server, and what one says to a client; HTTP/2's frames and
+//! headers.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -46,6 +47,7 @@ const McpServer = @import("mcp/Server.zig");
 const McpClient = @import("mcp/Client.zig");
 const mcp_login = @import("mcp/login.zig");
 const McpResponse = @import("http/Response.zig");
+const http2 = @import("http2/root.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1522,5 +1524,101 @@ test "fuzz: what an MCP server says to a client" {
         "{\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1," ++
             "\"progress\":0.5,\"total\":2,\"message\":\"\\u001b[2J\"}}",
         "{\"id\":\"\\u0000\",\"method\":\"ping\"}\n{\"id\":3,\"method\":\"roots/list\"}",
+    });
+}
+
+/// Two blocks of headers on one connection: what is read is within the limits, and what is
+/// written of it reads back the same.
+fn fuzzHpack(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cut = @min(bytes.len - 1, bytes[0]);
+    var decoder: http2.hpack.Decoder = .{};
+    for ([_][]const u8{ bytes[1..][0..cut], bytes[1..][cut..] }) |block| {
+        const fields = decoder.decode(arena, block, 2000) catch |err| switch (err) {
+            error.InvalidHpack => return,
+            else => |e| return e,
+        };
+        var size: usize = 0;
+        var again: std.Io.Writer.Allocating = .init(arena);
+        for (fields.list) |h| {
+            size += h.name.len + h.value.len + http2.hpack.overhead;
+            try http2.hpack.encode(&again.writer, h, h.value.len % 2 == 0);
+        }
+        try testing.expect(size <= 2000);
+        var fresh: http2.hpack.Decoder = .{};
+        const back = try fresh.decode(arena, again.written(), 2000);
+        try testing.expectEqualDeep(fields.list, back.list);
+    }
+}
+
+test "fuzz: HTTP/2's compressed headers" {
+    try fuzzWith(fuzzHpack, &.{
+        "\x14\x82\x86\x84\x41\x8c\xf1\xe3\xc2\xe5\xf2\x3a\x6b\xa0\xab\x90\xf4\xff" ++
+            "\x82\x86\x84\xbe\x58\x86\xa8\xeb\x10\x64\x9c\xbf",
+        "\x03\x20\x3f\xe1\x1f\x40\x01a\x01b\xbe\x7e\x01c\xbf",
+        "\x00\x10\x01a\x00\x0f\x04\x81\xff\x88\xc0",
+    });
+}
+
+/// Whatever frames come, in answer to three requests of which one is closed amid them: what is
+/// kept and queued is within the limits, and the windows are too.
+fn fuzzHttp2(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    const options: http2.Session.Options = .{ .window = 1000, .max_headers = 500 };
+    var s: http2.Session = try .init(testing.allocator, options);
+    defer s.deinit();
+    defer while (s.streams.count() > 0) s.close(s.streams.values()[0]);
+    for (0..3) |_| _ = try s.open(&.{.{ .name = ":method", .value = "POST" }});
+    var rest: []const u8 = bytes;
+    var frames: i96 = 0;
+    while (rest.len >= http2.Session.head_len) : (frames += 1) {
+        const head: http2.Session.Head = .parse(rest[0..http2.Session.head_len]);
+        rest = rest[http2.Session.head_len..];
+        s.check(head) catch break;
+        // One that is cut off is not received.
+        if (head.len > rest.len) break;
+        s.receive(head, rest[0..head.len], .zero) catch |err| {
+            if (err != error.Broken) return err;
+            try testing.expect(s.failure != null);
+            break;
+        };
+        rest = rest[head.len..];
+        try testing.expect(s.block.items.len <= options.max_headers);
+        try testing.expect(s.receive_window >= 1 << 23);
+        try testing.expect(s.send_window < 1 << 31);
+        for (s.streams.values()) |stream| {
+            try testing.expect(stream.unread().len <= options.window);
+            try testing.expect(stream.receive_window >= 0);
+            try testing.expect(stream.reset != null or stream.send_window < 1 << 31);
+            if (stream.ended) try testing.expect(stream.head != null);
+            const some = stream.unread().len / 2 + stream.unread().len % 2;
+            if (some > 0) try s.read(stream, some);
+            _ = try s.send(stream, "0123456789", head.len % 7 == 0);
+        }
+        if (head.len == 3 and s.streams.count() == 3) s.close(s.streams.values()[1]);
+    }
+}
+
+const http2_start = "\x00\x00\x00\x04\x00\x00\x00\x00\x00";
+
+test "fuzz: HTTP/2's frames" {
+    try fuzzWith(fuzzHttp2, &.{
+        http2_start ++ "\x00\x00\x06\x01\x04\x00\x00\x00\x01\x88\x00\x01a\x01b" ++
+            "\x00\x00\x05\x00\x09\x00\x00\x00\x01\x01abc\x00",
+        http2_start ++ "\x00\x00\x03\x01\x00\x00\x00\x00\x03\x88\x00\x01" ++
+            "\x00\x00\x03\x09\x04\x00\x00\x00\x03a\x01b" ++
+            "\x00\x00\x04\x08\x00\x00\x00\x00\x03\x00\x00\x01\x00",
+        "\x00\x00\x0c\x04\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01" ++
+            "\x00\x04\x00\x00\x00\x05" ++ "\x00\x00\x00\x04\x01\x00\x00\x00\x00" ++
+            "\x00\x00\x08\x06\x00\x00\x00\x00\x0012345678",
+        http2_start ++ "\x00\x00\x0a\x07\x00\x00\x00\x00\x00\x00\x00\x00\x01" ++
+            "\x00\x00\x00\x0bhi" ++ "\x00\x00\x04\x03\x00\x00\x00\x00\x01" ++
+            "\x00\x00\x00\x08",
     });
 }
