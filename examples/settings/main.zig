@@ -398,21 +398,38 @@ fn formSettings(
 const Store = struct {
     config: *cfg.Config,
     io: std.Io,
+    /// What `file` is relative to.
+    dir: std.Io.Dir = .cwd(),
     file: []const u8,
     diag: cfg.Diagnostic = .{},
 
     fn save(context: ?*anyopaque, changes: []const SettingsForm.Change) ?SettingsForm.Failure {
         const store: *Store = @ptrCast(@alignCast(context.?));
-        // shortcut: the changes before a refused one stay saved; check them all first
-        // (one `setInFile` per change on a copy) to save all or none.
-        for (changes) |change| store.apply(change) catch |err| return .{
-            .key = change.key,
-            .message = switch (err) {
+        const gpa = store.config.gpa;
+        const before: ?[]u8 = store.dir.readFileAlloc(store.io, store.file, gpa, .unlimited) catch
+            null; // no file yet: a refused change leaves an empty one
+        defer if (before) |text| gpa.free(text);
+        for (changes, 0..) |change, i| store.apply(change) catch |err| {
+            const message = switch (err) {
                 error.InvalidValue, error.NotEditable => store.diag.message,
                 else => @errorName(err),
-            },
+            };
+            // All or none: those before the refused one are taken back.
+            if (i > 0) store.restore(before orelse "") catch return .{
+                .key = change.key,
+                .message = "refused, and the changes before it could not be taken back",
+            };
+            return .{ .key = change.key, .message = message };
         };
         return null;
+    }
+
+    fn restore(store: *Store, text: []const u8) !void {
+        try sys.files.replace(store.io, store.dir, store.file, text, .default_file);
+        const gpa = store.config.gpa;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        _ = try store.config.reload(store.io, arena.allocator(), null);
     }
 
     fn apply(store: *Store, change: SettingsForm.Change) !void {
@@ -707,7 +724,7 @@ test "edit fills a form from the file, refuses a bad port, and saves into the fi
     var config: cfg.Config = try .initFor(shop, testing.allocator);
     defer config.deinit();
     try config.loadFile(io, tmp.dir, "app.toml", null, null);
-    var store: Store = .{ .config = &config, .io = io, .file = "app.toml" };
+    var store: Store = .{ .config = &config, .io = io, .dir = tmp.dir, .file = "app.toml" };
     const form = try settingsForm(arena.allocator(), testing.allocator, &config, &store);
     var d: tui.testing.Driver(SettingsForm) = try .init(testing.allocator, form, .{});
     defer d.deinit();
@@ -727,6 +744,13 @@ test "edit fills a form from the file, refuses a bad port, and saves into the fi
     for (port + 1..model.fields.len) |_| try d.press("tab");
     try d.press("enter");
     try testing.expect(d.done());
+    // One change refused: those before it are not saved either.
+    const failure = Store.save(&store, &.{
+        .{ .key = "server.port", .kind = .number, .text = "9191" },
+        .{ .key = "server.port", .kind = .number, .text = "0" },
+    }).?;
+    try testing.expectStringStartsWith(failure.message, "must be at least 1");
+    try testing.expectEqual(9090, (try config.get("server.port")).?.int);
     const saved = try tmp.dir.readFileAlloc(io, "app.toml", arena.allocator(), .unlimited);
     const line = "port = 9090 # where the shop listens\n";
     try testing.expect(std.mem.indexOf(u8, saved, line) != null);
