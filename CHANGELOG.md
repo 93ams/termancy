@@ -38,19 +38,22 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
 - **`sys`:** directories, processes stopped with what they started, retries, caches, rotating
   logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and proxies; a
-  client for web APIs (retries, paging, caching, server-sent events); an MCP server over HTTP,
-  and an MCP client; secure memory, sandboxed paths, WebAuthn, USB security keys, and OAuth
-  logins; an SSH server and client with SFTP and forwarding, a browser terminal, and signed
-  self-updates with patches.
+  client for web APIs (retries, paging, caching, server-sent events, uploads that are not held
+  in memory); an MCP server over HTTP, and an MCP client with OAuth logins; secure memory,
+  sandboxed paths, WebAuthn, USB security keys, and OAuth logins; an SSH server and client with
+  SFTP and forwarding, a browser terminal, and signed self-updates with patches.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
-  generate` to write a program for a web API from its OpenAPI document or `.proto` files
-  (Connect, or its `google.api.http` rules); `tui dev` to run it, or one component, rebuilt as
-  you edit it; `cli compat` to say what a new version of a command line breaks, and `cli test`
-  to run a document's examples as tests; `cfg` to read, edit, check, and compare configuration;
-  `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record` (scripted sessions as
-  GIF, SVG, video, or `.cast`), and `explain`; `trace`, which shows where a program spent its
-  time; `mcp`, to call an MCP server's tools from a script; `serve` and `ssh`; `release` to
-  sign, make `.deb` and `.rpm` packages and a bill of materials, and publish.
+  generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
+  `.proto` files (Connect, or its `google.api.http` rules), all of it or the operations you
+  choose, with its OAuth login, in a new project or one you have; `tui dev` to run it, or one
+  component, rebuilt as you edit it; `cli compat` to say what a new version of a command line
+  breaks, and `cli test` to run a document's examples as tests; `cfg` to read, edit, check, and
+  compare configuration; `ui` for prompts in shell scripts; `md`, `image`, `freeze`, `record`
+  (scripted sessions as GIF, SVG, video, or `.cast`), and `explain`; `trace`, which shows where
+  a program spent its time; `mcp`, to log in to an MCP server and call its tools from a script;
+  `serve` and `ssh` (with port forwarding and a SOCKS proxy); `update`, which leaves what a
+  package manager installed alone; `release` to sign, make `.deb` and `.rpm` packages and a
+  bill of materials, and publish.
 
 ### Known limits
 
