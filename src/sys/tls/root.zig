@@ -1,5 +1,6 @@
-//! TLS that agrees on HTTP/2 (ALPN, RFC 7301), for gRPC: `Client` is std's but for that. Only
-//! what names `sys.grpc.tls` has any of it in its program.
+//! TLS that agrees on HTTP/2 (ALPN, RFC 7301), for gRPC, and lasts through changes of
+//! keys: `Client` is std's but for that. Only what names `sys.grpc.tls` has any of it in its
+//! program.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -119,6 +120,116 @@ const changes = [_][2][]const u8{
         \\fn drain(w: *Writer,
         ,
     },
+    .{
+        \\is_http2: bool = false,
+        \\
+        ,
+        \\is_http2: bool = false,
+        \\/// CHANGED: the server asked for other keys than the client's present ones. It is told, and gets
+        \\/// them, with the next record that is sent (RFC 8446, section 4.6.3).
+        \\owes_key_update: bool = false,
+        \\
+        ,
+    },
+    .{
+        \\    // Due to the trailing inner content type byte in the ciphertext, we need
+        \\
+        ,
+        \\    // CHANGED: under the old keys, as the last that is. Whoever sends does it, so that whoever
+        \\    // reads writes nothing. In a buffer without room for it, the caller sends what is there.
+        \\    if (c.owes_key_update and inner_content_type != .handshake and bytes.len > 0) {
+        \\        if (ciphertext_buf.len < key_update_record_max) return .{ .ciphertext_end = 0, .cleartext_len = 0 };
+        \\        c.owes_key_update = false;
+        \\        const update = [_]u8{ @backingInt(tls.HandshakeType.key_update), 0, 0, 1, @backingInt(tls.KeyUpdateRequest.update_not_requested) };
+        \\        const told = prepareCiphertextRecord(c, ciphertext_buf, &update, .handshake).ciphertext_end;
+        \\        updateClientKeys(c);
+        \\        const rest = prepareCiphertextRecord(c, ciphertext_buf[told..], bytes, inner_content_type);
+        \\        return .{ .ciphertext_end = told + rest.ciphertext_end, .cleartext_len = rest.cleartext_len };
+        \\    }
+        \\    // Due to the trailing inner content type byte in the ciphertext, we need
+        \\
+        ,
+    },
+    .{
+        \\pub fn eof(c: Client) bool {
+        \\
+        ,
+        \\/// CHANGED: with the longest tag there is.
+        \\const key_update_record_max = tls.record_header_len + 5 + 1 + 32;
+        \\
+        \\/// CHANGED: was in `readIndirect`.
+        \\fn updateClientKeys(c: *Client) void {
+        \\    switch (c.application_cipher) {
+        \\        inline else => |*p| {
+        \\            const pv = &p.tls_1_3;
+        \\            const P = @TypeOf(p.*);
+        \\            const client_secret = hkdfExpandLabel(P.Hkdf, pv.client_secret, "traffic upd", "", P.Hash.digest_length);
+        \\            if (c.ssl_key_log) |key_log| logSecrets(key_log.writer, .{
+        \\                .counter = key_log.clientCounter(),
+        \\                .client_random = &key_log.client_random,
+        \\            }, .{
+        \\                .CLIENT_TRAFFIC_SECRET = &client_secret,
+        \\            });
+        \\            pv.client_secret = client_secret;
+        \\            pv.client_key = hkdfExpandLabel(P.Hkdf, client_secret, "key", "", P.AEAD.key_length);
+        \\            pv.client_iv = hkdfExpandLabel(P.Hkdf, client_secret, "iv", "", P.AEAD.nonce_length);
+        \\        },
+        \\    }
+        \\    c.write_seq = 0;
+        \\}
+        \\
+        \\pub fn eof(c: Client) bool {
+        \\
+        ,
+    },
+    .{
+        \\            while (true) {
+        \\                const handshake_type: tls.HandshakeType = @fromBackingInt(@intCast(cleartext[ct_i]));
+        \\
+        ,
+        \\            while (true) {
+        \\                if (cleartext.len - ct_i < 4) return failRead(c, error.TlsBadLength); // CHANGED
+        \\                const handshake_type: tls.HandshakeType = @fromBackingInt(@intCast(cleartext[ct_i]));
+        \\
+        ,
+    },
+    .{
+        \\                        if (handshake.len != 1) return failRead(c, error.TlsDecodeError);
+        \\
+        ,
+        \\                        if (handshake.len != 1) return failRead(c, error.TlsDecodeError);
+        \\                        // CHANGED: TLS 1.2 has none, and nothing follows one under the old keys.
+        \\                        if (c.tls_version != .tls_1_3 or next_handshake_i != cleartext.len)
+        \\                            return failRead(c, error.TlsUnexpectedMessage);
+        \\
+        ,
+    },
+    .{
+        \\                            .update_requested => {
+        \\                                switch (c.application_cipher) {
+        \\                                    inline else => |*p| {
+        \\                                        const pv = &p.tls_1_3;
+        \\                                        const P = @TypeOf(p.*);
+        \\                                        const client_secret = hkdfExpandLabel(P.Hkdf, pv.client_secret, "traffic upd", "", P.Hash.digest_length);
+        \\                                        if (c.ssl_key_log) |key_log| logSecrets(key_log.writer, .{
+        \\                                            .counter = key_log.clientCounter(),
+        \\                                            .client_random = &key_log.client_random,
+        \\                                        }, .{
+        \\                                            .CLIENT_TRAFFIC_SECRET = &client_secret,
+        \\                                        });
+        \\                                        pv.client_secret = client_secret;
+        \\                                        pv.client_key = hkdfExpandLabel(P.Hkdf, client_secret, "key", "", P.AEAD.key_length);
+        \\                                        pv.client_iv = hkdfExpandLabel(P.Hkdf, client_secret, "iv", "", P.AEAD.nonce_length);
+        \\                                    },
+        \\                                }
+        \\                                c.write_seq = 0;
+        \\                            },
+        \\
+        ,
+        \\                            .update_requested => c.owes_key_update = true, // CHANGED
+        \\
+        ,
+    },
 };
 
 test "the copy is std's, but for the changes" {
@@ -127,7 +238,12 @@ test "the copy is std's, but for the changes" {
     // After its own comment.
     var text = try gpa.dupe(u8, copy[std.mem.indexOf(u8, copy, "\n\n").? + 2 ..]);
     defer gpa.free(text);
-    for (changes) |change| {
+    // Our own tests are at its end.
+    const ours = std.mem.indexOf(u8, text, "\n// CHANGED: all that follows.\n").?;
+    text = try gpa.realloc(text, ours);
+    // The last first, as a change may be within another.
+    for (0..changes.len) |i| {
+        const change = changes[changes.len - 1 - i];
         try testing.expectEqual(1, std.mem.count(u8, text, change[1]));
         const undone = try std.mem.replaceOwned(u8, gpa, text, change[1], change[0]);
         gpa.free(text);

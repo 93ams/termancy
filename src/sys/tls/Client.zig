@@ -1,7 +1,9 @@
 //! A copy of Zig 0.17.0's lib/std/crypto/tls/Client.zig, MIT license (third-party/Zig-MIT.txt),
-//! with one change: it offers HTTP/2 to the server by ALPN and tells whether the server took it,
-//! which gRPC needs and std's cannot do. Everything else, all of the verification included, is
-//! std's: `root.zig` tests that, and docs/upgrading-zig.md says how to renew the copy.
+//! with two changes: it offers HTTP/2 to the server by ALPN and tells whether the server took it,
+//! which gRPC needs and std's cannot do; and after the handshake it answers a server that asks for
+//! new keys, and refuses malformed messages, where std's loses the connection or panics.
+//! Everything else, all of the verification included, is std's: `root.zig` tests that, and
+//! docs/upgrading-zig.md says how to renew the copy.
 //! Each place that differs says CHANGED, but for the import of `std`.
 
 const builtin = @import("builtin");
@@ -52,6 +54,9 @@ allow_truncation_attacks: bool,
 application_cipher: tls.ApplicationCipher,
 /// CHANGED: whether the server chose HTTP/2 (RFC 7301).
 is_http2: bool = false,
+/// CHANGED: the server asked for other keys than the client's present ones. It is told, and gets
+/// them, with the next record that is sent (RFC 8446, section 4.6.3).
+owes_key_update: bool = false,
 
 /// If non-null, ssl secrets are logged to a stream. Creating such a log file
 /// allows other programs with access to that file to decrypt all traffic over
@@ -1049,6 +1054,17 @@ fn prepareCiphertextRecord(
     ciphertext_end: usize,
     cleartext_len: usize,
 } {
+    // CHANGED: under the old keys, as the last that is. Whoever sends does it, so that whoever
+    // reads writes nothing. In a buffer without room for it, the caller sends what is there.
+    if (c.owes_key_update and inner_content_type != .handshake and bytes.len > 0) {
+        if (ciphertext_buf.len < key_update_record_max) return .{ .ciphertext_end = 0, .cleartext_len = 0 };
+        c.owes_key_update = false;
+        const update = [_]u8{ @backingInt(tls.HandshakeType.key_update), 0, 0, 1, @backingInt(tls.KeyUpdateRequest.update_not_requested) };
+        const told = prepareCiphertextRecord(c, ciphertext_buf, &update, .handshake).ciphertext_end;
+        updateClientKeys(c);
+        const rest = prepareCiphertextRecord(c, ciphertext_buf[told..], bytes, inner_content_type);
+        return .{ .ciphertext_end = told + rest.ciphertext_end, .cleartext_len = rest.cleartext_len };
+    }
     // Due to the trailing inner content type byte in the ciphertext, we need
     // an additional buffer for storing the cleartext into before encrypting.
     var cleartext_buf: [max_ciphertext_len]u8 = undefined;
@@ -1141,6 +1157,30 @@ fn prepareCiphertextRecord(
             else => unreachable,
         },
     }
+}
+
+/// CHANGED: with the longest tag there is.
+const key_update_record_max = tls.record_header_len + 5 + 1 + 32;
+
+/// CHANGED: was in `readIndirect`.
+fn updateClientKeys(c: *Client) void {
+    switch (c.application_cipher) {
+        inline else => |*p| {
+            const pv = &p.tls_1_3;
+            const P = @TypeOf(p.*);
+            const client_secret = hkdfExpandLabel(P.Hkdf, pv.client_secret, "traffic upd", "", P.Hash.digest_length);
+            if (c.ssl_key_log) |key_log| logSecrets(key_log.writer, .{
+                .counter = key_log.clientCounter(),
+                .client_random = &key_log.client_random,
+            }, .{
+                .CLIENT_TRAFFIC_SECRET = &client_secret,
+            });
+            pv.client_secret = client_secret;
+            pv.client_key = hkdfExpandLabel(P.Hkdf, client_secret, "key", "", P.AEAD.key_length);
+            pv.client_iv = hkdfExpandLabel(P.Hkdf, client_secret, "iv", "", P.AEAD.nonce_length);
+        },
+    }
+    c.write_seq = 0;
 }
 
 pub fn eof(c: Client) bool {
@@ -1276,6 +1316,7 @@ fn readIndirect(c: *Client) Reader.Error!usize {
         .handshake => {
             var ct_i: usize = 0;
             while (true) {
+                if (cleartext.len - ct_i < 4) return failRead(c, error.TlsBadLength); // CHANGED
                 const handshake_type: tls.HandshakeType = @fromBackingInt(@intCast(cleartext[ct_i]));
                 ct_i += 1;
                 const handshake_len = mem.readInt(u24, cleartext[ct_i..][0..3], .big);
@@ -1289,6 +1330,9 @@ fn readIndirect(c: *Client) Reader.Error!usize {
                     },
                     .key_update => {
                         if (handshake.len != 1) return failRead(c, error.TlsDecodeError);
+                        // CHANGED: TLS 1.2 has none, and nothing follows one under the old keys.
+                        if (c.tls_version != .tls_1_3 or next_handshake_i != cleartext.len)
+                            return failRead(c, error.TlsUnexpectedMessage);
                         switch (c.application_cipher) {
                             inline else => |*p| {
                                 const pv = &p.tls_1_3;
@@ -1308,25 +1352,7 @@ fn readIndirect(c: *Client) Reader.Error!usize {
                         c.read_seq = 0;
 
                         switch (@as(tls.KeyUpdateRequest, @fromBackingInt(@intCast(handshake[0])))) {
-                            .update_requested => {
-                                switch (c.application_cipher) {
-                                    inline else => |*p| {
-                                        const pv = &p.tls_1_3;
-                                        const P = @TypeOf(p.*);
-                                        const client_secret = hkdfExpandLabel(P.Hkdf, pv.client_secret, "traffic upd", "", P.Hash.digest_length);
-                                        if (c.ssl_key_log) |key_log| logSecrets(key_log.writer, .{
-                                            .counter = key_log.clientCounter(),
-                                            .client_random = &key_log.client_random,
-                                        }, .{
-                                            .CLIENT_TRAFFIC_SECRET = &client_secret,
-                                        });
-                                        pv.client_secret = client_secret;
-                                        pv.client_key = hkdfExpandLabel(P.Hkdf, client_secret, "key", "", P.AEAD.key_length);
-                                        pv.client_iv = hkdfExpandLabel(P.Hkdf, client_secret, "iv", "", P.AEAD.nonce_length);
-                                    },
-                                }
-                                c.write_seq = 0;
-                            },
+                            .update_requested => c.owes_key_update = true, // CHANGED
                             .update_not_requested => {},
                             _ => return failRead(c, error.TlsIllegalParameter),
                         }
@@ -1802,4 +1828,180 @@ test "zero-length key_update body" {
             .client_iv = undefined,
         } } },
     ));
+}
+
+// CHANGED: all that follows.
+
+const TestCipher = tls.ApplicationCipherT(crypto.aead.chacha_poly.ChaCha20Poly1305, crypto.hash.sha2.Sha256, 0);
+
+fn testClient(input: *Reader, output: *Writer, read_buf: []u8) Client {
+    return .{
+        .input = input,
+        .reader = .{
+            .buffer = read_buf,
+            .vtable = &.{ .stream = stream, .readVec = readVec },
+            .seek = 0,
+            .end = 0,
+        },
+        .output = output,
+        .writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain, .flush = flush } },
+        .tls_version = .tls_1_3,
+        .read_seq = 0,
+        .write_seq = 0,
+        .received_close_notify = false,
+        .allow_truncation_attacks = false,
+        .application_cipher = .{ .CHACHA20_POLY1305_SHA256 = .{ .tls_1_3 = .{
+            .client_secret = @splat(1),
+            .server_secret = @splat(2),
+            .client_key = @splat(3),
+            .server_key = @splat(4),
+            .client_iv = @splat(5),
+            .server_iv = @splat(6),
+        } } },
+        .ssl_key_log = null,
+    };
+}
+
+/// One end's keys, as the other end has them.
+const TestKeys = struct {
+    secret: [32]u8,
+    key: [32]u8,
+    iv: [12]u8,
+    seq: u64 = 0,
+
+    const server: TestKeys = .{ .secret = @splat(2), .key = @splat(4), .iv = @splat(6) };
+    const client: TestKeys = .{ .secret = @splat(1), .key = @splat(3), .iv = @splat(5) };
+
+    fn nonce(k: *TestKeys) [12]u8 {
+        defer k.seq += 1;
+        var n = k.iv;
+        for (n[4..], mem.toBytes(big(k.seq))) |*to, b| to.* ^= b;
+        return n;
+    }
+
+    fn update(k: *TestKeys) void {
+        k.secret = hkdfExpandLabel(TestCipher.Hkdf, k.secret, "traffic upd", "", 32);
+        k.key = hkdfExpandLabel(TestCipher.Hkdf, k.secret, "key", "", 32);
+        k.iv = hkdfExpandLabel(TestCipher.Hkdf, k.secret, "iv", "", 12);
+        k.seq = 0;
+    }
+
+    /// Writes a record of `content`, whose last byte is its type.
+    fn seal(k: *TestKeys, w: *Writer, content: []const u8) !void {
+        const header = [_]u8{ 23, 3, 3 } ++ mem.toBytes(big(@as(u16, @intCast(content.len + 16))));
+        try w.writeAll(&header);
+        const out = try w.writableSlice(content.len);
+        var tag: [16]u8 = undefined;
+        TestCipher.AEAD.encrypt(out, &tag, content, &header, k.nonce(), k.key);
+        try w.writeAll(&tag);
+    }
+
+    /// Reads one, and expects this in it.
+    fn expect(k: *TestKeys, r: *Reader, content: []const u8) !void {
+        const header = (try r.takeArray(5)).*;
+        try std.testing.expectEqual(content.len + 16, mem.readInt(u16, header[3..5], .big));
+        const sealed = try r.take(content.len);
+        var out: [64]u8 = undefined;
+        try TestCipher.AEAD.decrypt(out[0..content.len], sealed, (try r.takeArray(16)).*, &header, k.nonce(), k.key);
+        try std.testing.expectEqualStrings(content, out[0..content.len]);
+    }
+};
+
+test "a key_update that asks for the client's is answered with the next that is sent" {
+    var server: TestKeys = .server;
+    var client: TestKeys = .client;
+    var in_buf: [1024]u8 = undefined;
+    var in: Writer = .fixed(&in_buf);
+    // Twice, which one answer is enough for.
+    for (0..2) |_| {
+        try server.seal(&in, &.{ 24, 0, 0, 1, 1, 22 });
+        server.update();
+    }
+    try server.seal(&in, "hello" ++ .{23});
+    var input: Reader = .fixed(in.buffered());
+    var out_buf: [2 * min_buffer_len]u8 = undefined;
+    var output: Writer = .fixed(&out_buf);
+    var read_buf: [min_buffer_len]u8 = undefined;
+    var c = testClient(&input, &output, &read_buf);
+    try std.testing.expectEqualStrings("hello", try c.reader.take(5));
+    try std.testing.expectEqual(0, output.end); // the reader writes nothing
+    try c.writer.writeAll("one");
+    try c.writer.writeAll("two");
+    var sent: Reader = .fixed(output.buffered());
+    try client.expect(&sent, &.{ 24, 0, 0, 1, 0, 22 });
+    client.update();
+    try client.expect(&sent, "one" ++ .{23});
+    try client.expect(&sent, "two" ++ .{23});
+    try std.testing.expectEqual(0, sent.bufferedLen());
+}
+
+test "nothing that a server sends after the handshake is more than an error" {
+    for ([_]struct { []const u8, ReadError }{
+        .{ &.{22}, error.TlsBadLength },
+        .{ &.{ 4, 22 }, error.TlsBadLength },
+        .{ &.{ 4, 0, 0, 22 }, error.TlsBadLength },
+        .{ &.{ 4, 0, 0, 0, 4, 22 }, error.TlsBadLength },
+        .{ &.{ 4, 0, 0, 9, 1, 22 }, error.TlsBadLength },
+        .{ &.{ 24, 0, 0, 1, 0, 4, 0, 0, 0, 22 }, error.TlsUnexpectedMessage },
+        .{ &.{ 24, 0, 0, 1, 7, 22 }, error.TlsIllegalParameter },
+        .{ &.{ 1, 21 }, error.TlsDecodeError },
+        .{ &.{ 1, 99 }, error.TlsUnexpectedMessage },
+    }) |case| {
+        var server: TestKeys = .server;
+        var in_buf: [256]u8 = undefined;
+        var in: Writer = .fixed(&in_buf);
+        try server.seal(&in, case[0]);
+        var input: Reader = .fixed(in.buffered());
+        var read_buf: [min_buffer_len]u8 = undefined;
+        var c = testClient(&input, undefined, &read_buf);
+        try std.testing.expectError(error.ReadFailed, c.reader.peek(1));
+        try std.testing.expectEqual(case[1], c.read_err.?);
+    }
+    // TLS 1.2 has no key_update.
+    const Aes = tls.ApplicationCipherT(crypto.aead.aes_gcm.Aes128Gcm, crypto.hash.sha2.Sha256, 8);
+    const header = [_]u8{ 22, 3, 3, 0, 8 + 5 + 16 };
+    const plain = [_]u8{ 24, 0, 0, 1, 0 };
+    var sealed: [plain.len]u8 = undefined;
+    var tag: [16]u8 = undefined;
+    const ad = @as([8]u8, @splat(0)) ++ header[0..3].* ++ [_]u8{ 0, plain.len };
+    Aes.AEAD.encrypt(&sealed, &tag, &plain, &ad, @splat(0), @splat(0));
+    try std.testing.expectEqual(error.TlsUnexpectedMessage, testReadError(
+        &(header ++ @as([8]u8, @splat(0)) ++ sealed ++ tag),
+        .tls_1_2,
+        .{ .AES_128_GCM_SHA256 = .{ .tls_1_2 = mem.zeroes(Aes.Tls_1_2) } },
+    ));
+}
+
+test "fuzz: records after the handshake" {
+    try std.testing.fuzz({}, fuzzRecords, .{});
+}
+
+fn fuzzRecords(_: void, smith: *std.testing.Smith) !void {
+    var server: TestKeys = .server;
+    var in_buf: [4096]u8 = undefined;
+    var in: Writer = .fixed(&in_buf);
+    while (!smith.eosWeightedSimple(7, 1)) {
+        var content: [128]u8 = undefined;
+        const len = smith.slice(&content);
+        if (in_buf.len - in.end < 256) break;
+        if (len == 0) {
+            // As its keys are never those of the server again, only once.
+            try in.writeAll(&.{ 23, 3, 3, 0, 1 });
+            break;
+        }
+        try server.seal(&in, content[0..len]);
+        if (len == 6 and mem.eql(u8, content[0..4], &.{ 24, 0, 0, 1 }) and content[5] == 22) server.update();
+    }
+    var input: Reader = .fixed(in.buffered());
+    var out_buf: [2 * min_buffer_len]u8 = undefined;
+    var output: Writer = .fixed(&out_buf);
+    var read_buf: [min_buffer_len]u8 = undefined;
+    var c = testClient(&input, &output, &read_buf);
+    while (true) {
+        c.reader.fillMore() catch break;
+        c.reader.tossBuffered();
+        output.end = 0;
+        try c.writer.writeAll("x");
+    }
+    try std.testing.expect(c.eof() or c.read_err != null);
 }
