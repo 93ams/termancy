@@ -418,10 +418,10 @@ termancy mcp call search - --url https://mcp.example.com/mcp < query.json
 
 The server is the command after `--`, which gets this environment and is stopped after, or the
 one at `--url`. Its bearer token is that of `termancy mcp login`, or comes from
-`$TERMANCY_MCP_TOKEN` or `--token-file`, and goes over https, or to this machine, only. `call` prints the text a tool returns, without escape
-sequences, or with `-o json` the whole result; a tool that fails prints on standard error, with
-status 1. `--timeout` is a minute unless you say. `sys.mcp.Client` is
-[the same for programs](sys.md#calling-a-server).
+`$TERMANCY_MCP_TOKEN` or `--token-file`, and goes over https, or to this machine, only. `call`
+prints the text a tool returns, without escape sequences, or with `-o json` the whole result; a
+tool that fails prints on standard error, with status 1. `--timeout` is a minute unless you say.
+`sys.mcp.Client` is [the same for programs](sys.md#calling-a-server).
 
 ```sh
 termancy mcp login --url https://mcp.example.com/mcp

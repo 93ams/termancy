@@ -296,8 +296,8 @@ const client = try sys.mcp.Client.connect(gpa, .{ .client = &http, .base_url = l
 - The provider knows this program by `.client`: an `.id` it was given (with `.secret` and the
   `.issuer` that it is for), the https URL of a metadata `.document` where it takes those, or else
   by registering, each time. The redirect URI is `http://127.0.0.1/callback`, with any port.
-- Tokens and what goes with them are in the store, and nowhere else: `error.NoKeychain` without
-  one.
+- Tokens and what goes with them are in the store, and nowhere else; without one, `login`
+  is `error.NoKeychain`.
 - An issuer may differ by a slash at its end from what the server calls it, as some SDKs add one.
   Not there: the endpoints that 2025-03-26 has a client guess, and logins without a user
   (client credentials, DPoP, and enterprise extensions).
