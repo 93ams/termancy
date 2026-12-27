@@ -3,8 +3,9 @@
 //! `protobuf`, `mcp`. Every file is also re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
 //! The module imports only `std`, `watch`, the file watcher it shares with `cfg` and
-//! `tui` (`sys.watch`), `proctree`, which it shares with `tui` (`sys.process.Tree`), and
-//! `replace`, which it shares with `cfg`, `cli`, and `tui` (`sys.files.replace`). Nothing
+//! `tui` (`sys.watch`), `proctree`, which it shares with `tui` (`sys.process.Tree`),
+//! `replace`, which it shares with `cfg`, `cli`, and `tui` (`sys.files.replace`), `plain`
+//! (`sys.plain`), and `walk`, which it shares with `cli` (`sys.walk`, `sys.gitignore`). Nothing
 //! here starts a thread, opens a socket, or writes a file unless the caller calls a function
 //! that says it does.
 

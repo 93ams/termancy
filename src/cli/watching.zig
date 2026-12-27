@@ -12,7 +12,8 @@
 //! - **What is watched** is the command's to say: `.watch = .args`, its positionals, or a
 //!   function returning paths, which is asked again before each run. No paths mean the
 //!   working directory. A directory stands for every file under it but hidden ones (names
-//!   starting with a dot); a path that does not exist counts from when it is made.
+//!   starting with a dot) and what git ignores there; a path that does not exist counts from
+//!   when it is made. A path the command names is watched even if git ignores it.
 //! - **Each run is a process of its own**, the app with the same arguments, so nothing one
 //!   run leaves behind (memory, `chdir`, a crash) reaches the next. It writes where this one
 //!   does and has no standard input: it can ask nothing, so a missing answer fails it as in
@@ -37,6 +38,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Child = std.process.Child;
 const proctree = @import("proctree");
+const walking = @import("walk");
 const watch = @import("watch");
 const Context = @import("Context.zig");
 const Messages = @import("Messages.zig");
@@ -50,9 +52,6 @@ const quiet: Io.Duration = .fromMilliseconds(100);
 const quiet_limit: Io.Duration = .fromSeconds(1);
 
 /// The kernel does not report what changes behind a symbolic link; looking does.
-// shortcut: the whole tree is walked this often and after each change (files are read again
-// only when their size or time differ), `zig-out` and `node_modules` included; take patterns
-// to leave out, as `.gitignore` has them, once a tree is too large for that.
 const look_again: Io.Duration = .fromSeconds(5);
 
 /// Files up to this size are compared by content, larger ones by size and time.
@@ -81,7 +80,10 @@ pub fn run(ctx: *Context, args: []const []const u8) anyerror!void {
         .ctx = ctx,
         .argv = try std.mem.concat(ctx.arena, []const u8, &.{ &.{executable}, args }),
         .environ = &environ,
-        .files = .{ .gpa = ctx.gpa },
+        .files = .{
+            .gpa = ctx.gpa,
+            .global_excludes = try walking.globalExcludes(ctx.arena, ctx.environ, builtin.os.tag),
+        },
     };
     defer loop.files.deinit();
     const signals: interrupt.Termination = .install();
@@ -172,6 +174,8 @@ const Loop = struct {
 /// the time is too new to tell.
 const Files = struct {
     gpa: Allocator,
+    /// The user's own ignore file, where git has it by default.
+    global_excludes: ?[]const u8 = null,
     known: std.StringHashMapUnmanaged(Known) = .empty,
 
     const Known = struct {
@@ -204,16 +208,27 @@ const Files = struct {
         // The order in which a directory lists its files does not matter.
         var sum: u64 = 0;
         for (roots) |root| {
-            var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
-                if (err == error.Canceled) return err;
+            var walker = files.walk(io, root) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory) return err;
                 sum +%= try files.one(io, root);
                 if (watched) |list| try list.append(arena, .{ .dir = .cwd(), .sub_path = root });
                 continue;
             };
-            defer dir.close(io);
-            sum +%= try files.under(io, arena, root, dir, watched);
+            defer walker.deinit();
+            sum +%= try files.under(io, arena, root, &walker, watched);
         }
         return sum;
+    }
+
+    fn walk(files: *const Files, io: Io, root: []const u8) walking.InitError!walking.Walker {
+        return walking.Walker.init(files.gpa, io, .cwd(), root, .{
+            .global_excludes = files.global_excludes,
+            .hidden = false,
+        }) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => err,
+            // Where it is the rules that cannot be read, everything counts.
+            else => .init(files.gpa, io, .cwd(), root, .{ .gitignore = false, .hidden = false }),
+        };
     }
 
     fn under(
@@ -221,31 +236,21 @@ const Files = struct {
         io: Io,
         arena: Allocator,
         root: []const u8,
-        dir: Io.Dir,
+        walker: *walking.Walker,
         watched: ?*std.ArrayList(watch.Path),
     ) !u64 {
         var sum: u64 = 0;
-        var walker = try dir.walkSelectively(files.gpa);
-        defer {
-            while (walker.stack.items.len > 0) walker.leave(io);
-            walker.deinit();
-        }
         if (watched) |list| try list.append(arena, try contentsOf(arena, root));
         while (true) {
-            const entry = walker.next(io) catch |err| switch (err) {
+            const entry = walker.next() catch |err| switch (err) {
                 error.Canceled, error.OutOfMemory => return err,
                 else => continue, // Removed meanwhile, or not ours to read.
             } orelse return sum;
-            if (entry.basename[0] == '.') continue;
             const path = try std.fs.path.join(files.gpa, &.{ root, entry.path });
             defer files.gpa.free(path);
             if (entry.kind == .directory) {
                 sum +%= std.hash.Wyhash.hash(1, path);
                 if (watched) |list| try list.append(arena, try contentsOf(arena, path));
-                walker.enter(io, entry) catch |err| switch (err) {
-                    error.Canceled, error.OutOfMemory => return err,
-                    else => {},
-                };
                 continue;
             }
             sum +%= try files.one(io, path);
@@ -347,6 +352,60 @@ test "contents count, times and hidden files do not" {
         try testing.expect(now != last);
         last = now;
     }
+}
+
+test "what git ignores is not watched, unless it is named" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    try tmp.dir.createDirPath(io, ".git");
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.createDirPath(io, "zig-out/bin");
+    for ([_][2][]const u8{
+        .{ ".gitignore", "zig-out/\n*.log\n" },
+        .{ "global", "*~\n" },
+        .{ "src/a", "" },
+        .{ "src/a~", "" },
+        .{ "src/b.log", "" },
+        .{ "zig-out/bin/app", "" },
+    }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+
+    var files: Files = .{
+        .gpa = testing.allocator,
+        .global_excludes = try std.fs.path.join(arena, &.{ root, "global" }),
+    };
+    defer files.deinit();
+    const Case = struct { named: []const u8, watched: usize, change: []const u8, seen: bool };
+    for ([_]Case{
+        // The root, `global`, `src`, and `src/a`.
+        .{ .named = ".", .watched = 4, .change = "zig-out/bin/app", .seen = false },
+        .{ .named = ".", .watched = 4, .change = "src/b.log", .seen = false },
+        .{ .named = ".", .watched = 4, .change = "src/a~", .seen = false },
+        .{ .named = ".", .watched = 4, .change = "src/a", .seen = true },
+        .{ .named = "src/b.log", .watched = 1, .change = "src/b.log", .seen = true },
+        // `zig-out`, `bin`, and `app`.
+        .{ .named = "zig-out", .watched = 3, .change = "zig-out/bin/app", .seen = true },
+    }) |case| {
+        errdefer std.debug.print("{s}, {s}\n", .{ case.named, case.change });
+        const roots = [_][]const u8{try std.fs.path.join(arena, &.{ root, case.named })};
+        try tmp.dir.writeFile(io, .{ .sub_path = case.change, .data = "one" });
+        var watched: std.ArrayList(watch.Path) = .empty;
+        const before = try files.look(io, arena, &roots, &watched);
+        try testing.expectEqual(case.watched, watched.items.len);
+        try tmp.dir.writeFile(io, .{ .sub_path = case.change, .data = "two" });
+        try testing.expectEqual(case.seen, before != try files.look(io, arena, &roots, null));
+    }
+    // A `.gitignore` that cannot be read (here for its size) leaves nothing out.
+    const large = try tmp.dir.createFile(io, ".gitignore", .{});
+    defer large.close(io);
+    try large.setLength(io, 32 << 20);
+    var watched: std.ArrayList(watch.Path) = .empty;
+    _ = try files.look(io, arena, &.{root}, &watched);
+    try testing.expectEqual(9, watched.items.len);
 }
 
 test "a write in the same step of the file system's clock is seen" {

@@ -2,7 +2,7 @@
 //! the executable, the environment, child processes, signals, files, daemons, the process
 //! title, and shared libraries.
 //!
-//! Imports only `std`, `builtin`, and `proctree`. Nothing here starts a thread or a timer, or touches the
+//! Imports only `std`, `builtin`, `proctree`, `replace`, and `walk`. Nothing here starts a thread or a timer, or touches the
 //! file system, unless the function called says it does.
 
 const std = @import("std");
@@ -46,9 +46,9 @@ pub const event = @import("event.zig");
 /// server's `Retry-After`.
 pub const retry = @import("retry.zig");
 /// The files under a directory, without `.git` and what `.gitignore` files ignore.
-pub const walk = @import("walk.zig");
+pub const walk = @import("walk");
 /// The patterns of a `.gitignore` alone: whether they ignore a path.
-pub const gitignore = @import("gitignore.zig");
+pub const gitignore = walk.gitignore;
 
 test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
@@ -59,8 +59,6 @@ test {
     std.testing.refAllDecls(Cache);
     std.testing.refAllDecls(event);
     std.testing.refAllDecls(retry);
-    std.testing.refAllDecls(walk);
-    std.testing.refAllDecls(gitignore);
     std.testing.refAllDecls(exe);
     std.testing.refAllDecls(@import("listen.zig"));
     std.testing.refAllDecls(env);

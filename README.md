@@ -18,7 +18,8 @@ another, so `cli` and `cfg` work alone or together. `cfg`, `cli`, `tui`, and `sy
 file watcher, `src/watch` (`sys.watch`), and the replacing of a user's file, `src/replace`
 (`sys.files.replace`); `cli`, `tui`, and `sys` the stopping of child processes with what they
 started, `src/proctree` (`sys.process.Tree`); and `term`, `cfg`, and `sys` the cleaning of text
-from somebody else, `src/plain` (`term.plain`, `sys.plain`). All four import only `std`.
+from somebody else, `src/plain` (`term.plain`, `sys.plain`); and `cli` and `sys` the walking of
+a tree as git sees it, `src/walk` (`sys.walk`). All five import only `std`.
 
 [cobra]: https://github.com/spf13/cobra
 [viper]: https://github.com/spf13/viper

@@ -1,4 +1,4 @@
-//! Walking a directory tree the way git sees it: without `.git`, and without what
+//! `walk` - walking a directory tree the way git sees it: without `.git`, and without what
 //! `.gitignore` files ignore.
 //!
 //! ```zig
@@ -22,16 +22,19 @@
 //!
 //! Entries come in the order the directory lists them, a directory before what is in it.
 //! No threads: `next` does the reading. One directory is held open per level.
+//!
+//! Imported by `cli` (`.watch`) and `sys` (`sys.walk`, `sys.gitignore`); it imports only `std`.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
 const Io = std.Io;
-const dirs = @import("dirs.zig");
-const gitignore = @import("gitignore.zig");
 const Rules = gitignore.Rules;
-const Os = dirs.Os;
+const Os = std.Target.Os.Tag;
+
+/// The patterns of a `.gitignore` alone: whether they ignore a path.
+pub const gitignore = @import("gitignore.zig");
 
 /// What a walk leaves out.
 pub const Options = struct {
@@ -46,7 +49,7 @@ pub const Options = struct {
     global_excludes: ?[]const u8 = null,
     /// Ignore the case of ASCII letters in patterns, as git does by default on Windows and
     /// macOS (`core.ignorecase`).
-    ignore_case: bool = ignoresCase(dirs.native),
+    ignore_case: bool = ignoresCase(builtin.os.tag),
     /// Names that start with a dot (`.git` is always left out).
     hidden: bool = true,
     /// What to return. Directories left out are still walked, and returned if they cannot
@@ -457,15 +460,28 @@ pub fn globalExcludes(
     os: Os,
 ) Allocator.Error!?[]u8 {
     if (environ.get("XDG_CONFIG_HOME")) |config| if (config.len > 0) {
-        return try dirs.join(gpa, os, &.{ config, "git", "ignore" });
+        return try join(gpa, os, &.{ config, "git", "ignore" });
     };
     // git on Windows sets HOME for itself, from the profile when it is missing.
     const home = environ.get("HOME") orelse
         (if (os == .windows) environ.get("USERPROFILE") else null) orelse return null;
-    return try dirs.join(gpa, os, &.{ home, ".config", "git", "ignore" });
+    return try join(gpa, os, &.{ home, ".config", "git", "ignore" });
+}
+
+/// A path on `os`, whose first name may end in a separator.
+fn join(gpa: Allocator, os: Os, names: []const []const u8) Allocator.Error![]u8 {
+    const separators = if (os == .windows) "\\/" else "/";
+    const first = std.mem.trimEnd(u8, names[0], separators);
+    const rest = try std.mem.join(gpa, separators[0..1], names[1..]);
+    defer gpa.free(rest);
+    return std.mem.concat(gpa, u8, &.{ first, separators[0..1], rest });
 }
 
 const testing = std.testing;
+
+test {
+    std.testing.refAllDecls(gitignore);
+}
 
 /// The paths a walk gives, sorted, one per line, a directory's with a `/` after it and a
 /// problem's name after that; `skipped` is skipped.
@@ -730,7 +746,7 @@ test globalExcludes {
     const home = (try globalExcludes(gpa, &environ, .linux)).?;
     defer gpa.free(home);
     try testing.expectEqualStrings("/home/me/.config/git/ignore", home);
-    try environ.put("XDG_CONFIG_HOME", "/x");
+    try environ.put("XDG_CONFIG_HOME", "/x/");
     const xdg = (try globalExcludes(gpa, &environ, .linux)).?;
     defer gpa.free(xdg);
     try testing.expectEqualStrings("/x/git/ignore", xdg);

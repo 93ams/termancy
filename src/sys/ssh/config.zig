@@ -34,7 +34,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const known_hosts = @import("known_hosts.zig");
 const transport = @import("transport.zig");
-const gitignore = @import("../system/gitignore.zig");
+const gitignore = @import("walk").gitignore;
 
 /// What to look up.
 pub const Query = struct {

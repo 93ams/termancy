@@ -430,11 +430,15 @@ const Modules = struct {
     /// `src/plain`: somebody else's text made fit for a terminal, shared by `term`, `cfg`, and
     /// `sys` (`term.plain`, `sys.plain`).
     plain: *std.Build.Module,
+    /// `src/walk`: a directory tree as git sees it, shared by `cli` (`.watch`) and `sys`
+    /// (`sys.walk`, `sys.gitignore`).
+    walk: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 5]*std.Build.Module {
-        return m.libs ++
-            [_]*std.Build.Module{ m.watch, m.proctree, m.replace, m.plain, m.termancy };
+    fn all(m: Modules) [libraries.len + 6]*std.Build.Module {
+        return m.libs ++ [_]*std.Build.Module{
+            m.watch, m.proctree, m.replace, m.plain, m.walk, m.termancy,
+        };
     }
 };
 
@@ -495,6 +499,11 @@ fn importsProctree(comptime name: []const u8) bool {
         std.mem.eql(u8, name, "sys");
 }
 
+/// The libraries that import `walk`.
+fn importsWalk(comptime name: []const u8) bool {
+    return comptime std.mem.eql(u8, name, "cli") or std.mem.eql(u8, name, "sys");
+}
+
 /// The modules for one target. `exported` registers the libraries as modules other
 /// packages can depend on; that is done once, for the host target.
 fn modules(
@@ -526,6 +535,11 @@ fn modules(
         .target = target,
         .optimize = optimize,
     });
+    const walk = b.createModule(.{
+        .root_source_file = b.path("src/walk/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -542,6 +556,7 @@ fn modules(
         }
         if (importsProctree(name)) lib.*.addImport("proctree", proctree);
         if (importsPlain(name)) lib.*.addImport("plain", plain);
+        if (importsWalk(name)) lib.*.addImport("walk", walk);
         import.* = .{ .name = name, .module = lib.* };
     }
     const termancy = b.createModule(.{
@@ -557,6 +572,7 @@ fn modules(
         .proctree = proctree,
         .replace = replace,
         .plain = plain,
+        .walk = walk,
         .termancy = termancy,
     };
 }
