@@ -228,6 +228,8 @@ pub const SystemdUnit = struct {
     /// `ExecStart=`: the program, as an absolute path, and its arguments, each quoted as
     /// needed (see `writeSystemdArg`).
     exec_start: []const []const u8,
+    /// More arguments, after `exec_start`'s.
+    args: []const []const u8 = &.{},
     restart: Restart = .on_failure,
     /// `RestartSec=`, in seconds; null leaves systemd's default (100 ms).
     restart_sec: ?u32 = null,
@@ -278,6 +280,10 @@ pub const SystemdUnit = struct {
         try w.writeAll("\n[Service]\nExecStart=");
         for (unit.exec_start, 0..) |arg, i| {
             if (i > 0) try w.writeByte(' ');
+            try writeSystemdArg(w, arg);
+        }
+        for (unit.args) |arg| {
+            try w.writeByte(' ');
             try writeSystemdArg(w, arg);
         }
         try w.writeAll("\nRestart=");

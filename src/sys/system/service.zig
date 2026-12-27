@@ -239,14 +239,10 @@ pub fn writeTimer(service: Service, w: *Io.Writer) Io.Writer.Error!void {
 }
 
 fn writeSystemd(service: Service, w: *Io.Writer) Io.Writer.Error!void {
-    var exec: [64][]const u8 = undefined;
-    const n = @min(service.args.len, exec.len - 1);
-    exec[0] = service.program;
-    @memcpy(exec[1..][0..n], service.args[0..n]);
-    // shortcut: at most 63 arguments in a unit, raise the array when a service needs more.
     const unit: daemon.SystemdUnit = .{
         .description = service.description,
-        .exec_start = exec[0 .. n + 1],
+        .exec_start = &.{service.program},
+        .args = service.args,
         .restart = switch (service.restarts()) {
             .never => .no,
             .on_failure => .on_failure,
@@ -993,6 +989,15 @@ fn expectWritten(service: Service, target: Target, want: []const u8) !void {
     defer out.deinit();
     try write(service, target, &out.writer);
     try testing.expectEqualStrings(want, out.written());
+}
+
+test "a systemd unit has every argument, however many" {
+    const args: [100][]const u8 = @splat("-v");
+    var w: Io.Writer.Allocating = .init(testing.allocator);
+    defer w.deinit();
+    const many: Service = .{ .name = "app", .description = "x", .program = "/opt/app", .args = &args };
+    try write(many, .{ .os = .linux }, &w.writer);
+    try testing.expectEqual(100, std.mem.count(u8, w.written(), " -v"));
 }
 
 test "systemd user unit" {
