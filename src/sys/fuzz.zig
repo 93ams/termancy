@@ -9,7 +9,7 @@
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
 //! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
 //! and errors; requests to an MCP server, and what one says to a client; HTTP/2's frames and
-//! headers.
+//! headers, and a gRPC server's answers.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -48,6 +48,7 @@ const McpClient = @import("mcp/Client.zig");
 const mcp_login = @import("mcp/login.zig");
 const McpResponse = @import("http/Response.zig");
 const http2 = @import("http2/root.zig");
+const grpc = @import("grpc/root.zig");
 
 /// The longest input a target reads.
 const max_input = 1 << 13;
@@ -1620,5 +1621,92 @@ test "fuzz: HTTP/2's frames" {
         http2_start ++ "\x00\x00\x0a\x07\x00\x00\x00\x00\x00\x00\x00\x00\x01" ++
             "\x00\x00\x00\x0bhi" ++ "\x00\x00\x04\x03\x00\x00\x00\x00\x01" ++
             "\x00\x00\x00\x08",
+    });
+}
+
+/// A connection whose server's part is written already.
+const Written = struct {
+    reader: *std.Io.Reader,
+    /// The request is there to be answered.
+    asked: std.Io.Event = .unset,
+
+    fn fill(context: *anyopaque) std.Io.Reader.Error!void {
+        const w: *Written = @ptrCast(@alignCast(context));
+        w.asked.wait(testing.io) catch return error.ReadFailed;
+        return w.reader.fillMore();
+    }
+    fn write(_: *anyopaque, _: []const u8) std.Io.Writer.Error!void {}
+    fn finish(_: *anyopaque) void {}
+    fn cause(_: *anyopaque) ?anyerror {
+        return null;
+    }
+    fn deinit(_: *anyopaque) void {}
+};
+
+/// Whatever a gRPC server answers, and however it breaks off: an error that says so on one line
+/// without the credential, or messages no larger than they may be.
+fn fuzzGrpc(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    const gpa = testing.allocator;
+    const buffer = try gpa.alloc(u8, http2.Transport.min_buffer);
+    defer gpa.free(buffer);
+    var in: std.Io.Reader = .fixed(bytes);
+    var limited: std.Io.Reader.Limited = .init(&in, .unlimited, buffer);
+    var written: Written = .{ .reader = &limited.interface };
+    const memory: http2.Transport = .{
+        .context = &written,
+        .reader = &limited.interface,
+        .vtable = &.{
+            .fill = Written.fill,
+            .write = Written.write,
+            .finish = Written.finish,
+            .cause = Written.cause,
+            .deinit = Written.deinit,
+        },
+    };
+    var channel: grpc.Channel = .{ .gpa = gpa, .io = testing.io, .url = "http://127.0.0.1:9" };
+    defer channel.deinit();
+    const shared = try gpa.create(grpc.Channel.Shared);
+    shared.* = .{ .users = 1, .connection = http2.Connection.init(
+        gpa,
+        testing.io,
+        memory,
+        channel.connection,
+    ) catch |err| {
+        gpa.destroy(shared);
+        return err;
+    } };
+    channel.current = shared;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var api: grpc.Client = .{
+        .channel = &channel,
+        .auth = &.{.{ .token = "s3cret" }},
+        .max_message = 1000,
+        .compression = &grpc.gzip,
+        .retry = .{ .attempts = 1 },
+    };
+    const call = try api.open(arena, .{ .path = "/a.B/C" });
+    defer call.close();
+    written.asked.set(testing.io);
+    while (call.receive(arena)) |message| {
+        try testing.expect((message orelse break).len <= 1000);
+    } else |err| {
+        if (err == error.OutOfMemory or err == error.Canceled) return err;
+        const shown = try std.fmt.allocPrint(arena, "{f}", .{api.failure.?});
+        try testing.expect(std.unicode.utf8ValidateSlice(shown));
+        for (shown) |c| try testing.expect(!std.ascii.isControl(c));
+        try testing.expectEqual(null, std.mem.indexOf(u8, shown, "s3cret"));
+    }
+}
+
+test "fuzz: a gRPC server's answers" {
+    const head = http2_start ++ "\x00\x00\x14\x01\x04\x00\x00\x00\x01\x88" ++
+        "\x0f\x10\x10application/grpc";
+    try fuzzWith(fuzzGrpc, &.{
+        head ++ "\x00\x00\x07\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x02hi",
+        http2_start ++ "\x00\x00\x10\x01\x05\x00\x00\x00\x01\x88\x00\x0bgrpc-status\x015",
     });
 }
