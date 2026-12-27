@@ -818,7 +818,8 @@ test "fuzz: OpenSSH certificates" {
     });
     const rsa = (try certificate.parseLine(a, certificate.test_certificates[2])).?;
     const ecdsa = (try certificate.parseLine(a, certificate.test_certificates[1])).?;
-    try fuzzWith(fuzzCertificate, &.{ seed, rsa, ecdsa });
+    const mldsa = (try certificate.parseLine(a, certificate.test_certificates[3])).?;
+    try fuzzWith(fuzzCertificate, &.{ seed, rsa, ecdsa, mldsa });
 }
 
 /// The old file every patch below is applied to.

@@ -29,7 +29,7 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   are reviewed and tested (against OpenSSH, OpenSSL, real browsers, and fuzzers), but no independent party has
   audited them.
 - **Cryptography.** Every primitive (SHA-2, HMAC, HKDF, Ed25519, ECDSA, RSA verification,
-  X25519, ML-KEM, AES, ChaCha20, Poly1305, bcrypt-pbkdf) is Zig's standard library's. This
+  X25519, ML-KEM, ML-DSA, AES, ChaCha20, Poly1305, bcrypt-pbkdf) is Zig's standard library's. This
   repository only composes them, as the protocols specify: SSH's packet protection
   (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files, and TLS 1.3's server side: its handshake and records. RSA
   signatures, for SSH and TLS, are padded here and computed with std's constant-time arithmetic.
@@ -37,6 +37,9 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   `--authorized-keys` get in; with `--web`, only holders of the printed token. `--anyone`
   turns both off: it is for demos on trusted networks. With `--web --anyone` off the
   loopback, a web page that someone on that network visits can also reach it.
+- **`sys.ssh.sftp` keeps clients inside its root, not other programs.** Someone who can already
+  change files on the server's machine could swap a directory for a symbolic link between the
+  check and the use. Do not serve a directory that people you do not trust write to otherwise.
 - **`--web` is plain HTTP unless you give it a certificate.** It listens on loopback by
   default; anywhere else, give it `--tls-cert` and `--tls-key`, or put it behind a reverse
   proxy that adds TLS. The token is in the link either way.

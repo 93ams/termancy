@@ -2432,3 +2432,74 @@ test "a login that asks for the ways in again and again is cut off" {
             try testing.expectError(error.Disconnected, t.read());
     }
 }
+
+test "a post-quantum host key: offered beside the other, and checked across a re-key" {
+    const strong: keys.MldsaEd25519 = try .fromSeed(@splat(6));
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .post_quantum_host_key = &strong,
+            .handler = handler,
+            .anyone = true,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    var config: Client.Config = .{
+        .user = "gus",
+        .verify_host_key = trust,
+        .rekey = .{ .bytes = 4096 },
+    };
+    {
+        const client = try f.connect(config);
+        defer client.close();
+        try testing.expectEqual(.ed25519, client.hostKey().kind);
+    }
+    config.host_key_algorithms = &.{keys.MldsaEd25519.name};
+    const client = try f.connect(config);
+    defer client.close();
+    try testing.expectEqual(.mldsa44_ed25519, client.hostKey().kind);
+    for (0..4) |_| {
+        const said: [4000]u8 = @splat('a');
+        const result = try client.run(testing.allocator, &said);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqualStrings(&said, result.stdout);
+    }
+    try testing.expect(client.transport.exchanges > 1);
+}
+
+test "certificates: the server has the last word" {
+    const authority = agentKey(1);
+    const ca_blob = authority.publicBlob();
+    const Revoking = struct {
+        fn serial(context: ?*anyopaque, _: []const u8, cert: *const certificate.Certificate) bool {
+            const revoked: *const bool = @ptrCast(@alignCast(context.?));
+            return !(revoked.* and cert.serial == 7);
+        }
+    };
+    var revoked = false;
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .trusted_user_cas = &.{try keys.PublicKey.parse(&ca_blob)},
+            .certificate = Revoking.serial,
+            .context = &revoked,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    const blob = try certificate.buildForTest(testing.allocator, agentKey(2), authority, .{});
+    defer testing.allocator.free(blob);
+    const config: Client.Config = .{
+        .user = "alice",
+        .identity = .{ .ed25519 = agentKey(2) },
+        .certificates = &.{blob},
+        .verify_host_key = trust,
+    };
+    (try f.connect(config)).close();
+    revoked = true;
+    try testing.expectError(error.AuthenticationFailed, f.connect(config));
+}

@@ -281,6 +281,9 @@ pub const Verifier = struct {
     host: []const u8,
     port: u16 = 22,
     policy: Policy = .strict,
+    /// Record a hash of the host's name in its place, as `HashKnownHosts` does, so that who reads
+    /// the file does not learn it.
+    hash: bool = false,
     /// What the file said, once checked (for messages).
     found: Match = .unknown,
     /// Why the certificate the host showed was not taken, if it was not (for messages).
@@ -363,10 +366,20 @@ pub const Verifier = struct {
     }
 
     fn append(v: *const Verifier, key: keys.PublicKey) !void {
-        var buffer: [1200]u8 = undefined;
+        var buffer: [2400]u8 = undefined;
         var w: Io.Writer = .fixed(&buffer);
         w.writeByte('\n') catch unreachable;
-        try writeLine(&w, v.host, v.port, key);
+        if (v.hash) {
+            var name_buffer: [300]u8 = undefined;
+            const name = hostName(&name_buffer, v.host, v.port) orelse return error.NameTooLong;
+            var salt: [HmacSha1.key_length]u8 = undefined;
+            v.io.random(&salt);
+            var mac: [HmacSha1.mac_length]u8 = undefined;
+            HmacSha1.create(&mac, name, &salt);
+            try w.print("|1|{b64}|{b64} ", .{ &salt, &mac });
+            try key.writeLine(&w, "");
+            try w.writeByte('\n');
+        } else try writeLine(&w, v.host, v.port, key);
         const cwd = Io.Dir.cwd();
         if (std.fs.path.dirname(v.path)) |dir| try cwd.createDirPath(v.io, dir);
         const file = try cwd.createFile(v.io, v.path, .{
@@ -447,6 +460,37 @@ test "hashed names, as ssh-keygen -H writes them" {
     try testing.expectEqual(.known, check(theirs, "localhost", 2222, their_key));
     try testing.expectEqual(.changed, check(theirs, "localhost", 2222, key));
     try testing.expectEqual(.unknown, check(theirs, "localhost", 2223, key));
+}
+
+test "a new host recorded by a hash of its name" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const path = try std.fs.path.join(testing.allocator, &.{ dir, "known" });
+    defer testing.allocator.free(path);
+    const long = keys.test_keys[3].public; // the longest kind
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const key = (try keys.parseLine(arena_state.allocator(), long)).?.key;
+    for ([_]bool{ true, false }, [_][]const u8{ "one.lan", "two.lan" }) |hash, host| {
+        var v: Verifier = .{
+            .gpa = testing.allocator,
+            .io = testing.io,
+            .path = path,
+            .host = host,
+            .policy = .accept_new,
+            .hash = hash,
+        };
+        try testing.expect(Verifier.check(&v, key));
+        try testing.expect(v.added);
+        v.policy = .strict;
+        try testing.expect(Verifier.check(&v, key));
+        const text = try v.read();
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, "one.lan") == null);
+        try testing.expectEqual(!hash, std.mem.indexOf(u8, text, "two.lan") != null);
+    }
 }
 
 test algorithms {

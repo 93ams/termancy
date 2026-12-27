@@ -10,6 +10,7 @@ const wire = @import("wire.zig");
 const transport = @import("transport.zig");
 const Transport = transport.Transport;
 const Outbox = @import("Outbox.zig");
+const withTimeout = @import("../distribution/download.zig").withTimeout;
 const msg = transport.msg;
 
 /// Our window: what the other side may send before we ask for more.
@@ -602,6 +603,18 @@ pub fn dial(io: Io, host: []const u8, port: u16) !Io.net.Stream {
     if (Io.net.IpAddress.parse(host, port)) |ip| return ip.connect(io, options) else |_| {}
     const name = try Io.net.HostName.init(host);
     return name.connect(io, port, options);
+}
+
+/// `dial`, given up on with error.Timeout after `limit`, if there is one.
+pub fn dialWithin(io: Io, host: []const u8, port: u16, limit: ?Io.Duration) !Io.net.Stream {
+    const drop = struct {
+        fn drop(on: Io, stream: Io.net.Stream) void {
+            stream.close(on);
+        }
+    }.drop;
+    return withTimeout(io, limit orelse return dial(io, host, port), dial, .{
+        io, host, port,
+    }, io, drop);
 }
 
 /// How long `accept` waits before trying again after running out of descriptors.

@@ -96,7 +96,11 @@ pub const client_ciphers = ciphers ++ [_][]const u8{ "aes128-gcm@openssh.com", "
 const mac_algorithm = "hmac-sha2-256-etm@openssh.com";
 /// The host key algorithms a client accepts, in its order of preference.
 pub const host_key_algorithms = [_][]const u8{
-    "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "rsa-sha2-512", "rsa-sha2-256",
+    "ssh-ed25519",  "ecdsa-sha2-nistp256",  "ecdsa-sha2-nistp384", "rsa-sha2-512",
+    "rsa-sha2-256",
+    // Last, as OpenSSH has it, so that both know a host by the same key. Unlike what a key
+    // exchange protects, a signature is of no use to who breaks it later.
+    keys.MldsaEd25519.name,
 };
 const strict_server = "kex-strict-s-v00@openssh.com";
 const strict_client = "kex-strict-c-v00@openssh.com";
@@ -197,6 +201,8 @@ pub const Transport = struct {
     role: Role = .server,
     /// A server's own key (unused by a client).
     host_key: keys.KeyPair,
+    /// `Server.Config.post_quantum_host_key`.
+    post_quantum_host_key: ?*const keys.MldsaEd25519 = null,
     /// A host certificate for it, shown to clients that ask for one.
     host_certificate: ?[]const u8 = null,
     /// The version line this side sends.
@@ -642,8 +648,12 @@ pub const Transport = struct {
 
     fn hostAlgorithms(t: *const Transport) []const []const u8 {
         if (t.role == .client) return t.host_key_preference;
-        const names = [_][]const u8{ "ssh-ed25519" ++ certificate.suffix, "ssh-ed25519" };
-        return if (t.host_certificate != null) &names else names[1..];
+        const names = [_][]const u8{
+            "ssh-ed25519" ++ certificate.suffix, "ssh-ed25519", keys.MldsaEd25519.name,
+        };
+        const start: usize = if (t.host_certificate != null) 0 else 1;
+        const end: usize = if (t.post_quantum_host_key != null) 3 else 2;
+        return names[start..end];
     }
 
     /// A key exchange: the first, or a re-key once the other side's KEXINIT came
@@ -744,6 +754,8 @@ pub const Transport = struct {
                 "ecdsa-sha2-nistp384",
                 "rsa-sha2-512",
                 "rsa-sha2-256",
+                keys.MldsaEd25519.name,
+                keys.MldsaEd25519.name ++ "-cert",
             });
             try t.sendDuringKex(info.bytes());
         }
@@ -844,16 +856,25 @@ pub const Transport = struct {
             try shared.mpint(&x);
             try q_s.appendSlice(t.gpa, &ephemeral.public_key);
         }
-        const plain_blob = t.host_key.publicBlob();
-        const certified = std.mem.endsWith(u8, host_algorithm, certificate.suffix);
-        const host_blob: []const u8 = if (certified) t.host_certificate.? else &plain_blob;
+        var key: keys.PrivateKey = if (std.mem.eql(u8, host_algorithm, keys.MldsaEd25519.name))
+            .{ .mldsa44_ed25519 = t.post_quantum_host_key.?.* }
+        else
+            .{ .ed25519 = t.host_key };
+        defer key.wipe();
+        const plain_blob = try key.publicBlob(t.gpa);
+        defer t.gpa.free(plain_blob);
+        const plain = certificate.withoutSuffix(host_algorithm);
+        const host_blob = if (plain != null) t.host_certificate.? else plain_blob;
         const h = try t.exchangeHash(k, host_blob, q_c, q_s.items, shared.bytes());
         var reply: wire.Builder = .init(t.gpa);
         defer reply.deinit();
         try reply.byte(msg.kex_reply);
         try reply.string(host_blob);
         try reply.string(q_s.items);
-        try reply.string(&t.host_key.sign(&h));
+        const signature = key.sign(t.gpa, plain orelse host_algorithm, &h) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.KeyExchangeFailed;
+        defer t.gpa.free(signature);
+        try reply.string(signature);
         try t.sendDuringKex(reply.bytes());
         return h;
     }
@@ -895,7 +916,8 @@ pub const Transport = struct {
         const q_s = r.string() catch return error.ProtocolError;
         const signature = r.string() catch return error.ProtocolError;
         // A certificate only where one was agreed on, so none comes unasked.
-        const certified = std.mem.endsWith(u8, host_algorithm, certificate.suffix);
+        const without = certificate.withoutSuffix(host_algorithm);
+        const certified = without != null;
         const cert = if (certified)
             certificate.parse(host_blob) catch return error.KeyExchangeFailed
         else
@@ -904,8 +926,7 @@ pub const Transport = struct {
             cert.key()
         else
             keys.PublicKey.parse(host_blob) catch return error.KeyExchangeFailed;
-        const suffix_len = if (certified) certificate.suffix.len else 0;
-        const plain = host_algorithm[0 .. host_algorithm.len - suffix_len];
+        const plain = without orelse host_algorithm;
         if (!host.signsAs(plain)) return error.KeyExchangeFailed;
         const ct_len = MlKem768.ciphertext_length;
         if (q_s.len != @as(usize, if (hybrid) ct_len + 32 else 32)) return error.KeyExchangeFailed;

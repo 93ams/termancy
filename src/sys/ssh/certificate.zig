@@ -33,7 +33,24 @@ pub const host_key_algorithms = [_][]const u8{
     "ecdsa-sha2-nistp384" ++ suffix,
     "rsa-sha2-512" ++ suffix,
     "rsa-sha2-256" ++ suffix,
+    keys.MldsaEd25519.name ++ short_suffix,
 };
+
+/// What it is for `ssh-mldsa44-ed25519`, whose names are not OpenSSH's own.
+const short_suffix = "-cert";
+
+/// The suffix of certificates for keys that sign with `algorithm`.
+pub fn suffixFor(algorithm: []const u8) []const u8 {
+    return if (std.mem.eql(u8, algorithm, keys.MldsaEd25519.name)) short_suffix else suffix;
+}
+
+/// What a certificate's type or algorithm is without its suffix; null for a plain key's.
+pub fn withoutSuffix(algorithm: []const u8) ?[]const u8 {
+    if (std.mem.endsWith(u8, algorithm, suffix)) return algorithm[0 .. algorithm.len - suffix.len];
+    if (std.mem.eql(u8, algorithm, keys.MldsaEd25519.name ++ short_suffix))
+        return keys.MldsaEd25519.name;
+    return null;
+}
 
 pub const user_type = 1;
 pub const host_type = 2;
@@ -41,8 +58,8 @@ pub const host_type = 2;
 /// A parsed certificate; its slices borrow from the blob.
 pub const Certificate = struct {
     /// The certified key's blob, as `keys.PublicKey` takes it; see `key`. Large enough for
-    /// RSA keys of 8192 bits, the largest `keys` verifies with.
-    key_blob: [1100]u8,
+    /// `ssh-mldsa44-ed25519`, and for RSA keys of 8192 bits, the largest `keys` verifies with.
+    key_blob: [keys.PublicKey.max_blob]u8,
     key_blob_len: usize,
     key_kind: keys.PublicKey.Kind,
     serial: u64,
@@ -196,13 +213,13 @@ pub const CheckError = error{
 pub fn parse(blob: []const u8) keys.Error!Certificate {
     var r: wire.Reader = .init(blob);
     const kind = try r.string();
-    if (!std.mem.endsWith(u8, kind, suffix)) return error.UnsupportedKey;
-    const plain = kind[0 .. kind.len - suffix.len];
+    const plain = withoutSuffix(kind) orelse return error.UnsupportedKey;
     _ = try r.string(); // nonce
-    // The key: its fields as in its own blob, one string for Ed25519 and two for the rest.
+    // The key: its fields as in its own blob, one string for Ed25519 (with ML-DSA
+    // or not) and two for the rest.
     const start = r.index;
     _ = try r.string();
-    if (!std.mem.eql(u8, plain, "ssh-ed25519")) _ = try r.string();
+    if (!std.mem.endsWith(u8, plain, "-ed25519")) _ = try r.string();
     const fields = blob[start..r.index];
     var c: Certificate = undefined;
     c.key_blob_len = 4 + plain.len + fields.len;
@@ -365,14 +382,15 @@ pub const test_certificates = [_][]const u8{
     @embedFile("testdata/ecdsa256-cert.pub"),
     @embedFile("testdata/ecdsa384-cert.pub"),
     @embedFile("testdata/rsa2048-cert.pub"),
+    @embedFile("testdata/mldsa44-cert.pub"),
 };
 
-test "certificates ssh-keygen made for ECDSA and RSA keys" {
+test "certificates ssh-keygen made for ECDSA, RSA, and ML-DSA keys" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
-    for (keys.test_keys[0..3], test_certificates) |pair, line| {
+    for (keys.test_keys[0..4], test_certificates) |pair, line| {
         const blob = (try parseLine(arena, line)).?;
         const c = try parse(blob);
         const public = (try keys.parseLine(arena, pair.public)).?.key;

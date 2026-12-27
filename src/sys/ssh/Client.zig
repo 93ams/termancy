@@ -683,9 +683,10 @@ const Login = struct {
         defer l.free(&b);
         const flag = b.list.items.len;
         try b.boolean(false);
-        try b.int(@intCast(algorithm.len + if (cert != null) certificate.suffix.len else 0));
+        const suffix = if (cert != null) certificate.suffixFor(algorithm) else "";
+        try b.int(@intCast(algorithm.len + suffix.len));
         try b.raw(algorithm);
-        if (cert != null) try b.raw(certificate.suffix);
+        try b.raw(suffix);
         try b.string(blob);
         try c.transport.send(b.bytes());
         switch ((try l.answer(msg.userauth_pk_ok))[0]) {

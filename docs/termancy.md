@@ -505,12 +505,24 @@ by itself needs a `--client-id`, and one with a secret (`$TERMANCY_MCP_CLIENT_SE
 
 | command | |
 |---|---|
-| `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions; HTTPS with `--tls-cert` and `--tls-key`); `--trusted-user-ca` for certificates, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
-| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, and RSA keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
+| `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions; HTTPS with `--tls-cert` and `--tls-key`); `--trusted-user-ca` for certificates, `--revoked-keys` for keys no longer good, `--post-quantum` to turn away clients without a post-quantum key exchange, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
+| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, RSA, and `mldsa44-ed25519` keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
 | `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
 | `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`, `--update-command`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys.md#deb-and-rpm-packages)) |
 | `release sbom` (`--sums`, `--license`) | a CycloneDX 1.6 bill of materials from `build.zig.zon` and `SHA256SUMS` |
+
+### Post-quantum SSH
+
+Every connection between `termancy` and a current OpenSSH (9.9 or later) agrees on its keys with
+`mlkem768x25519-sha256`, so that who records it cannot read it later with a quantum computer. With an
+older one `ssh` warns and `serve` logs it; `--post-quantum` has either refuse instead.
+
+Logins and host keys cannot be broken after the fact, so they are less urgent.
+`ssh keygen -t mldsa44-ed25519` makes a key that signs with ML-DSA-44 and Ed25519 at once, both of
+which must hold; it needs OpenSSH 10.6 or `termancy` at the other end. `serve` has such a host key
+beside its Ed25519 one, which clients that know both kinds prefer unless told otherwise
+(`HostKeyAlgorithms=ssh-mldsa44-ed25519`).
 
 ### Forwarding ports
 

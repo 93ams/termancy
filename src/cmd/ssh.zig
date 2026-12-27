@@ -21,19 +21,24 @@ const passphrase_spec: field.Field([]const u8) = .{
 };
 
 const KeygenFlags = struct {
-    file: []const u8 = "id_ed25519",
+    type: enum { ed25519, @"mldsa44-ed25519" } = .ed25519,
+    file: ?[]const u8 = null,
     comment: ?[]const u8 = null,
     passphrase: []const u8 = "",
     rounds: u32 = 16,
     force: bool = false,
 };
 const keygen_flags = cli.flags(KeygenFlags, field.Set(.{field.Spec(KeygenFlags){ .fields = .{
-    .file = .{ .help = "Where to write the private key (the public one gets .pub)" },
+    .type = .{ .help = "The kind of key: mldsa44-ed25519 adds ML-DSA-44, which quantum " ++
+        "computers do not forge, and needs OpenSSH 10.6 or termancy at the other end" },
+    .file = .{ .help = "Where to write the private key (the public one gets .pub; default: " ++
+        "id_ed25519 or id_mldsa44_ed25519)" },
     .comment = .{ .help = "The key's comment (default: user@host)" },
     .passphrase = passphrase_spec,
     .rounds = .{ .help = "bcrypt rounds for the passphrase", .checks = &.{ .min(1), .max(1024) } },
     .force = .{ .help = "Replace a key already there" },
 } }}), .{ .fields = .{
+    .type = .{ .short = 't' },
     .file = .{ .short = 'f' },
     .comment = .{ .short = 'C' },
     .passphrase = .{ .env = "TERMANCY_PASSPHRASE" },
@@ -103,18 +108,21 @@ const RemoteFlags = struct {
     known_hosts: ?[]const u8 = null,
     accept_new: bool = false,
     config: ?[]const u8 = null,
+    post_quantum: bool = false,
     passphrase: []const u8 = "",
 };
 const RemoteSpec = field.Spec(RemoteFlags);
 const remote_spec: RemoteSpec = .{ .fields = .{
     .identity = .{ .help = "The private key to log in with, tried before the agent's " ++
-        "(default: ~/.ssh/id_rsa, id_ecdsa, and id_ed25519, after them)" },
+        "(default: ~/.ssh/id_rsa, id_ecdsa, id_ed25519, and id_mldsa44_ed25519, after them)" },
     .port = .{ .help = "The server's port" },
     .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts)" },
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
         "changed key is still refused" },
     .config = .{ .help = "Read what this OpenSSH configuration (~/.ssh/config) says of the " ++
         "host: its address, user, keys, jump hosts, and ProxyCommand (which is run)" },
+    .post_quantum = .{ .help = "Refuse a server without a key exchange that is safe from " ++
+        "quantum computers, instead of a warning" },
     .passphrase = passphrase_spec,
 } };
 const remote_flags = cli.flags(RemoteFlags, field.Set(.{remote_spec}), .{ .fields = .{
@@ -162,10 +170,11 @@ pub const command = cli.command(.{
             .description =
             \\Connect to the host, check its key against known_hosts, log in (with -i's key,
             \\then the keys of the ssh-agent at $SSH_AUTH_SOCK, or on Windows of OpenSSH's
-            \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, and id_ed25519; or as
-            \\anyone, when the server allows it), run the command after --, and show its output;
-            \\termancy ends with the command's exit status (255 when it has none). Keys are
-            \\Ed25519, ECDSA (P-256 and P-384), or RSA, which signs with SHA-2 only; one with
+            \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, id_ed25519, and
+            \\id_mldsa44_ed25519; or as anyone, when the server allows it), run the command
+            \\after --, and show its output; termancy ends with the command's exit status (255
+            \\when it has none). Keys are Ed25519, with ML-DSA-44 or not, ECDSA (P-256 and P-384),
+            \\or RSA, which signs with SHA-2 only; one that others can read is not used. One with
             \\a certificate beside it (key-cert.pub) is offered with it first. Standard
             \\input is not sent (as ssh -n). At a terminal, what the server asks (a password, a
             \\code) is asked there; without one, such a login fails.
@@ -235,10 +244,11 @@ pub const command = cli.command(.{
         }),
         cli.command(.{
             .name = "keygen",
-            .summary = "Make an Ed25519 key pair, as ssh-keygen -t ed25519",
+            .summary = "Make an Ed25519 key pair, with ML-DSA-44 or not, as ssh-keygen",
             .flags = keygen_flags,
             .examples =
             \\termancy ssh keygen -f ~/.ssh/id_ed25519
+            \\termancy ssh keygen -t mldsa44-ed25519 -f ~/.ssh/id_mldsa44_ed25519
             \\TERMANCY_PASSPHRASE=... termancy ssh keygen -f deploy_key -C deploy
             ,
             .run = keygen,
@@ -301,20 +311,34 @@ fn readFile(ctx: *cli.Context, path: []const u8) ![]u8 {
     };
 }
 
+fn readKeyFile(ctx: *cli.Context, path: []const u8) ![]u8 {
+    return keys.readPrivateFile(ctx.arena, ctx.io, .cwd(), path) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ReadableByOthers => ctx.fail(
+            "{s}: others can read this private key, so it is not used (chmod 600 it, or make " ++
+                "another if they may have)",
+            .{path},
+        ),
+        else => ctx.fail("{s}: {s}", .{ path, @errorName(err) }),
+    };
+}
+
 fn readPrivate(
     ctx: *cli.Context,
     path: []const u8,
     passphrase: []const u8,
     comment: ?*[]const u8,
 ) !keys.KeyPair {
-    const text = try readFile(ctx, path);
+    const text = try readKeyFile(ctx, path);
+    defer std.crypto.secureZero(u8, text);
     return keys.KeyPair.readPrivate(ctx.gpa, text, passphrase, comment, ctx.arena) catch |err|
         return keyFailed(ctx, path, err, "only Ed25519 private keys are supported");
 }
 
 /// `readPrivate` for a key to log in with, of any kind.
 fn readLoginKey(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
-    const text = try readFile(ctx, path);
+    const text = try readKeyFile(ctx, path);
+    defer std.crypto.secureZero(u8, text);
     return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena) catch |err|
         return keyFailed(ctx, path, err, "a private key of a kind or size not supported");
 }
@@ -343,7 +367,7 @@ fn keyFailed(
 /// Writes the key pair to `path` (owner-only) and `path.pub`, and prints the fingerprint.
 fn writePair(
     ctx: *cli.Context,
-    kp: keys.KeyPair,
+    key: keys.PrivateKey,
     path: []const u8,
     comment: []const u8,
     passphrase: []const u8,
@@ -357,9 +381,9 @@ fn writePair(
         } else |_| {}
     }
     var private: Io.Writer.Allocating = .init(ctx.arena);
-    try kp.writePrivate(ctx.gpa, ctx.io, &private.writer, comment, passphrase, rounds);
-    const blob = kp.publicBlob();
-    const public_key = keys.PublicKey.parse(&blob) catch unreachable;
+    try key.writePrivate(ctx.gpa, ctx.io, &private.writer, comment, passphrase, rounds);
+    const blob = try key.publicBlob(ctx.arena);
+    const public_key = keys.PublicKey.parse(blob) catch unreachable;
     var public: Io.Writer.Allocating = .init(ctx.arena);
     try public_key.writeLine(&public.writer, comment);
     try public.writer.writeByte('\n');
@@ -392,8 +416,14 @@ fn keygen(ctx: *cli.Context, flags: KeygenFlags) !void {
     };
     try writePair(
         ctx,
-        .generate(ctx.io),
-        flags.file,
+        switch (flags.type) {
+            .ed25519 => .{ .ed25519 = .generate(ctx.io) },
+            .@"mldsa44-ed25519" => .{ .mldsa44_ed25519 = .generate(ctx.io) },
+        },
+        flags.file orelse switch (flags.type) {
+            .ed25519 => "id_ed25519",
+            .@"mldsa44-ed25519" => "id_mldsa44_ed25519",
+        },
         comment,
         flags.passphrase,
         flags.rounds,
@@ -450,7 +480,7 @@ fn restore(ctx: *cli.Context, flags: RestoreFlags) !void {
     }});
     try writePair(
         ctx,
-        .fromSeed(seed),
+        .{ .ed25519 = .fromSeed(seed) },
         flags.file,
         flags.comment,
         flags.passphrase,
@@ -809,6 +839,7 @@ const Remote = struct {
             const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => |e| return e,
                 error.FileNotFound => continue,
+                error.ReadableByOthers => continue,
                 else => {
                     ctx.warn("{s}: {t}: not tried", .{ path, err });
                     continue;
@@ -818,7 +849,9 @@ const Remote = struct {
         }
         if (identities.items.len == 0 and hop.identity_files.len == 0) {
             var closed: ?[]const u8 = null;
-            for ([_][]const u8{ "id_rsa", "id_ecdsa", "id_ed25519" }) |name| {
+            for ([_][]const u8{
+                "id_rsa", "id_ecdsa", "id_ed25519", "id_mldsa44_ed25519",
+            }) |name| {
                 const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", name });
                 _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
                 const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
@@ -843,6 +876,7 @@ const Remote = struct {
             .more_paths = known_paths[1..],
             .host = host,
             .port = hop.port,
+            .hash = hop.hash_known_hosts,
             .policy = if (flags.accept_new)
                 .accept_new
             else
@@ -858,8 +892,12 @@ const Remote = struct {
         // The client reads it again whenever it changes keys.
         const preference = try ctx.arena.alloc([]const u8, 2 * all.len);
         var asker: Asker = .{ .ctx = ctx, .user = hop.user, .host = host };
-        const config: sys.ssh.Client.Config = .{
+        var config: sys.ssh.Client.Config = .{
             .user = hop.user,
+            .kex_algorithms = if (flags.post_quantum)
+                &sys.ssh.transport.post_quantum_kex
+            else
+                hop.kex_algorithms,
             .identities = identities.items,
             .agent = agent,
             .default_identities = defaults.items,
@@ -881,6 +919,9 @@ const Remote = struct {
                 preference,
             ),
         };
+        const limit: ?Io.Duration =
+            if (hop.connect_timeout) |seconds| .fromSeconds(seconds) else null;
+        if (limit) |l| config.login_timeout = l;
         const connected = if (remote.hops.items.len > 0)
             remote.last().connectThrough(host, hop.port, config)
         else if (hop.proxy_command) |proxy| connected: {
@@ -893,7 +934,7 @@ const Remote = struct {
             const argv = [_][]const u8{ if (shell.len > 0) shell else "/bin/sh", "-c", exec };
             break :connected sys.ssh.Client.connectCommand(ctx.gpa, ctx.io, &argv, config);
         } else connected: {
-            const stream = sys.ssh.connection.dial(ctx.io, host, hop.port) catch |err|
+            const stream = sys.ssh.connection.dialWithin(ctx.io, host, hop.port, limit) catch |err|
                 return ctx.fail("{s}:{d}: {s}", .{ host, hop.port, @errorName(err) });
             break :connected sys.ssh.Client.connect(ctx.gpa, ctx.io, stream, config);
         };
@@ -920,8 +961,19 @@ const Remote = struct {
                 .known => ctx.fail("{s}: cannot read {s}", .{ host, known_names }),
             },
             error.AuthenticationFailed => ctx.fail("{s}@{s}: login refused", .{ hop.user, host }),
+            error.KeyExchangeFailed => ctx.fail("{s}: no key exchange, host key, or cipher in " ++
+                "common{s}", .{ host, if (flags.post_quantum)
+                " (--post-quantum leaves only mlkem768x25519-sha256)"
+            else
+                "" }),
+            error.Timeout => ctx.fail("{s}: no answer in time", .{host}),
             else => ctx.fail("{s}: {s}", .{ host, @errorName(err) }),
         };
+        if (hop.warn_weak_crypto and !new.postQuantum()) ctx.warn(
+            "{s}: the key exchange ({s}) is not post-quantum: who records this connection may " ++
+                "read it later, with a quantum computer. The server may need an update",
+            .{ host, new.transport.kex },
+        );
         if (verifier.added) ctx.warn("added {s} ({s}) to {s}", .{
             host,
             verifier.fingerprint,
@@ -1042,7 +1094,12 @@ test Plain {
 
 /// `readPrivate` for a key that may be done without.
 fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
-    const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
+    const text = keys.readPrivateFile(ctx.arena, ctx.io, .cwd(), path) catch |err| {
+        if (err == error.ReadableByOthers)
+            ctx.warn("{s}: others can read this private key: not used", .{path});
+        return err;
+    };
+    defer std.crypto.secureZero(u8, text);
     return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena);
 }
 

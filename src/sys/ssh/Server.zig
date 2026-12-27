@@ -32,6 +32,9 @@ const msg = transport.msg;
 
 pub const Config = struct {
     host_key: keys.KeyPair,
+    /// Another, that no quantum computer forges, for clients that ask for it: OpenSSH since 10.6
+    /// if it has no other key on file for the host, and this package's.
+    post_quantum_host_key: ?*const keys.MldsaEd25519 = null,
     /// Runs once for each session (a shell or a command); the session ends when it
     /// returns. Runs on its own task.
     handler: *const fn (context: ?*anyopaque, session: *Session) anyerror!void,
@@ -409,8 +412,8 @@ const Connection = struct {
         const blob = try r.string();
         var cert: ?certificate.Certificate = null;
         var checked: certificate.Checked = .{};
-        const certified = std.mem.endsWith(u8, algorithm, certificate.suffix);
-        if (certified) {
+        const certified = certificate.withoutSuffix(algorithm);
+        if (certified != null) {
             if (conn.config.trusted_user_cas.len == 0) return false;
             cert = certificate.parse(blob) catch return false;
             checked = cert.?.check(.{
@@ -426,8 +429,7 @@ const Connection = struct {
         const check = conn.config.public_key;
         if (cert == null and check == null) return false;
         const key = if (cert) |*c| c.key() else keys.PublicKey.parse(blob) catch return false;
-        const suffix_len = if (certified) certificate.suffix.len else 0;
-        const plain = algorithm[0 .. algorithm.len - suffix_len];
+        const plain = certified orelse algorithm;
         if (!key.signsAs(plain)) return false;
         if (!signed) {
             if (cert == null and !check.?(conn.config.context, user, key)) return false;
@@ -1074,6 +1076,7 @@ fn serveOne(
     conn.transport.socket_err = &reader.err;
     conn.transport.socket_write_err = &writer.err;
     conn.transport.rekey = config.rekey;
+    conn.transport.post_quantum_host_key = config.post_quantum_host_key;
     conn.transport.kex_preference = config.kex_algorithms;
     conn.mux.transport = &conn.transport;
     defer conn.transport.deinit();

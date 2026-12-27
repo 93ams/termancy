@@ -54,7 +54,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `Interactive`, `max_channels`, `one_task`, and the fields of `Config` for keys and certificates,
   `sys.ssh.keys.PrivateKey`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`, `sys.ssh.forwarding`,
   `sys.ssh.socks`, `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and
-  `more_paths`,
+  `more_paths` and `hash`, `sys.ssh.keys.MldsaEd25519`, `readPrivateFile`, and every
+  `kex_algorithms` and `post_quantum_host_key` in `sys.ssh` (OpenSSH's own ML-DSA keys follow a
+  draft),
   `sys.ctap.register`, `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
   `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
   and a `sys.watch` path that names a directory's contents (`"src/."`).

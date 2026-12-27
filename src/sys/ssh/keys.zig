@@ -1,11 +1,13 @@
 //! SSH keys: public keys as the protocol sends them (blobs) and as files write them
 //! (`ssh-ed25519 AAAA... comment`), their SHA-256 fingerprints, signatures checked for
-//! Ed25519, ECDSA (P-256 and P-384), and RSA (SHA-256 and SHA-512); `authorized_keys` files;
+//! Ed25519, ECDSA (P-256 and P-384), RSA (SHA-256 and SHA-512), and ML-DSA-44 with Ed25519,
+//! which quantum computers do not forge; `authorized_keys` files;
 //! Ed25519 key pairs, generated, signed with, and kept in OpenSSH's private key format
 //! (optionally under a passphrase: bcrypt-pbkdf and AES-256-CTR, as `ssh-keygen` does); and
 //! private keys of every kind above read from that format, to log in with (`PrivateKey`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Writer = Io.Writer;
@@ -17,6 +19,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const rsa = std.crypto.Certificate.rsa;
 const Rsa = @import("../security/Rsa.zig");
+pub const MldsaEd25519 = @import("MldsaEd25519.zig");
 const base64 = std.base64.standard;
 
 pub const Error = error{ InvalidKey, UnsupportedKey, BadSignature } || wire.Error;
@@ -30,7 +33,10 @@ pub const PublicKey = struct {
     blob: []const u8,
     kind: Kind,
 
-    pub const Kind = enum { ed25519, ecdsa_p256, ecdsa_p384, rsa };
+    /// Room for the longest blob signatures are checked for: `ssh-mldsa44-ed25519`'s.
+    pub const max_blob = 1400;
+
+    pub const Kind = enum { ed25519, ecdsa_p256, ecdsa_p384, rsa, mldsa44_ed25519 };
 
     /// The key in `blob`, checked enough to know its kind; other kinds are unsupported.
     pub fn parse(blob: []const u8) Error!PublicKey {
@@ -51,6 +57,9 @@ pub const PublicKey = struct {
             _ = try r.mpint();
             _ = try r.mpint();
             break :kind .rsa;
+        } else if (std.mem.eql(u8, name, MldsaEd25519.name)) kind: {
+            if ((try r.string()).len != MldsaEd25519.public_length) return error.InvalidKey;
+            break :kind .mldsa44_ed25519;
         } else return error.UnsupportedKey;
         if (!r.done()) return error.InvalidKey;
         return .{ .blob = blob, .kind = kind };
@@ -63,6 +72,7 @@ pub const PublicKey = struct {
             .ecdsa_p256 => "ecdsa-sha2-nistp256",
             .ecdsa_p384 => "ecdsa-sha2-nistp384",
             .rsa => "ssh-rsa",
+            .mldsa44_ed25519 => MldsaEd25519.name,
         };
     }
 
@@ -118,6 +128,12 @@ pub const PublicKey = struct {
                     try Rsa.verifyPkcs1(std.crypto.hash.sha2.Sha512, n, e, sig_bytes, data)
                 else
                     try Rsa.verifyPkcs1(Sha256, n, e, sig_bytes, data);
+            },
+            .mldsa44_ed25519 => {
+                const length = MldsaEd25519.signature_length;
+                if (sig_bytes.len != length) return error.BadSignature;
+                const public = (try k.string())[0..MldsaEd25519.public_length];
+                try MldsaEd25519.verify(public, sig_bytes[0..length], data);
             },
         }
     }
@@ -274,55 +290,9 @@ pub const KeyPair = struct {
         passphrase: []const u8,
         rounds: u32,
     ) (Writer.Error || Allocator.Error)!void {
-        const encrypted = passphrase.len > 0;
-        var salt: [16]u8 = undefined;
-        if (encrypted) io.random(&salt);
-        var check: [4]u8 = undefined;
-        io.random(&check);
         const blob = kp.publicBlob();
-
-        var private: wire.Builder = .init(gpa);
-        defer private.deinit();
-        try private.raw(&check);
-        try private.raw(&check);
-        try private.string("ssh-ed25519");
-        try private.string(blob[19..51]);
-        try private.string(&kp.inner.secret_key.toBytes());
-        try private.string(comment);
-        const block: usize = if (encrypted) 16 else 8;
-        var pad: u8 = 1;
-        while (private.bytes().len % block != 0) : (pad += 1) try private.byte(pad);
-        if (encrypted) {
-            var key_iv: [48]u8 = undefined;
-            std.crypto.pwhash.bcrypt.opensshKdf(passphrase, &salt, &key_iv, rounds) catch
-                unreachable;
-            aesCtr(key_iv[0..32].*, key_iv[32..48].*, private.list.items);
-        }
-
-        var whole: wire.Builder = .init(gpa);
-        defer whole.deinit();
-        try whole.raw("openssh-key-v1\x00");
-        try whole.string(if (encrypted) "aes256-ctr" else "none");
-        try whole.string(if (encrypted) "bcrypt" else "none");
-        if (encrypted) {
-            var kdf: wire.Builder = .init(gpa);
-            defer kdf.deinit();
-            try kdf.string(&salt);
-            try kdf.int(rounds);
-            try whole.string(kdf.bytes());
-        } else try whole.string("");
-        try whole.int(1);
-        try whole.string(&blob);
-        try whole.string(private.bytes());
-
-        const encoded = try gpa.alloc(u8, base64.Encoder.calcSize(whole.bytes().len));
-        defer gpa.free(encoded);
-        _ = base64.Encoder.encode(encoded, whole.bytes());
-        try w.writeAll("-----BEGIN OPENSSH PRIVATE KEY-----\n");
-        var i: usize = 0;
-        while (i < encoded.len) : (i += 70)
-            try w.print("{s}\n", .{encoded[i..@min(encoded.len, i + 70)]});
-        try w.writeAll("-----END OPENSSH PRIVATE KEY-----\n");
+        const secret = &kp.inner.secret_key.toBytes();
+        return writeFile(gpa, io, w, &blob, secret, comment, passphrase, rounds);
     }
 
     pub const ReadError = PrivateKey.ReadError;
@@ -342,12 +312,80 @@ pub const KeyPair = struct {
     }
 };
 
+/// Writes a private key as `KeyPair.writePrivate` says: what follows its type, the public key's
+/// `blob` and `secret`, is laid out alike for the kinds that come here.
+fn writeFile(
+    gpa: Allocator,
+    io: Io,
+    w: *Writer,
+    blob: []const u8,
+    secret: []const u8,
+    comment: []const u8,
+    passphrase: []const u8,
+    rounds: u32,
+) (Writer.Error || Allocator.Error)!void {
+    const encrypted = passphrase.len > 0;
+    var salt: [16]u8 = undefined;
+    if (encrypted) io.random(&salt);
+    var check: [4]u8 = undefined;
+    io.random(&check);
+
+    var private: wire.Builder = .init(gpa);
+    defer {
+        std.crypto.secureZero(u8, private.list.allocatedSlice());
+        private.deinit();
+    }
+    // Whole at once: a list that grew would leave copies of the key behind.
+    try private.list.ensureTotalCapacity(gpa, blob.len + secret.len + comment.len + 64);
+    try private.raw(&check);
+    try private.raw(&check);
+    try private.raw(blob);
+    try private.string(secret);
+    try private.string(comment);
+    const block: usize = if (encrypted) 16 else 8;
+    var pad: u8 = 1;
+    while (private.bytes().len % block != 0) : (pad += 1) try private.byte(pad);
+    if (encrypted) {
+        var key_iv: [48]u8 = undefined;
+        defer std.crypto.secureZero(u8, &key_iv);
+        std.crypto.pwhash.bcrypt.opensshKdf(passphrase, &salt, &key_iv, rounds) catch
+            unreachable;
+        aesCtr(key_iv[0..32].*, key_iv[32..48].*, private.list.items);
+    }
+
+    var whole: wire.Builder = .init(gpa);
+    defer whole.deinit();
+    try whole.raw("openssh-key-v1\x00");
+    try whole.string(if (encrypted) "aes256-ctr" else "none");
+    try whole.string(if (encrypted) "bcrypt" else "none");
+    if (encrypted) {
+        var kdf: wire.Builder = .init(gpa);
+        defer kdf.deinit();
+        try kdf.string(&salt);
+        try kdf.int(rounds);
+        try whole.string(kdf.bytes());
+    } else try whole.string("");
+    try whole.int(1);
+    try whole.string(blob);
+    try whole.string(private.bytes());
+
+    const encoded = try gpa.alloc(u8, base64.Encoder.calcSize(whole.bytes().len));
+    defer gpa.free(encoded);
+    _ = base64.Encoder.encode(encoded, whole.bytes());
+    try w.writeAll("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    var i: usize = 0;
+    while (i < encoded.len) : (i += 70)
+        try w.print("{s}\n", .{encoded[i..@min(encoded.len, i + 70)]});
+    try w.writeAll("-----END OPENSSH PRIVATE KEY-----\n");
+}
+
 /// A private key of any kind `PublicKey` checks, to log in with (`Client.Config.identity`).
 pub const PrivateKey = union(PublicKey.Kind) {
     ed25519: KeyPair,
     ecdsa_p256: EcdsaP256.KeyPair,
     ecdsa_p384: EcdsaP384.KeyPair,
     rsa: Rsa,
+    mldsa44_ed25519: MldsaEd25519,
 
     /// Overwrites the key.
     pub fn wipe(key: *PrivateKey) void {
@@ -370,6 +408,10 @@ pub const PrivateKey = union(PublicKey.Kind) {
                 try b.string("ssh-rsa");
                 try b.mpint(&k.e);
                 try b.mpint(k.n[0..k.len]);
+            },
+            .mldsa44_ed25519 => |*k| {
+                try b.string(MldsaEd25519.name);
+                try b.string(&k.public);
             },
         }
         return b.list.toOwnedSlice(gpa);
@@ -413,9 +455,32 @@ pub const PrivateKey = union(PublicKey.Kind) {
                 else
                     try k.signPkcs1(Sha256, data, &out));
             },
+            .mldsa44_ed25519 => |*k| try b.string(&try k.sign(data)),
         }
         try public.verify(b.bytes(), data);
         return b.list.toOwnedSlice(gpa);
+    }
+
+    /// `KeyPair.writePrivate`, for the kinds made here: Ed25519, and ML-DSA-44 with it; others are
+    /// unsupported.
+    pub fn writePrivate(
+        key: *const PrivateKey,
+        gpa: Allocator,
+        io: Io,
+        w: *Writer,
+        comment: []const u8,
+        passphrase: []const u8,
+        rounds: u32,
+    ) (Writer.Error || Allocator.Error || error{UnsupportedKey})!void {
+        switch (key.*) {
+            .ed25519 => |kp| return kp.writePrivate(gpa, io, w, comment, passphrase, rounds),
+            .mldsa44_ed25519 => |*k| {
+                const blob = try key.publicBlob(gpa);
+                defer gpa.free(blob);
+                return writeFile(gpa, io, w, blob, &k.seed, comment, passphrase, rounds);
+            },
+            else => return error.UnsupportedKey,
+        }
     }
 
     pub const ReadError = error{ InvalidKey, UnsupportedKey, WrongPassphrase, PassphraseNeeded } ||
@@ -507,8 +572,14 @@ pub const PrivateKey = union(PublicKey.Kind) {
             .{ .ecdsa_p384 = try readEcdsa(EcdsaP384, "nistp384", &p) }
         else if (std.mem.eql(u8, name, "ssh-rsa"))
             .{ .rsa = try readRsa(&p) }
-        else
-            return error.UnsupportedKey;
+        else if (std.mem.eql(u8, name, MldsaEd25519.name)) key: {
+            const public = try p.string();
+            const seed = try p.string();
+            if (seed.len != MldsaEd25519.seed_length) return error.InvalidKey;
+            const k: MldsaEd25519 = try .fromSeed(seed[0..MldsaEd25519.seed_length].*);
+            if (!std.mem.eql(u8, &k.public, public)) return error.InvalidKey;
+            break :key .{ .mldsa44_ed25519 = k };
+        } else return error.UnsupportedKey;
         if (comment) |c| c.* = try arena.dupe(u8, try p.string());
         return key;
     }
@@ -533,6 +604,65 @@ pub const PrivateKey = union(PublicKey.Kind) {
         return kp;
     }
 };
+
+const has_modes = @hasDecl(Io.File.Permissions, "toMode");
+
+/// The text of the private key file `path`, for `PrivateKey.read`; wipe it once read. As OpenSSH
+/// does, a file of this user's that others may read is refused: they may have the key already.
+/// (Someone else's, such as a secret mounted for a service, is not for this user to protect.)
+pub fn readPrivateFile(
+    gpa: Allocator,
+    io: Io,
+    dir: Io.Dir,
+    path: []const u8,
+) (error{ReadableByOthers} || Io.Dir.ReadFileAllocError)![]u8 {
+    const file = try dir.openFile(io, path, .{});
+    defer file.close(io);
+    if (comptime has_modes) {
+        const mode = (file.stat(io) catch return error.Unexpected).permissions.toMode();
+        if (mode & 0o077 != 0 and isOurs(file)) return error.ReadableByOthers;
+    }
+    var buffer: [4096]u8 = undefined;
+    defer std.crypto.secureZero(u8, &buffer);
+    var reader = file.readerStreaming(io, &buffer);
+    return reader.interface.allocRemaining(gpa, .limited(1 << 20)) catch |err| switch (err) {
+        error.ReadFailed => reader.err.?,
+        else => |e| e,
+    };
+}
+
+/// Whether the file is this user's; true if that cannot be told.
+fn isOurs(file: Io.File) bool {
+    if (comptime builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const mask: linux.STATX = .{ .UID = true };
+        const rc = linux.statx(file.handle, "", linux.AT.EMPTY_PATH, mask, &st);
+        return linux.errno(rc) != .SUCCESS or st.uid == linux.geteuid();
+    }
+    if (comptime builtin.os.tag.isDarwin()) {
+        var st: std.c.Stat = undefined;
+        return std.c.fstat(file.handle, &st) != 0 or st.uid == std.c.geteuid();
+    }
+    return true;
+}
+
+test readPrivateFile {
+    if (!has_modes) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "k", .data = "key" });
+    try tmp.dir.setFilePermissions(testing.io, "k", .fromMode(0o640), .{});
+    // Some file systems keep no modes (drvfs), and take every file for readable by all.
+    const mode = (try tmp.dir.statFile(testing.io, "k", .{})).permissions.toMode() & 0o777;
+    if (mode != 0o640) return error.SkipZigTest;
+    const refused = readPrivateFile(testing.allocator, testing.io, tmp.dir, "k");
+    try testing.expectError(error.ReadableByOthers, refused);
+    try tmp.dir.setFilePermissions(testing.io, "k", .fromMode(0o400), .{});
+    const text = try readPrivateFile(testing.allocator, testing.io, tmp.dir, "k");
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("key", text);
+}
 
 /// The fields after an RSA key's type in the private section, up to the comment.
 fn readRsa(p: *wire.Reader) (PrivateKey.ReadError || wire.Error)!Rsa {
@@ -634,10 +764,10 @@ pub fn signMessage(
 /// Who signed: the key's kind and its blob (kept when it fits).
 pub const Signer = struct {
     kind: PublicKey.Kind,
-    blob: [600]u8 = undefined,
+    blob: [PublicKey.max_blob]u8 = undefined,
     blob_len: usize,
 
-    /// The signing key, when its blob fit (Ed25519, ECDSA, and RSA up to 4096 bits do).
+    /// The signing key, when its blob fit (all but RSA beyond 8192 bits do).
     pub fn key(s: *const Signer) ?PublicKey {
         if (s.blob_len > s.blob.len) return null;
         return .{ .blob = s.blob[0..s.blob_len], .kind = s.kind };
@@ -797,6 +927,11 @@ pub const test_keys = [_]struct { private: []const u8, public: []const u8, passp
         .public = @embedFile("testdata/rsa2048.pub"),
         .passphrase = "pw",
     },
+    .{
+        .private = @embedFile("testdata/mldsa44"),
+        .public = @embedFile("testdata/mldsa44.pub"),
+        .passphrase = "pw",
+    },
     .{ // a length that is no multiple of 1024 bits
         .private = @embedFile("testdata/rsa2056"),
         .public = @embedFile("testdata/rsa2056.pub"),
@@ -804,7 +939,19 @@ pub const test_keys = [_]struct { private: []const u8, public: []const u8, passp
     },
 };
 
-test "ECDSA and RSA keys ssh-keygen made: read, and signed with" {
+test "an ML-DSA key written and read back, under a passphrase or not" {
+    const gpa = testing.allocator;
+    const key: PrivateKey = .{ .mldsa44_ed25519 = try .fromSeed(@splat(5)) };
+    for ([_][]const u8{ "", "pw" }) |passphrase| {
+        var out: Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        try key.writePrivate(gpa, testing.io, &out.writer, "note", passphrase, 4);
+        const back: PrivateKey = try .read(gpa, out.written(), passphrase, null, gpa);
+        try testing.expectEqual(key.mldsa44_ed25519, back.mldsa44_ed25519);
+    }
+}
+
+test "ECDSA, RSA, and ML-DSA keys ssh-keygen made: read, and signed with" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

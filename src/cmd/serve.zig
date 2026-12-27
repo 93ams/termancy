@@ -19,9 +19,11 @@ const Flags = struct {
     web: bool = false,
     tls_cert: ?[]const u8 = null,
     tls_key: ?[]const u8 = null,
-    host_key: ?[]const u8 = null,
+    host_key: []const []const u8 = &.{},
     authorized_keys: ?[]const u8 = null,
     trusted_user_ca: ?[]const u8 = null,
+    revoked_keys: ?[]const u8 = null,
+    post_quantum: bool = false,
     agent_forwarding: bool = false,
     sftp: ?[]const u8 = null,
     sftp_read_only: bool = false,
@@ -35,12 +37,17 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .tls_cert = .{ .help = "With --web, serve HTTPS with this certificate and those between " ++
         "it and its authority (PEM, as certbot's fullchain.pem or mkcert's); needs --tls-key" },
     .tls_key = .{ .help = "The private key of --tls-cert (PEM, without a passphrase)" },
-    .host_key = .{ .help = "The server's Ed25519 key (made when missing; default: in " ++
+    .host_key = .{ .help = "The server's Ed25519 key (made when missing); again for one of " ++
+        "mldsa44-ed25519, which quantum computers do not forge (default: both, in " ++
         "termancy's state directory)" },
     .authorized_keys = .{ .help = "Who may connect: an authorized_keys file " ++
         "(default: ~/.ssh/authorized_keys)" },
     .trusted_user_ca = .{ .help = "Also let in certificates (ssh-keygen -s) signed by a CA " ++
         "key in this file, as their principals" },
+    .revoked_keys = .{ .help = "Refuse the public keys in this file, one a line, and " ++
+        "certificates for them or signed by them" },
+    .post_quantum = .{ .help = "Turn away clients without a key exchange that is safe from " ++
+        "quantum computers (OpenSSH has one since 9.9)" },
     .agent_forwarding = .{ .help = "Let clients forward their ssh-agent (ssh -A) to the " ++
         "command, as SSH_AUTH_SOCK" },
     .sftp = .{ .help = "Serve files under this directory to sftp and scp, as / (the " ++
@@ -93,9 +100,15 @@ const Served = struct {
     argv: []const []const u8,
     environ: *const std.process.Environ.Map,
     allowed: []const ssh.keys.Authorized,
+    revoked: []const ssh.keys.PublicKey = &.{},
     /// For `log`; sessions report from tasks of their own.
     ctx: *cli.Context,
     mutex: std.Io.Mutex = .init,
+
+    fn isRevoked(served: *const Served, blob: []const u8) bool {
+        for (served.revoked) |key| if (std.mem.eql(u8, key.blob, blob)) return true;
+        return false;
+    }
 
     fn log(served: *Served, comptime fmt: []const u8, args: anytype) void {
         served.mutex.lockUncancelable(served.io);
@@ -126,14 +139,38 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             listen,
         });
 
-    const key_path = flags.host_key orelse try std.fs.path.join(ctx.arena, &.{
-        try sys.dirs.nativePath(ctx.arena, ctx.environ, .state, "termancy"),
-        "ssh_host_ed25519_key",
-    });
-    const host_key = loadOrCreateKey(ctx, key_path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return ctx.fail("{s}: {s}", .{ key_path, @errorName(err) }),
-    };
+    var host_key: ?ssh.keys.KeyPair = null;
+    var second_key: ?ssh.keys.MldsaEd25519 = null;
+    const own = flags.host_key.len == 0;
+    const state = try sys.dirs.nativePath(ctx.arena, ctx.environ, .state, "termancy");
+    for (if (own) &[_][]const u8{
+        try std.fs.path.join(ctx.arena, &.{ state, "ssh_host_ed25519_key" }),
+        try std.fs.path.join(ctx.arena, &.{ state, "ssh_host_mldsa44_ed25519_key" }),
+    } else flags.host_key, 0..) |path, i| {
+        const kind: ssh.keys.PublicKey.Kind = if (own and i == 1) .mldsa44_ed25519 else .ed25519;
+        const key = loadOrCreateKey(ctx, path, kind) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ReadableByOthers => return ctx.fail("{s}: others can read this private key, " ++
+                "and could pass for this server: remove it, and another is made", .{path}),
+            else => return ctx.fail("{s}: {s}", .{ path, @errorName(err) }),
+        };
+        switch (key) {
+            .ed25519 => |k| if (host_key == null) {
+                host_key = k;
+                continue;
+            },
+            .mldsa44_ed25519 => |k| if (second_key == null) {
+                second_key = k;
+                continue;
+            },
+            else => return ctx.fail("{s}: not an ed25519 or mldsa44-ed25519 key", .{path}),
+        }
+        return ctx.usageError("--host-key {s}: a second key of its kind", .{path});
+    }
+    const first_key = host_key orelse return ctx.usageError(
+        "--host-key: an ed25519 key too, for clients without the other kind",
+        .{},
+    );
 
     var cas: []const ssh.keys.PublicKey = &.{};
     if (flags.trusted_user_ca) |path| {
@@ -170,19 +207,34 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             return ctx.fail("{s}: no keys this server can check", .{path});
     }
 
+    const revoked = if (flags.revoked_keys) |path| readRevoked(ctx, path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnknownLine => return ctx.fail(
+            "{s}: a line of it is no public key this server can check, which it would let in",
+            .{path},
+        ),
+        else => return ctx.fail("{s}: {t}", .{ path, err }),
+    } else &.{};
+
     var served: Served = .{
         .gpa = ctx.gpa,
         .io = ctx.io,
         .argv = argv,
         .environ = ctx.environ,
+        .revoked = revoked,
         .allowed = allowed,
         .ctx = ctx,
     };
     var listener = sys.listen(ctx.io, address) catch |err|
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
     defer listener.deinit(ctx.io);
+    if (flags.anyone and !web.Server.isLoopback(listener.socket.address)) ctx.warn(
+        "{f} is reachable from other machines, without a login: anyone who reaches it runs the " ++
+            "command as you.",
+        .{listener.socket.address},
+    );
     var fp_buffer: [50]u8 = undefined;
-    const host_blob = host_key.publicBlob();
+    const host_blob = first_key.publicBlob();
     const fp = (ssh.keys.PublicKey.parse(&host_blob) catch unreachable).fingerprint(&fp_buffer);
     try ctx.err.print("serving {s} on {f} (host key {s}){s}\n", .{
         if (argv.len > 0) argv[0] else "sftp",
@@ -192,7 +244,13 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     });
     try ctx.err.flush();
     const config: ssh.Server.Config = .{
-        .host_key = host_key,
+        .host_key = first_key,
+        .post_quantum_host_key = if (second_key) |*key| key else null,
+        .kex_algorithms = if (flags.post_quantum)
+            &ssh.transport.post_quantum_kex
+        else
+            &ssh.transport.kex_algorithms,
+        .certificate = notRevoked,
         .handler = handle,
         .context = &served,
         .public_key = if (flags.anyone or allowed.len == 0) null else allow,
@@ -212,8 +270,10 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
 
 /// The command for each browser that opens the page.
 fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
-    if (flags.host_key != null or flags.authorized_keys != null or flags.banner.len > 0)
-        return ctx.usageError("--host-key, --authorized-keys and --banner are for SSH", .{});
+    if (flags.host_key.len > 0 or flags.authorized_keys != null or flags.banner.len > 0 or
+        flags.revoked_keys != null or flags.post_quantum)
+        return ctx.usageError("--host-key, --authorized-keys, --revoked-keys, " ++
+            "--post-quantum and --banner are for SSH", .{});
     if ((flags.tls_cert == null) != (flags.tls_key == null))
         return ctx.usageError("--tls-cert and --tls-key go together", .{});
     var identity: ?sys.tls.Identity = null;
@@ -302,13 +362,21 @@ fn parseAddress(text: []const u8) ?Io.net.IpAddress {
     return Io.net.IpAddress.parse(host, port) catch null;
 }
 
-/// The Ed25519 key at `path`, made (and kept, readable only by the owner) when missing.
-pub fn loadOrCreateKey(ctx: *cli.Context, path: []const u8) !ssh.keys.KeyPair {
+/// The key at `path`, made (of `kind`, and kept, readable only by the owner) when missing.
+fn loadOrCreateKey(
+    ctx: *cli.Context,
+    path: []const u8,
+    kind: ssh.keys.PublicKey.Kind,
+) !ssh.keys.PrivateKey {
     const cwd = Io.Dir.cwd();
-    if (cwd.readFileAlloc(ctx.io, path, ctx.arena, .limited(64 * 1024))) |text| {
-        return ssh.keys.KeyPair.readPrivate(ctx.gpa, text, "", null, ctx.arena);
+    if (ssh.keys.readPrivateFile(ctx.arena, ctx.io, cwd, path)) |text| {
+        defer std.crypto.secureZero(u8, text);
+        return ssh.keys.PrivateKey.read(ctx.gpa, text, "", null, ctx.arena);
     } else |err| if (err != error.FileNotFound) return err;
-    const key: ssh.keys.KeyPair = .generate(ctx.io);
+    const key: ssh.keys.PrivateKey = if (kind == .mldsa44_ed25519)
+        .{ .mldsa44_ed25519 = .generate(ctx.io) }
+    else
+        .{ .ed25519 = .generate(ctx.io) };
     var out: Io.Writer.Allocating = .init(ctx.arena);
     try key.writePrivate(ctx.gpa, ctx.io, &out.writer, "termancy host key", "", 16);
     try sys.files.writeAtomic(ctx.io, cwd, path, out.written(), .{
@@ -328,6 +396,21 @@ fn readCas(ctx: *cli.Context, path: []const u8) ![]const ssh.keys.PublicKey {
     return out;
 }
 
+/// The keys of a file that names those no longer good. All of its lines must be understood: one
+/// passed over would be a key let in.
+fn readRevoked(ctx: *cli.Context, path: []const u8) ![]const ssh.keys.PublicKey {
+    const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
+    var out: std.ArrayList(ssh.keys.PublicKey) = .empty;
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t");
+        if (line.len == 0 or line[0] == '#') continue;
+        const entry = try ssh.keys.parseLine(ctx.arena, line) orelse return error.UnknownLine;
+        try out.append(ctx.arena, entry.key);
+    }
+    return out.items;
+}
+
 /// The keys without options: options restrict a key (to an address, a command), and a
 /// key whose restrictions are not enforced must not get in.
 fn withoutOptions(
@@ -341,8 +424,18 @@ fn withoutOptions(
 
 fn allow(context: ?*anyopaque, _: []const u8, key: ssh.keys.PublicKey) bool {
     const served: *Served = @ptrCast(@alignCast(context.?));
+    if (served.isRevoked(key.blob)) return false;
     for (served.allowed) |a| if (a.key.eql(key)) return true;
     return false;
+}
+
+fn notRevoked(
+    context: ?*anyopaque,
+    _: []const u8,
+    cert: *const ssh.certificate.Certificate,
+) bool {
+    const served: *Served = @ptrCast(@alignCast(context.?));
+    return !served.isRevoked(cert.key().blob) and !served.isRevoked(cert.signature_key);
 }
 
 fn handle(context: ?*anyopaque, session: *ssh.Session) anyerror!void {
@@ -387,6 +480,10 @@ fn handle(context: ?*anyopaque, session: *ssh.Session) anyerror!void {
     }
     // The client picks the name: escaped, so it cannot drive the terminal.
     served.log("{f} connected from {f}", .{ std.zig.fmtString(session.user), session.remote });
+    if (!ssh.transport.isPostQuantum(session.kex)) served.log(
+        "the key exchange with {f} ({s}) is not post-quantum: their client may need an update",
+        .{ session.remote, session.kex },
+    );
 
     const status = if (session.pty != null)
         try runOnPty(served, session, &env, pty.size)

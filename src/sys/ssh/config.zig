@@ -33,6 +33,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const known_hosts = @import("known_hosts.zig");
+const transport = @import("transport.zig");
 const gitignore = @import("../system/gitignore.zig");
 
 /// What to look up.
@@ -87,6 +88,14 @@ pub const Host = struct {
     /// The `ProxyCommand`, its tokens expanded: what carries the connection instead of TCP.
     /// OpenSSH has `$SHELL -c "exec COMMAND"` run it (`Client.connectCommand` can).
     proxy_command: ?[]const u8 = null,
+    /// Seconds for connecting, and for the server to exchange keys (`ConnectTimeout`).
+    connect_timeout: ?u32 = null,
+    /// The key exchanges to offer (`KexAlgorithms`), of `transport.kex_algorithms`.
+    kex_algorithms: []const []const u8 = &transport.kex_algorithms,
+    /// Record hosts by a hash of their name (`HashKnownHosts`, `known_hosts.Verifier.hash`).
+    hash_known_hosts: bool = false,
+    /// Say so when a connection's key exchange is not post-quantum (`WarnWeakCrypto`).
+    warn_weak_crypto: bool = true,
     /// Options that apply and are not followed: show them to the user.
     ignored: []const Problem,
 };
@@ -207,6 +216,10 @@ const Parser = struct {
     known_hosts_at: Problem = .{},
     strict: ?StrictHostKeyChecking = null,
     proxy: ?Proxy = null,
+    connect_timeout: ?u32 = null,
+    kex_algorithms: ?[]const []const u8 = null,
+    hash_known_hosts: ?bool = null,
+    warn_weak_crypto: ?bool = null,
     ignored: std.ArrayList(Problem) = .empty,
 
     const Placed = struct { path: []const u8, at: Problem };
@@ -313,6 +326,10 @@ const Parser = struct {
             stricthostkeychecking,
             proxyjump,
             proxycommand,
+            connecttimeout,
+            kexalgorithms,
+            hashknownhosts,
+            warnweakcrypto,
         };
         const known = std.meta.stringToEnum(Option, option) orelse
             return p.other(option, spelled, rest);
@@ -383,6 +400,33 @@ const Parser = struct {
                     .none
                 else
                     .{ .command = .{ .text = rest, .at = p.here(spelled) } };
+            },
+            .connecttimeout => {
+                const v = try p.word(spelled, rest);
+                // As if it were not there: a later one counts.
+                if (std.mem.eql(u8, v, "none")) return;
+                const n = parseSeconds(v) orelse return p.fail(error.InvalidConfig, spelled);
+                if (p.connect_timeout == null) p.connect_timeout = n;
+            },
+            .kexalgorithms => {
+                const v = try p.word(spelled, rest);
+                if (p.kex_algorithms != null) return;
+                const kex = try kexAlgorithms(p.arena, v);
+                if (kex.len == 0) return p.fail(error.Unsupported, spelled);
+                p.kex_algorithms = kex;
+            },
+            .hashknownhosts => {
+                const v = parseBool(try p.word(spelled, rest)) orelse
+                    return p.fail(error.InvalidConfig, spelled);
+                if (p.hash_known_hosts == null) p.hash_known_hosts = v;
+            },
+            .warnweakcrypto => {
+                const v = try p.word(spelled, rest);
+                const warn = if (std.ascii.eqlIgnoreCase(v, "no-pq-kex"))
+                    false
+                else
+                    parseBool(v) orelse return p.fail(error.InvalidConfig, spelled);
+                if (p.warn_weak_crypto == null) p.warn_weak_crypto = warn;
             },
         }
     }
@@ -640,6 +684,10 @@ const Parser = struct {
             .strict_host_key_checking = p.strict orelse .ask,
             .jumps = hops,
             .proxy_command = command,
+            .connect_timeout = p.connect_timeout,
+            .kex_algorithms = p.kex_algorithms orelse &transport.kex_algorithms,
+            .hash_known_hosts = p.hash_known_hosts orelse false,
+            .warn_weak_crypto = p.warn_weak_crypto orelse true,
             .ignored = p.ignored.items,
         };
     }
@@ -661,6 +709,52 @@ fn parseBool(text: []const u8) ?bool {
     for ([_][]const u8{ "yes", "true" }) |t| if (std.ascii.eqlIgnoreCase(text, t)) return true;
     for ([_][]const u8{ "no", "false" }) |t| if (std.ascii.eqlIgnoreCase(text, t)) return false;
     return null;
+}
+
+/// A time as OpenSSH writes them: seconds, or numbers with units (`1m30s`); not 0.
+fn parseSeconds(text: []const u8) ?u32 {
+    var total: u32 = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const start = i;
+        while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+        const n = std.fmt.parseInt(u32, text[start..i], 10) catch return null;
+        const unit: u32 = if (i == text.len) 1 else switch (std.ascii.toLower(text[i])) {
+            's' => 1,
+            'm' => 60,
+            'h' => 60 * 60,
+            'd' => 24 * 60 * 60,
+            'w' => 7 * 24 * 60 * 60,
+            else => return null,
+        };
+        i += 1;
+        total = std.math.add(u32, total, std.math.mul(u32, n, unit) catch return null) catch
+            return null;
+    }
+    return if (total == 0) null else total;
+}
+
+/// Of the key exchanges there are here, those that `text` (`KexAlgorithms`) leaves, in its order.
+fn kexAlgorithms(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    const all = &transport.kex_algorithms;
+    const sign: u8 = if (text.len > 0) text[0] else 0;
+    // More than all of them there cannot be.
+    if (sign == '+') return all;
+    var out: std.ArrayList([]const u8) = .empty;
+    if (sign == '-') {
+        for (all) |name| if (!listMatches(text[1..], name, false)) try out.append(arena, name);
+        return out.items;
+    }
+    var it = std.mem.splitScalar(u8, if (sign == '^') text[1..] else text, ',');
+    while (it.next()) |asked| try addKex(arena, &out, asked);
+    if (sign == '^') for (all) |name| try addKex(arena, &out, name);
+    return out.items;
+}
+
+fn addKex(arena: Allocator, out: *std.ArrayList([]const u8), asked: []const u8) !void {
+    for (out.items) |have| if (std.mem.eql(u8, have, asked)) return;
+    for (&transport.kex_algorithms) |name|
+        if (std.mem.eql(u8, name, asked)) try out.append(arena, name);
 }
 
 /// Whether a `Host` line takes `host`: one pattern does, and no negated one. Case counts.
@@ -770,7 +864,6 @@ const harmless = [_][]const u8{
     "checkhostip",
     "compression",
     "connectionattempts",
-    "connecttimeout",
     "controlmaster",
     "controlpath",
     "controlpersist",
@@ -783,7 +876,6 @@ const harmless = [_][]const u8{
     "forwardx11timeout",
     "forwardx11trusted",
     "gatewayports",
-    "hashknownhosts",
     "ignoreunknown",
     "ipqos",
     "loglevel",
@@ -803,7 +895,6 @@ const harmless = [_][]const u8{
     "updatehostkeys",
     "usekeychain",
     "visualhostkey",
-    "warnweakcrypto",
     "xauthlocation",
 };
 
@@ -821,6 +912,32 @@ const testing = std.testing;
 
 fn testQuery(host: []const u8) Query {
     return .{ .path = "config", .host = host, .home = "/home/ann", .local_user = "ann" };
+}
+
+test "KexAlgorithms and WarnWeakCrypto" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const all = &transport.kex_algorithms;
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "KexAlgorithms mlkem768x25519-sha256", all[0..1] },
+        .{ "KexAlgorithms sntrup761x25519-sha512,curve25519-sha256", all[1..2] },
+        .{ "KexAlgorithms -curve25519*", all[0..1] },
+        .{ "KexAlgorithms +diffie-hellman-group14-sha256", all },
+        .{ "KexAlgorithms ^curve25519-sha256", &.{ all[1], all[0], all[2] } },
+        .{ "", all },
+    };
+    for (cases) |case| {
+        const h = try resolveText(arena, case[0], testQuery("h"));
+        try testing.expectEqual(case[1].len, h.kex_algorithms.len);
+        for (case[1], h.kex_algorithms) |want, got| try testing.expectEqualStrings(want, got);
+        try testing.expect(h.warn_weak_crypto);
+        try testing.expectEqual(0, h.ignored.len);
+    }
+    const none = "KexAlgorithms diffie-hellman-group14-sha256";
+    try testing.expectError(error.Unsupported, resolveText(arena, none, testQuery("h")));
+    for ([_][]const u8{ "WarnWeakCrypto no", "WarnWeakCrypto no-pq-kex" }) |text|
+        try testing.expect(!(try resolveText(arena, text, testQuery("h"))).warn_weak_crypto);
 }
 
 test "blocks, the first value, tokens, and what is not followed" {
@@ -1074,6 +1191,10 @@ test "the same as ssh -G, where ssh is installed" {
         "Match host\n",
         "Host\n Port 4\n",
         "IdentitiesOnly maybe\n",
+        "ConnectTimeout 1m30s\nHashKnownHosts yes\nConnectTimeout 5\n",
+        "ConnectTimeout none\nHashKnownHosts no\nConnectTimeout 5\n",
+        "ConnectTimeout soon\n",
+        "HashKnownHosts maybe\n",
     };
     for (configs, 0..) |template, i| {
         const text = try std.mem.replaceOwned(u8, arena, template, "@", dir);
@@ -1118,6 +1239,8 @@ test "the same as ssh -G, where ssh is installed" {
                     stricthostkeychecking,
                     userknownhostsfile,
                     proxyjump,
+                    connecttimeout,
+                    hashknownhosts,
                 };
                 switch (std.meta.stringToEnum(Shown, line[0..space]) orelse continue) {
                     .hostname => try testing.expectEqualStrings(value, h.hostname),
@@ -1141,6 +1264,14 @@ test "the same as ssh -G, where ssh is installed" {
                             .ask => "ask",
                             .accept_new => "accept-new",
                         },
+                    ),
+                    .connecttimeout => try testing.expectEqual(
+                        std.fmt.parseInt(u32, value, 10) catch null,
+                        h.connect_timeout,
+                    ),
+                    .hashknownhosts => try testing.expectEqual(
+                        std.mem.eql(u8, value, "yes"),
+                        h.hash_known_hosts,
                     ),
                     .userknownhostsfile => if (h.known_hosts_files) |list|
                         try testing.expectEqualStrings(value, try std.mem.join(arena, " ", list)),
