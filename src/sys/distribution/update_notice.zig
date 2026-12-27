@@ -34,8 +34,10 @@ const Io = std.Io;
 const Environ = std.process.Environ;
 const Version = @import("version.zig");
 const update = @import("update.zig");
+const package_owner = @import("package_owner.zig");
 const dirs = @import("../system/dirs.zig");
 const env = @import("../system/env.zig");
+const exe = @import("../system/exe.zig");
 const files = @import("../system/files.zig");
 
 /// The cache's file name in the state directory.
@@ -50,12 +52,16 @@ pub const Options = struct {
     allow_prerelease: bool = false,
     /// The least time between two lookups.
     interval: Io.Duration = .fromSeconds(24 * 60 * 60),
-    /// What the line tells the user to run, such as `brew update`; nothing when null.
+    /// What the line tells the user to run, such as `brew update`; nothing when null. For a
+    /// program a package manager installed it is that one's command instead (`package_owner`,
+    /// asked only when there is a line to write).
     command: ?[]const u8 = null,
     /// Now, in Unix seconds; the real clock when null.
     now: ?i64 = null,
     /// Where the cache is kept; the program's state directory (`dirs`) when null.
     state_dir: ?Io.Dir = null,
+    /// The executable; the running one when null.
+    exe_path: ?[]const u8 = null,
 };
 
 /// Whether a notice may run: at a terminal, outside CI, not silenced by a variable.
@@ -134,12 +140,23 @@ pub const Notice = struct {
         n.lookup = null;
         defer if (n.own_dir) n.dir.?.close(n.io);
         const newer = n.newer orelse return;
+        var arena: std.heap.ArenaAllocator = .init(n.gpa);
+        defer arena.deinit();
         const app = n.options.app;
         writer.print("{s} {s} is available (this is {f})", .{ app, newer, n.options.current }) catch
             return;
-        if (n.options.command) |command| writer.print("; run `{s}`", .{command}) catch return;
+        if (n.packageCommand(arena.allocator()) orelse n.options.command) |command| writer.print("; run `{s}`", .{command}) catch return;
         writer.writeAll("\n") catch return;
         writer.flush() catch {};
+    }
+
+    fn packageCommand(n: *Notice, arena: Allocator) ?[]const u8 {
+        const path = n.options.exe_path orelse exe.pathAlloc(n.io, arena) catch return null;
+        const owner = package_owner.find(arena, n.io, .cwd(), path, .quick) catch |err| {
+            if (err == error.Canceled) n.io.recancel();
+            return null;
+        };
+        return (owner orelse return null).command;
     }
 
     fn lookUp(n: *Notice) void {
@@ -299,6 +316,34 @@ test "no lookup and no line off a terminal, in CI, or when silenced" {
     try t.environ.put("NO_UPDATE_NOTIFIER", "1");
     try testing.expectEqualStrings("", try t.run(1000 + day, true, false));
     try testing.expectEqual(0, t.requests());
+}
+
+test "a program Homebrew installed is updated with brew" {
+    var t: Test = .init();
+    defer t.deinit();
+    try t.tmp.dir.createDirPath(testing.io, "Cellar/brew-app/1.2.0/bin");
+    const file = "Cellar/brew-app/1.2.0/bin/brew-app";
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = file, .data = "" });
+    const cached = "checked 1000\nlatest 9.0.0\n";
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = cache_name, .data = cached });
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = buffer[0..try t.tmp.dir.realPathFile(testing.io, file, &buffer)];
+    var notice: Notice = undefined;
+    const discovery = t.discovery.transport();
+    notice.start(testing.io, testing.allocator, &t.environ, true, discovery, .{
+        .app = "brew-app",
+        .current = try Version.parse("1.2.0"),
+        .source = .{ .owner = "acme", .repo = "brew" },
+        .command = "brew-app update",
+        .now = 1001,
+        .state_dir = t.tmp.dir,
+        .exe_path = path,
+    });
+    notice.finish(&t.out.writer);
+    try testing.expectEqualStrings(
+        "brew-app 9.0.0 is available (this is 1.2.0); run `brew upgrade brew-app`\n",
+        t.out.written(),
+    );
 }
 
 test "a lookup still running when the command ends is canceled, not waited for" {

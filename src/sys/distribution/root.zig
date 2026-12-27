@@ -19,6 +19,8 @@ pub const delta = @import("delta.zig");
 pub const manifests = @import("manifests.zig");
 /// `.deb` and `.rpm` packages from an executable already built.
 pub const packages = @import("packages.zig");
+/// Which package manager owns an executable, and how to update it there.
+pub const package_owner = @import("package_owner.zig");
 /// A software bill of materials (CycloneDX) for a Zig project's release.
 pub const sbom = @import("sbom.zig");
 /// A URL's body, revalidated with its ETag, and read from a cache when offline.
@@ -39,6 +41,7 @@ test {
     std.testing.refAllDecls(delta);
     std.testing.refAllDecls(manifests);
     std.testing.refAllDecls(packages);
+    std.testing.refAllDecls(package_owner);
     std.testing.refAllDecls(sbom);
     std.testing.refAllDecls(remote);
     std.testing.refAllDecls(download);

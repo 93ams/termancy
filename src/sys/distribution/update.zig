@@ -14,7 +14,8 @@
 //!
 //! `check` and `apply` run the whole flow through a `Transport`, so tests drive it with an
 //! in-memory fake. Nothing here reads the executable's path, the clock, or the network on
-//! its own: the caller passes the path, the `Io`, and the transport.
+//! its own: the caller passes the path, the `Io`, and the transport. `apply` also asks whether
+//! a package manager owns that path (`package_owner`), and then changes nothing.
 //!
 //! An asset may be a bare executable, a `.tar.gz` (or `.tgz`), or a `.zip`: from an
 //! archive, the file named like the executable is installed (`extractExecutable`). The
@@ -40,6 +41,7 @@ const Version = @import("version.zig");
 const system_files = @import("../system/files.zig");
 const delta = @import("delta.zig");
 const download = @import("download.zig");
+const package_owner = @import("package_owner.zig");
 
 // 1. Lookup.
 
@@ -355,6 +357,9 @@ pub const Options = struct {
     /// The executable's name inside an archive asset; by default, the base name of the
     /// path being replaced.
     executable_name: ?[]const u8 = null,
+    /// Whether to replace an executable that belongs to a package manager, whose records would
+    /// no longer be true, and whose next upgrade puts its own back.
+    replace_packaged: bool = false,
 };
 
 /// Why a newer release cannot be planned.
@@ -923,6 +928,11 @@ pub const ApplyError = Transport.Error || ChecksumError || SignatureError || Ins
         ArchiveInvalid,
         /// The asset is an archive without a file named like the executable.
         ExecutableMissing,
+        /// The executable belongs to a package manager; `package_owner.find` says which, and
+        /// how to update it there. See `Options.replace_packaged`.
+        PackageManaged,
+        /// Whether it does could not be found out (`package_owner.Error`).
+        OwnerUnknown,
     };
 
 /// How `apply` got the new executable.
@@ -943,7 +953,8 @@ pub const PatchError = Transport.Error || ChecksumError || SignatureError ||
 /// Builds the new executable from `plan.patch` and the one at `exe_path`, or else downloads
 /// `plan.binary`; verifies it (checksum, and signature when `options.public_key` is set),
 /// then installs it at `exe_path` relative to `dir`. Nothing on disk changes unless every
-/// check passes.
+/// check passes. An executable that a package manager owns is left alone, before anything is
+/// downloaded.
 pub fn apply(
     gpa: Allocator,
     io: Io,
@@ -953,6 +964,19 @@ pub fn apply(
     dir: Io.Dir,
     exe_path: []const u8,
 ) ApplyError!Applied {
+    if (!options.replace_packaged) {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const find = package_owner.find;
+        const owner = find(arena.allocator(), io, dir, exe_path, .thorough) catch |err| switch (err) {
+            error.Canceled => {
+                io.recancel();
+                return error.OwnerUnknown;
+            },
+            else => |e| return e,
+        };
+        if (owner != null) return error.PackageManaged;
+    }
     if (plan.patch != null) {
         if (patched(gpa, io, transport, plan, options, dir, exe_path)) |executable| {
             defer gpa.free(executable);
@@ -1587,6 +1611,25 @@ test "check + apply: signed update installs" {
     try checkAndApply(&fake, fixture.options(true), tmp.dir);
     try expectFile(tmp.dir, "app", Fixture.binary);
     try testing.expectEqual(@as(usize, 4), fake.requests);
+}
+
+test "apply: a package manager's executable is left alone, unless told otherwise" {
+    const fixture = try Fixture.init();
+    const routes = fixture.routes(Fixture.binary, null);
+    var fake: FakeTransport = .{ .routes = &routes };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "Cellar/app/1.0.0/bin");
+    var bin = try tmp.dir.openDir(testing.io, "Cellar/app/1.0.0/bin", .{});
+    defer bin.close(testing.io);
+    try bin.writeFile(testing.io, .{ .sub_path = "app", .data = "OLDAPP" });
+    var options = fixture.options(false);
+    try testing.expectError(error.PackageManaged, checkAndApply(&fake, options, bin));
+    try expectFile(bin, "app", "OLDAPP");
+    try testing.expectEqual(1, fake.requests); // The lookup, and no download.
+    options.replace_packaged = true;
+    try checkAndApply(&fake, options, bin);
+    try expectFile(bin, "app", Fixture.binary);
 }
 
 test "check + apply: rejections leave the executable untouched" {

@@ -12,6 +12,9 @@
 //! | `license` | in `/usr/share/doc/<package>/copyright` | `/usr/share/licenses/<package>/<name>` |
 //! | `unit` | `/usr/lib/systemd/system/<name>` | the same |
 //!
+//! Both also hold `/usr/share/<package>/package`, which tells a program that updates itself
+//! that it is a package manager's (`package_owner`).
+//!
 //! The same input gives the same bytes: entries are sorted, owned by root, and dated
 //! `Build.mtime`. Everything is compressed with gzip, which every dpkg and rpm reads and the
 //! only one of their formats `std` writes. An `.rpm` is in format 4, which rpm 4.14 and later
@@ -34,6 +37,7 @@ const Writer = std.Io.Writer;
 const flate = std.compress.flate;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const manifests = @import("manifests.zig");
+const package_owner = @import("package_owner.zig");
 
 /// Why a package cannot be made.
 pub const Error = manifests.Error || Allocator.Error || error{
@@ -46,6 +50,8 @@ pub const Error = manifests.Error || Allocator.Error || error{
     NoExecutable,
     /// A dependency is not `name` or `name >= 1.2`.
     InvalidDependency,
+    /// `update_command` has a line break or another control character in it.
+    InvalidCommand,
     /// The files are 2 GiB or more, which format 4 packages cannot hold.
     TooLarge,
 };
@@ -72,6 +78,11 @@ pub const Build = struct {
     /// Every entry's time, in seconds since 1970. The default is 1980: Debian's archive
     /// takes nothing dated before 1976.
     mtime: u32 = 315532800,
+    /// The command that updates the package, one line, for a program that leaves its own file to
+    /// the package manager (`package_owner`). Give one when no repository serves the package:
+    /// `curl -fLO https://x.test/app.deb && sudo apt install ./app.deb`. Empty for `apt install
+    /// --only-upgrade <package>` and the like.
+    update_command: []const u8 = "",
 };
 
 /// The CPU an ELF executable is for, or null for a file that is not one this module packages.
@@ -217,7 +228,8 @@ const Entry = struct {
     /// Relative to `/`. A directory's ends in `/`.
     path: []const u8,
     data: []const u8,
-    kind: File.Kind,
+    /// Null for `package_owner`'s file.
+    kind: ?File.Kind,
 
     fn isDir(entry: Entry) bool {
         return std.mem.endsWith(u8, entry.path, "/");
@@ -282,6 +294,15 @@ fn layout(
         try entries.append(arena, .{ .path = path, .data = data, .kind = file.kind });
     }
     if (executables == 0) return error.NoExecutable;
+    for (build.update_command) |byte| if (std.ascii.isControl(byte)) return error.InvalidCommand;
+    const marker = try package_owner.markerPath(arena, name);
+    try entries.append(arena, .{
+        .path = marker,
+        .data = try std.fmt.allocPrint(arena, "{t} {s}\n{s}{s}", .{
+            format, name, build.update_command, if (build.update_command.len > 0) "\n" else "",
+        }),
+        .kind = null,
+    });
     if (total >= 1 << 31) return error.TooLarge;
     switch (format) {
         // Debian policy 12.5: every package has this file, with the license in full. It is
@@ -296,13 +317,21 @@ fn layout(
             , .{ name, package.homepage, package.license, licenses.items }),
             .kind = .license,
         }),
-        .rpm => for (build.files) |file| if (file.kind == .license) {
+        .rpm => {
+            // Only this package has this directory, and that of its licenses.
             try entries.append(arena, .{
-                .path = try concat(arena, &.{ "usr/share/licenses/", name, "/" }),
+                .path = marker[0 .. marker.len - "package".len],
                 .data = "",
-                .kind = .license,
+                .kind = null,
             });
-            break;
+            for (build.files) |file| if (file.kind == .license) {
+                try entries.append(arena, .{
+                    .path = try concat(arena, &.{ "usr/share/licenses/", name, "/" }),
+                    .data = "",
+                    .kind = .license,
+                });
+                break;
+            };
         },
     }
     std.mem.sort(Entry, entries.items, {}, Entry.lessThan);
@@ -836,7 +865,7 @@ fn rpmFiles(h: *Header, entries: []const Entry, mtime: u32) Allocator.Error!void
         size.* = @intCast(entry.data.len);
         mode.* = rpmMode(entry);
         digest.* = if (entry.isDir()) "" else try sha256Hex(arena, entry.data);
-        flag.* = if (entry.isDir()) 0 else switch (entry.kind) {
+        flag.* = if (entry.isDir()) 0 else switch (entry.kind orelse .executable) {
             .man => 1 << 1, // documentation
             .license => 1 << 7,
             else => 0,
@@ -906,6 +935,7 @@ const example: manifests.Package = .{
 const example_build: Build = .{
     .arch = .x86_64,
     .depends = &.{ "libc6 >= 2.36", "git" },
+    .update_command = "fetch it",
     .files = &.{
         .{ .kind = .unit, .name = "app.service", .data = "[Service]\nExecStart=/usr/bin/app\n" },
         .{ .kind = .executable, .data = "\x7fELF" },
@@ -959,6 +989,8 @@ test "deb: the members, the control file, and where the files go" {
         \\755 ./usr/lib/systemd/system/
         \\644 ./usr/lib/systemd/system/app.service
         \\755 ./usr/share/
+        \\755 ./usr/share/app/
+        \\644 ./usr/share/app/package
         \\755 ./usr/share/doc/
         \\755 ./usr/share/doc/app/
         \\644 ./usr/share/doc/app/copyright
@@ -992,7 +1024,8 @@ test "rpm: the lead, padding, digests, and payload" {
     try testing.expect(std.mem.indexOf(u8, header, payload_digest) != null);
     const cpio = try gunzip(arena, payload);
     for ([_][]const u8{
-        "./usr/bin/app\x00", "./usr/share/zsh/site-functions/_app\x00", "TRAILER!!!",
+        "./usr/bin/app\x00",   "./usr/share/zsh/site-functions/_app\x00", "TRAILER!!!",
+        "./usr/share/app\x00", "rpm app\nfetch it\n",
     }) |name| {
         try testing.expect(std.mem.indexOf(u8, cpio, name) != null);
     }
@@ -1052,6 +1085,9 @@ test "what cannot be packaged is refused" {
     nobody.maintainer = "";
     const build: Build = .{ .arch = .x86_64, .files = &.{exe} };
     try testing.expectError(error.InvalidField, deb(gpa, nobody, build));
+    var lines = build;
+    lines.update_command = "a\nb";
+    try testing.expectError(error.InvalidCommand, deb(gpa, example, lines));
 }
 
 test archOf {

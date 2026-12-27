@@ -20,11 +20,13 @@ pub const Channel = enum { stable, beta };
 const UpdateFlags = struct {
     check: bool = false,
     channel: ?Channel = null,
+    force: bool = false,
 };
 const update_flags = cli.flags(UpdateFlags, field.Set(.{field.Spec(UpdateFlags){ .fields = .{
     .check = .{ .help = "Only report whether a newer release exists" },
     .channel = .{ .help = "stable, or beta for pre-releases too (default: update.channel " ++
         "in termancy's config.toml, else stable)" },
+    .force = .{ .help = "Replace termancy even where a package manager installed it" },
 } }}), .{ .fields = .{
     .channel = .{ .env = "TERMANCY_CHANNEL" },
 } });
@@ -45,6 +47,10 @@ pub const command = cli.command(.{
     \\update.channel = "beta" in termancy's config.toml, see termancy dirs) takes them too.
     \\Drafts are always ignored.
     \\
+    \\A termancy that a package manager installed (dpkg, rpm, pacman, apk, Homebrew, Nix, Snap,
+    \\or Scoop) is not replaced: the command that updates it there is named instead. --force
+    \\replaces it all the same; the package manager's next upgrade puts its own back.
+    \\
     \\Without --yes, asks for confirmation on the terminal; without one (or under CI) it
     \\refuses instead, before any network access, so a script never waits on a prompt.
     \\-v logs the URLs, the archive chosen, and the checks made. HTTPS_PROXY and NO_PROXY are
@@ -62,7 +68,7 @@ pub const command = cli.command(.{
         .{ .code = 0, .meaning = "Up to date, or updated (with --check: a newer release " ++
             "was found)" },
         .{ .code = 1, .meaning = "The lookup, download, verification, or install failed, " ++
-            "or the update was not confirmed" },
+            "the update was not confirmed, or a package manager owns termancy" },
         .{ .code = 78, .meaning = "termancy's config file cannot be read, or its " ++
             "update.channel is not stable or beta" },
     },
@@ -92,6 +98,7 @@ const download_timeout: std.Io.Duration = .fromSeconds(30 * 60);
 const Destination = struct { dir: std.Io.Dir, path: []const u8 };
 
 fn run(ctx: *cli.Context, flags: UpdateFlags) !void {
+    if (!flags.check and !flags.force) try leavePackaged(ctx, try runningExecutable(ctx));
     // Without a terminal, refused (or, with --yes, allowed) before any network access; the
     // question is never asked there.
     if (!flags.check and !ctx.interactive) try ctx.confirm("", .{});
@@ -111,6 +118,7 @@ fn run(ctx: *cli.Context, flags: UpdateFlags) !void {
     var options = defaultOptions();
     const channel = try channelOf(ctx, flags);
     options.allow_prerelease = channel == .beta;
+    options.replace_packaged = true; // Asked above, before the network.
     ctx.log(.info, "{t} channel", .{channel});
     try runWith(ctx, flags, .{
         .lookup = lookup.transport(),
@@ -333,6 +341,21 @@ fn runningExecutable(ctx: *cli.Context) !Destination {
     return .{ .dir = .cwd(), .path = path };
 }
 
+/// Fails, naming the package and what updates it, when a package manager owns `target`.
+fn leavePackaged(ctx: *cli.Context, target: Destination) !void {
+    const found = sys.package_owner.find(ctx.arena, ctx.io, target.dir, target.path, .thorough);
+    const known = found catch |err| return switch (err) {
+        error.OwnerUnknown => ctx.fail("cannot tell whether a package manager installed {s}; " ++
+            "if none did, give --force", .{target.path}),
+        else => |e| e,
+    };
+    const owner = known orelse return;
+    return ctx.fail("{s} belongs to the {s} package {s}, and is left alone; update it with: {s}\n" ++
+        "(--force replaces it all the same)", .{
+        target.path, owner.manager.displayName(), owner.package, owner.command,
+    });
+}
+
 /// What `runsVersion` needs: the release's version, which the new termancy must report.
 const Accept = struct { gpa: std.mem.Allocator, expected: sys.Version };
 
@@ -429,6 +452,7 @@ fn applyFailed(ctx: *cli.Context, plan: update.Plan, err: update.ApplyError) Rep
         error.ExecutableMissing => ctx.fail("{s} holds no termancy executable; not installed", .{
             name,
         }),
+        error.PackageManaged, error.OwnerUnknown => unreachable, // `replace_packaged`
         error.Rejected => ctx.fail("the new termancy does not run as termancy {f}; the old one " ++
             "was restored", .{plan.latest}),
         error.RollbackFailed => ctx.fail("the update failed and so did restoring the old " ++
@@ -781,6 +805,24 @@ fn hexOf(bytes: []const u8) [64]u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     return std.fmt.bytesToHex(digest, .lower);
+}
+
+test "a package manager's termancy is left alone, and the command that updates it named" {
+    var t: TestContext = undefined;
+    t.init();
+    defer t.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "termancy", .data = "" });
+    try leavePackaged(&t.ctx, .{ .dir = tmp.dir, .path = "termancy" });
+    try tmp.dir.createDirPath(testing.io, "Cellar/termancy/1.0/bin");
+    const path = "Cellar/termancy/1.0/bin/termancy";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = "" });
+    const result = leavePackaged(&t.ctx, .{ .dir = tmp.dir, .path = path });
+    try testing.expectError(error.CommandFailed, result);
+    try testing.expectEqualStrings("termancy: " ++ path ++ " belongs to the Homebrew package " ++
+        "termancy, and is left alone; update it with: brew upgrade termancy\n" ++
+        "(--force replaces it all the same)\n", t.err.written());
 }
 
 test "the channel: the flag, else update.channel in the config file, else stable" {

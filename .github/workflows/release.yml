@@ -108,12 +108,16 @@ jobs:
               for format in deb rpm; do
                 name=$cpu
                 [ $format = deb ] && name=$(echo "$cpu" | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+                file=termancy-$name.$format install=dnf
+                [ $format = deb ] && install=apt
+                url=https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$file
                 $termancy release package "out/$target/bin/termancy" -f $format \
-                  -o "dist/termancy-$name.$format" --version "$TAG" --license Apache-2.0 \
+                  -o "dist/$file" --version "$TAG" --license Apache-2.0 \
                   --description "Configuration tooling and terminal interfaces" \
                   --homepage "https://github.com/$GITHUB_REPOSITORY" \
                   --maintainer "93ams <93ams@users.noreply.github.com>" \
                   --man man --bash termancy.bash --zsh termancy.zsh --fish termancy.fish \
+                  --update-command "curl -fLO $url && sudo $install install ./$file" \
                   --license-file LICENSE --license-file LICENSE-COMPONENTS \
                   --license-file NOTICE --license-file third-party/Unicode-3.0.txt
               done

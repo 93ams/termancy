@@ -324,6 +324,7 @@ const PackageFlags = struct {
     fish: []const u8 = "",
     license_file: []const []const u8 = &.{},
     unit: []const []const u8 = &.{},
+    update_command: []const u8 = "",
 };
 const package_flags = cli.flags(PackageFlags, field.Set(.{field.Spec(PackageFlags){ .fields = .{
     .format = .{ .help = "The package format" },
@@ -343,6 +344,8 @@ const package_flags = cli.flags(PackageFlags, field.Set(.{field.Spec(PackageFlag
     .fish = .{ .help = "The fish completion script" },
     .license_file = .{ .help = "A license or notice to include (repeatable)" },
     .unit = .{ .help = "A systemd system unit to install, not enabled (repeatable)" },
+    .update_command = .{ .help = "What updates the package, for a program that updates itself " ++
+        "to name (default: the package manager's own, which needs a repository)" },
 } }}), .{ .fields = .{
     .format = .{ .short = 'f' },
     .output = .{ .short = 'o', .value_name = "file" },
@@ -352,6 +355,7 @@ const package_flags = cli.flags(PackageFlags, field.Set(.{field.Spec(PackageFlag
     .fish = .{ .value_name = "file" },
     .license_file = .{ .value_name = "file" },
     .unit = .{ .value_name = "file" },
+    .update_command = .{ .value_name = "command" },
 } });
 
 const package_command = cli.command(.{
@@ -368,6 +372,10 @@ const package_command = cli.command(.{
     \\Dependencies are never guessed: name what a dynamically linked executable needs with
     \\--depends, in the words of the distribution. A unit is installed but not enabled;
     \\removing the package stops it.
+    \\
+    \\A program that updates itself (sys.update, termancy update) leaves a package's executable
+    \\alone, and names the command that updates the package. Say with --update-command what that
+    \\is when no repository serves it.
     ,
     .flags = package_flags,
     .args = .{ .min = 1, .max = 1, .usage = "<executable>" },
@@ -386,7 +394,12 @@ fn runPackage(ctx: *cli.Context, flags: PackageFlags) !void {
         "{s}: not an ELF executable for x86_64 or aarch64",
         .{ctx.args[0]},
     );
-    var build: packages.Build = .{ .arch = arch, .files = &.{}, .depends = flags.depends };
+    var build: packages.Build = .{
+        .arch = arch,
+        .files = &.{},
+        .depends = flags.depends,
+        .update_command = flags.update_command,
+    };
     if (ctx.environ.get("SOURCE_DATE_EPOCH")) |text| {
         build.mtime = std.fmt.parseInt(u32, text, 10) catch
             return ctx.usageError("$SOURCE_DATE_EPOCH: not a number of seconds: {s}", .{text});
@@ -428,6 +441,7 @@ fn runPackage(ctx: *cli.Context, flags: PackageFlags) !void {
             "and + . - only", .{described.name}),
         error.InvalidDependency => ctx.fail("--depends takes \"name\" or \"name >= 1.2\", with " ++
             "< <= = >= or >", .{}),
+        error.InvalidCommand => ctx.fail("--update-command takes one line", .{}),
         else => ctx.fail("cannot make the package: {t}", .{err}),
     };
     // The version as given: GitHub renames an uploaded file whose name has a `~`.
