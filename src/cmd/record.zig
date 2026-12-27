@@ -415,6 +415,13 @@ fn captureTape(ctx: *cli.Context, flags: CaptureFlags) !void {
     const shell = flags.shell orelse ctx.environ.get("SHELL") orelse session.Config.default_shell;
     // Before the shell starts, so a tape written by hand is not lost to the capture.
     try refuseExisting(ctx, path);
+    // And the file made, so that a path that cannot be written is known before the work.
+    const cwd = Io.Dir.cwd();
+    const file = cwd.createFile(ctx.io, path, .{ .exclusive = true }) catch |err|
+        return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
+    defer file.close(ctx.io);
+    var written = false;
+    defer if (!written) cwd.deleteFile(ctx.io, path) catch {};
     try ctx.err.print("capturing to {s}: exit the shell to finish\n", .{path});
     try ctx.err.flush();
     const keys = capture_zig.capture(
@@ -434,8 +441,12 @@ fn captureTape(ctx: *cli.Context, flags: CaptureFlags) !void {
         .{ std.fs.path.stem(path), std.fs.path.basename(shell) },
     );
     try capture_zig.writeTape(&tape_text.writer, keys);
-    Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = path, .data = tape_text.written() }) catch |err|
-        return ctx.fail("{s}: {s}", .{ path, @errorName(err) });
+    file.writeStreamingAll(ctx.io, tape_text.written()) catch |err| {
+        if (err == error.Canceled) return error.Canceled;
+        try ctx.out.writeAll(tape_text.written()); // rather than lose what was typed
+        return ctx.fail("{s}: {s}; the tape is on standard output", .{ path, @errorName(err) });
+    };
+    written = true;
     try ctx.err.print("wrote {s}\n", .{path});
 }
 
@@ -584,6 +595,13 @@ test "validate reports every tape, and fails" {
         "",
         "termancy: no-such-a.tape: cannot read it\ntermancy: no-such-b.tape: cannot read it\n",
     );
+}
+
+test "capture says that it cannot write a tape before anything is typed" {
+    const run = try termancy(&.{ "record", "capture", "no-such-dir/mine.tape" });
+    defer run.deinit();
+    try testing.expectEqual(1, run.status);
+    try testing.expect(std.mem.endsWith(u8, run.err, "no-such-dir/mine.tape: FileNotFound\n"));
 }
 
 test "capture refuses a tape that exists, before starting the shell" {
