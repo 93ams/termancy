@@ -10,7 +10,7 @@ const Io = std.Io;
 
 const Https = @This();
 
-identity: *const Identity,
+source: Source,
 vtable: *const VTable,
 
 pub const VTable = struct {
@@ -19,10 +19,37 @@ pub const VTable = struct {
     end: *const fn (*Connection) void,
     close: *const fn (*Connection) void,
     isFor: *const fn (Https, []const u8) bool,
-    name: *const fn (Https) ?[]const u8,
+    /// Writes the certificate's first name, if it has one; or returns false.
+    writeName: *const fn (Https, *Io.Writer) Io.Writer.Error!bool,
 };
 
-pub const default: VTable = .{ .accept = accept, .end = end, .close = close, .isFor = isFor, .name = name };
+/// Where the identity comes from: one that stays (`fixed`), or files (`IdentityFiles`).
+pub const Source = struct {
+    context: *const anyopaque,
+    /// Called at each handshake, before `take`.
+    renew: ?*const fn (*const anyopaque) Io.Cancelable!void = null,
+    /// The identity as it is now. It stays until it is given back.
+    take: *const fn (*const anyopaque) *const Identity,
+    give: *const fn (*const anyopaque, *const Identity) void,
+
+    pub fn fixed(identity: *const Identity) Source {
+        return .{ .context = identity, .take = itself, .give = keep };
+    }
+
+    fn itself(context: *const anyopaque) *const Identity {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn keep(_: *const anyopaque, _: *const Identity) void {}
+};
+
+pub const default: VTable = .{
+    .accept = accept,
+    .end = end,
+    .close = close,
+    .isFor = isFor,
+    .writeName = writeName,
+};
 
 /// One client's. `stream` stays its owner's.
 pub const Connection = struct {
@@ -54,16 +81,19 @@ fn accept(
     c.is_ended = false;
     c.socket_reader = stream.reader(io, &c.in);
     c.socket_writer = stream.writer(io, &c.out);
-    try withTimeout(io, timeout, shake, .{ c, https.identity, read_buffer, write_buffer }, {}, nothing);
+    try withTimeout(io, timeout, shake, .{ c, https.source, read_buffer, write_buffer }, {}, nothing);
     return c;
 }
 
 fn shake(
     c: *Connection,
-    identity: *const Identity,
+    source: Source,
     read_buffer: []u8,
     write_buffer: []u8,
 ) anyerror!void {
+    if (source.renew) |renew| try renew(source.context);
+    const identity = source.take(source.context);
+    defer source.give(source.context, identity);
     const out = &c.socket_writer.interface;
     c.server = Server.init(&c.socket_reader.interface, out, .{
         .identity = identity,
@@ -100,9 +130,14 @@ fn close(c: *Connection) void {
 fn nothing(_: void, _: void) void {}
 
 fn isFor(https: Https, host: []const u8) bool {
-    return https.identity.isFor(host);
+    const identity = https.source.take(https.source.context);
+    defer https.source.give(https.source.context, identity);
+    return identity.isFor(host);
 }
 
-fn name(https: Https) ?[]const u8 {
-    return https.identity.name();
+fn writeName(https: Https, w: *Io.Writer) Io.Writer.Error!bool {
+    const identity = https.source.take(https.source.context);
+    defer https.source.give(https.source.context, identity);
+    try w.writeAll(identity.name() orelse return false);
+    return true;
 }

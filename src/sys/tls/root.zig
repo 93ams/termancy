@@ -17,13 +17,14 @@ const testing = std.testing;
 
 pub const Client = @import("Client.zig");
 pub const Identity = @import("Identity.zig");
+pub const IdentityFiles = @import("IdentityFiles.zig");
 pub const Server = @import("Server.zig");
 pub const Https = @import("Https.zig");
 
 /// For the `tls` of `sys.web.Server.Config` and `sys.mcp.Server.Options`. `identity` must
-/// outlive the server. A renewed certificate is served after a restart.
+/// outlive the server. For one that is renewed while it is served, see `IdentityFiles`.
 pub fn https(identity: *const Identity) Https {
-    return .{ .identity = identity, .vtable = &Https.default };
+    return .{ .source = .fixed(identity), .vtable = &Https.default };
 }
 
 test {

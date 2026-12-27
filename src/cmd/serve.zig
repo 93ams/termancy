@@ -77,7 +77,7 @@ pub const command = cli.command(.{
     \\run) lets you in; --anyone drops the token. Each tab runs its own command, with
     \\TERM=xterm-256color and COLORTERM=truecolor. Off this machine, give --tls-cert and
     \\--tls-key for HTTPS (TLS 1.3), or put it behind a reverse proxy that adds it: else whoever
-    \\is on the way reads all of it. A renewed certificate is served after a restart.
+    \\is on the way reads all of it. A renewed certificate is served without a restart.
     ,
     .args = .{ .max = null, .usage = "-- command...", .passthrough = true },
     .flags = flags_flags,
@@ -306,30 +306,19 @@ fn noteWeb(context: ?*anyopaque, _: Io, entry: *const web.Server.Audit.Entry) vo
     served.log("refused a browser from {f}: {d}", .{ entry.remote, @backingInt(status) });
 }
 
-/// The command for each browser that opens the page.
-fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
-    if (flags.host_key.len > 0 or flags.authorized_keys != null or flags.banner.len > 0 or
-        flags.revoked_keys != null or flags.post_quantum)
-        return ctx.usageError("--host-key, --authorized-keys, --revoked-keys, " ++
-            "--post-quantum and --banner are for SSH", .{});
-    if ((flags.tls_cert == null) != (flags.tls_key == null))
-        return ctx.usageError("--tls-cert and --tls-key go together", .{});
-    var identity: ?sys.tls.Identity = null;
-    defer if (identity) |*i| i.deinit();
-    // A warning only: root's own files in a container often look so.
-    if (flags.tls_key) |path| if (sys.files.readPrivate(ctx.gpa, ctx.io, .cwd(), path)) |text| {
-        std.crypto.secureZero(u8, text);
-        ctx.gpa.free(text);
-    } else |err| if (err == error.ReadableByOthers)
-        ctx.warn("{s}: others can read this private key, and pass for this server", .{path});
-    if (flags.tls_cert) |cert| identity = sys.tls.Identity.load(
-        ctx.gpa,
-        ctx.io,
-        .cwd(),
-        cert,
-        flags.tls_key.?,
-    ) catch |err| return ctx.fail("{s} and {s}: {s}", .{ cert, flags.tls_key.?, switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+fn noteRenewal(context: ?*anyopaque, failed: ?anyerror) void {
+    const served: *Served = @ptrCast(@alignCast(context.?));
+    const err = failed orelse
+        return served.log("the certificate was renewed: new connections get it", .{});
+    served.mutex.lockUncancelable(served.io);
+    defer served.mutex.unlock(served.io);
+    served.ctx.log(.warn, "--tls-cert and --tls-key changed, and are not used yet: {s}", .{
+        whyNoIdentity(err),
+    });
+}
+
+fn whyNoIdentity(err: anyerror) []const u8 {
+    return switch (err) {
         error.InvalidCertificate => "no certificate in PEM form in the first",
         error.NoKey => "no private key in PEM form in the second",
         error.InvalidKey => "the private key is broken",
@@ -339,7 +328,35 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         error.FileNotFound => "one of them does not exist",
         error.AccessDenied, error.PermissionDenied => "one of them may not be read by this user",
         else => @errorName(err),
-    } });
+    };
+}
+
+/// The command for each browser that opens the page.
+fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
+    if (flags.host_key.len > 0 or flags.authorized_keys != null or flags.banner.len > 0 or
+        flags.revoked_keys != null or flags.post_quantum)
+        return ctx.usageError("--host-key, --authorized-keys, --revoked-keys, " ++
+            "--post-quantum and --banner are for SSH", .{});
+    if ((flags.tls_cert == null) != (flags.tls_key == null))
+        return ctx.usageError("--tls-cert and --tls-key go together", .{});
+    var identity: ?sys.tls.IdentityFiles = null;
+    defer if (identity) |*i| i.deinit();
+    // A warning only: root's own files in a container often look so.
+    if (flags.tls_key) |path| if (sys.files.readPrivate(ctx.gpa, ctx.io, .cwd(), path)) |text| {
+        std.crypto.secureZero(u8, text);
+        ctx.gpa.free(text);
+    } else |err| if (err == error.ReadableByOthers)
+        ctx.warn("{s}: others can read this private key, and pass for this server", .{path});
+    if (flags.tls_cert) |cert| identity = sys.tls.IdentityFiles.load(
+        ctx.gpa,
+        ctx.io,
+        .cwd(),
+        cert,
+        flags.tls_key.?,
+    ) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => ctx.fail("{s} and {s}: {s}", .{ cert, flags.tls_key.?, whyNoIdentity(err) }),
+    };
     const listen = flags.listen orelse "127.0.0.1:7681";
     const address = parseAddress(listen) orelse
         return ctx.usageError("--listen {s}: give an address and port, as 127.0.0.1:7681", .{
@@ -354,6 +371,7 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         .allowed = &.{},
         .ctx = ctx,
     };
+    if (identity) |*i| i.report = .{ .context = &served, .changed = noteRenewal };
     var listener = sys.listen(ctx.io, address) catch |err|
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
     defer listener.deinit(ctx.io);
@@ -373,7 +391,7 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         .context = &served,
         .token = &token,
         .anyone = flags.anyone,
-        .tls = if (identity) |*i| sys.tls.https(i) else null,
+        .tls = if (identity) |*i| i.https() else null,
         .title = std.fs.path.basename(argv[0]),
         .audit = .{ .context = &served, .record = noteWeb },
     };

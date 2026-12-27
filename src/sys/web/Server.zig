@@ -151,9 +151,9 @@ pub const Link = struct {
 /// `https://name:port` of a server at `address`, or `http://address:port` without `tls`.
 pub fn writeOrigin(w: *Io.Writer, address: Io.net.IpAddress, tls: ?Https) Io.Writer.Error!void {
     const https = tls orelse return w.print("http://{f}", .{address});
-    if (https.vtable.name(https)) |name|
-        return w.print("https://{s}:{d}", .{ name, address.getPort() });
-    return w.print("https://{f}", .{address});
+    try w.writeAll("https://");
+    if (try https.vtable.writeName(https, w)) return w.print(":{d}", .{address.getPort()});
+    return w.print("{f}", .{address});
 }
 
 /// The largest message (and request head) a browser may send; the page sends no more.

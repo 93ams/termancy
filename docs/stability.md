@@ -67,7 +67,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.http2`,
   `sys.grpc`, `sys.protobuf`, `sys.package_owner`,
   `sys.files.replace`, `hold`, `Replacing`, and `TempDir`, `sys.plain` and `term.plain`,
-  `sys.secure.scrubbed`, `audit` in `sys.ssh.Server.Config` and `sys.web.Server.Config`, `sys.update_notice.Options.wait`,
+  `sys.secure.scrubbed`, `sys.tls`, `audit` in `sys.ssh.Server.Config` and `sys.web.Server.Config`, `sys.update_notice.Options.wait`,
   `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
   `term.Regex.max_nesting`,
   `sys.ssh.config`, `sys.ssh.SftpClient` (`ReadAhead` and `File.stat` among it), `sys.login`,

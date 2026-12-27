@@ -3,7 +3,9 @@
 
 const std = @import("std");
 const Client = @import("Client.zig");
+const Https = @import("Https.zig");
 const Identity = @import("Identity.zig");
+const IdentityFiles = @import("IdentityFiles.zig");
 const Server = @import("Server.zig");
 const record = @import("record.zig");
 const tls = std.crypto.tls;
@@ -431,6 +433,157 @@ test "reading PEM files" {
         .{ cert, ec ++ "MAA=\n-----END EC PRIVATE KEY-----", error.InvalidKey },
         .{ cert, ec ++ "\n-----END EC PRIVATE KEY-----", error.InvalidKey },
     }) |case| try testing.expectError(case[2], Identity.parse(gpa, case[0], case[1]));
+}
+
+/// Shakes hands with whoever connects next, and hangs up.
+fn greet(listener: *Io.net.Server, https: Https) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var in: [512]u8 = undefined;
+    var out: [512]u8 = undefined;
+    const c = https.vtable.accept(https, testing.allocator, io, stream, &in, &out, .fromSeconds(30)) catch
+        return;
+    https.vtable.close(c);
+}
+
+/// What a client that trusts `ca` thinks of the certificate it is shown.
+fn visit(listener: *Io.net.Server, https: Https) !void {
+    var greeting = try io.concurrent(greet, .{ listener, https });
+    defer greeting.cancel(io) catch {};
+    const peer = try testing.allocator.create(Peer);
+    defer testing.allocator.destroy(peer);
+    peer.stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    const result = peer.shake("localhost", null);
+    peer.stream.close(io);
+    try greeting.await(io);
+    return result;
+}
+
+/// Without the one between it and the authority, so that clients refuse it (each system with an
+/// error of its own): how these tests tell it from the others.
+fn alone(pem: []const u8) []const u8 {
+    const end = "-----END CERTIFICATE-----\n";
+    return pem[0 .. std.mem.find(u8, pem, end).? + end.len];
+}
+
+test "a renewed certificate is for those who come later, and only with its key" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "cert", .data = files[0][0] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = files[0][1] });
+    var both: IdentityFiles = try .load(testing.allocator, io, tmp.dir, "cert", "key");
+    defer both.deinit();
+    both.every = .zero;
+    const Heard = struct {
+        buffer: [8]?anyerror = undefined,
+        len: usize = 0,
+
+        fn changed(context: ?*anyopaque, failed: ?anyerror) void {
+            const heard: *@This() = @ptrCast(@alignCast(context.?));
+            heard.buffer[heard.len] = failed;
+            heard.len += 1;
+        }
+    };
+    var heard: Heard = .{};
+    both.report = .{ .context = &heard, .changed = Heard.changed };
+    const https = both.https();
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    try visit(&listener, https);
+
+    // One that has begun, and says nothing yet.
+    var greeting = try io.concurrent(greet, .{ &listener, https });
+    defer greeting.cancel(io) catch {};
+    const early = try testing.allocator.create(Peer);
+    defer testing.allocator.destroy(early);
+    early.stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer early.stream.close(io);
+    while (true) : (try io.sleep(.fromMilliseconds(1), .awake)) {
+        try both.mutex.lock(io);
+        defer both.mutex.unlock(io);
+        if (both.held.users == 2) break;
+    }
+    // The key is written after the certificate.
+    try tmp.dir.writeFile(io, .{ .sub_path = "cert", .data = alone(files[1][0]) });
+    for (0..2) |_| try visit(&listener, https);
+    try testing.expectEqualSlices(?anyerror, &.{error.KeyMismatch}, heard.buffer[0..heard.len]);
+    try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = files[1][1] });
+    for (0..2) |_|
+        try testing.expect(std.meta.isError(visit(&listener, https)));
+    try testing.expectEqualSlices(?anyerror, &.{ error.KeyMismatch, null }, heard.buffer[0..heard.len]);
+    // The early one gets what was there when it came.
+    try early.shake("localhost", null);
+    try greeting.await(io);
+    try testing.expectEqual(1, both.held.users);
+
+    // A file that is gone, and back with others in it.
+    try tmp.dir.deleteFile(io, "key");
+    for (0..2) |_|
+        try testing.expect(std.meta.isError(visit(&listener, https)));
+    try tmp.dir.writeFile(io, .{ .sub_path = "cert", .data = files[2][0] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = files[2][1] });
+    try visit(&listener, https);
+    try testing.expectEqualSlices(
+        ?anyerror,
+        &.{ error.KeyMismatch, null, error.FileNotFound, null },
+        heard.buffer[0..heard.len],
+    );
+    // Not looked at each time.
+    both.every = .fromSeconds(3600);
+    try tmp.dir.deleteFile(io, "key");
+    try visit(&listener, https);
+    try testing.expectEqual(4, heard.len);
+}
+
+test "certificates renewed while many shake hands" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "cert", .data = files[0][0] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = files[0][1] });
+    var both: IdentityFiles = try .load(testing.allocator, io, tmp.dir, "cert", "key");
+    defer both.deinit();
+    both.every = .zero;
+    const https = both.https();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const hello = try helloOf(arena_state.allocator(), &.{ versions, groups, .{ 13, &.{ 0, 4, 4, 3, 5, 3 } }, share });
+    const Visitor = struct {
+        fn run(h: Https, bytes: []const u8) !void {
+            var in: [Server.min_input]u8 = undefined;
+            var out: [1 << 14]u8 = undefined;
+            for (0..20) |_| {
+                if (h.source.renew) |renew| try renew(h.source.context);
+                const identity = h.source.take(h.source.context);
+                defer h.source.give(h.source.context, identity);
+                var fixed: Io.Reader = .fixed(bytes);
+                var limited = fixed.limited(.unlimited, &in);
+                var writer: Io.Writer = .fixed(&out);
+                var write_buffer: [64]u8 = undefined;
+                // As far as the client's answer: signed with a key that is still there.
+                try testing.expectError(error.TlsConnectionTruncated, Server.init(&limited.interface, &writer, .{
+                    .identity = identity,
+                    .io = io,
+                    .read_buffer = &.{},
+                    .write_buffer = &write_buffer,
+                }));
+            }
+        }
+    };
+    var visitors: [8]Io.Future(@typeInfo(@TypeOf(Visitor.run)).@"fn".return_type.?) = undefined;
+    var started: usize = 0;
+    defer for (visitors[0..started]) |*one| one.cancel(io) catch {};
+    for (&visitors) |*one| {
+        one.* = try io.concurrent(Visitor.run, .{ https, hello });
+        started += 1;
+    }
+    for (0..20) |i| {
+        const pair = if (i % 2 == 0) files[1] else files[0];
+        try tmp.dir.writeFile(io, .{ .sub_path = "cert", .data = pair[0] });
+        try tmp.dir.writeFile(io, .{ .sub_path = "key", .data = pair[1] });
+        try io.sleep(.fromMilliseconds(2), .awake);
+    }
+    for (&visitors) |*one| try one.await(io);
+    try testing.expectEqual(1, both.held.users);
 }
 
 test "the client's certificate, for OpenSSL" {
