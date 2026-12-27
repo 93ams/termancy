@@ -1004,13 +1004,11 @@ const Server = struct {
 
     /// Lets the calls still running finish, for `end_grace` at most.
     fn settle(server: *Server) void {
-        const step: Io.Duration = .fromMilliseconds(5);
-        var waited: Io.Duration = .zero;
-        while (waited.nanoseconds < end_grace.nanoseconds) {
+        const begun: Io.Timestamp = .now(server.io, .awake);
+        while (begun.untilNow(server.io, .awake).nanoseconds < end_grace.nanoseconds) {
             server.reap();
             if (server.calls.items.len == 0) return;
-            server.io.sleep(step, .awake) catch return;
-            waited.nanoseconds += step.nanoseconds;
+            server.io.sleep(.fromMilliseconds(5), .awake) catch return;
         }
     }
 

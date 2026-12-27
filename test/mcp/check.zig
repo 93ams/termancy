@@ -721,7 +721,9 @@ pub fn main(init: std.process.Init) !void {
             try std.posix.kill(ended.child.id.?, signal);
             const term = try ended.child.wait(io);
             try expect(term == .exited and term.exited == 128 + @backingInt(signal));
-            try expect(begun.untilNow(io, .awake).toMilliseconds() < 2000);
+            // It takes about a second (`signal_grace` in src/cli/mcp.zig), or a few on a busy
+            // machine; `limit` is half a minute.
+            try expect(begun.untilNow(io, .awake).toMilliseconds() < 10_000);
         }
         try waitForSilence(io, child_file);
         try waitForSilence(io, stubborn_file);

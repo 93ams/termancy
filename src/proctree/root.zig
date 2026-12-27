@@ -111,11 +111,12 @@ pub const Tree = struct {
             posix.kill(target, .TERM) catch {};
             // One stopped (by the terminal, say) acts on it only when continued.
             posix.kill(target, .CONT) catch {};
-            const step: Io.Duration = .fromMilliseconds(5);
-            var waited: Io.Duration = .zero;
-            while (!hasEnded(id) and waited.nanoseconds < limit.nanoseconds) {
-                io.sleep(step, .awake) catch break;
-                waited.nanoseconds += step.nanoseconds;
+            // By the clock: macOS sleeps for longer than it is asked to.
+            const begun: Io.Timestamp = .now(io, .awake);
+            while (!hasEnded(id) and
+                begun.untilNow(io, .awake).nanoseconds < limit.nanoseconds)
+            {
+                io.sleep(.fromMilliseconds(5), .awake) catch break;
             }
             if (tree.reach == .tree and hasEnded(id)) io.sleep(settle, .awake) catch {};
             posix.kill(target, .KILL) catch {};
