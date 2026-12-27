@@ -28,6 +28,33 @@ pub const Scheme = struct {
     env: []const u8,
 };
 
+/// How the users of an API get its tokens (OAuth 2.0, OpenID Connect), for `login.zig`. The
+/// addresses are https ones; the client's secrets and the user's tokens go there.
+pub const Login = struct {
+    /// The program's name.
+    name: []const u8,
+    /// `<env>_CLIENT_ID` and `<env>_CLIENT_SECRET`.
+    env: []const u8,
+    /// The `Scheme` whose credential the token is.
+    scheme: []const u8,
+    /// Where the browser goes; empty where there is only `device_url`.
+    authorize_url: []const u8 = "",
+    token_url: []const u8 = "",
+    /// Where a code for another device is asked for.
+    device_url: []const u8 = "",
+    /// OpenID Connect: whose `/.well-known/openid-configuration` has the addresses above.
+    issuer: []const u8 = "",
+    /// Where a program that has a secret of its own gets a token, without a user.
+    machine_url: []const u8 = "",
+    /// What the operations need.
+    scopes: []const []const u8 = &.{},
+
+    /// Whether users log in, and not only programs.
+    pub fn hasUsers(l: *const Login) bool {
+        return l.authorize_url.len + l.device_url.len + l.issuer.len > 0;
+    }
+};
+
 pub const Operation = struct {
     /// The command's name.
     name: []const u8,

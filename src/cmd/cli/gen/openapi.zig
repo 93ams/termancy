@@ -96,6 +96,9 @@ const Reader = struct {
     steps: usize = 0,
     /// The document's root when it is Swagger 2.0: what it says of all operations.
     swagger: ?Node = null,
+    root: ?Node = null,
+    /// Whether an operation that is written takes the login's token.
+    login_is_used: bool = false,
 
     fn fail(r: *Reader, comptime fmt: []const u8, args: anytype) Error {
         r.files.problem = try std.fmt.allocPrint(r.arena, fmt, args);
@@ -202,6 +205,7 @@ const Reader = struct {
         const value = try r.files.get(r.arena, path) orelse
             return if (r.files.problem.len > 0) error.InvalidApi else r.fail("cannot read it", .{});
         const root: Node = .{ .file = path, .at = "", .value = value };
+        r.root = root;
         if (root.has("swagger")) {
             r.swagger = root;
         } else if (!std.mem.startsWith(u8, root.text("openapi"), "3.")) return r.fail(
@@ -233,6 +237,7 @@ const Reader = struct {
                     };
             }
         }
+        if (!r.login_is_used) m.login = null;
         try m.breakRings();
     }
 
@@ -313,6 +318,7 @@ const Reader = struct {
                         eql(kind, "oauth2") or eql(kind, "openIdConnect"))
                     {
                         bearers += 1;
+                        if (!eql(kind, "http")) try r.login(key, s);
                     } else if (eql(kind, "apiKey") and isToken(s.text("name")) and
                         (eql(in, "header") or eql(in, "query") or eql(in, "cookie")))
                     {
@@ -350,6 +356,106 @@ const Reader = struct {
                 one.* = try r.arena.dupe([]const u8, &.{scheme.name});
             break :either each;
         };
+    }
+
+    /// What of `s`, an oauth2 or openIdConnect scheme called `key`, a program can log in with.
+    // shortcut: the first such scheme only; a program has one `login`.
+    fn login(r: *Reader, key: []const u8, s: Node) Error!void {
+        const m = r.m;
+        var l: operation.Login = .{ .name = m.api.name, .env = m.api.env, .scheme = key };
+        var offers_offline = false;
+        if (eql(s.text("type"), "openIdConnect")) {
+            const suffix = "/.well-known/openid-configuration";
+            const url = try r.endpoint(key, s, "openIdConnectUrl");
+            if (std.mem.endsWith(u8, url, suffix)) {
+                l.issuer = url[0 .. url.len - suffix.len];
+            } else if (url.len > 0)
+                try m.note(key, "no login: its address does not end with {s}", .{suffix});
+        } else {
+            const flows = if (r.swagger != null) s else try r.child(s, "flows") orelse return;
+            const names_old = [_][]const u8{ "accessCode", "application", "" };
+            const names_new = [_][]const u8{
+                "authorizationCode", "clientCredentials", "deviceAuthorization",
+            };
+            for (names_old, names_new) |old, new| {
+                const flow = if (r.swagger == null)
+                    try r.child(flows, new) orelse continue
+                else if (old.len > 0 and eql(s.text("flow"), old)) s else continue;
+                const token = try r.endpoint(key, flow, "tokenUrl");
+                if (token.len == 0) continue;
+                if (eql(new, "clientCredentials")) {
+                    l.machine_url = token;
+                    continue;
+                }
+                // Two servers would not know each other's tokens.
+                if (l.token_url.len > 0 and !eql(l.token_url, token)) continue;
+                if (eql(new, "authorizationCode")) {
+                    l.authorize_url = try r.endpoint(key, flow, "authorizationUrl");
+                    if (l.authorize_url.len == 0) continue;
+                } else {
+                    l.device_url = try r.endpoint(key, flow, "deviceAuthorizationUrl");
+                    if (l.device_url.len == 0) continue;
+                }
+                l.token_url = token;
+                if (try r.child(flow, "scopes")) |scopes| offers_offline = offers_offline or
+                    scopes.has("offline_access");
+            }
+        }
+        if (!l.hasUsers() and l.machine_url.len == 0) return;
+        if (m.login) |first|
+            return m.note(key, "no login: the program's is of {s}", .{first.scheme});
+        if (offers_offline) l.scopes = &.{"offline_access"};
+        m.login = l;
+        if (l.hasUsers()) try m.group_names.reserve(r.arena, &.{ "login", "logout" });
+    }
+
+    /// The address that `n` has under `key`, or empty, with a note, if secrets cannot be sent
+    /// there.
+    fn endpoint(r: *Reader, scheme: []const u8, n: Node, key: []const u8) Error![]const u8 {
+        const url = n.text(key);
+        if (url.len == 0) return "";
+        const is_safe = for (url) |c| {
+            if (!std.ascii.isGraphical(c) or std.mem.findScalar(u8, "\\\"<>#@", c) != null) break false;
+        } else safe: {
+            const uri = std.Uri.parse(url) catch break :safe false;
+            const host = uri.host orelse break :safe false;
+            break :safe std.mem.startsWith(u8, url, "https://") and !host.isEmpty();
+        };
+        if (is_safe) return url;
+        try r.m.note(scheme, "no login by its {s}, which is not an https address", .{key});
+        return "";
+    }
+
+    /// Adds the scopes that `n`, an operation or the document, needs of the login.
+    fn scopesOf(r: *Reader, n: Node) Error!void {
+        if (r.m.login == null) return;
+        const l = &r.m.login.?;
+        const all = try r.child(n, "security") orelse {
+            // Any of the schemes will do.
+            r.login_is_used = true;
+            return;
+        };
+        if (all.value.* != .array) return;
+        for (all.value.array.items) |alternative| {
+            if (alternative != .table) continue;
+            const wanted = alternative.table.get(l.scheme) orelse continue;
+            r.login_is_used = true;
+            if (wanted != .array) continue;
+            for (wanted.array.items) |scope| {
+                if (scope != .string or !isScope(scope.string)) continue;
+                for (l.scopes) |have| {
+                    if (eql(have, scope.string)) break;
+                } else l.scopes = try std.mem.concat(r.arena, []const u8, &.{
+                    l.scopes, &.{scope.string},
+                });
+            }
+        }
+    }
+
+    /// RFC 6749, appendix A.4.
+    fn isScope(text: []const u8) bool {
+        for (text) |c| if (!std.ascii.isGraphical(c) or c == '"' or c == '\\') return false;
+        return text.len > 0;
     }
 
     fn security(r: *Reader, n: Node) Error!?[]const []const []const u8 {
@@ -464,6 +570,7 @@ const Reader = struct {
             op.page = null;
 
         try group.operations.append(arena, op);
+        try r.scopesOf(if (op.security == null) r.root.? else node);
     }
 
     fn groupOf(
@@ -1395,6 +1502,69 @@ test "Swagger 2.0" {
         ".{ .flag = \"tags\", .in = .body, .name = \"tags\", .many = .comma }",
     }) |part| try expectIn(text[0], part);
     try expectIn(text[1], "name: ?[]const u8");
+}
+
+test "logins, and addresses that no secret is sent to" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const paths =
+        \\paths:
+        \\  /a: { get: { operationId: a, tags: [ x ], security: [ { o: [ s2, "b\"d", s2 ] } ] } }
+        \\  /b: { get: { operationId: b, tags: [ x ] } }
+        \\
+    ;
+    const three = "openapi: 3.2.0\nsecurity: [ { o: [ s1 ] } ]\n" ++ paths ++
+        "components:\n  securitySchemes:\n    o:\n      type: oauth2\n      flows:\n";
+    const all = try written(arena, three ++
+        \\        password: { tokenUrl: "https://a.b/p", scopes: {} }
+        \\        clientCredentials: { tokenUrl: "https://a.b/m", scopes: {} }
+        \\        authorizationCode:
+        \\          authorizationUrl: https://a.b/a?x=1
+        \\          tokenUrl: https://a.b/t
+        \\          scopes: { s1: "", s2: "", s3: "", offline_access: "" }
+        \\        deviceAuthorization:
+        \\          deviceAuthorizationUrl: https://a.b/d
+        \\          tokenUrl: https://a.b/t
+    , "");
+    try expectIn(all[0],
+        \\    .scheme = "o",
+        \\    .authorize_url = "https://a.b/a?x=1",
+        \\    .token_url = "https://a.b/t",
+        \\    .device_url = "https://a.b/d",
+        \\    .machine_url = "https://a.b/m",
+        \\    .scopes = &.{ "offline_access", "s2", "s1" },
+        \\}, @import("../client.zig"));
+    );
+    try expectIn(all[0], "configure, &login.source);");
+    try expectIn(all[0], "\n    login.login,\n    login.logout,\n");
+
+    const old = try written(arena, "swagger: '2.0'\nsecurity: [ { o: [] } ]\n" ++ paths ++
+        "securityDefinitions:\n" ++
+        "  o: { type: oauth2, flow: application, tokenUrl: 'https://a.b/m' }\n", "");
+    try expectIn(old[0], "    .machine_url = \"https://a.b/m\",\n");
+    try testing.expectEqual(null, std.mem.find(u8, old[0], "login.login"));
+
+    for ([_][]const u8{
+        "http://a.b/t",  "https://u:p@a.b/t", "https:///t",     "https://a.b/\\\"t", "/t",
+        "https://a b/t", "HTTPS:a.b",         "https://a.b/#t", "",
+    }) |url| {
+        const none = try written(arena, try std.fmt.allocPrint(
+            arena,
+            "{s}        authorizationCode:\n" ++
+                "          {{ authorizationUrl: 'https://a.b/a', tokenUrl: '{s}' }}\n",
+            .{ three, url },
+        ), "");
+        try testing.expectEqual(null, std.mem.find(u8, none[0], "login"));
+        try expectIn(none[0], "configure, null);");
+    }
+    // Nothing that is written needs it.
+    const unused = try written(arena, "openapi: 3.1.0\n" ++
+        \\paths: { /a: { get: { operationId: a, security: [] } } }
+        \\components: { securitySchemes: { o: { type: openIdConnect,
+        \\  openIdConnectUrl: "https://a.b/.well-known/openid-configuration" } } }
+    , "");
+    try testing.expectEqual(null, std.mem.find(u8, unused[0], "login"));
 }
 
 test "names of operations, and of groups with nothing to name them" {

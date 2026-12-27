@@ -23,13 +23,23 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         \\const cli = @import("cli");
         \\const runtime = @import("runtime.zig");
         \\
-        \\const api = runtime.Commands(
+        \\
     );
+    if (m.login) |login| {
+        try w.writeAll("const login = @import(\"login.zig\").For(");
+        try literal(w, login, 0, .lines);
+        try w.print(", @import(\"../{s}\"));\n", .{m.client});
+    }
+    try w.writeAll("const api = runtime.Commands(");
     try literal(w, m.api, 0, .lines);
     try w.writeAll(", @import(");
     try w.print("\"../{s}\"", .{m.client});
     try w.writeAll(
-        \\).configure);
+        \\).configure,
+    );
+    try w.writeAll(if (m.login == null) " null" else " &login.source");
+    try w.writeAll(
+        \\);
         \\
         \\/// For the root command's `.persistent_flags`.
         \\pub const flags = api.flags;
@@ -37,10 +47,12 @@ pub fn operations(w: *Writer, m: *const Model) Writer.Error!void {
         \\/// For the root command's `.subcommands`.
         \\pub const commands = [_]cli.Command{
     );
+    const has_users = if (m.login) |*login| login.hasUsers() else false;
     // As zig fmt has them.
     for (m.groups.values()) |group| {
         if (group.operations.items.len > 0) break try w.writeByte('\n');
     }
+    if (has_users) try w.writeAll("    login.login,\n    login.logout,\n");
     for (m.groups.values()) |group| {
         if (group.operations.items.len == 0) continue;
         try w.writeAll("    api.group(");

@@ -4,7 +4,8 @@
 //! - **Body:** each flag sets its field; `--body` gives all of it, as JSON, `@file`, or `-`
 //!   for standard input, and flags then change it.
 //! - **Credentials** come from the environment (see the program's help), or from `configure`
-//!   in `src/client.zig`, never from the command line, where other users could read them.
+//!   in `src/client.zig`, never from the command line, where other users could read them; or,
+//!   for an API whose users log in, from the login that `login.zig` keeps.
 //! - **Protocols:** HTTP with JSON, forms, or files; server-sent events; JSON after JSON, as
 //!   grpc-gateway streams; Connect's unary and
 //!   server streaming calls, as JSON over HTTP/1.1. A server that speaks only native gRPC
@@ -26,6 +27,18 @@ const Param = operation.Param;
 
 /// Changes the client before a request: `src/client.zig`.
 pub const Configure = fn (ctx: *cli.Context, client: *sys.http.Client) anyerror!void;
+
+/// Where the token of an API's `scheme` comes from when no variable has one: `login.zig`.
+pub const Login = struct {
+    scheme: []const u8,
+    /// Null when nobody is logged in.
+    auth: *const fn (
+        ctx: *cli.Context,
+        http: *std.http.Client,
+    ) anyerror!?sys.http.Client.Auth,
+    /// Says what an error of the token's means, if it is one, and returns the one to end with.
+    explain: *const fn (ctx: *cli.Context, err: anyerror) anyerror,
+};
 
 /// The most a `--body` or a file may be.
 const max_file = 64 << 20;
@@ -50,7 +63,11 @@ const output_flag = cli.command(.{ .name = "o", .output = true, .run = struct {
 }.run }).flags[0];
 
 /// The commands of `api`.
-pub fn Commands(comptime api: Api, comptime configure: Configure) type {
+pub fn Commands(
+    comptime api: Api,
+    comptime configure: Configure,
+    comptime login: ?*const Login,
+) type {
     return struct {
         /// For the root's `.persistent_flags`.
         pub const flags = cli.flags(Globals, field.Set(.{field.Spec(Globals){ .fields = .{
@@ -110,7 +127,7 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
                 return .{
                     .name = op.name,
                     .summary = op.summary,
-                    .description = op.description ++ credentialsHelp(api, op),
+                    .description = op.description ++ credentialsHelp(api, op, login),
                     .deprecated = op.deprecated,
                     .output = true,
                     .flags = &flags_made,
@@ -129,7 +146,7 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
                     },
                     .run = struct {
                         fn call(ctx: *cli.Context) anyerror!void {
-                            return run(ctx, &api, configure, try ctx.flags(flags), &op);
+                            return run(ctx, &api, configure, login, try ctx.flags(flags), &op);
                         }
                     }.call,
                 };
@@ -139,7 +156,11 @@ pub fn Commands(comptime api: Api, comptime configure: Configure) type {
 }
 
 /// Which variables an operation takes its credentials from.
-fn credentialsHelp(comptime api: Api, comptime op: Operation) []const u8 {
+fn credentialsHelp(
+    comptime api: Api,
+    comptime op: Operation,
+    comptime login: ?*const Login,
+) []const u8 {
     var out: []const u8 = "";
     for (op.security orelse api.security) |together| {
         var all: []const u8 = "";
@@ -147,6 +168,9 @@ fn credentialsHelp(comptime api: Api, comptime op: Operation) []const u8 {
             const scheme = schemeOf(&api, name) orelse continue;
             all = all ++ (if (all.len > 0) " and " else "") ++ scheme.env;
             if (scheme.kind == .basic) all = all ++ " and " ++ api.env ++ "_PASSWORD";
+            if (login) |l| if (std.mem.eql(u8, l.scheme, name)) {
+                all = all ++ " (or a login)";
+            };
         }
         if (all.len > 0) out = out ++ (if (out.len > 0) ", or " else "") ++ all;
     }
@@ -253,6 +277,7 @@ fn run(
     ctx: *cli.Context,
     api: *const Api,
     configure: *const Configure,
+    login: ?*const Login,
     globals: Globals,
     op: *const Operation,
 ) anyerror!void {
@@ -270,45 +295,74 @@ fn run(
         if (!std.mem.eql(u8, given, own))
             return ctx.usageError("a tool cannot choose the server: set {s}_SERVER", .{api.env});
     };
-    var proxy: sys.Proxy = undefined;
-    proxy.init(ctx.gpa, ctx.io, ctx.environ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return ctx.fail("{s}", .{proxy.failure().?}),
-    };
-    defer proxy.deinit();
-    var http: std.http.Client = .{ .allocator = ctx.gpa, .io = proxy.io() };
-    defer http.deinit();
+    var connection: Connection = undefined;
+    try connection.open(ctx);
+    defer connection.close();
     var client: sys.http.Client = .{
-        .client = &http,
+        .client = &connection.http,
         .base_url = server,
         .user_agent = try std.fmt.allocPrint(ctx.arena, "{s}/{s}", .{
             api.name, ctx.version orelse "0",
         }),
-        .auth = try credentials(ctx, api, op),
+        .auth = try credentials(ctx, api, op, null, &connection.http) orelse
+            (if (login) |l| try credentials(ctx, api, op, l, &connection.http) else null) orelse
+            &.{},
         .trace = if (globals.debug_http) .to(ctx.err) else null,
     };
     try configure(ctx, &client);
     perform(ctx, &client, op) catch |err| {
+        if (login) |l| {
+            const explained = l.explain(ctx, err);
+            if (explained != err) return explained;
+        }
         const failure = client.failure orelse return err;
         if (err != error.HttpStatus) return ctx.fail("{f}", .{failure});
         const code = if (failure.message.len == 0 and failure.code.len > 0) failure.code else "";
         const hint = if (failure.status == .unauthorized and client.auth.len == 0)
-            try missing(ctx.arena, api, op)
+            try missing(ctx.arena, api, op, login)
         else
             "";
         return ctx.fail("{f}{s}{s}{s}", .{ failure, if (code.len > 0) ": " else "", code, hint });
     };
 }
 
-/// ` (set SHOP_TOKEN)`: what could have been sent.
-fn missing(arena: Allocator, api: *const Api, op: *const Operation) Allocator.Error![]const u8 {
+/// Through the proxy, if there is one.
+pub const Connection = struct {
+    proxy: sys.Proxy,
+    http: std.http.Client,
+
+    /// In place, as `http` points into it.
+    pub fn open(c: *Connection, ctx: *cli.Context) !void {
+        c.proxy.init(ctx.gpa, ctx.io, ctx.environ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return ctx.fail("{s}", .{c.proxy.failure().?}),
+        };
+        c.http = .{ .allocator = ctx.gpa, .io = c.proxy.io() };
+    }
+
+    pub fn close(c: *Connection) void {
+        c.http.deinit();
+        c.proxy.deinit();
+    }
+};
+
+/// ` (set SHOP_TOKEN, or log in)`: what could have been sent.
+fn missing(
+    arena: Allocator,
+    api: *const Api,
+    op: *const Operation,
+    login: ?*const Login,
+) Allocator.Error![]const u8 {
+    var can_log_in = false;
     var out: std.ArrayList(u8) = .empty;
     for (op.security orelse api.security) |together| for (together) |name| {
         const scheme = schemeOf(api, name) orelse continue;
+        if (login) |l| can_log_in = can_log_in or std.mem.eql(u8, l.scheme, name);
         if (std.mem.find(u8, out.items, scheme.env) != null) continue;
         try out.appendSlice(arena, if (out.items.len == 0) " (set " else " or ");
         try out.appendSlice(arena, scheme.env);
     };
+    if (can_log_in) try out.appendSlice(arena, ", or log in");
     if (out.items.len > 0) try out.append(arena, ')');
     return out.items;
 }
@@ -318,19 +372,27 @@ fn schemeOf(api: *const Api, name: []const u8) ?*const operation.Scheme {
     return null;
 }
 
-/// The first of the operation's alternatives whose variables are all set.
+/// The first of the operation's alternatives whose variables are all set, or that `login` has
+/// what is missing of.
 fn credentials(
     ctx: *cli.Context,
     api: *const Api,
     op: *const Operation,
-) Allocator.Error![]const sys.http.Client.Auth {
+    login: ?*const Login,
+    http: *std.http.Client,
+) anyerror!?[]const sys.http.Client.Auth {
     const arena = ctx.arena;
     alternatives: for (op.security orelse api.security) |together| {
         var list: std.ArrayList(sys.http.Client.Auth) = .empty;
         for (together) |name| {
             const scheme = schemeOf(api, name) orelse continue :alternatives;
-            const value = ctx.environ.get(scheme.env) orelse continue :alternatives;
-            if (value.len == 0) continue :alternatives;
+            const value = ctx.environ.get(scheme.env) orelse "";
+            if (value.len == 0) {
+                const l = login orelse continue :alternatives;
+                if (!std.mem.eql(u8, l.scheme, name)) continue :alternatives;
+                try list.append(arena, try l.auth(ctx, http) orelse continue :alternatives);
+                continue;
+            }
             try list.append(arena, switch (scheme.kind) {
                 .bearer => .{ .token = value },
                 .basic => .{ .basic = .{
@@ -350,7 +412,7 @@ fn credentials(
         }
         if (list.items.len > 0) return list.items;
     }
-    return &.{};
+    return null;
 }
 
 fn perform(ctx: *cli.Context, client: *sys.http.Client, op: *const Operation) anyerror!void {

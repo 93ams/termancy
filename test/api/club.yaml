@@ -1,0 +1,22 @@
+# An API whose users log in, at an issuer of OpenID Connect.
+openapi: 3.1.0
+info: { title: Club, version: "1" }
+servers: [ { url: "https://api.club.example" } ]
+security: [ { members: [ read ] } ]
+paths:
+  /me:
+    get: { operationId: showMe, tags: [ people ], responses: { "200": { description: Me } } }
+  /posts:
+    post:
+      operationId: writePost
+      tags: [ people ]
+      security: [ { members: [ read, "write:posts" ] } ]
+      responses: { "204": { description: Done } }
+  # Not the program's own `login`.
+  /login:
+    get: { operationId: list, tags: [ login ], security: [], responses: { "204": { description: Done } } }
+components:
+  securitySchemes:
+    members:
+      type: openIdConnect
+      openIdConnectUrl: https://id.club.example/.well-known/openid-configuration

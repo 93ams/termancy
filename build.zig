@@ -758,6 +758,7 @@ pub fn build(b: *std.Build) void {
     e2e_web.addCases(b, exe, host.libs[library("sys")], end_to_end);
     e2e_api.addCases(b, exe, &.{
         .{ .name = "cli", .module = host.libs[library("cli")] },
+        .{ .name = "cfg", .module = host.libs[library("cfg")] },
         .{ .name = "field", .module = host.libs[library("field")] },
         .{ .name = "sys", .module = host.libs[library("sys")] },
     }, end_to_end);

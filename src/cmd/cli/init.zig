@@ -113,7 +113,7 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
         .{
             .path = "build.zig",
             .content = try templates.render(arena, templates.buildZig, .{
-                name, @as(templates.Kind, if (api == null) .plain else .api),
+                name, @as(templates.Kind, if (api) |made| made.kind else .plain),
             }),
         },
         .{

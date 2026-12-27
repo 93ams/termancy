@@ -14,6 +14,8 @@ const Case = struct {
     tests: []const u8,
     /// Build it as its user would, too: with `zig build`, through its `build.zig`.
     is_built: bool = false,
+    /// In place of the project's `src/client.zig`; it gets `login_hooks`.
+    client: ?[]const u8 = null,
 };
 
 const cases = [_]Case{
@@ -28,6 +30,13 @@ const cases = [_]Case{
         .name = "kiosk",
         .from = "test/api/kiosk.yaml",
         .tests = "test/api/swagger.zig",
+    },
+    .{
+        .name = "club",
+        .from = "test/api/club.yaml",
+        .tests = "test/api/login.zig",
+        .client = "test/api/login_client.zig",
+        .is_built = true,
     },
     .{
         .name = "depot",
@@ -76,8 +85,16 @@ pub fn addCases(
         // What the generator leaves out of these, which its own tests check.
         _ = init.captureStdErr(.{});
 
+        const source = if (case.client) |client| source: {
+            const copy = b.addWriteFiles();
+            const root = copy.addCopyDirectory(project.path(b, "src"), "src", .{
+                .exclude_extensions = &.{"client.zig"},
+            });
+            _ = copy.addCopyFile(b.path(client), "src/client.zig");
+            break :source root;
+        } else project.path(b, "src");
         const app = b.createModule(.{
-            .root_source_file = project.path(b, "src/main.zig"),
+            .root_source_file = source.path(b, "main.zig"),
             .target = b.graph.host,
             .imports = modules,
         });
@@ -91,6 +108,15 @@ pub fn addCases(
             .imports = modules,
         });
         root.addImport(case.name, app);
+        if (case.client != null) {
+            const hooks = b.createModule(.{
+                .root_source_file = b.path("test/api/login_hooks.zig"),
+                .target = b.graph.host,
+                .imports = modules,
+            });
+            app.addImport("login_hooks", hooks);
+            root.addImport("login_hooks", hooks);
+        }
         const talk = b.addRunArtifact(b.addTest(.{ .root_module = root }));
         talk.setName(b.fmt("e2e: {s}", .{case.tests}));
         step.dependOn(&talk.step);

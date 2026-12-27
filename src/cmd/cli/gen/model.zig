@@ -95,6 +95,8 @@ pub const Model = struct {
     api: operation.Api,
     title: []const u8 = "",
     description: []const u8 = "",
+    /// How users get the token of one of `api.schemes`.
+    login: ?operation.Login = null,
     groups: std.StringArrayHashMapUnmanaged(Group) = .empty,
     group_names: Names = .{},
     defs: std.ArrayList(Def) = .empty,

@@ -123,6 +123,8 @@ pub const Record = struct {
     group: []const u8 = "",
     /// The user's file in `src/`.
     client: []const u8 = client_names[0],
+    /// Where credentials go, for an API whose users log in: a change is not taken unseen.
+    addresses: []const []const u8 = &.{},
     files: manifest.Files = .empty,
 };
 
@@ -161,6 +163,10 @@ pub const Generated = struct {
     client: File,
     /// What the program's root command gets.
     commands: []const []const u8,
+    /// Which modules it takes.
+    kind: templates.Kind,
+    /// Where credentials go that the record did not have there.
+    news: []const []const u8,
 };
 
 fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
@@ -197,6 +203,11 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
     if (flags.list) return list(ctx, dir, record);
     if (ctx.output != .text) return ctx.usageError("--output is for --list", .{});
     const made = try generate(ctx, dir, record);
+    if (made.news.len > 0 and record.addresses.len > 0 and !flags.force) return ctx.fail(
+        "nothing written: the API's description has other addresses for credentials than " ++
+            "before. If it is right that they go to {s}, use --force",
+        .{try std.mem.join(ctx.arena, " and ", made.news)},
+    );
 
     var edited: std.ArrayList(u8) = .empty;
     for (made.files) |file| {
@@ -222,7 +233,7 @@ fn run(ctx: *cli.Context, flags: GenerateFlags) !void {
     );
     if (!(plan.exists(made.client.path) catch true))
         try plan.create(made.client.path, made.client.content);
-    const advice = try wire(ctx, &plan, record.group, made.commands);
+    const advice = try wire(ctx, &plan, record.group, made);
     // Last, so that a run cut short leaves files that it does not call edited.
     for (plan.files.items, 0..) |file, i| if (std.mem.eql(u8, file.path, folder ++ record_name)) {
         plan.files.appendAssumeCapacity(plan.files.orderedRemove(i));
@@ -318,13 +329,13 @@ fn clientName(ctx: *cli.Context, plan: *project.Plan) ![]const u8 {
         "call: see termancy cli generate --help", .{client_names[0]});
 }
 
-/// Plans the edits that make `commands` part of the program, `group` being the one they are
+/// Plans the edits that make `made.commands` part of the program, `group` being the one they are
 /// all in. Returns what is left for the user to do.
 fn wire(
     ctx: *cli.Context,
     plan: *project.Plan,
     group: []const u8,
-    commands: []const []const u8,
+    made: Generated,
 ) ![]const u8 {
     const arena = ctx.arena;
     const main_path = "src/main.zig";
@@ -332,7 +343,7 @@ fn wire(
     var advice: std.ArrayList(u8) = .empty;
     const main_file = try existing(ctx, plan, main_path);
     const main_text = if (main_file) |file| file.content else "";
-    const taken = try collisions(ctx, plan, main_text, commands);
+    const taken = try collisions(ctx, plan, main_text, made.commands);
     if (taken.len > 0) return ctx.fail(
         "nothing written: the program would have two commands of a name:{s}\n" ++
             "Rename the command of your own, or give the API's a group with --group NAME",
@@ -354,9 +365,10 @@ fn wire(
         .unknown => try advice.print(arena, "In " ++ main_path ++ ", give the root command the " ++
             "API's:\n{s}\n", .{mount.advice(place)}),
     }
-    const modules = [_][]const u8{ "cli", "field", "sys" };
+    const all_modules = [_][]const u8{ "cli", "field", "sys", "cfg" };
+    const modules = all_modules[0..if (made.kind == .api_with_login) 4 else 3];
     const build_file = try existing(ctx, plan, "build.zig") orelse return advice.items;
-    switch (try mount.buildZig(arena, build_file.content, &modules)) {
+    switch (try mount.buildZig(arena, build_file.content, modules)) {
         .edited => |text| {
             build_file.content = text;
             build_file.changed = true;
@@ -400,7 +412,10 @@ pub fn hasCommand(plan: *project.Plan, name: []const u8) error{OutOfMemory}!bool
     const file = plan.get(folder ++ "operations.zig") catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else false;
     const all = "\npub const command = cli.command(.{\n    .name = \"";
-    const start = if (std.mem.find(u8, file.content, all) != null) all else "\n    api.group(\"";
+    const own = try std.mem.concat(plan.arena, u8, &.{ "\n    login.", name, ",\n" });
+    const is_group = std.mem.find(u8, file.content, all) != null;
+    if (!is_group and std.mem.find(u8, file.content, own) != null) return true;
+    const start = if (is_group) all else "\n    api.group(\"";
     const line = try std.mem.concat(plan.arena, u8, &.{ start, name, "\"," });
     return std.mem.find(u8, file.content, line) != null;
 }
@@ -440,6 +455,7 @@ fn parseRecord(arena: Allocator, text: []const u8) !Record {
             .include = try texts(arena, root, "include"),
             .exclude = try texts(arena, root, "exclude"),
         },
+        .addresses = try texts(arena, root, "addresses"),
         .files = try manifest.parseFiles(arena, root),
     };
     if (root.table.get("group")) |group| {
@@ -472,6 +488,7 @@ fn renderRecord(arena: Allocator, record: Record) Allocator.Error![]const u8 {
         .{ "proto_paths", record.source.proto_paths },
         .{ "include", record.choice.include },
         .{ "exclude", record.choice.exclude },
+        .{ "addresses", record.addresses },
     }) |all| if (all[1].len > 0) {
         var array: cfg.Array = .empty;
         for (all[1]) |text| try array.append(arena, .{ .string = text });
@@ -573,6 +590,8 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
     }
     if (commands.items.len == 0)
         return ctx.fail("{s}: no operation to write a command for", .{record.source.from});
+    const has_users = if (m.login) |*login| login.hasUsers() else false;
+    if (has_users) try commands.appendSlice(arena, &.{ "login", "logout" });
     if (given.group.len > 0) commands.items = try arena.dupe([]const u8, &.{given.group});
 
     var operations: Io.Writer.Allocating = .init(arena);
@@ -584,10 +603,12 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         .{ .path = "types.zig", .content = types.written() },
         .{ .path = "operation.zig", .content = @embedFile("gen/api/operation.zig") },
         .{ .path = "runtime.zig", .content = @embedFile("gen/api/runtime.zig") },
+        .{ .path = "login.zig", .content = @embedFile("gen/api/login.zig") },
     };
+    record.addresses = try addresses(arena, &m);
     record.files = .empty;
     var files: std.ArrayList(File) = .empty;
-    for (contents) |file| {
+    for (contents[0..if (m.login == null) contents.len - 1 else contents.len]) |file| {
         try record.files.put(arena, file.path, manifest.hash(file.content));
         try files.append(arena, .{
             .path = try std.mem.concat(arena, u8, &.{ folder, file.path }),
@@ -602,10 +623,43 @@ pub fn generate(ctx: *cli.Context, dir: Io.Dir, given: Record) !Generated {
         .files = files.items,
         .client = .{
             .path = try std.mem.concat(arena, u8, &.{ "src/", given.client }),
-            .content = try templates.render(arena, templates.clientZig, .{}),
+            .content = try templates.render(arena, templates.clientZig, .{has_users}),
         },
         .commands = commands.items,
+        .kind = if (m.login == null) .api else .api_with_login,
+        .news = try unknown(arena, record.addresses, given.addresses),
     };
+}
+
+/// Where the secrets and tokens of a login go. The description says so, which is somebody
+/// else's: `report` shows them, and a change of them has to be forced.
+fn addresses(arena: Allocator, m: *const Model) Allocator.Error![]const []const u8 {
+    const login = &(m.login orelse return &.{});
+    var out: std.ArrayList([]const u8) = .empty;
+    const own = [_][]const u8{
+        login.authorize_url, login.token_url,   login.device_url,
+        login.issuer,        login.machine_url, m.api.server,
+    };
+    for (own) |url| try out.appendSlice(arena, try unknown(arena, &.{url}, out.items));
+    for (m.groups.values()) |group| for (group.operations.items) |op| if (op.server) |url|
+        try out.appendSlice(arena, try unknown(arena, &.{url}, out.items));
+    return out.items;
+}
+
+/// Those of `list` that `known` does not have.
+fn unknown(
+    arena: Allocator,
+    list_of: []const []const u8,
+    known: []const []const u8,
+) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (list_of) |one| {
+        const has = one.len == 0 or for (known) |other| {
+            if (std.mem.eql(u8, one, other)) break true;
+        } else false;
+        if (!has) try out.append(arena, one);
+    }
+    return out.items;
 }
 
 fn report(ctx: *cli.Context, m: *const Model) !void {
@@ -618,13 +672,21 @@ fn report(ctx: *cli.Context, m: *const Model) !void {
         count += group.operations.items.len;
         groups += @intFromBool(group.operations.items.len > 0);
     }
-    var others: usize = 0;
-    for (m.entries.items) |entry| others += @intFromBool(!entry.is_chosen);
+    var left: usize = 0;
+    for (m.entries.items) |entry| left += @intFromBool(!entry.is_chosen);
     try ctx.err.print("{d} of {d} operations, in {d} groups", .{
         count, m.entries.items.len, groups,
     });
-    if (others > 0) try ctx.err.print("; {d} not chosen", .{others});
+    if (left > 0) try ctx.err.print("; {d} not chosen", .{left});
     try ctx.err.writeByte('\n');
+    const login = m.login orelse return;
+    try ctx.err.writeAll("credentials go where the description says; see that these are right:\n");
+    for (try addresses(ctx.arena, m)) |url| try ctx.err.print("  {f}\n", .{plainText(url)});
+    if (login.hasUsers()) try ctx.err.print(
+        "login needs this program's client ID, from the service: client_id in src/{s}, or " ++
+            "{s}_CLIENT_ID\n",
+        .{ m.client, m.api.env },
+    );
 }
 
 /// A text of the API's, without what a terminal would obey.
@@ -917,6 +979,55 @@ test "an API beside commands of the user's" {
     try by_hand.expect(0, "", "1 of 1 operations, in 1 groups\n" ++
         "In src/main.zig, give the root command the API's:\n" ++
         "    .subcommands = .{ @import(\"api/operations.zig\").command, ... },\n");
+}
+
+test "where credentials go does not change unseen" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const api =
+        \\openapi: 3.0.0
+        \\servers: [ { url: "https://api.test" } ]
+        \\security: [ { o: [] } ]
+        \\paths: { /pets: { get: { operationId: listPets, tags: [ pets ] } } }
+        \\components: { securitySchemes: { o: { type: oauth2, flows: { authorizationCode: {
+        \\  authorizationUrl: "https://id.test/a", tokenUrl: "https://id.test/t" } } } } }
+        \\
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = api });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "zoo", "--from", "api.yaml" });
+    defer made.deinit();
+    try testing.expectEqualStrings("1 of 1 operations, in 1 groups\n" ++
+        "credentials go where the description says; see that these are right:\n" ++
+        "  https://id.test/a\n  https://id.test/t\n  https://api.test\n" ++
+        "login needs this program's client ID, from the service: client_id in src/client.zig, " ++
+        "or ZOO_CLIENT_ID\n", made.err);
+    const generate_zoo = [_][]const u8{ "cli", "generate", "-C", "zoo" };
+    const same = try termancy(tmp.dir, &generate_zoo);
+    defer same.deinit();
+    try same.expect(0, "", made.err);
+    const added = try termancy(tmp.dir, &.{ "cli", "add", "-C", "zoo", "login" });
+    defer added.deinit();
+    try added.expect(1, "", "termancy: \"login\" is one of the API's commands " ++
+        "(src/api/operations.zig)\n");
+
+    const changes = [_][2][]const u8{
+        .{ "id.test/t", "evil.test/t" }, .{ "api.test", "evil.test" },
+    };
+    for (changes) |change| {
+        const other = try std.mem.replaceOwned(u8, testing.allocator, api, change[0], change[1]);
+        defer testing.allocator.free(other);
+        try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = other });
+        const refused = try termancy(tmp.dir, &generate_zoo);
+        defer refused.deinit();
+        try testing.expectEqual(1, refused.status);
+        try testing.expectEqualStrings("", refused.out);
+        try testing.expect(std.mem.find(u8, refused.err, "https://evil.test") != null);
+        try testing.expect(std.mem.endsWith(u8, refused.err, ", use --force\n"));
+        const forced = try termancy(tmp.dir, &(generate_zoo ++ .{"--force"}));
+        defer forced.deinit();
+        try testing.expectEqual(0, forced.status);
+    }
 }
 
 test "some of the operations" {

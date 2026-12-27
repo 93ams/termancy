@@ -82,6 +82,20 @@ test "fuzz: OpenAPI" {
         ,
         \\{"openapi":"3.0.0","paths":{"/":{"get":{"responses":{}}}}}
         ,
+        \\openapi: 3.2.0
+        \\security: [ { o: [ s ] }, { c: [] } ]
+        \\paths: { /a: { get: {} }, /b: { get: { security: [ { c: [ t ] } ], tags: [ login ] } } }
+        \\components:
+        \\  securitySchemes:
+        \\    o:
+        \\      type: oauth2
+        \\      flows:
+        \\        authorizationCode: { authorizationUrl: "https://a/a", tokenUrl: "https://a/t",
+        \\          scopes: { offline_access: x } }
+        \\        deviceAuthorization: { deviceAuthorizationUrl: "https://a/d", tokenUrl: "https://a/t" }
+        \\        clientCredentials: { tokenUrl: "https://a/m" }
+        \\    c: { type: openIdConnect, openIdConnectUrl: "https://a/.well-known/openid-configuration" }
+        ,
         \\swagger: "2.0"
         \\host: a.b
         \\basePath: /v

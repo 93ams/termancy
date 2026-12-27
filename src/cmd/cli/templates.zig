@@ -39,6 +39,8 @@ pub const Kind = enum {
     plain,
     /// The operations of an API.
     api,
+    /// The same, for an API whose users log in.
+    api_with_login,
 };
 
 /// `build.zig`: the executable `name` from `src/main.zig`, with `cli` and what else its kind
@@ -63,6 +65,7 @@ pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
     const modules: []const []const u8 = switch (kind) {
         .plain => &.{ "cli", "cfg", "field" },
         .api => &.{ "cli", "field", "sys" },
+        .api_with_login => &.{ "cli", "cfg", "field", "sys" },
     };
     for (modules) |module| try w.print(
         "            .{{ .name = \"{s}\", .module = termancy.module(\"{s}\") }},\n",
@@ -238,7 +241,7 @@ pub fn apiMainZig(w: *Writer, name: []const u8) Writer.Error!void {
 }
 
 /// `src/client.zig`: what a project may change of its client. It is the user's.
-pub fn clientZig(w: *Writer) Writer.Error!void {
+pub fn clientZig(w: *Writer, has_login: bool) Writer.Error!void {
     try w.writeAll(
         \\//! The client that the commands in `src/api/` use. This file is yours.
         \\
@@ -252,6 +255,14 @@ pub fn clientZig(w: *Writer) Writer.Error!void {
         \\    _ = ctx;
         \\    client.timeout = .fromSeconds(60);
         \\}
+        \\
+    );
+    if (has_login) try w.writeAll(
+        \\
+        \\/// This program's ID at the service, for `login`: register it there as a public client whose
+        \\/// redirect URI is `http://127.0.0.1/callback`. A `configureLogin` here can set more (see
+        \\/// `src/api/login.zig`).
+        \\pub const client_id = "";
         \\
     );
 }
