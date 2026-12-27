@@ -14,12 +14,13 @@
 //! ```
 //!
 //! The cache holds two files per URL, named by a hash of it: `<hash>.body` and
-//! `<hash>.etag`. Nothing is fetched or cached except when `get` is called.
+//! `<hash>.etag`, which also says which body it is of. Nothing is fetched or cached except when `get` is called.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const download = @import("download.zig");
+const files = @import("../system/files.zig");
 
 pub const Error = error{ FetchFailed, NotFound, TooLarge } || Allocator.Error;
 
@@ -77,12 +78,16 @@ pub fn get(
     limit: usize,
 ) Error!File {
     var names: Names = .of(url);
-    const cached_etag = cache.readFileAlloc(io, names.etag(), gpa, .limited(1024)) catch null;
-    defer if (cached_etag) |e| gpa.free(e);
+    const noted = cache.readFileAlloc(io, names.etag(), gpa, .limited(1024)) catch null;
+    defer if (noted) |e| gpa.free(e);
     const cached = cache.readFileAlloc(io, names.body(), gpa, .limited(limit)) catch null;
     errdefer if (cached) |c| gpa.free(c);
-    // Without a body to fall back on, a conditional request could be answered with nothing.
-    const condition = if (cached != null) cached_etag else null;
+    // Only for the very body the ETag came with: the answer that nothing changed would
+    // otherwise keep one that was cut short, or another program's, for good.
+    const condition: ?[]const u8 = if (cached) |body| blk: {
+        const etag = std.mem.cutPrefix(u8, noted orelse break :blk null, &digestOf(body));
+        break :blk std.mem.cutPrefix(u8, etag orelse break :blk null, " ");
+    } else null;
     const response = fetcher.fetch(gpa, url, condition, limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotFound, error.FetchFailed, error.TooLarge => {
@@ -98,15 +103,27 @@ pub fn get(
         .body => |fresh| {
             defer if (fresh.etag) |e| gpa.free(e);
             if (cached) |c| gpa.free(c);
-            cache.writeFile(io, .{ .sub_path = names.body(), .data = fresh.bytes }) catch {};
-            if (fresh.etag) |etag| {
-                cache.writeFile(io, .{ .sub_path = names.etag(), .data = etag }) catch {};
-            } else {
-                cache.deleteFile(io, names.etag()) catch {};
-            }
+            keep(io, cache, &names, fresh.bytes, fresh.etag) catch |err| {
+                if (err == error.Canceled) io.recancel();
+            };
             return .{ .bytes = fresh.bytes, .from_cache = false };
         },
     }
+}
+
+/// Writes the body, then its digest and the ETag.
+fn keep(io: Io, cache: Io.Dir, names: *Names, body: []const u8, etag: ?[]const u8) !void {
+    try files.writeAtomic(io, cache, names.body(), body, .{});
+    const tag = etag orelse return cache.deleteFile(io, names.etag());
+    var buffer: [1024]u8 = undefined;
+    const note = try std.fmt.bufPrint(&buffer, "{s} {s}", .{ digestOf(body), tag });
+    try files.writeAtomic(io, cache, names.etag(), note, .{});
+}
+
+fn digestOf(body: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
 }
 
 /// The cache's file names for a URL: the first 16 bytes of its SHA-256, in hex.
@@ -264,6 +281,14 @@ test "fetched once, then revalidated with the ETag, then read from the cache off
     try testing.expectEqualStrings("\"v1\"", server.asked_with.?);
     try testing.expect(second.from_cache and !second.stale);
     try testing.expectEqualStrings("a = 1\n", second.bytes);
+
+    // A body that is not the one the ETag came with, as a full disk leaves it.
+    var names: Names = .of(url);
+    try tmp.dir.writeFile(io, .{ .sub_path = names.body(), .data = "a" });
+    const whole = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    defer gpa.free(whole.bytes);
+    try testing.expectEqual(null, server.asked_with);
+    try testing.expectEqualStrings("a = 1\n", whole.bytes);
 
     server.body = "a = 2\n";
     server.etag = "\"v2\"";
