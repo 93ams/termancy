@@ -85,6 +85,36 @@ pub fn findLink(value: []const u8, rel: []const u8) ?[]const u8 {
     return null;
 }
 
+/// What the first challenge of `scheme` in the `WWW-Authenticate` headers says of `name`
+/// (RFC 9110, section 11.6.1), as in `Bearer realm="x", error="invalid_token"`; empty when it
+/// names it without a value.
+pub fn findChallenge(
+    headers: []const http.Header,
+    scheme: []const u8,
+    name: []const u8,
+) ?[]const u8 {
+    for (headers) |h| {
+        if (!std.ascii.eqlIgnoreCase(h.name, "www-authenticate")) continue;
+        var is_asked = false;
+        var parts: Split = .{ .rest = h.value, .separator = ',' };
+        while (parts.next()) |whole| {
+            var part = whole;
+            // A scheme is a word on its own, before the first parameter.
+            const end = std.mem.findAny(u8, part, " \t=") orelse part.len;
+            const after = std.mem.trimStart(u8, part[end..], " \t");
+            if (part.len > 0 and !std.mem.startsWith(u8, after, "=")) {
+                if (is_asked) return null;
+                is_asked = std.ascii.eqlIgnoreCase(part[0..end], scheme);
+                part = after;
+            }
+            const key, const value = pair(part);
+            if (is_asked and std.ascii.eqlIgnoreCase(key, name)) return value;
+        }
+        if (is_asked) return null;
+    }
+    return null;
+}
+
 /// `name=value`, the value without its quotes (escapes in it are left as they are).
 fn pair(part: []const u8) struct { []const u8, []const u8 } {
     const equals = std.mem.findScalar(u8, part, '=') orelse return .{ part, "" };
@@ -229,6 +259,8 @@ pub const Failure = struct {
     /// The whole of what the server sent, for errors with more in them. Not cleared of
     /// secrets, and not in `{f}`.
     body: []const u8 = "",
+    /// The answer's, as the server sent them.
+    headers: []const http.Header = &.{},
 
     /// `GET https://api.test/orders: 422 Unprocessable Entity: name is missing`.
     pub fn format(f: Failure, w: *Io.Writer) Io.Writer.Error!void {
@@ -268,6 +300,7 @@ pub const Failure = struct {
             .request_id = try redact.line(arena, id, secrets, 100),
             .retry_after = r.retryDelay(now),
             .body = r.body,
+            .headers = r.headers,
         };
     }
 
@@ -276,6 +309,12 @@ pub const Failure = struct {
         for ([_]*[]const u8{
             &copy.url, &copy.message, &copy.code, &copy.request_id, &copy.body,
         }) |text| text.* = try arena.dupe(u8, text.*);
+        const headers = try arena.alloc(http.Header, f.headers.len);
+        for (headers, f.headers) |*to, from| to.* = .{
+            .name = try arena.dupe(u8, from.name),
+            .value = try arena.dupe(u8, from.value),
+        };
+        copy.headers = headers;
         return copy;
     }
 };
@@ -506,4 +545,24 @@ test "a failure reads as one line, without the query or a secret" {
     }, &.{"sk-1"}, at(0));
     try testing.expectFmt("POST https://api.test/orders: 429 Too Many Requests: " ++
         "key [REDACTED] is busy (again in 1m30s) [r-1]", "{f}", .{failure});
+}
+
+test findChallenge {
+    const headers = [_]http.Header{
+        .{ .name = "server", .value = "Bearer scope=no" },
+        .{ .name = "WWW-Authenticate", .value = "Negotiate, Basic realm=\"a, Bearer scope=x\"" },
+        .{ .name = "www-authenticate", .value = "Digest scope=d, bearer  Scope = \"a b\" ," ++
+            "resource_metadata=\"https://a/?b=c,d\", error=insufficient_scope, Other scope=e" },
+        .{ .name = "www-authenticate", .value = "Bearer scope=late, x=y" },
+    };
+    for ([_][2][]const u8{
+        .{ "scope", "a b" },
+        .{ "resource_metadata", "https://a/?b=c,d" },
+        .{ "error", "insufficient_scope" },
+    }) |case| try testing.expectEqualStrings(case[1], findChallenge(&headers, "Bearer", case[0]).?);
+    try testing.expectEqual(null, findChallenge(&headers, "Bearer", "x"));
+    const realm = findChallenge(&headers, "Basic", "realm").?;
+    try testing.expectEqualStrings("a, Bearer scope=x", realm);
+    try testing.expectEqual(null, findChallenge(&headers, "Negotiate", "realm"));
+    try testing.expectEqual(null, findChallenge(&headers, "DPoP", "scope"));
 }

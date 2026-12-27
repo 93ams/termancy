@@ -43,7 +43,7 @@ const withTimeout = @import("../distribution/download.zig").withTimeout;
 const redact = @import("../http/redact.zig");
 const sse = @import("../http/sse.zig");
 const HttpClient = @import("../http/Client.zig");
-const HttpFailure = @import("../http/Response.zig").Failure;
+const Response = @import("../http/Response.zig");
 const Server = @import("Server.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -120,6 +120,78 @@ pub const Options = struct {
     stderr: enum { ignore, inherit } = .ignore,
     /// Told why `start` or `connect` failed, as `failure` has it, when the server said.
     why: ?*Io.Writer = null,
+    /// Who logs in to the server of `connect`, when it asks for that: `sys.mcp.login`.
+    auth: ?Authorizer = null,
+    /// Who answers what a server asks in return. Without one it is told of no such thing, and
+    /// refused.
+    handler: ?Handler = null,
+};
+
+/// Where the access tokens for one server come from.
+pub const Authorizer = struct {
+    context: *anyopaque,
+    /// The server's: they go to no other.
+    url: []const u8,
+    /// The token to send, in `arena`; null for none.
+    token: *const fn (context: *anyopaque, arena: Allocator) anyerror!?[]const u8,
+    /// The server refused a request, and so did not do it: whether to send it again, with what
+    /// `token` returns now. Outside the time a call may take. Several calls may ask at once.
+    refused: *const fn (context: *anyopaque, arena: Allocator, refusal: Refusal) anyerror!bool,
+
+    pub const Refusal = struct {
+        /// 401 or 403.
+        status: std.http.Status,
+        /// Of the answer: `WWW-Authenticate` says why.
+        headers: []const Header,
+        /// What was sent.
+        token: ?[]const u8,
+        /// How often this request was refused before.
+        attempt: u8,
+    };
+};
+
+/// Answers requests of the server's, which it makes while one of a call is under way.
+pub const Handler = struct {
+    context: ?*anyopaque = null,
+    /// `elicitation/create`: a question to the user.
+    elicitation: bool = false,
+    /// `sampling/createMessage`: one to a model.
+    sampling: bool = false,
+    /// `roots/list`: the directories it may work in.
+    roots: bool = false,
+    /// The result of `method`, one of those, in `arena`; null to refuse. `params` are the
+    /// server's words: show the user who asks, and what they agree to. It may be called for
+    /// several calls at once, and what it takes counts for a call's `timeout` before 2026-07-28.
+    answer: *const fn (
+        context: ?*anyopaque,
+        arena: Allocator,
+        method: []const u8,
+        params: Value,
+    ) anyerror!?Value,
+
+    fn takes(h: Handler, method: []const u8) bool {
+        return (h.elicitation and std.mem.eql(u8, method, "elicitation/create")) or
+            (h.sampling and std.mem.eql(u8, method, "sampling/createMessage")) or
+            (h.roots and std.mem.eql(u8, method, "roots/list"));
+    }
+};
+
+/// What this client offers, as the protocol writes it.
+const Capabilities = struct {
+    const Offered = struct {};
+    elicitation: ?Offered,
+    sampling: ?Offered,
+    roots: ?Offered,
+
+    fn of(options: *const Options) Capabilities {
+        const h = options.handler orelse
+            return .{ .elicitation = null, .sampling = null, .roots = null };
+        return .{
+            .elicitation = if (h.elicitation) .{} else null,
+            .sampling = if (h.sampling) .{} else null,
+            .roots = if (h.roots) .{} else null,
+        };
+    }
 };
 
 pub const Info = struct {
@@ -155,8 +227,11 @@ pub const Error = error{
     InvalidResponse,
     /// None that both speak.
     UnsupportedVersion,
-    /// The tool wants to ask something first, which this client does not support.
+    /// The server wants to ask something first, which there is no `Options.handler` for, or
+    /// goes on asking.
     InputRequired,
+    /// `Options.auth` is for another server.
+    WrongServer,
 };
 
 /// Pointers, as reading the tag may copy what is beside it, and other tasks write there.
@@ -237,6 +312,7 @@ pub fn start(
 /// which credentials, which it sends to that server only, and never over plain http except to
 /// this machine. Its `timeout`, `retry`, and `max_size` are this client's.
 pub fn connect(gpa: Allocator, api: HttpClient, options: Options) anyerror!*Client {
+    if (options.auth) |auth| if (!std.mem.eql(u8, auth.url, api.base_url)) return error.WrongServer;
     const c = create: {
         const c = try gpa.create(Client);
         errdefer gpa.destroy(c);
@@ -265,8 +341,8 @@ fn init(gpa: Allocator, io: Io, link: Link, options: Options) Client {
     };
 }
 
-/// Ends the session; no call may be under way. A child's standard input is closed; when it has not ended two seconds
-/// later, it is stopped with whatever it started.
+/// Ends the session; no call may be under way. A child's standard input is closed; when it has
+/// not ended two seconds later, it is stopped with whatever it started.
 pub fn close(c: *Client) void {
     const io = c.io;
     var canceled = false;
@@ -280,8 +356,11 @@ pub fn close(c: *Client) void {
                 canceled = err == error.Canceled;
             };
             child.tree.stop(c.io);
-            for ([_]*std.ArrayList(u8){ &child.line, &child.queue, &child.sending }) |list|
-                list.deinit(c.gpa);
+            for ([_]*std.ArrayList(u8){
+                &child.line,
+                &child.queue,
+                &child.sending,
+            }) |list| list.deinit(c.gpa);
             c.gpa.destroy(child);
         },
         .http => |api| {
@@ -480,12 +559,23 @@ pub fn call(
     arguments: anytype,
     options: CallOptions,
 ) anyerror!Result {
+    return c.callText(arena, name, try argumentsText(arena, arguments), options);
+}
+
+fn argumentsText(arena: Allocator, arguments: anytype) Allocator.Error![]const u8 {
     // To std `.{}` is a tuple, and so an array.
-    const none = @TypeOf(arguments) == @TypeOf(.{});
-    const text = if (none) "{}" else try Stringify.valueAlloc(arena, arguments, .{
-        .emit_null_optional_fields = false,
-    });
-    return c.callText(arena, name, text, options);
+    if (@TypeOf(arguments) == @TypeOf(.{})) return "{}";
+    return Stringify.valueAlloc(arena, arguments, .{ .emit_null_optional_fields = false });
+}
+
+fn parseArguments(
+    arena: Allocator,
+    text: []const u8,
+) error{ OutOfMemory, InvalidArguments }!Value {
+    const how: std.json.ParseOptions = .{ .parse_numbers = false };
+    const value = std.json.parseFromSliceLeaky(Value, arena, text, how) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidArguments;
+    return if (value == .object) value else error.InvalidArguments;
 }
 
 /// `call` with the arguments as JSON text.
@@ -496,11 +586,7 @@ pub fn callText(
     arguments: []const u8,
     options: CallOptions,
 ) anyerror!Result {
-    const value = std.json.parseFromSliceLeaky(Value, arena, arguments, .{
-        .parse_numbers = false,
-    }) catch |err| return if (err == error.OutOfMemory) err else error.InvalidArguments;
-    if (value != .object) return error.InvalidArguments;
-    const params = .{ .name = name, .arguments = value };
+    const params = .{ .name = name, .arguments = try parseArguments(arena, arguments) };
     const failure = options.failure orelse &c.failure;
     const got = c.request(arena, "tools/call", params, options) catch |err| again: {
         // The server wants headers that it did not have when the tools were listed, or they
@@ -579,6 +665,82 @@ pub fn read(c: *Client, arena: Allocator, uri: []const u8) anyerror![]const Cont
         });
     }
     return list.items;
+}
+
+/// A text the server has for a model, with blanks to fill in.
+pub const Prompt = struct {
+    name: []const u8,
+    title: []const u8 = "",
+    description: []const u8 = "",
+    arguments: []const Argument = &.{},
+
+    pub const Argument = struct {
+        name: []const u8,
+        description: []const u8 = "",
+        required: bool = false,
+    };
+};
+
+/// The prompts the server has, all pages of them.
+pub fn prompts(c: *Client, arena: Allocator) anyerror![]const Prompt {
+    var list: std.ArrayList(Prompt) = .empty;
+    var pages: Pages = .{
+        .client = c,
+        .method = "prompts/list",
+        .key = "prompts",
+        .failure = &c.failure,
+    };
+    while (try pages.next(arena)) |items| for (items) |item| {
+        const p = object(item) orelse continue;
+        const name = string(p.get("name")) orelse continue;
+        var arguments: std.ArrayList(Prompt.Argument) = .empty;
+        const given = p.get("arguments") orelse Value.null;
+        if (given == .array) for (given.array.items) |one| {
+            const a = object(one) orelse continue;
+            try arguments.append(arena, .{
+                .name = string(a.get("name")) orelse continue,
+                .description = string(a.get("description")) orelse "",
+                .required = boolean(a.get("required")) orelse false,
+            });
+        };
+        try list.append(arena, .{
+            .name = name,
+            .title = string(p.get("title")) orelse "",
+            .description = string(p.get("description")) orelse "",
+            .arguments = arguments.items,
+        });
+    };
+    return list.items;
+}
+
+/// One message of a prompt, for a model. `content` is a block, as in `Result.content`.
+pub const Message = struct { role: []const u8, content: Value };
+
+/// The prompt `name`, filled in with `arguments`: a struct of strings, whose null fields are
+/// left out.
+pub fn prompt(
+    c: *Client,
+    arena: Allocator,
+    name: []const u8,
+    arguments: anytype,
+    options: CallOptions,
+) anyerror![]const Message {
+    const text = try argumentsText(arena, arguments);
+    const got = try c.request(arena, "prompts/get", .{
+        .name = name,
+        .arguments = try parseArguments(arena, text),
+    }, options);
+    const items = got.get("messages") orelse return error.InvalidResponse;
+    if (items != .array) return error.InvalidResponse;
+    const list = try arena.alloc(Message, items.array.items.len);
+    for (list, items.array.items) |*one, item| {
+        const message = object(item) orelse return error.InvalidResponse;
+        one.* = .{
+            .role = string(message.get("role")) orelse return error.InvalidResponse,
+            .content = message.get("content") orelse return error.InvalidResponse,
+        };
+    }
+    return list;
 }
 
 /// `text`, which came from a server, for `{f}`: without what a terminal would obey.
@@ -743,7 +905,7 @@ fn initialize(c: *Client, late: ?u64, failure: *?Failure) anyerror!void {
     };
     const found = try c.exchange(arena, "initialize", .{
         .protocolVersion = legacy[0],
-        .capabilities = struct {}{},
+        .capabilities = Capabilities.of(&c.options),
         .clientInfo = .{ .name = c.options.name, .version = c.options.version },
     }, &w);
     if (w.id == late) return c.discovered(found, failure);
@@ -753,7 +915,7 @@ fn initialize(c: *Client, late: ?u64, failure: *?Failure) anyerror!void {
     } else return error.UnsupportedVersion;
     c.introduce(found.get("serverInfo"), found);
     failure.* = null;
-    try c.notify("notifications/initialized", struct {}{}, w.session);
+    try c.notify("notifications/initialized", struct {}{}, w.session, w.token);
     c.use(w.session);
 }
 
@@ -784,26 +946,58 @@ fn requestSized(
         .progress = options.progress,
         .failure = options.failure orelse &c.failure,
     };
-    const found = c.exchange(arena, method, params, &w) catch |err| again: {
-        // The server has forgotten the session, and so has not done anything.
-        if (err != error.HttpStatus or w.status != .not_found or w.session.id == null) return err;
-        {
-            try c.renewing.lock(c.io);
-            defer c.renewing.unlock(c.io);
-            // Unless another call has opened one meanwhile.
-            if (std.meta.eql((try c.current()).id, w.session.id))
-                try c.initialize(null, w.failure);
-        }
-        w.session = try c.current();
-        break :again try c.exchange(arena, method, params, &w);
-    };
-    size.* += w.size;
-    // Absent before 2026-07-28.
-    if (string(found.get("resultType"))) |kind| if (!std.mem.eql(u8, kind, "complete")) {
-        const message = "the server wants more input, which this client cannot give";
-        return fail(w.failure, arena, error.InputRequired, message);
-    };
-    return found;
+    var questions: usize = 0;
+    while (true) : (questions += 1) {
+        const found = c.exchange(arena, method, params, &w) catch |err| again: {
+            // The server has forgotten the session, and so has not done anything.
+            if (err != error.HttpStatus or w.status != .not_found or w.session.id == null)
+                return err;
+            {
+                try c.renewing.lock(c.io);
+                defer c.renewing.unlock(c.io);
+                // Unless another call has opened one meanwhile.
+                if (std.meta.eql((try c.current()).id, w.session.id))
+                    try c.initialize(null, w.failure);
+            }
+            w.session = try c.current();
+            break :again try c.exchange(arena, method, params, &w);
+        };
+        size.* += w.size;
+        // Absent before 2026-07-28.
+        const kind = string(found.get("resultType")) orelse return found;
+        if (std.mem.eql(u8, kind, "complete")) return found;
+        // As often as a server may ask for one call.
+        const more = if (questions < 20 and std.mem.eql(u8, kind, "input_required"))
+            try c.moreInput(arena, found)
+        else
+            null;
+        w.input = more orelse {
+            const message = "the server wants more input, which this client cannot give";
+            return fail(w.failure, arena, error.InputRequired, message);
+        };
+    }
+}
+
+/// What a request is sent again with, once its result asked for it.
+const Input = struct { responses: ?Value, state: ?[]const u8 };
+
+/// Null when that is not to be had.
+fn moreInput(c: *Client, arena: Allocator, found: std.json.ObjectMap) anyerror!?Input {
+    const h = c.options.handler orelse return null;
+    const state = string(found.get("requestState"));
+    const asked = object(found.get("inputRequests")) orelse
+        return if (state == null) null else .{ .responses = null, .state = state };
+    var responses: std.json.ObjectMap = .empty;
+    var it = asked.iterator();
+    while (it.next()) |entry| {
+        const one = object(entry.value_ptr.*) orelse return null;
+        const method = string(one.get("method")) orelse return null;
+        if (!h.takes(method)) return null;
+        const params = one.get("params") orelse Value.null;
+        const answer = try h.answer(h.context, arena, method, params) orelse return null;
+        try responses.put(arena, entry.key_ptr.*, answer);
+    }
+    return .{ .responses = .{ .object = responses }, .state = state };
 }
 
 /// One request, in the task that waits for its answer, and what became of it.
@@ -812,6 +1006,7 @@ const Waiting = struct {
     timeout: ?Io.Duration,
     progress: ?Progress = null,
     failure: *?Failure,
+    input: ?Input = null,
     /// The answer to another one that would do, if it is a result.
     late: ?u64 = null,
     /// Its own, or `late` once that is what was answered.
@@ -820,14 +1015,45 @@ const Waiting = struct {
     size: usize = 0,
     /// Of an answer over HTTP that was not a success.
     status: ?std.http.Status = null,
+    headers: []const Header = &.{},
+    /// From `Options.auth`.
+    token: ?[]const u8 = null,
     /// In `Link.Child.waiting`, whose mutex guards both.
     node: std.DoublyLinkedList.Node = .{},
     /// The lines about it that others read.
     inbox: std.ArrayList(u8) = .empty,
 };
 
-/// Sends a request and waits for its answer, within its time.
+/// Sends a request and waits for its answer, within its time; again, if the server refused it
+/// for want of a login, and there is one now.
 fn exchange(
+    c: *Client,
+    arena: Allocator,
+    method: []const u8,
+    params: anytype,
+    w: *Waiting,
+) anyerror!std.json.ObjectMap {
+    const auth = c.options.auth orelse return c.exchangeOnce(arena, method, params, w);
+    var attempt: u8 = 0;
+    while (true) : (attempt += 1) {
+        w.token = try auth.token(auth.context, arena);
+        return c.exchangeOnce(arena, method, params, w) catch |err| {
+            if (err != error.HttpStatus or attempt == 3) return err;
+            const status = w.status orelse return err;
+            if (status != .unauthorized and status != .forbidden) return err;
+            const again = try auth.refused(auth.context, arena, .{
+                .status = status,
+                .headers = w.headers,
+                .token = w.token,
+                .attempt = attempt,
+            });
+            if (again) continue;
+            return err;
+        };
+    }
+}
+
+fn exchangeOnce(
     c: *Client,
     arena: Allocator,
     method: []const u8,
@@ -898,12 +1124,18 @@ fn transfer(
 /// the connection that was closed says it.
 fn giveUp(c: *Client, w: *const Waiting) void {
     if (c.link == .http and w.session.isModern()) return;
-    c.notify("notifications/cancelled", .{ .requestId = w.id }, w.session) catch |err|
+    c.notify("notifications/cancelled", .{ .requestId = w.id }, w.session, w.token) catch |err|
         if (err == error.Canceled) c.io.recancel();
 }
 
 /// Sends a notification, for which the server gets a few seconds.
-fn notify(c: *Client, method: []const u8, params: anytype, session: Session) anyerror!void {
+fn notify(
+    c: *Client,
+    method: []const u8,
+    params: anytype,
+    session: Session,
+    token: ?[]const u8,
+) anyerror!void {
     var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -913,7 +1145,7 @@ fn notify(c: *Client, method: []const u8, params: anytype, session: Session) any
     else
         &.{};
     const limit: Io.Duration = .fromSeconds(5);
-    return withTimeout(c.io, limit, sendOnly, .{ c, arena, line, headers }, {}, noDiscard);
+    return withTimeout(c.io, limit, sendOnly, .{ c, arena, line, headers, token }, {}, noDiscard);
 }
 
 fn sendOnly(
@@ -921,12 +1153,14 @@ fn sendOnly(
     arena: Allocator,
     line: []const u8,
     headers: []const Header,
+    token: ?[]const u8,
 ) anyerror!void {
     switch (c.link) {
         .child => |child| return c.write(child, line),
         .http => {
             // Its answer says nothing.
-            const stream = c.openHttp(arena, .{ .method = .POST, .headers = headers }, line) catch |err|
+            const how: How = .{ .method = .POST, .headers = headers, .token = token };
+            const stream = c.openHttp(arena, how, line) catch |err|
                 return if (err == error.HttpStatus) {} else err;
             stream.close();
         },
@@ -956,7 +1190,7 @@ fn writeMessage(
     session: Session,
     waiting: ?*const Waiting,
 ) Io.Writer.Error!void {
-    var json: Stringify = .{ .writer = w, .options = .{} };
+    var json: Stringify = .{ .writer = w, .options = .{ .emit_null_optional_fields = false } };
     try json.beginObject();
     try json.objectField("jsonrpc");
     try json.write("2.0");
@@ -976,6 +1210,16 @@ fn writeMessage(
             try json.write(value);
         }
     }
+    if (waiting) |request_| if (request_.input) |input| {
+        if (input.responses) |responses| {
+            try json.objectField("inputResponses");
+            try json.write(responses);
+        }
+        if (input.state) |state| {
+            try json.objectField("requestState");
+            try json.write(state);
+        }
+    };
     const token = if (waiting) |request_| request_.progress != null else false;
     if (token or session.isModern()) {
         try json.objectField("_meta");
@@ -990,7 +1234,7 @@ fn writeMessage(
             try json.objectField(field.client);
             try json.write(.{ .name = c.options.name, .version = c.options.version });
             try json.objectField(field.capabilities);
-            try json.write(struct {}{});
+            try json.write(Capabilities.of(&c.options));
         }
         try json.endObject();
     }
@@ -1003,8 +1247,8 @@ fn writeMessage(
 const Taken = union(enum) {
     /// Its answer, in the arena.
     answer: Value,
-    /// A request of the server's: what to send back, in `apart`.
-    reply: []const u8,
+    /// A request of the server's, in `apart`.
+    request: struct { id: Value, method: []const u8, params: Value },
     /// About another request.
     other: struct { id: u64, is_answer: bool },
     nothing,
@@ -1031,7 +1275,11 @@ fn take(
     const id = message.get("id");
     if (string(message.get("method"))) |method| {
         if (id) |theirs| if (theirs == .string or theirs == .number_string) return .{
-            .reply = try replyTo(apart.allocator(), theirs, method),
+            .request = .{
+                .id = theirs,
+                .method = method,
+                .params = message.get("params") orelse .null,
+            },
         };
         if (!std.mem.eql(u8, method, "notifications/progress")) return .nothing;
         const params = object(message.get("params")) orelse return .nothing;
@@ -1054,20 +1302,31 @@ fn take(
     };
 }
 
-/// This client offers nothing, so a ping is all it can be asked.
-fn replyTo(arena: Allocator, id: Value, method: []const u8) Allocator.Error![]const u8 {
-    const text = if (std.mem.eql(u8, method, "ping"))
-        try Stringify.valueAlloc(arena, .{
-            .jsonrpc = "2.0",
-            .id = id,
-            .result = struct {}{},
-        }, .{})
-    else
-        try Stringify.valueAlloc(arena, .{
-            .jsonrpc = "2.0",
-            .id = id,
-            .@"error" = .{ .code = -32601, .message = "Method not found" },
-        }, .{});
+/// What to send back for a request of the server's, in `arena`.
+fn replyTo(
+    c: *Client,
+    arena: Allocator,
+    asked: @FieldType(Taken, "request"),
+) anyerror![]const u8 {
+    const is_ping = std.mem.eql(u8, asked.method, "ping");
+    const result: ?Value = if (is_ping) .{ .object = .empty } else answer: {
+        const h = c.options.handler orelse break :answer null;
+        if (!h.takes(asked.method)) break :answer null;
+        break :answer h.answer(h.context, arena, asked.method, asked.params) catch |err| {
+            if (err == error.OutOfMemory or err == error.Canceled) return err;
+            // The server hears that there is no answer, and the call goes on.
+            break :answer null;
+        };
+    };
+    const text = if (result) |value| try Stringify.valueAlloc(arena, .{
+        .jsonrpc = "2.0",
+        .id = asked.id,
+        .result = value,
+    }, .{}) else try Stringify.valueAlloc(arena, .{
+        .jsonrpc = "2.0",
+        .id = asked.id,
+        .@"error" = .{ .code = -32601, .message = "Method not found" },
+    }, .{});
     return std.mem.concat(arena, u8, &.{ text, "\n" });
 }
 
@@ -1164,7 +1423,7 @@ fn overPipes(
     };
     while (true) {
         const taken = try c.receive(arena, apart, child, w);
-        if (taken != .answer and taken != .reply) continue;
+        if (taken != .answer and taken != .request) continue;
         if (writing) |*future| {
             const result = future.await(io);
             writing = null;
@@ -1172,7 +1431,7 @@ fn overPipes(
         }
         switch (taken) {
             .answer => |answer| return answer,
-            .reply => |reply| try c.write(child, reply),
+            .request => |asked| try c.write(child, try c.replyTo(apart.allocator(), asked)),
             else => unreachable,
         }
     }
@@ -1264,16 +1523,20 @@ fn nextLine(gpa: Allocator, child: *Link.Child, max: usize) anyerror![]const u8 
 
 // -- HTTP ---------------------------------------------------------------------------------
 
+const How = struct {
+    method: std.http.Method,
+    headers: []const Header,
+    /// Beside what `connect` was given.
+    token: ?[]const u8,
+    failure: ?*?Response.Failure = null,
+};
+
 /// Sends `body`, if any, to the server, by a client of its own, as there may be other calls.
 /// Fails with error.HttpStatus and the reason in `failure`, unless the answer is a success.
 fn openHttp(
     c: *Client,
     arena: Allocator,
-    how: struct {
-        method: std.http.Method,
-        headers: []const Header,
-        failure: ?*?HttpFailure = null,
-    },
+    how: How,
     body: ?[]const u8,
 ) anyerror!*HttpClient.Stream {
     const shared = c.link.http;
@@ -1286,6 +1549,9 @@ fn openHttp(
         c.mutex.unlock(c.io);
         if (how.failure) |failure| failure.* = api.failure;
     }
+    if (how.token) |token| api.auth = try std.mem.concat(arena, HttpClient.Auth, &.{
+        api.auth, &.{.{ .token = token }},
+    });
     return api.open(arena, .{
         .method = how.method,
         .path = api.base_url,
@@ -1306,14 +1572,16 @@ fn overHttp(
     headers: []const Header,
     w: *Waiting,
 ) anyerror!Value {
-    var refusal: ?HttpFailure = null;
+    var refusal: ?Response.Failure = null;
     var stream = c.openHttp(arena, .{
         .method = .POST,
         .headers = headers,
+        .token = w.token,
         .failure = &refusal,
     }, line) catch |err| {
         const failure = refusal orelse return err;
         w.status = failure.status;
+        w.headers = failure.headers;
         if (failure.body.len > 0) switch (try take(arena, apart, failure.body, w)) {
             .answer => |answer| return answer,
             else => {},
@@ -1367,13 +1635,13 @@ fn overHttp(
                 .nanoseconds = @max(wait.nanoseconds, 100 * std.time.ns_per_ms),
             }, .awake);
             parser.reconnected();
-            stream = c.openHttp(arena, .{ .method = .GET, .headers = try std.mem.concat(
-                arena,
-                Header,
-                &.{ try commonHeaders(arena, w.session), &.{
-                    .{ .name = "last-event-id", .value = parser.lastId() },
-                } },
-            ) }, null) catch |err| switch (err) {
+            const last: Header = .{ .name = "last-event-id", .value = parser.lastId() };
+            const common = try commonHeaders(arena, w.session);
+            stream = c.openHttp(arena, .{
+                .method = .GET,
+                .headers = try std.mem.concat(arena, Header, &.{ common, &.{last} }),
+                .token = w.token,
+            }, null) catch |err| switch (err) {
                 error.RequestFailed => continue,
                 error.HttpStatus, error.InvalidRequest => return error.Closed,
                 else => return err,
@@ -1409,9 +1677,14 @@ fn readEvents(
         var rest: []const u8 = buffered;
         while (try parser.next(&rest)) |event| switch (try take(arena, apart, event.data, w)) {
             .answer => |answer| return answer,
-            .reply => |reply| {
+            .request => |asked| {
                 const own = apart.allocator();
-                try c.sendOnly(own, reply, try commonHeaders(own, w.session));
+                const reply = try c.replyTo(own, asked);
+                const headers = try commonHeaders(own, w.session);
+                const how: How = .{ .method = .POST, .headers = headers, .token = w.token };
+                const sent = c.openHttp(own, how, reply) catch |err|
+                    if (err == error.HttpStatus) continue else return err;
+                sent.close();
             },
             .other, .nothing => {},
         };
@@ -1452,7 +1725,7 @@ fn httpHeaders(
         null;
     if (name) |text|
         try list.append(arena, .{ .name = "mcp-name", .value = try encodeHeader(arena, text) });
-    if (!@hasField(P, "arguments")) return list.items;
+    if (!@hasField(P, "arguments") or !std.mem.eql(u8, method, "tools/call")) return list.items;
     try c.mutex.lock(c.io);
     defer c.mutex.unlock(c.io);
     for (c.headers.get(params.name) orelse &.{}) |one| {
@@ -1715,7 +1988,7 @@ const crowd_server =
     \\done
     \\for one in $all; do
     \\    id=${one%:*}
-    \\    say '{"method":"notifications/progress","params":{"progressToken":'$id',"progress":'$id'}}'
+    \\    say '{"params":{"progressToken":'$id',"progress":1},"method":"notifications/progress"}'
     \\done
     \\read -r line
     \\[ "$(field "$line" requestId)" = "$stuck" ] || exit 1
@@ -2172,6 +2445,155 @@ test "over HTTP: a stream that breaks off is taken up again, and the call not re
         const canceled = try std.fmt.allocPrint(arena, "{{\"requestId\":{s}}}", .{id});
         try f.expectSeen(1, canceled);
     }
+}
+
+/// Gives out one token after another, and says yes to whoever asks for one.
+const TestAuth = struct {
+    serial: u8 = 0,
+    seen: []const u8 = "",
+
+    fn authorizer(a: *TestAuth, url: []const u8) Authorizer {
+        return .{ .context = a, .url = url, .token = token, .refused = refused };
+    }
+
+    fn token(context: *anyopaque, arena: Allocator) anyerror!?[]const u8 {
+        const a: *TestAuth = @ptrCast(@alignCast(context));
+        if (a.serial == 0) return null;
+        return try std.fmt.allocPrint(arena, "token-{d}", .{a.serial});
+    }
+
+    fn refused(context: *anyopaque, arena: Allocator, refusal: Authorizer.Refusal) anyerror!bool {
+        const a: *TestAuth = @ptrCast(@alignCast(context));
+        a.seen = try std.fmt.allocPrint(arena, "{s}{d} {s} {s} {d};", .{
+            a.seen,
+            @backingInt(refusal.status),
+            refusal.token orelse "none",
+            Response.findChallenge(refusal.headers, "bearer", "scope") orelse "-",
+            refusal.attempt,
+        });
+        a.serial += 1;
+        return true;
+    }
+};
+
+test "over HTTP: a login the server asks for, and more of one, but not for ever" {
+    const refusal: TestServer.Scripted = .{
+        .status = 401,
+        .headers = "www-authenticate: Bearer scope=\"a\"\r\n",
+    };
+    var f: HttpFixture = undefined;
+    var api = try f.start(&.{
+        refusal,
+        .{ .body = comptime discoveredAs("2") },
+        .{ .status = 403, .headers = "www-authenticate: Bearer scope=b\r\n" },
+        .{ .body = "{\"id\":4,\"result\":{}}" },
+        refusal,
+        refusal,
+        refusal,
+        refusal,
+    });
+    defer f.stop();
+    const arena = f.arena.allocator();
+    api.auth = &.{};
+    var auth: TestAuth = .{};
+    const options: Options = .{ .auth = auth.authorizer(api.base_url) };
+    const c = try connect(testing.allocator, api, options);
+    defer c.close();
+    _ = try c.call(arena, "t", .{}, .{});
+    try testing.expectEqualStrings("401 none a 0;403 token-1 b 0;", auth.seen);
+    try f.expectSeen(2, "authorization: Bearer token-1\r\n");
+    try f.expectSeen(1, "authorization: Bearer token-2\r\n");
+    try testing.expectError(error.HttpStatus, c.call(arena, "t", .{}, .{}));
+    try testing.expectEqual(5, auth.serial);
+    try testing.expectError(error.WrongServer, connect(testing.allocator, api, .{
+        .auth = auth.authorizer("https://other.example/mcp"),
+    }));
+}
+
+/// Says "blue" to every question, and that there are no roots.
+fn sayBlue(_: ?*anyopaque, arena: Allocator, method: []const u8, params: Value) anyerror!?Value {
+    if (std.mem.eql(u8, method, "roots/list")) return error.NoRoots;
+    try testing.expectEqualStrings("Which?", string(params.object.get("message")).?);
+    return try std.json.parseFromSliceLeaky(Value, arena,
+        \\{"action":"accept","content":{"color":"blue"}}
+    , .{});
+}
+const blue: Handler = .{ .elicitation = true, .roots = true, .answer = sayBlue };
+
+test "what a server asks on the way is answered by the app" {
+    const ask = "{\"resultType\":\"input_required\",\"requestState\":\"s1\"," ++
+        "\"inputRequests\":{\"q\":{\"method\":\"elicitation/create\"," ++
+        "\"params\":{\"message\":\"Which?\"}}}}";
+    var f: HttpFixture = undefined;
+    const api = try f.start(&.{
+        .{ .body = comptime discoveredAs("1") },
+        .{ .body = "{\"id\":2,\"result\":" ++ ask ++ "}" },
+        .{ .body = "{\"id\":3,\"result\":{\"resultType\":\"input_required\"," ++
+            "\"requestState\":\"s2\"}}" },
+        .{ .body = "{\"id\":4,\"result\":{\"resultType\":\"complete\"}}" },
+        .{ .body = "{\"id\":5,\"result\":{\"resultType\":\"input_required\"," ++
+            "\"inputRequests\":{\"q\":{\"method\":\"sampling/createMessage\"}}}}" },
+    });
+    defer f.stop();
+    const arena = f.arena.allocator();
+    {
+        const c = try connect(testing.allocator, api, .{ .handler = blue });
+        defer c.close();
+        _ = try c.call(arena, "t", .{}, .{});
+        try f.expectSeen(1, "\"inputResponses\":{\"q\":{\"action\":\"accept\"," ++
+            "\"content\":{\"color\":\"blue\"}}},\"requestState\":\"s1\"");
+        try f.expectSeen(1, "\"arguments\":{},\"requestState\":\"s2\"");
+        // One that this client did not offer.
+        try testing.expectError(error.InputRequired, c.call(arena, "t", .{}, .{}));
+        try f.expectSeen(5, "clientCapabilities\":{\"elicitation\":{},\"roots\":{}}");
+    }
+    // Before 2026-07-28, as requests of the server's.
+    const c = try startScript(
+        \\say() { printf '%s\n' "$1"; }
+        \\read -r line; say '{"id":1,"error":{}}'
+        \\read -r line; say '{"id":2,"result":{"protocolVersion":"2025-06-18"}}'
+        \\case "$line" in *'"capabilities":{"elicitation":{},"roots":{}}'*) ;; *) exit ;; esac
+        \\read -r line; read -r line
+        \\say '{"id":"a","method":"elicitation/create","params":{"message":"Which?"}}'
+        \\read -r one
+        \\say '{"id":"b","method":"roots/list"}'
+        \\read -r two
+        \\say '{"id":3,"result":{"structuredContent":['"$one,$two"']}}'
+        \\read -r line
+    , .{ .handler = blue });
+    defer c.close();
+    const result = try c.call(arena, "t", .{}, .{});
+    try testing.expectEqualStrings(
+        "[{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{\"action\":\"accept\"," ++
+            "\"content\":{\"color\":\"blue\"}}},{\"jsonrpc\":\"2.0\",\"id\":\"b\"," ++
+            "\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}]",
+        try Stringify.valueAlloc(arena, result.structured.?, .{}),
+    );
+}
+
+test "prompts" {
+    var f: HttpFixture = undefined;
+    const api = try f.start(&.{
+        .{ .body = comptime discoveredAs("1") },
+        .{ .body = "{\"id\":2,\"result\":{\"prompts\":[{\"name\":\"p\",\"arguments\":" ++
+            "[{\"name\":\"a\",\"required\":true},{}]},7]}}" },
+        .{ .body = "{\"id\":3,\"result\":{\"messages\":[{\"role\":\"user\"," ++
+            "\"content\":{\"type\":\"text\",\"text\":\"hi\"}}]}}" },
+        .{ .body = "{\"id\":4,\"result\":{\"messages\":[{}]}}" },
+    });
+    defer f.stop();
+    const arena = f.arena.allocator();
+    const c = try connect(testing.allocator, api, .{});
+    defer c.close();
+    const list = try c.prompts(arena);
+    try testing.expectEqual(1, list.len);
+    const expected: []const Prompt.Argument = &.{.{ .name = "a", .required = true }};
+    try testing.expectEqualDeep(expected, list[0].arguments);
+    const messages = try c.prompt(arena, "p", .{ .a = "x" }, .{});
+    try testing.expectEqualStrings("user", messages[0].role);
+    try testing.expectEqualStrings("hi", Result.textOf(messages[0].content).?);
+    try f.expectSeen(1, "mcp-method: prompts/get\r\nmcp-name: p\r\n");
+    try testing.expectError(error.InvalidResponse, c.prompt(arena, "p", .{}, .{}));
 }
 
 test "over HTTP: why it does not connect" {
