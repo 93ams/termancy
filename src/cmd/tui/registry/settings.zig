@@ -284,7 +284,8 @@ pub fn askPlainly(s: *Settings, lines: *tui.plain.Lines) !bool {
     while (true) {
         if (!try s.form.askPlainly(lines)) return false;
         const failure = s.trySave() orelse return true;
-        try lines.out.print("{s}: {s}\n", .{ failure.key, failure.message });
+        const why = .{ failure.key, failure.message };
+        try lines.say(try std.fmt.allocPrint(lines.arena, "{s}: {s}", why));
     }
 }
 

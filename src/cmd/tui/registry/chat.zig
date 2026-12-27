@@ -537,7 +537,8 @@ pub fn askPlainly(chat: *Chat, lines: *tui.plain.Lines) !bool {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(chat.gpa);
         try chat.wrap(&out, m.text.items, std.math.maxInt(usize));
-        try lines.out.print("{s}\n\n", .{std.mem.trimEnd(u8, out.items, "\n")});
+        try lines.say(std.mem.trimEnd(u8, out.items, "\n"));
+        try lines.say("");
     }
     const text = try lines.ask(chat.nameOf(.user), null, false) orelse return false;
     try chat.input.setValue(text);

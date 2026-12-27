@@ -170,7 +170,7 @@ fn askForm(
 ) !bool {
     if (prompts.plainly()) {
         const lines = try prompts.plainLines(arena) orelse return false;
-        if (title.len > 0) try lines.out.print("{s}\n", .{title});
+        if (title.len > 0) try lines.say(title);
         for (questions) |*q| q.answer = switch (q.answer) {
             .confirm => |yes| .{ .confirm = try lines.confirm(q.label, yes) orelse return false },
             .select => |index| .{ .select = (try lines.choose(q.label, q.choices, .{

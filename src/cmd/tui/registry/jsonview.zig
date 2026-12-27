@@ -419,8 +419,10 @@ fn writeNode(v: *const JsonView, w: *Writer, node: u32, limit: usize) Writer.Err
 /// document as JSON. Always true.
 pub fn askPlainly(v: *JsonView, lines: *tui.plain.Lines) !bool {
     const document = v.nodes.items[0].value.*;
-    try std.json.Stringify.value(document, .{ .whitespace = .indent_2 }, lines.out);
-    try lines.out.writeByte('\n');
+    const text = try std.json.Stringify.valueAlloc(lines.arena, document, .{
+        .whitespace = .indent_2,
+    });
+    try lines.say(text);
     try lines.out.flush();
     return true;
 }

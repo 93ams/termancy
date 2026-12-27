@@ -640,27 +640,26 @@ fn focusOn(form: *Form, index: usize) void {
 /// ```
 pub fn askPlainly(form: *Form, lines: *tui.plain.Lines) !bool {
     form.status = .canceled;
-    const out = lines.out;
-    if (form.title.len > 0) try out.print("{s}\n", .{form.title});
+    if (form.title.len > 0) try lines.say(form.title);
     for (form.fields, 0..) |*field, i| {
         if (form.pages.len > 0) {
             const page = form.pages[form.pageOf(i)];
             if (form.pageRange(form.pageOf(i)).start == i and page.title.len > 0) {
-                try out.print("{s}\n", .{page.title});
-                if (page.description.len > 0) try out.print("{s}\n", .{page.description});
+                try lines.say(page.title);
+                if (page.description.len > 0) try lines.say(page.description);
             }
         }
         if (field.hide) |hide| if (hide(form)) continue;
         if (field.kind == .note) {
-            try out.print("{s}\n", .{field.label});
-            if (field.description.len > 0) try out.print("{s}\n", .{field.description});
+            try lines.say(field.label);
+            if (field.description.len > 0) try lines.say(field.description);
             continue;
         }
-        if (field.description.len > 0) try out.print("{s}\n", .{field.description});
+        if (field.description.len > 0) try lines.say(field.description);
         form.focus = i;
         if (!try form.askField(lines, i)) return false;
     }
-    try out.flush();
+    try lines.out.flush();
     form.status = .submitted;
     return true;
 }
@@ -680,7 +679,7 @@ fn askField(form: *Form, lines: *tui.plain.Lines, i: usize) !bool {
                 if (answer.len > 0) try input.setValue(answer);
             },
             .text => |*area| {
-                if (problem) |why| try lines.out.print("{s}\n", .{why});
+                if (problem) |why| try lines.say(why);
                 // A copy: with nothing typed, `text` answers with it, and `setValue`
                 // clears the text before copying.
                 const kept = try lines.arena.dupe(u8, area.value());
@@ -694,7 +693,7 @@ fn askField(form: *Form, lines: *tui.plain.Lines, i: usize) !bool {
                 s.index = try pickOne(lines, label, s.options, s.index) orelse return false;
             },
             .multi_select => |*m| {
-                if (problem) |why| try lines.out.print("{s}\n", .{why});
+                if (problem) |why| try lines.say(why);
                 const options = m.options[0..@min(m.options.len, 64)];
                 var preset: std.ArrayList(usize) = .empty;
                 for (0..options.len) |o| if (m.isChosen(o)) try preset.append(lines.arena, o);

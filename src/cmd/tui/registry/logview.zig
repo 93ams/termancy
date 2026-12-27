@@ -383,7 +383,7 @@ fn reveal(log: *LogView, event: Search.Event) void {
 /// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): writes the lines
 /// shown, one a line, without colors. Always true.
 pub fn askPlainly(log: *LogView, lines: *tui.plain.Lines) !bool {
-    for (log.shown.items) |i| try lines.out.print("{s}\n", .{log.lines.items[i].text});
+    for (log.shown.items) |i| try lines.say(log.lines.items[i].text);
     try lines.out.flush();
     return true;
 }

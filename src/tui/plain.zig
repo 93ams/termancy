@@ -1,8 +1,9 @@
 //! Plain prompts, for screen readers and terminals that cannot redraw (huh's accessible
 //! mode): a question is a line of text, choices are numbered, and the answer is a typed
 //! line. Nothing is redrawn, erased, or colored, so every line can be read aloud as it
-//! comes. `termancy ui` asks this way with `ACCESSIBLE` set, and so do the `prompts`
-//! component and `tui.run`, for a model with `askPlainly`.
+//! comes: escape sequences and control characters in a label or an item are left out.
+//! `termancy ui` asks this way with `ACCESSIBLE` set, and so do the `prompts` component and
+//! `tui.run`, for a model with `askPlainly`.
 //!
 //! ```zig
 //! if (tui.plain.wanted(environ)) {
@@ -52,6 +53,19 @@ pub const Lines = struct {
 
     pub const Terminal = struct { io: Io, input: Io.File };
 
+    /// Writes `what` and a line break, without escape sequences and control characters
+    /// (`term.plain`): for whatever a model says between its questions.
+    pub fn say(lines: *Lines, what: []const u8) !void {
+        try lines.out.print("{s}\n", .{try lines.clean(what, true)});
+    }
+
+    /// `what` as a terminal shows it without acting on it; on one line unless `breaks`.
+    fn clean(lines: *Lines, what: []const u8, breaks: bool) ![]const u8 {
+        var stripped: Io.Writer.Allocating = .init(lines.arena);
+        try term.ansi.strip(&stripped.writer, what);
+        return term.plain.alloc(lines.arena, stripped.written(), .{ .lines = breaks });
+    }
+
     /// Writes `problem` (when asking again) and `label: `, and reads one line, trimmed,
     /// hidden as it is typed when `secret`. Null at the end of input.
     pub fn ask(
@@ -61,8 +75,8 @@ pub const Lines = struct {
         secret: bool,
     ) !?[]const u8 {
         const out = lines.out;
-        if (problem) |why| try out.print("{s}\n", .{why});
-        try out.print("{s}: ", .{label});
+        if (problem) |why| try lines.say(why);
+        try out.print("{s}: ", .{try lines.clean(label, true)});
         try out.flush();
         const hidden: ?Terminal = if (secret) lines.terminal else null;
         const saved = if (hidden) |t| term.Terminal.echoOff(t.io, t.input) else null;
@@ -95,8 +109,10 @@ pub const Lines = struct {
     ) !?[]usize {
         const arena = lines.arena;
         const w = lines.out;
-        if (header.len > 0) try w.print("{s}\n", .{header});
-        for (items, 1..) |item, n| try w.print("{d}) {s}\n", .{ n, item });
+        if (header.len > 0) try lines.say(header);
+        for (items, 1..) |item, n| {
+            try w.print("{d}) {s}\n", .{ n, try lines.clean(item, false) });
+        }
         const m = lines.messages;
         var label: Io.Writer.Allocating = .init(arena);
         const several = choice.limit != 1;
@@ -174,10 +190,15 @@ pub const Lines = struct {
         value: []const u8,
     ) ![]const u8 {
         const w = lines.out;
-        if (header.len > 0) try w.print("{s}\n", .{header});
-        if (placeholder.len > 0) try w.print("({s})\n", .{placeholder});
-        try w.print("{s}\n", .{lines.messages.text_how});
-        if (value.len > 0) try w.print("{s}\n{s}\n", .{ lines.messages.text_kept, value });
+        if (header.len > 0) try lines.say(header);
+        if (placeholder.len > 0) {
+            try w.print("({s})\n", .{try lines.clean(placeholder, true)});
+        }
+        try lines.say(lines.messages.text_how);
+        if (value.len > 0) {
+            try lines.say(lines.messages.text_kept);
+            try lines.say(value);
+        }
         try w.flush();
         var typed: std.ArrayList(u8) = .empty;
         var empty_before = false;
@@ -237,6 +258,24 @@ test "choose several, a preset, or none" {
     const shown = out.written();
     try testing.expect(std.mem.indexOf(u8, shown, "(1-3, up to 3, enter for none): ") != null);
     try testing.expect(std.mem.indexOf(u8, shown, "Number (1-3, enter for 2): ") != null);
+}
+
+test "escape sequences and control characters are left out, answers kept as given" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var out: Io.Writer.Allocating = .init(arena.allocator());
+    var in: Io.Reader = .fixed("1\n\n\n");
+    var lines: Lines = .{ .arena = arena.allocator(), .in = &in, .out = &out.writer };
+    try lines.say("\x1b[1mTwo\x1b[0m\nlines\x07");
+    _ = try lines.choose("\x1b]0;x\x07Pick", &.{"a\r\x1b[2Jb\nc"}, .{});
+    const kept = "\x1b[31mred";
+    try testing.expectEqualStrings(kept, try lines.text("T", "", kept));
+    const text = out.written();
+    try testing.expect(std.mem.startsWith(u8, text, "Two\nlines"));
+    try testing.expect(std.mem.endsWith(u8, text, "\nred\n"));
+    const clean = try term.plain.alloc(arena.allocator(), text, .{});
+    try testing.expectEqualStrings(clean, text);
+    try testing.expectEqual(null, std.mem.findScalar(u8, text, 0x1b));
 }
 
 test "confirm takes y, n, yes, no, or the default, and asks again otherwise" {

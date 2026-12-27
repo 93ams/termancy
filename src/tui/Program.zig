@@ -1659,7 +1659,12 @@ pub fn Program(comptime Model: type) type {
                 first = false;
                 const cap = p.options.capability;
                 if (!cap.escapes and cap.color == .none) {
-                    try ansi.strip(p.out, line);
+                    // The text alone: no escapes, nor the controls `term.Buffer` drops.
+                    var it: width.Iterator = .init(line);
+                    while (it.next()) |cluster| {
+                        if (cluster.escape or cluster.width == 0) continue;
+                        try p.out.writeAll(cluster.bytes);
+                    }
                 } else {
                     try ansi.downsample(p.out, line, cap.color);
                 }
@@ -2989,4 +2994,27 @@ test "a full-screen program's first frame waits for the background, shortly" {
         try testing.expect(std.mem.indexOf(u8, out.written(), case.never) == null);
         try testing.expect(session.waited.nanoseconds <= Program(Named).theme_wait.nanoseconds);
     }
+}
+
+test "the frame of an output without escapes is text alone" {
+    const Hostile = struct {
+        pub fn update(_: *@This(), _: Msg) Cmd {
+            return .none;
+        }
+        pub fn view(_: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll("\x1b[1mbold\x1b[0m\ta\r\x08\x07\u{9b}2J\x1b]0;x\x07 " ++
+                "\u{5e9}\u{5dc} 日本\ne\u{301}\n");
+        }
+    };
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var model: Hostile = .{};
+    var p: Program(Hostile) = .init(testing.allocator, &model, &out.writer, .{
+        .capability = .plain,
+    });
+    defer p.deinit();
+    try p.start();
+    try p.stop();
+    const expected = "bold\ta2J \u{5e9}\u{5dc} 日本\ne\u{301}\n";
+    try testing.expectEqualStrings(expected, out.written());
 }

@@ -206,8 +206,8 @@ pub fn useMessages(picker: *FilePicker, messages: *const tui.Messages) void {
 
 pub fn askPlainly(picker: *FilePicker, lines: *tui.plain.Lines) !bool {
     picker.status = .canceled;
-    if (picker.header.len > 0) try lines.out.print("{s}\n", .{picker.header});
-    try lines.out.print("{s}\n", .{picker.dir.items});
+    if (picker.header.len > 0) try lines.say(picker.header);
+    try lines.say(picker.dir.items);
     var problem: ?[]const u8 = null;
     while (true) {
         const answer = try lines.ask(picker.messages.path_label, problem, false) orelse

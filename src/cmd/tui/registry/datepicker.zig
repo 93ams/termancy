@@ -81,7 +81,7 @@ pub fn askPlainly(picker: *DatePicker, lines: *tui.plain.Lines) !bool {
     const m = picker.calendar.messages;
     const c = &picker.calendar;
     picker.status = .canceled;
-    if (picker.header.len > 0) try lines.out.print("{s}\n", .{picker.header});
+    if (picker.header.len > 0) try lines.say(picker.header);
     const preset = try std.fmt.allocPrint(lines.arena, "{f}", .{c.cursor});
     const enter = try tui.Messages.text(lines.arena, m.enter_for, .{preset});
     const label = try std.fmt.allocPrint(lines.arena, "{s} (YYYY-MM-DD, {s})", .{

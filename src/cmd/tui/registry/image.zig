@@ -242,8 +242,7 @@ pub fn nextFit(img: *Image) void {
 
 /// Asks plainly (`tui.plain`): writes the alt text, as the picture's words. Always true.
 pub fn askPlainly(img: *Image, lines: *tui.plain.Lines) !bool {
-    try tui.Messages.print(lines.out, img.messages.image_label, .{img.alt});
-    try lines.out.writeByte('\n');
+    try lines.say(try tui.Messages.text(lines.arena, img.messages.image_label, .{img.alt}));
     try lines.out.flush();
     return true;
 }

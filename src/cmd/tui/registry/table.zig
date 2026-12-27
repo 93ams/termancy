@@ -832,7 +832,7 @@ pub fn askPlainly(table: *Table, lines: *tui.plain.Lines) !bool {
         label.* = text.written();
     }
     if (!table.selectable) {
-        for (labels) |label| try lines.out.print("{s}\n", .{label});
+        for (labels) |label| try lines.say(label);
         return true;
     }
     table.status = .canceled;

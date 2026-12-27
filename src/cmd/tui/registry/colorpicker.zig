@@ -369,7 +369,7 @@ fn click(picker: *ColorPicker, mouse: tui.input.Mouse) void {
 pub fn askPlainly(picker: *ColorPicker, lines: *tui.plain.Lines) !bool {
     const m = picker.messages;
     picker.status = .canceled;
-    if (picker.header.len > 0) try lines.out.print("{s}\n", .{picker.header});
+    if (picker.header.len > 0) try lines.say(picker.header);
     const now = picker.rgb();
     const preset = try std.fmt.allocPrint(lines.arena, "#{x:0>2}{x:0>2}{x:0>2}", .{
         now.r, now.g, now.b,

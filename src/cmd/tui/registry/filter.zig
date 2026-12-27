@@ -350,7 +350,7 @@ pub fn askPlainly(filter: *Filter, lines: *tui.plain.Lines) !bool {
         try filter.query.setValue(query);
         try filter.refilter();
         if (filter.list.items.len > 0) break;
-        try lines.out.print("{s}\n", .{filter.messages.no_match});
+        try lines.say(filter.messages.no_match);
     }
     const rows = filter.list.items;
     const chosen = try lines.choose(filter.header, rows, .{

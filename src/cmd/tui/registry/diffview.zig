@@ -466,10 +466,13 @@ pub fn currentHunk(dv: *const DiffView) usize {
 /// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): writes the diff
 /// in the unified format, or that there is none. Always true.
 pub fn askPlainly(dv: *DiffView, lines: *tui.plain.Lines) !bool {
-    const out = lines.out;
     const a = lines.arena;
-    const changed = try diff.unified(a, out, dv.old_name, dv.old, dv.new_name, dv.new, .{});
-    if (!changed) try lines.out.print("{s}\n", .{dv.messages.no_differences});
+    var out: std.Io.Writer.Allocating = .init(a);
+    const changed = try diff.unified(a, &out.writer, dv.old_name, dv.old, dv.new_name, dv.new, .{});
+    try lines.say(if (changed)
+        std.mem.trimEnd(u8, out.written(), "\n")
+    else
+        dv.messages.no_differences);
     try lines.out.flush();
     return true;
 }
