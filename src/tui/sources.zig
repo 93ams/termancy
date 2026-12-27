@@ -251,10 +251,13 @@ const Before = struct {
     /// What `file` has at `offset`, in `into`; null when what is before it has changed.
     fn read(b: *const Before, io: Io, file: Io.File, into: []u8, offset: u64) !?usize {
         if (b.len == 0) return try file.readPositional(io, &.{into}, offset);
+        // Two reads: on Windows std fills only the first of several buffers. What is before is
+        // read last, so that a file truncated ahead of either read is noticed.
+        const n = try file.readPositional(io, &.{into}, offset);
         var again: [64]u8 = undefined;
-        const n = try file.readPositional(io, &.{ again[0..b.len], into }, offset - b.len);
-        if (n < b.len) return 0; // shorter: the caller looks at the size
-        return if (std.mem.eql(u8, again[0..b.len], b.bytes[0..b.len])) n - b.len else null;
+        const m = try file.readPositionalAll(io, again[0..b.len], offset - b.len);
+        if (m < b.len) return 0; // shorter: the caller looks at the size
+        return if (std.mem.eql(u8, again[0..b.len], b.bytes[0..b.len])) n else null;
     }
 
     fn add(b: *Before, new: []const u8) void {
