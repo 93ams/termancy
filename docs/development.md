@@ -177,7 +177,7 @@ type, paste many lines, change the window's size, run a full-screen program, and
 `sys.ctap` has only met a simulated key, and its macOS side no Mac: CI's looks up IOKit's
 symbols and lists the devices. With a FIDO2 key plugged in over USB, in bash or zsh, on Linux
 (where `ls -l /dev/hidraw*` should show an ACL, `+`, or see the
-[udev rule](sys.md#security-keys-on-linux); WSL sees a key only through `usbipd`) and on macOS:
+[udev rule](sys/security.md#security-keys-on-linux); WSL sees a key only through `usbipd`) and on macOS:
 
 ```sh
 zig build && alias t=$PWD/zig-out/bin/termancy && cd "$(mktemp -d)"

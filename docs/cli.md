@@ -458,8 +458,8 @@ server's own environment and user. A secret flag of the serving command (declare
 from the tools. `transport` can be anything with
 `serve(gpa, io, host: *cli.mcp.Host) !void`, which calls `host.handle` for each message.
 
-Who may call, and what a request can do: [sys.md](sys.md#mcp). For HTTPS, set
-`.tls` ([sys.md](sys.md#tls)). Read [SECURITY.md](../SECURITY.md#before-you-rely-on-it) before you listen on anything but the
+Who may call, and what a request can do: [sys.md](sys/mcp.md). For HTTPS, set
+`.tls` ([sys.md](sys/web.md#tls)). Read [SECURITY.md](../SECURITY.md#before-you-rely-on-it) before you listen on anything but the
 loopback.
 
 ### Choosing columns

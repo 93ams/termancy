@@ -763,7 +763,11 @@ pub fn build(b: *std.Build) void {
     examples_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = docs_check })).step);
     const compare = b.addRunArtifact(b.addExecutable(.{ .name = "docs-check", .root_module = docs_check }));
     compare.addFileArg(b.path("README.md"));
-    for ([_][]const u8{ "cfg", "cli", "cookbook", "field", "guide", "sys", "term", "tui" }) |name|
+    for ([_][]const u8{
+        "cfg",               "cli",        "cookbook",     "field",            "guide",   "term",
+        "tui",               "sys/system", "sys/security", "sys/ssh",          "sys/web", "sys/http",
+        "sys/observability", "sys/grpc",   "sys/mcp",      "sys/distribution",
+    }) |name|
         compare.addFileArg(b.path(b.fmt("docs/{s}.md", .{name})));
     compare.addArg("--");
     for ([_][]const u8{ "readme", "cookbook", "field", "reference" }) |name|

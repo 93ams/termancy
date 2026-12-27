@@ -5,6 +5,16 @@ that uses it. The examples build and run with `zig build examples`; the doc comm
 top of each `main.zig` says how to try it. Components (`table`, `split`, ...) are copied
 into a project with `termancy tui add <name>`.
 
+Recipes that are with their subject:
+[commands as tools for AI models](cli.md#mcp),
+[calling an MCP server's tools](sys/mcp.md#calling-a-server),
+[running a command on another machine](sys/ssh.md),
+[a program in the browser, over HTTPS](sys/web.md),
+[a job every night](sys/system.md#schedules),
+[calling a gRPC service](sys/grpc.md),
+[settings from an earlier version](cfg.md#migrating-files),
+[`.deb` and `.rpm` packages](sys/distribution.md#deb-and-rpm-packages).
+
 ## Progress for a build tool
 
 Stream a command's output into the scrollback with a live status line under it, and leave

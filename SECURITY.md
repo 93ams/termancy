@@ -57,7 +57,7 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   you share, the loopback is everyone's: the token is what keeps them out. It takes
   600 requests a minute from one address (`.rate`), and tells `.audit` of each. Off the loopback, set `.tls`, or put a
   reverse proxy in front and name its host in `.hosts`. [What each part of a request can
-  do](docs/sys.md#serving-over-http).
+  do](docs/sys/mcp.md#serving-over-http).
 - **An MCP server you call is somebody else's program or site.** `sys.mcp.Client` and
   `termancy mcp` bound what it sends, keep its escape sequences off your terminal, and send
   credentials nowhere but to it. They cannot tell whether what it says is true, or safe to give

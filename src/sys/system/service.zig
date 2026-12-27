@@ -17,7 +17,7 @@
 //! With `Service.schedule` the program runs at times instead, and is not kept running: a
 //! systemd timer beside the unit, launchd's `StartCalendarInterval`, or a time trigger of the
 //! task. What happens to a run the computer was asleep or off for is the system's to say:
-//! docs/sys.md has a table.
+//! docs/sys/system.md has a table.
 //!
 //! `write` and `commands` are pure: every OS's files and commands are produced, and
 //! tested, on any host. `Manager` writes the files and runs the commands.

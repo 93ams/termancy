@@ -227,7 +227,7 @@ standard error with why, and the rest is written.
 |---|---|
 | `src/api/` | written by `termancy cli generate`, again whenever the description changes. `api.zon` there has where that is, and a hash of each file: one that was edited is not replaced without `--force` |
 | `src/client.zig` | yours, written once: other credentials, headers, the timeout, and the client ID of a [login](#logging-in-to-the-api). A project that has a file of that name for something else gets `src/api_client.zig` |
-| `src/cmd/`, `src/main.zig` | yours: `termancy cli add` puts commands beside the API's. `src/api/types.zig` has the API's types for them, to use with [`sys.http.Client`](sys.md#web-apis) |
+| `src/cmd/`, `src/main.zig` | yours: `termancy cli add` puts commands beside the API's. `src/api/types.zig` has the API's types for them, to use with [`sys.http.Client`](sys/http.md) |
 
 **In a project that is there**, `termancy cli generate --from openapi.yaml` lists the commands in
 `src/main.zig` and imports what they need in `build.zig`, and running it again changes nothing.
@@ -264,7 +264,7 @@ and make one with `.{ .known = .NEW }`.
 - **Native gRPC** is `--protocol grpc`, with TLS for an `https://` server and without it for
   `http://`. Flags and output are the same. Methods that take a stream of messages are there too:
   they read a line of JSON for each from `--body @file` or standard input, and show answers as
-  they come. The program is on [`sys.grpc`](sys.md#grpc), and `src/client.zig` has its client:
+  they come. The program is on [`sys.grpc`](sys/grpc.md), and `src/client.zig` has its client:
   `client.channel.ca_file` names authorities of your own, and `cert_file` and `key_file` a client
   certificate. gRPC-Web and server reflection are not
   supported. A `.proto` file says nothing of logging in: a token is the variable's
@@ -486,7 +486,7 @@ one at `--url`. Its bearer token is that of `termancy mcp login`, or comes from
 `$TERMANCY_MCP_TOKEN` or `--token-file`, and goes over https, or to this machine, only. `call`
 prints the text a tool returns, without escape sequences, or with `-o json` the whole result; a
 tool that fails prints on standard error, with status 1. `--timeout` is a minute unless you say.
-`sys.mcp.Client` is [the same for programs](sys.md#calling-a-server).
+`sys.mcp.Client` is [the same for programs](sys/mcp.md#calling-a-server).
 
 ```sh
 termancy mcp login --url https://mcp.example.com/mcp
@@ -507,9 +507,9 @@ by itself needs a `--client-id`, and one with a secret (`$TERMANCY_MCP_CLIENT_SE
 |---|---|
 | `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions; HTTPS with `--tls-cert` and `--tls-key`, read again when they are renewed); `--trusted-user-ca` for certificates, `--revoked-keys` for keys no longer good, `--post-quantum` to turn away clients without a post-quantum key exchange, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
 | `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, RSA, and `mldsa44-ed25519` keys, certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
-| `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
+| `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys/security.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
-| `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`, `--update-command`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys.md#deb-and-rpm-packages)) |
+| `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`, `--update-command`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys/distribution.md#deb-and-rpm-packages)) |
 | `release sbom` (`--sums`, `--license`) | a CycloneDX 1.6 bill of materials from `build.zig.zon` and `SHA256SUMS` |
 
 ### Post-quantum SSH
@@ -568,8 +568,8 @@ Other than `ssh`:
 
 | command | |
 |---|---|
-| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one). `update` leaves an executable that apt, dnf, brew, or another package manager installed alone, and says what updates it ([how it knows](sys.md#executables-of-a-package-manager)); `--force` replaces it all the same. At a terminal, termancy says after a command when a newer release is out, from a lookup made at most once a day while a command runs; `update.notice = false` in its config.toml, `TERMANCY_NO_UPDATE_NOTICE=1`, or `NO_UPDATE_NOTIFIER=1` turns that off. `update`, `md`, and `cfg` with a URL go through the proxy `HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` names (`http://` ones only), except to hosts in `NO_PROXY`, as curl does; a proxy that refuses is an error, never gone around |
+| `dirs`, `info`, `update` | standard directories, system facts, self-update (stable or beta channel; a signed patch from the running version when the release has one). `update` leaves an executable that apt, dnf, brew, or another package manager installed alone, and says what updates it ([how it knows](sys/distribution.md#executables-of-a-package-manager)); `--force` replaces it all the same. At a terminal, termancy says after a command when a newer release is out, from a lookup made at most once a day while a command runs; `update.notice = false` in its config.toml, `TERMANCY_NO_UPDATE_NOTICE=1`, or `NO_UPDATE_NOTIFIER=1` turns that off. `update`, `md`, and `cfg` with a URL go through the proxy `HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` names (`http://` ones only), except to hosts in `NO_PROXY`, as curl does; a proxy that refuses is an error, never gone around |
 | `install` (`--dir`, `--no-path`, `--completions`, `--man`), `uninstall` | copy termancy into `~/.local/bin` (`%LOCALAPPDATA%\Programs\termancy` on Windows) with its completion script and man pages, say how to put it on `PATH` (and at a terminal offer to add the line to the shell's startup file), and take back exactly what was recorded |
 | `service install -- args...`, `show`, `status`, `start`, `stop`, `uninstall` | termancy as a per-user background service: a systemd user unit, a launchd agent, or a Windows logon task, with a log in the state directory and a restart policy |
-| `service schedule <when> --name <name> -- command...` | any command at times (`every 15m`, `every 6h`, `03:00`, `mon-fri 09:30`), with a systemd timer, launchd, or Task Scheduler ([how they differ](sys.md#schedules)); `--dry-run` prints the definition; `service status --name <name>` says when it last ran and runs next, `start` runs it now |
+| `service schedule <when> --name <name> -- command...` | any command at times (`every 15m`, `every 6h`, `03:00`, `mon-fri 09:30`), with a systemd timer, launchd, or Task Scheduler ([how they differ](sys/system.md#schedules)); `--dry-run` prints the definition; `service status --name <name>` says when it last ran and runs next, `start` runs it now |
 | `version`, `help [command...]`, `help --search <words>` | |

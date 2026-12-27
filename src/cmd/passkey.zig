@@ -202,7 +202,7 @@ fn plugIn(ctx: *cli.Context, key: *Key) !void {
         error.Canceled => |e| e,
         error.AccessDenied, error.PermissionDenied => ctx.fail(
             "{s}: not allowed to open the security key: a udev rule must let you " ++
-                "(docs/sys.md has one)",
+                "(docs/sys/security.md has one)",
             .{paths[0]},
         ),
         else => ctx.fail("{s}: cannot open: {t}", .{ paths[0], err }),
