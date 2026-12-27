@@ -72,7 +72,7 @@ it fails; the next run is the next try. A job does not get the shell's environme
 | `secure` | page-locked, dump-excluded, zero-on-free `Allocator`; constant-time `eql`; `Secret` |
 | `sandbox` | path policy against traversal and symlink escapes |
 | `oauth` | PKCE, device flow |
-| `login` | a login kept: `login` in the browser (RFC 8252: a port of the loopback, PKCE, `state`, and `iss` checked) or by device code, `accessToken` renewed under a lock so that processes spend a refresh token once, `logout` with revocation. Takes your `std.http.Client`, an `opener`, and a store with the `get`, `set`, and `delete` of `cfg.keychain.Keychain`; without a working one it refuses, unless `allow_file` ([cookbook](cookbook.md#logging-users-in)) |
+| `login` | a login kept: `login` in the browser (RFC 8252: a port of the loopback, PKCE, `state`, and `iss` checked) or by device code, `accessToken` renewed under a lock so that processes spend a refresh token once, `logout` with revocation; a client secret and a `resource` (RFC 8707) where the provider wants them. Takes your `std.http.Client`, an `opener`, and a store with the `get`, `set`, and `delete` of `cfg.keychain.Keychain`; without a working one it refuses, unless `allow_file` ([cookbook](cookbook.md#logging-users-in)) |
 | `webauthn` | request and assertion types, every relying-party check (RP IDs against the Public Suffix List), ES256 and EdDSA signatures from COSE keys, sign counts |
 | `ctap` | CTAP2 over CTAPHID to a security key, with its PIN: `register` makes a credential, `assert` signs with it; `Hidraw` reaches the key on Linux ([a udev rule](#security-keys-on-linux)), `IoHid` on macOS. On Windows, `windows_hello` does both. Not tried with a real key yet |
 | `cbor` | |
@@ -231,12 +231,22 @@ const log = try result.as(Log, arena); // or result.content, result.structured, 
   over standard input and output and 2025-03-26 over HTTP.
 - `tools` lists all pages. `call` takes a struct or a `std.json.Value`; `callText`, JSON.
   `.timeout` (one minute unless you say) and canceling the task end a call and tell the server;
-  `.progress` hears how far it is. `resources` and `read` do the same for resources.
+  `.progress` hears how far it is. `resources` and `read` do the same for resources, `prompts`
+  and `prompt` for prompts.
 - A tool that fails is a result with `is_error`. A server that answers with an error is
-  `error.Refused`, with its code and message in `client.failure`.
+  `error.Refused`, with its code and message in `client.failure`, or in `.failure` of the call's
+  options when several run.
 - When `start` or `connect` fails there is no client to ask: `.why`, a writer, is told what the
   server said.
-- One request at a time: a client belongs to one task.
+- Several tasks may call at once, over either transport. Each call has its own time, progress,
+  and end: canceling one leaves the others be. `close` when none is under way.
+- A stream over HTTP that breaks off is taken up again where it was, if the server gave an event
+  ID (2025-03-26 to 2025-11-25), at most five times in a row without anything new. The request
+  itself is never sent twice, but for one the server refused with 401 or 403.
+- `.handler` answers what a server asks during a call: `elicitation/create`,
+  `sampling/createMessage`, and `roots/list`, of those that you say you take. Parameters and
+  results are the protocol's JSON. The words are the server's: show the user who asks. Without a
+  handler, the server hears of no such ability, and such a call is `error.InputRequired`.
 - A server from before 2026-07-28 is first asked something it does not know. Those made with the
   official SDKs take that well; one that ends over it cannot be used (`error.Closed`).
 - **A server is not trusted.** A message, and a list with all its pages, is at most 16 MiB
@@ -246,9 +256,51 @@ const log = try result.as(Log, arena); // or result.content, result.structured, 
   hints (`read_only`) are claims: ask before you run one. Give a server you start
   `Client.environment`, which has `PATH`, `HOME`, and the like, and the secrets it needs, not
   your whole environment: it is a program that runs as you.
-- Not there: what a server can ask of a client (sampling, roots, and elicitation: such a call is
-  `error.InputRequired`, or the server hears that there is no such method), prompts,
-  subscriptions, resuming a stream that broke (`error.Closed`), and signing in with OAuth.
+- Not there: subscriptions, tasks, and resource templates.
+
+#### Logging in to a server
+
+`sys.mcp.login` is OAuth for a server over HTTP, as the specification's chapter on authorization
+has it:
+
+```zig
+var login: sys.mcp.login.Login(cfg.keychain.Keychain, Ui) = .{
+    .gpa = gpa,
+    .io = io,
+    .environ = environ,
+    .url = "https://mcp.example.com/mcp",
+    .store = .{},
+    .service = "app",
+    .dir = state_dir,
+    .client = .{ .name = "App" },
+    .ui = ui, // null: go by the kept login, and never ask the user
+};
+defer login.deinit();
+const client = try sys.mcp.Client.connect(gpa, .{ .client = &http, .base_url = login.url }, .{
+    .auth = login.authorizer(),
+});
+```
+
+- When the server answers 401, or 403 for want of a scope, `ui.confirm(request) !bool` is asked,
+  with the server, who the user would log in to, and the scopes; then the browser opens, or
+  `ui.showCode` has a code for another device, as with [`sys.login`](#security). Calls refused at
+  the same time wait for that one login, and a no holds for all of them. `login.login()` asks
+  ahead of a call; `login.logout()` revokes and forgets.
+- **The server chooses where the user logs in**, and is not trusted with that. Nothing opens before
+  the yes. What it points to must be https at a public address, looked at when connecting, unless
+  the server is on this machine or `.allow_private` is set; redirects are not followed. Behind a
+  proxy, only the proxy sees what a name resolves to. A token is asked for this server
+  (`resource`), kept under the server, the provider, and the client together, and goes to that
+  server alone; a provider that the server swaps for another gets nothing of the old one's.
+  Answers must name the issuer where it says that they do, and a provider without PKCE is refused.
+- The provider knows this program by `.client`: an `.id` it was given (with `.secret` and the
+  `.issuer` that it is for), the https URL of a metadata `.document` where it takes those, or else
+  by registering, each time. The redirect URI is `http://127.0.0.1/callback`, with any port.
+- Tokens and what goes with them are in the store, and nowhere else: `error.NoKeychain` without
+  one.
+- An issuer may differ by a slash at its end from what the server calls it, as some SDKs add one.
+  Not there: the endpoints that 2025-03-26 has a client guess, and logins without a user
+  (client credentials, DPoP, and enterprise extensions).
 
 ## Distribution
 

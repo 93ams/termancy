@@ -417,11 +417,24 @@ termancy mcp call search - --url https://mcp.example.com/mcp < query.json
 ```
 
 The server is the command after `--`, which gets this environment and is stopped after, or the
-one at `--url`, whose bearer token comes from `$TERMANCY_MCP_TOKEN` or `--token-file` and goes
-over https, or to this machine, only. `call` prints the text a tool returns, without escape
+one at `--url`. Its bearer token is that of `termancy mcp login`, or comes from
+`$TERMANCY_MCP_TOKEN` or `--token-file`, and goes over https, or to this machine, only. `call` prints the text a tool returns, without escape
 sequences, or with `-o json` the whole result; a tool that fails prints on standard error, with
 status 1. `--timeout` is a minute unless you say. `sys.mcp.Client` is
 [the same for programs](sys.md#calling-a-server).
+
+```sh
+termancy mcp login --url https://mcp.example.com/mcp
+termancy mcp tools --url https://mcp.example.com/mcp
+termancy mcp logout --url https://mcp.example.com/mcp
+```
+
+`login` asks the server who gives out its tokens, shows that and the scopes, and opens the browser
+once you agree (`--yes` agrees ahead); `--device` shows a code instead, where there is that. The
+tokens go to the system's keychain and to that server. A provider that does not register programs
+by itself needs a `--client-id`, and one with a secret (`$TERMANCY_MCP_CLIENT_SECRET` or
+`--client-secret-file`) its `--issuer`. A provider in a private network needs `--private-network`.
+`tools` and `call` never open a browser: they renew the login, or say that it takes a new one.
 
 ## Serving, SSH, and releases
 
