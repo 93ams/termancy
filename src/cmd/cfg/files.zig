@@ -6,6 +6,7 @@ const std = @import("std");
 const cli = @import("cli");
 const field = @import("field");
 const cfg = @import("cfg");
+const term = @import("term");
 const load = @import("load.zig");
 const query = @import("query.zig");
 const edit = @import("edit.zig");
@@ -150,7 +151,7 @@ fn validateEffective(ctx: *cli.Context, schema: ?cfg.Value) !void {
     defer config.deinit();
     if (schema) |s| {
         var problems: std.ArrayList(cfg.Diagnostic) = .empty;
-        const valid = try cfg.schema.validate(ctx.arena, s, try config.resolve(), .{}, &problems);
+        const valid = try conforms(ctx, s, try config.resolve(), &problems);
         for (problems.items) |*problem| {
             config.locateDiagnostic(problem);
             try ctx.theme.writePrefix(ctx.err, ctx.err_color, ctx.app_name, .@"error");
@@ -183,6 +184,37 @@ fn validateEffective(ctx: *cli.Context, schema: ?cfg.Value) !void {
         if (!valid) return error.CommandFailed;
     }
     try ctx.out.writeAll("configuration: ok\n");
+}
+
+/// `cfg.schema.validate` with regular expressions, which warns of what it does not check.
+fn conforms(
+    ctx: *cli.Context,
+    schema: cfg.Value,
+    tree: cfg.Value,
+    problems: *std.ArrayList(cfg.Diagnostic),
+) !bool {
+    var unchecked: std.ArrayList([]const u8) = .empty;
+    const valid = try cfg.schema.validate(ctx.arena, schema, tree, .{
+        .matches = matches,
+        .unchecked = &unchecked,
+    }, problems);
+    for (unchecked.items) |what| {
+        const message = try std.mem.concat(ctx.arena, u8, &.{ "not checked: the schema's ", what });
+        ctx.warn("{f}", .{cfg.Diagnostic{ .message = message }});
+    }
+    return valid;
+}
+
+fn matches(
+    arena: std.mem.Allocator,
+    pattern: []const u8,
+    text: []const u8,
+) std.mem.Allocator.Error!?bool {
+    const re = term.Regex.compile(arena, pattern) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidPattern => null,
+    };
+    return re.isMatch(text);
 }
 
 /// The key of each property of `schema` that is not an object with properties.
@@ -228,7 +260,7 @@ pub fn validateFiles(ctx: *cli.Context, schema: ?cfg.Value, files: []const []con
         }
         if (schema) |s| {
             var problems: std.ArrayList(cfg.Diagnostic) = .empty;
-            if (!try cfg.schema.validate(ctx.arena, s, parsed.tree, .{}, &problems)) {
+            if (!try conforms(ctx, s, parsed.tree, &problems)) {
                 for (problems.items) |*problem| {
                     try printProblem(ctx, file, parsed.text, parsed.format, problem);
                 }

@@ -495,6 +495,31 @@ test "init writes a starter file, from a schema too, and will not replace one" {
     }
 }
 
+test "validate: regular expressions of a schema, and what it does not check" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "s.json", .data =
+        \\{"patternProperties": {"^[a-z]+$": {"pattern": "^v[0-9]+"}},
+        \\ "additionalProperties": false, "minProperties": 1}
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = "a = \"v1\"\nb = \"1\"\nC = 1\n" });
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const schema = try std.fs.path.join(testing.allocator, &.{ dir, "s.json" });
+    defer testing.allocator.free(schema);
+    const file = try std.fs.path.join(testing.allocator, &.{ dir, "a.toml" });
+    defer testing.allocator.free(file);
+    const run = try termancy(&.{ "cfg", "validate", file, "--schema", schema });
+    defer run.deinit();
+    try testing.expectEqual(1, run.status);
+    for ([_][]const u8{
+        "warning: not checked: the schema's minProperties\n",
+        "b: must match ^v[0-9]+\n",
+        "C: unknown key\n",
+    }) |part| try testing.expect(std.mem.indexOf(u8, run.err, part) != null);
+    try testing.expect(std.mem.indexOf(u8, run.err, " a: ") == null);
+}
+
 test "merge and schema infer" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

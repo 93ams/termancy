@@ -564,6 +564,17 @@ pub const ValidateOptions = struct {
     /// Accept text where the schema wants a number or a boolean, when it reads as one:
     /// values from dotenv, INI, and the environment are always text.
     coerce: bool = true,
+    /// Whether `text` matches the regular expression `pattern`, for those beyond the globs
+    /// `build` writes: null when it cannot be read. None are checked without it, as `cfg`
+    /// has no regular expressions (`term.Regex` has).
+    matches: ?*const fn (
+        arena: Allocator,
+        pattern: []const u8,
+        text: []const u8,
+    ) Allocator.Error!?bool = null,
+    /// Gets what the schema asks of the document that was not checked, in `arena`, once
+    /// each: `multipleOf`, `pattern ^\\p{Lu}`.
+    unchecked: ?*std.ArrayList([]const u8) = null,
 };
 
 /// Checks `value` against `schema`, appending a `Diagnostic` (key and message) to
@@ -572,9 +583,10 @@ pub const ValidateOptions = struct {
 /// Supported: `type` (one or a list), `properties`, `required`, `additionalProperties`
 /// (`false` or a schema), `items`, `enum`, `const`, `minimum`, `maximum`,
 /// `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`,
-/// `maxItems`, `pattern` (the anchored globs `build` writes; other expressions are not
-/// checked), `allOf`, `anyOf`, `oneOf`, and `$ref` within the schema (`#/definitions/x`).
-/// Other keywords are ignored; where `patternProperties` allows some other keys, all are.
+/// `maxItems`, `pattern` and `patternProperties` (the anchored globs `build` writes, others
+/// with `ValidateOptions.matches`), `allOf`, `anyOf`, `oneOf`, and `$ref` within the schema
+/// (`#/definitions/x`). What else a schema asks is not checked, which
+/// `ValidateOptions.unchecked` tells.
 pub fn validate(
     arena: Allocator,
     schema: Value,
@@ -655,6 +667,22 @@ const Validator = struct {
         });
     }
 
+    /// Notes that `keyword` (with `what`, unless empty) was met and not checked.
+    fn skip(v: *Validator, keyword: []const u8, what: []const u8) Allocator.Error!void {
+        const list = v.options.unchecked orelse return;
+        const gap = if (what.len > 0) " " else "";
+        const name = try std.mem.concat(v.arena, u8, &.{ keyword, gap, what });
+        for (list.items) |seen| if (std.mem.eql(u8, seen, name)) return;
+        try list.append(v.arena, name);
+    }
+
+    /// Whether `string` matches the expression `pattern`; null when that cannot be told.
+    fn matches(v: *Validator, pattern: []const u8, string: []const u8) Allocator.Error!?bool {
+        if (try regexGlob(v.arena, pattern)) |glob| return decoding.glob(glob, string);
+        const matchFn = v.options.matches orelse return null;
+        return matchFn(v.arena, pattern, string);
+    }
+
     fn check(v: *Validator, schema: Value, value: Value, key: []const u8) Allocator.Error!void {
         if (schema == .bool) {
             if (!schema.bool) try v.problem(key, "no value is allowed here", .{});
@@ -671,8 +699,23 @@ const Validator = struct {
                 v.reference_depth += 1;
                 defer v.reference_depth -= 1;
                 try v.check(target, value, key);
-            }
+            } else try v.skip("$ref", ref.string);
         };
+        for (switch (value) {
+            .table => &[_][]const u8{
+                "propertyNames",    "minProperties",         "maxProperties",     "dependencies",
+                "dependentSchemas", "unevaluatedProperties", "dependentRequired",
+            },
+            .array => &[_][]const u8{
+                "additionalItems", "contains",         "prefixItems",
+                "uniqueItems",     "unevaluatedItems",
+            },
+            .int, .float => &[_][]const u8{"multipleOf"},
+            else => &[_][]const u8{},
+        }) |keyword| if (s.contains(keyword)) try v.skip(keyword, "");
+        for ([_][]const u8{ "not", "if" }) |keyword| {
+            if (s.contains(keyword)) try v.skip(keyword, "");
+        }
         if (s.get("type")) |types| {
             if (!try v.typeMatches(types, value)) {
                 const expected: TypeList = .{ .types = types };
@@ -772,8 +815,9 @@ const Validator = struct {
             try v.problem(key, "must be at most {d} characters", .{max});
         };
         if (s.get("pattern")) |p| if (p == .string) {
-            const pattern = try regexGlob(v.arena, p.string) orelse return;
-            if (!decoding.glob(pattern, string)) try v.problem(key, "must match {s}", .{p.string});
+            const matched = try v.matches(p.string, string) orelse
+                return v.skip("pattern", p.string);
+            if (!matched) try v.problem(key, "must match {s}", .{p.string});
         };
     }
 
@@ -789,6 +833,7 @@ const Validator = struct {
             try v.problem(key, "must have at most {d} items", .{max});
         };
         const item_schema = s.get("items") orelse return;
+        if (item_schema == .array) return v.skip("items", "as a list");
         for (items, 0..) |item, i| {
             const item_key = if (key.len == 0)
                 try std.fmt.allocPrint(v.arena, "{d}", .{i})
@@ -812,18 +857,29 @@ const Validator = struct {
         const declared = s.get("properties") orelse Value.empty_table;
         const properties: ?Table = if (declared == .table) declared.table else null;
         const additional = s.get("additionalProperties");
+        const by_pattern = s.get("patternProperties") orelse Value.empty_table;
+        const patterns: Table = if (by_pattern == .table) by_pattern.table else .empty;
         var it = table.iterator();
         while (it.next()) |entry| {
             const child_key = try path.join(v.arena, key, entry.key_ptr.*);
+            var known = false;
             if (properties) |props| if (props.get(entry.key_ptr.*)) |child_schema| {
                 try v.check(child_schema, entry.value_ptr.*, child_key);
-                continue;
+                known = true;
             };
+            for (patterns.keys(), patterns.values()) |pattern, child_schema| {
+                const matched = try v.matches(pattern, entry.key_ptr.*) orelse {
+                    try v.skip("patternProperties", pattern);
+                    known = true; // or it may be: not refused for it
+                    continue;
+                };
+                if (!matched) continue;
+                try v.check(child_schema, entry.value_ptr.*, child_key);
+                known = true;
+            }
+            if (known) continue;
             const extra = additional orelse continue;
             if (key.len == 0 and isReference(entry.key_ptr.*, entry.value_ptr.*)) continue;
-            // shortcut: which keys the patterns match is not checked, when a regular
-            // expression can be.
-            if (s.contains("patternProperties")) continue;
             if (extra == .bool and !extra.bool) {
                 const near = if (properties) |props|
                     path.suggest(entry.key_ptr.*, props.keys())
@@ -1532,6 +1588,32 @@ test "validate and lint: $ref within the schema, one without end, and patternPro
     try testing.expectEqual(2, problems.items.len);
     try testing.expectEqualStrings("server.next.port", problems.items[0].key);
     try testing.expectEqualStrings("loop", problems.items[1].key);
+
+    // Keys by patterns: `^x` alone needs a regular expression, `^x.*$` does not.
+    const patterns = try json.parse(a,
+        \\{"patternProperties": {"^x.*$": {"type": "integer"}, "^z": {"type": "integer"}},
+        \\ "additionalProperties": false, "minProperties": 1, "uniqueItems": true}
+    , null);
+    const keyed = try json.parse(a, "{\"x1\": 1, \"x2\": \"a\", \"z1\": \"a\", \"y\": 1}", null);
+    problems = .empty;
+    var unchecked: std.ArrayList([]const u8) = .empty;
+    const options: ValidateOptions = .{ .unchecked = &unchecked };
+    try testing.expect(!try validate(a, patterns, keyed, options, &problems));
+    try testing.expectEqual(1, problems.items.len); // what `^z` allows is not known
+    try testing.expectEqualStrings("x2", problems.items[0].key);
+    try testing.expectEqual(2, unchecked.items.len);
+    try testing.expectEqualStrings("minProperties", unchecked.items[0]);
+    try testing.expectEqualStrings("patternProperties ^z", unchecked.items[1]);
+    problems = .empty;
+    const Prefix = struct {
+        fn matches(_: Allocator, pattern: []const u8, text: []const u8) Allocator.Error!?bool {
+            return std.mem.startsWith(u8, text, pattern[1..]);
+        }
+    };
+    try testing.expect(!try validate(a, patterns, keyed, .{ .matches = Prefix.matches }, &problems));
+    try testing.expectEqual(3, problems.items.len);
+    try testing.expectEqualStrings("z1", problems.items[1].key);
+    try testing.expectEqualStrings("y", problems.items[2].key);
 
     problems = .empty;
     const typo = try json.parse(a,

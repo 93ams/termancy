@@ -51,15 +51,29 @@ pub fn report(diag: ?*Diagnostic, source: []const u8, offset: usize, message: []
     };
 }
 
-/// Writes `file:line:column: key: message`, leaving out what is not known.
+/// Writes `file:line:column: key: message`, leaving out what is not known. Control
+/// characters, which a file or a schema may hold, are written as `\x1b`.
 pub fn format(d: Diagnostic, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    if (d.file.len > 0) try writer.print("{s}:", .{d.file});
+    if (d.file.len > 0) try writer.print("{f}:", .{shown(d.file)});
     if (d.line > 0) {
         try writer.print("{d}:{d}:", .{ d.line, d.column });
     }
     if (d.file.len > 0 or d.line > 0) try writer.writeByte(' ');
-    if (d.key.len > 0) try writer.print("{s}: ", .{d.key});
-    try writer.writeAll(d.message);
+    if (d.key.len > 0) try writer.print("{f}: ", .{shown(d.key)});
+    try writer.print("{f}", .{shown(d.message)});
+}
+
+/// `text` as it may go to a terminal.
+fn shown(text: []const u8) std.fmt.Alt([]const u8, writeShown) {
+    return .{ .data = text };
+}
+
+fn writeShown(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    for (text) |c| {
+        if (std.ascii.isControl(c) and c != '\n' and c != '\t') {
+            try writer.print("\\x{x:0>2}", .{c});
+        } else try writer.writeByte(c);
+    }
 }
 
 /// Writes the line of `source` the diagnostic points at, numbered, with a caret under its
@@ -85,7 +99,11 @@ pub fn writeSnippet(
     } else return;
     var digits: [10]u8 = undefined;
     const label = std.fmt.bufPrint(&digits, "{d}", .{d.line}) catch unreachable;
-    try writer.print("  {s} | {s}\n  ", .{ label, text });
+    try writer.print("  {s} | ", .{label});
+    for (text) |c| { // one column each, for the caret
+        try writer.writeByte(if (std.ascii.isControl(c) and c != '\t') '?' else c);
+    }
+    try writer.writeAll("\n  ");
     try writer.splatByteAll(' ', label.len);
     try writer.writeAll(" | ");
     const before = @min(d.column -| 1, text.len);
@@ -106,6 +124,16 @@ test report {
     var writer: std.Io.Writer = .fixed(&buffer);
     try writer.print("{f}", .{diag});
     try std.testing.expectEqualStrings("2:5: unexpected character", writer.buffered());
+}
+
+test "what a file holds reaches a terminal without its escape sequences" {
+    var buffer: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    const d: Diagnostic = .{ .line = 1, .column = 2, .key = "a\x1b[2J", .message = "no\x07" };
+    try writer.print("{f}\n", .{d});
+    try d.writeSnippet(&writer, "\x1bé = 1");
+    const want = "1:2: a\\x1b[2J: no\\x07\n  1 | ?é = 1\n    |  ^\n";
+    try std.testing.expectEqualStrings(want, writer.buffered());
 }
 
 test format {
