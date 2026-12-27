@@ -184,7 +184,8 @@ test "fuzz: authorized_keys" {
         "sk-ssh-ed25519@openssh.com AAAA\n",
     });
     defer gpa.free(text);
-    try fuzzWith(fuzzAuthorizedKeys, &[_][]const u8{text} ++ authorized_regressions);
+    const strong = keys.test_keys[3].public;
+    try fuzzWith(fuzzAuthorizedKeys, &[_][]const u8{ text, strong } ++ authorized_regressions);
 }
 
 /// Inputs that once broke the `authorized_keys` reader.
@@ -216,6 +217,10 @@ test "fuzz: openssh private keys" {
     var plain: std.Io.Writer.Allocating = .init(gpa);
     defer plain.deinit();
     try hostKey().writePrivate(gpa, testing.io, &plain.writer, "ada@host", "", 0);
+    const strong: keys.PrivateKey = .{ .mldsa44_ed25519 = try .fromSeed(@splat(4)) };
+    var composite: std.Io.Writer.Allocating = .init(gpa);
+    defer composite.deinit();
+    try strong.writePrivate(gpa, testing.io, &composite.writer, "ada@host", "", 0);
     var sealed: std.Io.Writer.Allocating = .init(gpa);
     defer sealed.deinit();
     try hostKey().writePrivate(gpa, testing.io, &sealed.writer, "", "secret", 1);
@@ -224,6 +229,7 @@ test "fuzz: openssh private keys" {
         sealed.written(),
         keys.test_keys[1].private,
         keys.test_keys[2].private,
+        composite.written(),
     } ++ private_regressions);
 }
 

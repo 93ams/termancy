@@ -522,7 +522,9 @@ Logins and host keys cannot be broken after the fact, so they are less urgent.
 `ssh keygen -t mldsa44-ed25519` makes a key that signs with ML-DSA-44 and Ed25519 at once, both of
 which must hold; it needs OpenSSH 10.6 or `termancy` at the other end. `serve` has such a host key
 beside its Ed25519 one. Clients, OpenSSH's among them, take the Ed25519 one unless told otherwise
-(`HostKeyAlgorithms=ssh-mldsa44-ed25519`) or unless they know the other already.
+(`HostKeyAlgorithms=ssh-mldsa44-ed25519`) or unless they know the other already. OpenSSH 10.6
+takes certificates signed by such a key only with `CASignatureAlgorithms=+ssh-mldsa44-ed25519`.
+`ssh sign` and `melt` are for Ed25519 keys only; `verify` checks both.
 
 ### Forwarding ports
 

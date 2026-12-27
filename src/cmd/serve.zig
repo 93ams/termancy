@@ -38,8 +38,8 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
         "it and its authority (PEM, as certbot's fullchain.pem or mkcert's); needs --tls-key" },
     .tls_key = .{ .help = "The private key of --tls-cert (PEM, without a passphrase)" },
     .host_key = .{ .help = "The server's Ed25519 key (made when missing); again for one of " ++
-        "mldsa44-ed25519, which quantum computers do not forge (default: both, in " ++
-        "termancy's state directory)" },
+        "mldsa44-ed25519, which quantum computers do not forge, made when missing too " ++
+        "(default: both, in termancy's state directory)" },
     .authorized_keys = .{ .help = "Who may connect: an authorized_keys file " ++
         "(default: ~/.ssh/authorized_keys)" },
     .trusted_user_ca = .{ .help = "Also let in certificates (ssh-keygen -s) signed by a CA " ++
@@ -139,38 +139,11 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             listen,
         });
 
-    var host_key: ?ssh.keys.KeyPair = null;
-    var second_key: ?ssh.keys.MldsaEd25519 = null;
-    const own = flags.host_key.len == 0;
     const state = try sys.dirs.nativePath(ctx.arena, ctx.environ, .state, "termancy");
-    for (if (own) &[_][]const u8{
+    const host_keys = try readHostKeys(ctx, if (flags.host_key.len > 0) flags.host_key else &.{
         try std.fs.path.join(ctx.arena, &.{ state, "ssh_host_ed25519_key" }),
         try std.fs.path.join(ctx.arena, &.{ state, "ssh_host_mldsa44_ed25519_key" }),
-    } else flags.host_key, 0..) |path, i| {
-        const kind: ssh.keys.PublicKey.Kind = if (own and i == 1) .mldsa44_ed25519 else .ed25519;
-        const key = loadOrCreateKey(ctx, path, kind) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.ReadableByOthers => return ctx.fail("{s}: others can read this private key, " ++
-                "and could pass for this server: remove it, and another is made", .{path}),
-            else => return ctx.fail("{s}: {s}", .{ path, @errorName(err) }),
-        };
-        switch (key) {
-            .ed25519 => |k| if (host_key == null) {
-                host_key = k;
-                continue;
-            },
-            .mldsa44_ed25519 => |k| if (second_key == null) {
-                second_key = k;
-                continue;
-            },
-            else => return ctx.fail("{s}: not an ed25519 or mldsa44-ed25519 key", .{path}),
-        }
-        return ctx.usageError("--host-key {s}: a second key of its kind", .{path});
-    }
-    const first_key = host_key orelse return ctx.usageError(
-        "--host-key: an ed25519 key too, for clients without the other kind",
-        .{},
-    );
+    });
 
     var cas: []const ssh.keys.PublicKey = &.{};
     if (flags.trusted_user_ca) |path| {
@@ -236,7 +209,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         .{listener.socket.address},
     );
     var fp_buffer: [50]u8 = undefined;
-    const host_blob = first_key.publicBlob();
+    const host_blob = host_keys.first.publicBlob();
     const fp = (ssh.keys.PublicKey.parse(&host_blob) catch unreachable).fingerprint(&fp_buffer);
     try ctx.err.print("serving {s} on {f} (host key {s}){s}\n", .{
         if (argv.len > 0) argv[0] else "sftp",
@@ -246,8 +219,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
     });
     try ctx.err.flush();
     const config: ssh.Server.Config = .{
-        .host_key = first_key,
-        .post_quantum_host_key = if (second_key) |*key| key else null,
+        .host_key = host_keys.first,
+        .post_quantum_host_key = if (host_keys.second) |*key| key else null,
         .kex_algorithms = if (flags.post_quantum)
             &ssh.transport.post_quantum_kex
         else
@@ -362,6 +335,41 @@ fn parseAddress(text: []const u8) ?Io.net.IpAddress {
         host = host[1 .. host.len - 1];
     if (host.len == 0) host = "0.0.0.0";
     return Io.net.IpAddress.parse(host, port) catch null;
+}
+
+const HostKeys = struct { first: ssh.keys.KeyPair, second: ?ssh.keys.MldsaEd25519 };
+
+/// One of each kind, in any order. A missing file gets the kind that none before it has.
+fn readHostKeys(ctx: *cli.Context, paths: []const []const u8) !HostKeys {
+    var first: ?ssh.keys.KeyPair = null;
+    var second: ?ssh.keys.MldsaEd25519 = null;
+    for (paths) |path| {
+        if (first != null and second != null)
+            return ctx.usageError("--host-key: at most one key of each kind", .{});
+        const missing: ssh.keys.PublicKey.Kind = if (first == null) .ed25519 else .mldsa44_ed25519;
+        const key = loadOrCreateKey(ctx, path, missing) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ReadableByOthers => return ctx.fail("{s}: others can read this private key, " ++
+                "and could pass for this server: remove it, and another is made", .{path}),
+            else => return ctx.fail("{s}: {s}", .{ path, @errorName(err) }),
+        };
+        switch (key) {
+            .ed25519 => |k| if (first == null) {
+                first = k;
+                continue;
+            },
+            .mldsa44_ed25519 => |k| if (second == null) {
+                second = k;
+                continue;
+            },
+            else => return ctx.fail("{s}: not an ed25519 or mldsa44-ed25519 key", .{path}),
+        }
+        return ctx.usageError("--host-key {s}: a second key of its kind", .{path});
+    }
+    return .{ .first = first orelse return ctx.usageError(
+        "--host-key: an ed25519 key too, for clients without the other kind",
+        .{},
+    ), .second = second };
 }
 
 /// The key at `path`, made (of `kind`, and kept, readable only by the owner) when missing.
@@ -683,6 +691,33 @@ test parseAddress {
     try std.testing.expect(parseAddress("[::1]:22") != null);
     try std.testing.expect(parseAddress(":2222") != null);
     try std.testing.expectEqual(null, parseAddress("localhost"));
+}
+
+test readHostKeys {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
+    const a = try std.fs.path.join(arena.allocator(), &.{ dir, "a" });
+    const b = try std.fs.path.join(arena.allocator(), &.{ dir, "b" });
+    var ctx: cli.Context = undefined;
+    ctx.gpa = testing.allocator;
+    ctx.arena = arena.allocator();
+    ctx.io = testing.io;
+    // On a file system without modes, what is made here could be read by others.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "probe", .data = "" });
+    if (@hasDecl(Io.File.Permissions, "toMode")) {
+        try tmp.dir.setFilePermissions(testing.io, "probe", .fromMode(0o600), .{});
+        const mode = (try tmp.dir.statFile(testing.io, "probe", .{})).permissions.toMode();
+        if (mode & 0o077 != 0) return error.SkipZigTest;
+    }
+    const made = try readHostKeys(&ctx, &.{ a, b });
+    const again = try readHostKeys(&ctx, &.{ b, a });
+    try testing.expectEqual(made.first.publicBlob(), again.first.publicBlob());
+    try testing.expectEqual(made.second.?.public, again.second.?.public);
+    try testing.expectEqual(null, (try readHostKeys(&ctx, &.{a})).second);
 }
 
 test readRevoked {
