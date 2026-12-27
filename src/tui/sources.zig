@@ -181,9 +181,17 @@ pub fn follow(
     // The start of a line whose newline has not been written yet.
     var held: usize = 0;
     var rotated = false;
+    var before: Before = try .at(io, file, offset);
     while (true) {
-        const n = try file.readPositional(io, &.{buffer[held..]}, offset);
+        const n = try before.read(io, file, buffer[held..], offset) orelse {
+            // Truncated and written past `offset` since: from the start.
+            offset = 0;
+            held = 0;
+            before = .{};
+            continue;
+        };
         if (n > 0) {
+            before.add(buffer[held..][0..n]);
             offset += n;
             held = try sendLines(App, gpa, buffer[0 .. held + n], sink, wrap);
             continue;
@@ -203,6 +211,7 @@ pub fn follow(
             inode = (try file.stat(io)).inode;
             offset = 0;
             held = 0;
+            before = .{};
             rotated = false;
             continue;
         }
@@ -218,13 +227,44 @@ pub fn follow(
         if (now.inode != inode) {
             rotated = true;
         } else if (now.size < offset) {
-            // shortcut: a file truncated and written past where it was, within one poll,
-            // looks unchanged; compare its first bytes too if writers do that.
             offset = 0;
             held = 0;
+            before = .{};
         }
     }
 }
+
+/// The bytes before the place a follower reads from. Read again with what follows them, they
+/// tell a file that was truncated and has grown past that place from one only added to.
+// shortcut: one whose new contents have the same bytes there looks added to.
+const Before = struct {
+    bytes: [64]u8 = undefined,
+    len: usize = 0,
+
+    fn at(io: Io, file: Io.File, offset: u64) !Before {
+        var b: Before = .{};
+        const from = offset -| b.bytes.len;
+        b.len = try file.readPositionalAll(io, b.bytes[0..@intCast(offset - from)], from);
+        return b;
+    }
+
+    /// What `file` has at `offset`, in `into`; null when what is before it has changed.
+    fn read(b: *const Before, io: Io, file: Io.File, into: []u8, offset: u64) !?usize {
+        if (b.len == 0) return try file.readPositional(io, &.{into}, offset);
+        var again: [64]u8 = undefined;
+        const n = try file.readPositional(io, &.{ again[0..b.len], into }, offset - b.len);
+        if (n < b.len) return 0; // shorter: the caller looks at the size
+        return if (std.mem.eql(u8, again[0..b.len], b.bytes[0..b.len])) n - b.len else null;
+    }
+
+    fn add(b: *Before, new: []const u8) void {
+        const last = new[new.len -| b.bytes.len..];
+        const keep = @min(b.len, b.bytes.len - last.len);
+        std.mem.copyForwards(u8, b.bytes[0..keep], b.bytes[b.len - keep .. b.len]);
+        @memcpy(b.bytes[keep..][0..last.len], last);
+        b.len = keep + last.len;
+    }
+};
 
 /// Waits for the followed file's directory to change, or for the time to look anyway.
 fn idle(io: Io, watcher: *watch.Watcher) Io.Cancelable!void {
@@ -556,13 +596,19 @@ test "following a file: appends, a held partial line, truncation, and rotation" 
     // Truncated, and shorter than before: read again from the start.
     try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "c\n" });
     try c.wait(4);
+    // Truncated, and at once written past where it was read to.
+    try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "restarted\n" });
+    try c.wait(5);
+    // As long as it was, with another text.
+    try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "different\n" });
+    try c.wait(6);
     // Rotated: the rest of the old file, then the new one.
     try append(tmp.dir, "end\n");
     try tmp.dir.rename("log", tmp.dir, "log.1", io);
     try tmp.dir.writeFile(io, .{ .sub_path = "log", .data = "d\n" });
-    try c.wait(6);
+    try c.wait(8);
     try testing.expectError(error.Canceled, future.cancel(io));
-    const want = [_][]const u8{ "old", "a", "b", "c", "end", "d" };
+    const want = [_][]const u8{ "old", "a", "b", "c", "restarted", "different", "end", "d" };
     for (want, c.items.items) |expected, actual| try expectLine(expected, actual);
 }
 
