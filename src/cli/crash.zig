@@ -136,21 +136,28 @@ fn say(w: *Io.Writer, template: []const u8, args: []const []const u8) void {
     w.writeByte('\n') catch {};
 }
 
-// shortcut: two crashes in the same second share a file, the later one replacing the
-// earlier; add the process id to the name if that happens.
-
-/// Writes the report to `<dir>/crash-<seconds>.txt`; its path in `buffer`, null when it
-/// could not be written.
+/// Writes the report to `<dir>/crash-<seconds>.txt`, or `crash-<seconds>-2.txt` and so on
+/// after another in the same second; its path in `buffer`, null when it could not be written.
 fn writeFile(io: Io, buffer: []u8, message: []const u8, trace_from: usize) ?[]const u8 {
     const s = state orelse return null;
     const dir = s.dir orelse return null;
     const seconds = Io.Clock.real.now(io).toSeconds();
     const sep = if (builtin.os.tag == .windows) "\\" else "/";
-    const path = std.fmt.bufPrint(buffer, "{s}{s}crash-{d}.txt", .{ dir, sep, seconds }) catch
-        return null;
     const cwd = Io.Dir.cwd();
     cwd.createDirPath(io, dir) catch return null;
-    const file = cwd.createFile(io, path, .{}) catch return null;
+    var n: usize = 1;
+    var path: []const u8 = undefined;
+    const file = while (true) : (n += 1) {
+        path = (if (n == 1)
+            std.fmt.bufPrint(buffer, "{s}{s}crash-{d}.txt", .{ dir, sep, seconds })
+        else
+            std.fmt.bufPrint(buffer, "{s}{s}crash-{d}-{d}.txt", .{ dir, sep, seconds, n })) catch
+            return null;
+        break cwd.createFile(io, path, .{ .exclusive = true }) catch |err| {
+            if (err == error.PathAlreadyExists and n < 100) continue;
+            return null;
+        };
+    };
     defer file.close(io);
     var file_buffer: [1024]u8 = undefined;
     var writer = file.writer(io, &file_buffer);
@@ -190,6 +197,22 @@ test redact {
     defer arena.free(got);
     try testing.expectEqualStrings("--token=<redacted>", got);
     try testing.expectEqualStrings("plain", try redact(arena, "plain", &.{"hunter2"}));
+}
+
+test "each crash has a report of its own, also in the same second" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    const previous = state;
+    defer state = previous;
+    state = .{ .name = "app", .version = null, .args = &.{}, .dir = dir, .messages = &.english };
+    var buffer: [1024]u8 = undefined;
+    for (0..3) |_| try testing.expect(writeFile(testing.io, &buffer, "x", @returnAddress()) != null);
+    var it = tmp.dir.iterate();
+    var count: usize = 0;
+    while (try it.next(testing.io)) |_| count += 1;
+    try testing.expectEqual(3, count);
 }
 
 test "handler is a complete panic namespace" {
