@@ -46,8 +46,9 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   sandboxed paths, text from others made safe to show, WebAuthn, USB security keys, and OAuth logins; an SSH server and client (which
   needs no concurrency if asked) with SFTP and forwarding, safe from quantum computers in the key
   exchange and, with `mldsa44-ed25519` keys, in the logins, a browser terminal, and signed
-  self-updates with patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3) with a certificate of yours; the SSH server and the
-  browser terminal tell an audit hook who came.
+  self-updates with patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3, with
+  X25519MLKEM768 where the client has it) with a certificate of yours, which may be renewed while
+  they run; the SSH server and the browser terminal tell an audit hook who came.
 - **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
   generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
   `.proto` files (native gRPC with streams both ways, Connect, or its `google.api.http` rules),
