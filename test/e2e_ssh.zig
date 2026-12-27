@@ -101,30 +101,34 @@ const stopped = setupServing(
 
 /// A program that does not read what it is sent, its client gone in the middle of sending: on
 /// pipes, then on a terminal.
-const unread = setupServing(
-    \\ -v -- sh -c 'exec sleep 30'
-) ++
-    \\for tty in -T -tt; do
-    \\    ssh $tty -i client -p $port -o StrictHostKeyChecking=no \
-    \\        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes \
-    \\        -o IdentitiesOnly=yes alice@127.0.0.1 </dev/zero >/dev/null 2>&1 &
-    \\    client=$!
-    \\    n=$(grep -c "left (exit status" serve.log)
-    \\    i=0
-    \\    until [ "$(grep -c "connected from" serve.log)" -gt "$n" ]; do
-    \\        i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 95; }
-    \\        sleep 0.05
-    \\    done
-    \\    sleep 0.5 # for the buffers to fill
-    \\    kill "$client"
-    \\    i=0
-    \\    until [ "$(grep -c "left (exit status" serve.log)" -gt "$n" ]; do
-    \\        i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 96; }
-    \\        sleep 0.05
-    \\    done
-    \\    echo "ended $tty"
-    \\done
-;
+const unread = leaving("exec sleep 30");
+/// One that closes its output and runs on.
+const mute = leaving("exec >&- 2>&-; exec sleep 30");
+
+fn leaving(comptime program: []const u8) []const u8 {
+    return setupServing(" -v -- sh -c '" ++ program ++ "'") ++
+        \\for tty in -T -tt; do
+        \\    ssh $tty -i client -p $port -o StrictHostKeyChecking=no \
+        \\        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes \
+        \\        -o IdentitiesOnly=yes alice@127.0.0.1 </dev/zero >/dev/null 2>&1 &
+        \\    client=$!
+        \\    n=$(grep -c "left (exit status" serve.log)
+        \\    i=0
+        \\    until [ "$(grep -c "connected from" serve.log)" -gt "$n" ]; do
+        \\        i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 95; }
+        \\        sleep 0.05
+        \\    done
+        \\    sleep 0.5 # for the buffers to fill
+        \\    kill "$client"
+        \\    i=0
+        \\    until [ "$(grep -c "left (exit status" serve.log)" -gt "$n" ]; do
+        \\        i=$((i + 1)); [ $i -gt 200 ] && { cat serve.log >&2; exit 96; }
+        \\        sleep 0.05
+        \\    done
+        \\    echo "ended $tty"
+        \\done
+    ;
+}
 
 const openssh = setup ++
     \\ssh -T -i client -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -354,6 +358,9 @@ pub fn addCases(
     const blocked = shell(b, exe, sh, "e2e: termancy serve and a program that does not read", unread);
     blocked.expectStdOutEqual("ended -T\nended -tt\n");
     step.dependOn(&blocked.step);
+    const muted = shell(b, exe, sh, "e2e: termancy serve and a program without output", mute);
+    muted.expectStdOutEqual("ended -T\nended -tt\n");
+    step.dependOn(&muted.step);
 
     const run = shell(b, exe, sh, "e2e: ssh into termancy serve", openssh);
     run.expectStdOutEqual("hi alice: hello\nstatus 7\nstranger 255\n");

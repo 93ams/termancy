@@ -660,37 +660,46 @@ fn runOnPty(
             },
         }
     }
-    // Its output also ends when there is nobody left to send it to.
-    if (!gone and session.isClosed()) {
-        child.kill();
-        gone = true;
-    }
     pump.cancel(io);
     // Nobody is left to tell the status, and a program ignoring SIGHUP would hold `wait`
     // forever: `deinit` ends it instead.
     if (gone) return 255;
-    const status = child.wait() catch term.Pty.Exit{ .exited = 255 };
-    return status.status();
+    // Its output may have ended because they left a moment ago, or while it runs on: then
+    // waiting for it alone would keep the session for as long as it likes.
+    while (true) {
+        if (child.poll()) |status| return status.status();
+        if (session.isClosed()) break;
+        io.sleep(.fromMilliseconds(5), .awake) catch break;
+    }
+    child.kill();
+    return 255;
 }
 
 /// Gives `bytes` to the program. Waits while it does not read, but not once they have left:
 /// that would keep it, and their place, for as long as it runs.
 fn feed(io: Io, input: Io.File, session: anytype, bytes: []const u8) Io.Cancelable!void {
-    const Wait = struct {
-        fn untilLeft(i: Io, s: @TypeOf(session)) Io.Cancelable!void {
-            while (!s.isClosed()) try i.sleep(.fromMilliseconds(100), .awake);
-        }
+    const Discard = struct {
         fn nothing(_: void, _: void) void {}
     };
-    const download = sys.distribution.download;
-    download.within(io, Wait.untilLeft, .{ io, session }, Io.File.writeStreamingAll, .{
+    const left = untilLeft(@TypeOf(session));
+    within(io, left, .{ io, session }, Io.File.writeStreamingAll, .{
         input, io, bytes,
-    }, {}, Wait.nothing) catch |err| switch (err) {
+    }, {}, Discard.nothing) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         error.ConcurrencyUnavailable => input.writeStreamingAll(io, bytes) catch {},
         // It ended, or closed its input: its output says when it is over.
         else => {},
     };
+}
+
+const within = sys.distribution.download.within;
+
+fn untilLeft(comptime Session: type) fn (Io, Session) Io.Cancelable!void {
+    return struct {
+        fn wait(io: Io, session: Session) Io.Cancelable!void {
+            while (!session.isClosed()) try io.sleep(.fromMilliseconds(100), .awake);
+        }
+    }.wait;
 }
 
 /// The program's output to `Session` (an SSH or a web session), until it ends.
@@ -758,21 +767,25 @@ fn runPiped(served: *Served, session: *ssh.Session, env: *const std.process.Envi
             },
         }
     }
-    if (!stopped and session.isClosed()) {
-        tree.hangUp();
-        stopped = true;
-    }
     if (stdin) |f| f.close(io);
     child.stdin = null;
     out_pump.cancel(io);
     err_pump.cancel(io);
-    const term_status = if (stopped)
-        tree.endWithin(io, .fromSeconds(1)) orelse return 255
-    else
-        tree.wait(io) catch {
-            tree.stop(io);
-            return 255;
-        };
+    const Discard = struct {
+        fn nothing(_: void, _: std.process.Child.Term) void {}
+    };
+    const left = untilLeft(*ssh.Session);
+    const term_status = ended: {
+        if (!stopped) {
+            // Its output may have ended because they left, or while it runs on.
+            if (within(io, left, .{ io, session }, sys.process.Tree.wait, .{ &tree, io }, {}, Discard.nothing)) |how|
+                break :ended how
+            else |_| {}
+            if (child.id == null) return 255;
+            tree.hangUp();
+        }
+        break :ended tree.endWithin(io, .fromSeconds(1)) orelse return 255;
+    };
     return switch (term_status) {
         .exited => |code| code,
         else => 255,
