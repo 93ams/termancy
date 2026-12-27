@@ -140,7 +140,7 @@ pub fn schemeIn(identity: *const Identity, offered: []const u8) ?Scheme {
 }
 
 /// The longest that `sign` returns.
-pub const max_signature = Rsa.max_len;
+pub const max_signature = 512;
 
 /// Signs `parts`, one after another. An RSA signature is checked before it is given out, as a
 /// wrong one could give the key away.
@@ -166,7 +166,7 @@ pub fn sign(
             for (parts) |part| hash.update(part);
             var salt: [32]u8 = undefined;
             io.random(&salt);
-            const signature = try key.signPss(Sha256, hash.finalResult(), salt, out);
+            const signature = try key.signPss(Sha256, hash.finalResult(), salt, out[0..key.len]);
             const rsa = Certificate.rsa;
             const public = rsa.PublicKey.fromBytes(&key.e, key.n[0..key.len]) catch
                 return error.InvalidKey;
@@ -220,7 +220,10 @@ fn keyOf(der: []const u8, is_rsa: bool, leaf: Certificate.Parsed) Error!Key {
         const n = try fields.number();
         const e = try fields.number();
         const d = try fields.number();
-        if (n.len < 256) return error.UnsupportedKey;
+        switch (n.len) {
+            256, 384, 512 => {}, // what std's clients check
+            else => return error.UnsupportedKey,
+        }
         const key: Key = .{ .rsa = try .init(n, e, d) };
         if (leaf.pub_key_algo != .rsaEncryption) return error.KeyMismatch;
         var theirs: Der = .{ .rest = public };

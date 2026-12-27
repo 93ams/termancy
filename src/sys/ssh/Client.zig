@@ -6,7 +6,8 @@
 //! (`ssh -L`) or as a SOCKS proxy (`ssh -D`), and the server's to here (`ssh -R`), and reaches
 //! further servers through it (`ssh -J`, `connectThrough`), or its server through a program
 //! (`ProxyCommand`, `connectCommand`).
-//! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
+//! One task, started by `connect`, reads the connection, and another writes to it; with
+//! `Config.one_task` there are none, for an `Io` that has no concurrency. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
 //! `default_identities`; RSA keys sign with SHA-2 only. A key with a certificate among
 //! `certificates` is offered with it first.
@@ -38,6 +39,7 @@ const Outbox = @import("Outbox.zig");
 const SftpClient = @import("SftpClient.zig");
 const socks = @import("socks.zig");
 const withTimeout = @import("../distribution/download.zig").withTimeout;
+const sendAtOnce = @import("../http2/Transport.zig").sendAtOnce;
 const Transport = transport_layer.Transport;
 const Channel = connection.Channel;
 const msg = transport_layer.msg;
@@ -135,6 +137,11 @@ pub const Config = struct {
     /// The channels at once: sessions, SFTP, and forwarded connections, each of which may hold
     /// some 3 MiB when nobody takes what the server sends.
     max_channels: u32 = connection.default_max_channels,
+    /// Starts no task, as for an `Io.Threaded` that is `init_single_threaded`: the connection is
+    /// read while a call on it, or on one of its sessions, waits. Then only one task at a time
+    /// uses the client, `Session.read` keeps no timeout, and nothing is forwarded. Closing
+    /// waits for the server, unless `hangUp` comes first.
+    one_task: bool = false,
     /// Told of the connections `forwardLocal` and its kin took and could not carry on, which are
     /// only closed otherwise.
     forward_failure: ?ForwardFailure = null,
@@ -235,6 +242,7 @@ pub fn connect(gpa: Allocator, io: Io, stream: Io.net.Stream, config: Config) Er
     const l = &c.link.stream;
     c.transport = .initClient(gpa, io, &l.reader.interface, &l.writer.interface, config.version);
     c.transport.socket_err = &l.reader.err;
+    sendAtOnce(stream);
     return c.start(gpa, io, config);
 }
 
@@ -328,7 +336,21 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
         c.transport.disconnect(.by_application, "host key rejected");
         return error.HostKeyRejected;
     }
-    try c.authenticate(config);
+    c.authenticate(config) catch |err| {
+        const reason = c.transport.peer_reason orelse return err;
+        return switch (@as(transport_layer.Reason, @fromBackingInt(reason))) {
+            // The first is what OpenSSH gives after too many attempts.
+            .protocol_error,
+            .auth_cancelled_by_user,
+            .no_more_auth_methods_available,
+            => error.AuthenticationFailed,
+            else => err,
+        };
+    };
+    if (config.one_task) {
+        c.mux.pump = pump;
+        return c;
+    }
     try c.mux.startOutbox(&c.outbox);
     c.reading = try io.concurrent(readLoop, .{c});
     return c;
@@ -338,7 +360,7 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
 pub fn wait(c: *Client) Io.Cancelable!void {
     try c.mux.lock.lock(c.io);
     defer c.mux.lock.unlock(c.io);
-    while (!c.ended) try c.mux.changed.wait(c.io, &c.mux.lock);
+    while (!c.ended) if (!c.mux.pumped()) try c.mux.changed.wait(c.io, &c.mux.lock);
 }
 
 /// Ends the connection without waiting for the server: every channel is closed, and whatever
@@ -655,18 +677,31 @@ const Login = struct {
 
 /// Reads the connection until it ends.
 fn readLoop(c: *Client) void {
-    defer {
-        c.mux.lock.lockUncancelable(c.io);
-        c.ended = true;
-        c.mux.lock.unlock(c.io);
-        c.outbox.end();
-        _ = c.mux.closeAll();
+    while (c.readOne()) {}
+}
+
+/// `Mux.pump`.
+fn pump(m: *connection.Mux) void {
+    const c: *Client = @fieldParentPtr("mux", m);
+    _ = c.readOne();
+}
+
+/// Reads a message and handles it; false, and every channel closed, once the connection is over.
+fn readOne(c: *Client) bool {
+    if (!c.hung_up.load(.acquire)) {
+        if (c.takeOne()) |_| return true else |_| {}
     }
-    while (!c.hung_up.load(.acquire)) {
-        const payload = c.transport.read() catch return;
-        const handled = c.mux.dispatch(payload) catch return;
-        if (handled == .unhandled) c.handle(payload) catch return;
-    }
+    c.mux.lock.lockUncancelable(c.io);
+    c.ended = true;
+    c.mux.lock.unlock(c.io);
+    c.outbox.end();
+    _ = c.mux.closeAll();
+    return false;
+}
+
+fn takeOne(c: *Client) !void {
+    const payload = try c.transport.readOrRekey() orelse return;
+    if (try c.mux.dispatch(payload) == .unhandled) try c.handle(payload);
 }
 
 /// What is not about a channel this client has: most of it refused.
@@ -899,7 +934,8 @@ fn ask(c: *Client, name: []const u8, f: *const RemoteForward, chosen: ?*RemoteFo
     // Before returning: `f` may be freed then.
     defer c.answer = .none;
     try sent;
-    while (c.answer == .awaited and !c.ended) m.changed.waitUncancelable(m.io, &m.lock);
+    while (c.answer == .awaited and !c.ended)
+        if (!m.pumped()) m.changed.waitUncancelable(m.io, &m.lock);
     return if (c.answer == .given) c.answer.given else error.Disconnected;
 }
 

@@ -21,6 +21,10 @@ const base64 = std.base64.standard;
 
 pub const Error = error{ InvalidKey, UnsupportedKey, BadSignature } || wire.Error;
 
+/// The most bcrypt rounds taken from an encrypted key (`ssh-keygen -a`, 16 or 24 by default): a
+/// file that claims billions would hold up its reader for years.
+pub const max_rounds = 1024;
+
 /// A public key, as its wire form (the blob); borrowed, not owned.
 pub const PublicKey = struct {
     blob: []const u8,
@@ -97,33 +101,10 @@ pub const PublicKey = struct {
             .rsa => {
                 const e = try k.mpint();
                 const n = try k.mpint();
-                switch (n.len) {
-                    inline 128, 256, 384, 512, 768, 1024 => |len| {
-                        if (sig_bytes.len > len) return error.BadSignature;
-                        var padded: [len]u8 = @splat(0);
-                        @memcpy(padded[len - sig_bytes.len ..], sig_bytes);
-                        const public = rsa.PublicKey.fromBytes(e, n) catch return error.InvalidKey;
-                        const sha512 = std.mem.eql(u8, sig_algorithm, "rsa-sha2-512");
-                        (if (sha512)
-                            rsa.PKCS1v1_5Signature.verify(
-                                len,
-                                &padded,
-                                data,
-                                public,
-                                std.crypto.hash.sha2.Sha512,
-                            )
-                        else
-                            rsa.PKCS1v1_5Signature.verify(
-                                len,
-                                &padded,
-                                data,
-                                public,
-                                std.crypto.hash.sha2.Sha256,
-                            )) catch
-                            return error.BadSignature;
-                    },
-                    else => return error.UnsupportedKey,
-                }
+                if (std.mem.eql(u8, sig_algorithm, "rsa-sha2-512"))
+                    try Rsa.verifyPkcs1(std.crypto.hash.sha2.Sha512, n, e, sig_bytes, data)
+                else
+                    try Rsa.verifyPkcs1(Sha256, n, e, sig_bytes, data);
             },
         }
     }
@@ -478,17 +459,24 @@ pub const PrivateKey = union(PublicKey.Kind) {
         const sealed = try r.string();
         // The private section is decrypted in place: `decoded` is the caller's copy.
         const private: []u8 = @constCast(sealed);
-        if (std.mem.eql(u8, cipher, "aes256-ctr")) {
+        const cbc = std.mem.eql(u8, cipher, "aes256-cbc"); // before OpenSSH 7.6
+        if (cbc or std.mem.eql(u8, cipher, "aes256-ctr")) {
             if (!std.mem.eql(u8, kdf, "bcrypt")) return error.UnsupportedKey;
             if (passphrase.len == 0) return error.PassphraseNeeded;
             var options: wire.Reader = .init(kdf_options);
             const salt = try options.string();
             const rounds = try options.int();
+            if (rounds > max_rounds) return error.UnsupportedKey;
             var key_iv: [48]u8 = undefined;
             defer std.crypto.secureZero(u8, &key_iv);
             std.crypto.pwhash.bcrypt.opensshKdf(passphrase, salt, &key_iv, rounds) catch
                 return error.InvalidKey;
-            aesCtr(key_iv[0..32].*, key_iv[32..48].*, private);
+            if (!cbc)
+                aesCtr(key_iv[0..32].*, key_iv[32..48].*, private)
+            else if (private.len % 16 == 0)
+                aesCbcDecrypt(key_iv[0..32].*, key_iv[32..48].*, private)
+            else
+                return error.InvalidKey;
         } else if (!std.mem.eql(u8, cipher, "none")) return error.UnsupportedKey;
         var p: wire.Reader = .init(private);
         if (try p.int() != try p.int()) return error.WrongPassphrase;
@@ -643,6 +631,19 @@ pub const Signer = struct {
     }
 };
 
+fn aesCbcDecrypt(key: [32]u8, iv: [16]u8, data: []u8) void {
+    const ctx = std.crypto.core.aes.Aes256.initDec(key);
+    var previous = iv;
+    var i: usize = 0;
+    while (i < data.len) : (i += 16) {
+        const block = data[i..][0..16];
+        const sealed = block.*;
+        ctx.decrypt(block, &sealed);
+        for (block, previous) |*b, p| b.* ^= p;
+        previous = sealed;
+    }
+}
+
 fn aesCtr(key: [32]u8, iv: [16]u8, data: []u8) void {
     const ctx = std.crypto.core.aes.Aes256.initEnc(key);
     std.crypto.core.modes.ctr(@TypeOf(ctx), ctx, data, data, iv, .big);
@@ -783,6 +784,11 @@ pub const test_keys = [_]struct { private: []const u8, public: []const u8, passp
         .public = @embedFile("testdata/rsa2048.pub"),
         .passphrase = "pw",
     },
+    .{ // a length that is no multiple of 1024 bits
+        .private = @embedFile("testdata/rsa1032"),
+        .public = @embedFile("testdata/rsa1032.pub"),
+        .passphrase = "",
+    },
 };
 
 test "ECDSA and RSA keys ssh-keygen made: read, and signed with" {
@@ -825,6 +831,38 @@ test "ECDSA and RSA keys ssh-keygen made: read, and signed with" {
             KeyPair.readPrivate(testing.allocator, file.private, file.passphrase, null, arena),
         );
     }
+}
+
+test "a key under AES-256-CBC, as ssh-keygen made them once, and one that takes for ever" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = @embedFile("testdata/ed25519cbc");
+    var comment: []const u8 = "";
+    const kp: KeyPair = try .readPrivate(testing.allocator, text, "pw", &comment, arena);
+    var line: Writer.Allocating = .init(arena);
+    try (try PublicKey.parse(&kp.publicBlob())).writeLine(&line.writer, comment);
+    try testing.expectEqualStrings(
+        std.mem.trimEnd(u8, @embedFile("testdata/ed25519cbc.pub"), "\n"),
+        line.written(),
+    );
+    const wrong = KeyPair.readPrivate(testing.allocator, text, "wrong", null, arena);
+    try testing.expectError(error.WrongPassphrase, wrong);
+
+    var b: wire.Builder = .init(arena);
+    try b.raw("openssh-key-v1\x00");
+    try b.string("aes256-ctr");
+    try b.string("bcrypt");
+    try b.string("\x00\x00\x00\x04salt\xff\xff\xff\xff");
+    try b.int(1);
+    for (0..2) |_| try b.string("0123456789abcdef");
+    const slow = try std.fmt.allocPrint(
+        arena,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{b64}\n-----END OPENSSH PRIVATE KEY-----\n",
+        .{b.bytes()},
+    );
+    const refused = KeyPair.readPrivate(testing.allocator, slow, "pw", null, arena);
+    try testing.expectError(error.UnsupportedKey, refused);
 }
 
 test "sign a message, and check it" {

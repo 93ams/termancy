@@ -1,7 +1,7 @@
 //! SSH's connection layer (RFC 4254), for either side: channels, their windows (flow
 //! control), and what arrives on them. One task reads the connection and hands each
-//! message to `Mux.dispatch`; the tasks using channels wait on what it delivers. A
-//! channel belongs to whoever made it, who frees it once it is `closed` (by then the
+//! message to `Mux.dispatch`; the tasks using channels wait on what it delivers (or, with
+//! `Mux.pump`, the only task there is does both). A channel belongs to whoever made it, who frees it once it is `closed` (by then the
 //! table no longer holds it).
 
 const std = @import("std");
@@ -146,6 +146,7 @@ pub const Channel = struct {
                 c.eof = false;
                 return .eof;
             }
+            if (m.pumped()) continue;
             c.changed.waitTimeout(m.io, &m.lock, deadline) catch |err| switch (err) {
                 error.Timeout => return .timeout,
                 error.Canceled => return error.Canceled,
@@ -162,9 +163,17 @@ pub const Channel = struct {
             {
                 try m.lock.lock(m.io);
                 defer m.lock.unlock(m.io);
-                while (c.remote_window == 0 and !c.closed) try c.changed.wait(m.io, &m.lock);
+                while (c.remote_window == 0 and !c.closed)
+                    if (!m.pumped()) try c.changed.wait(m.io, &m.lock);
             }
             if (m.outbox) |outbox| try outbox.room();
+            if (m.pump != null) {
+                // Nobody else reads the other side's half while keys change, and lets go what
+                // is held until then.
+                try m.lock.lock(m.io);
+                defer m.lock.unlock(m.io);
+                while (m.transport.held_len.load(.acquire) > 0 and !c.closed) _ = m.pumped();
+            }
             try c.sending.lock(m.io);
             defer c.sending.unlock(m.io);
             var n: usize = undefined;
@@ -236,7 +245,7 @@ pub const Channel = struct {
         const m = c.mux;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        while (!c.closed) c.changed.waitUncancelable(m.io, &m.lock);
+        while (!c.closed) if (!m.pumped()) c.changed.waitUncancelable(m.io, &m.lock);
     }
 
     /// Waits for the answer to an open this side sent; error.ChannelRefused if refused.
@@ -245,7 +254,8 @@ pub const Channel = struct {
         const m = c.mux;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        while (c.opening and !c.closed) c.changed.waitUncancelable(m.io, &m.lock);
+        while (c.opening and !c.closed)
+            if (!m.pumped()) c.changed.waitUncancelable(m.io, &m.lock);
         if (c.closed) return error.ChannelRefused;
     }
 
@@ -274,7 +284,8 @@ pub const Channel = struct {
         if (!want_reply) return true;
         try m.lock.lock(m.io);
         defer m.lock.unlock(m.io);
-        while (c.reply == null and !c.closed) try c.changed.wait(m.io, &m.lock);
+        while (c.reply == null and !c.closed)
+            if (!m.pumped()) try c.changed.wait(m.io, &m.lock);
         return c.reply orelse error.Disconnected;
     }
 
@@ -301,6 +312,19 @@ pub const Mux = struct {
     lock: Io.Mutex = .init,
     /// Signaled when something that is no channel's own changes.
     changed: Io.Condition = .init,
+    /// Where no task reads the connection: reads one message and handles it, or marks every
+    /// channel closed. Whoever waits calls it instead.
+    pump: ?*const fn (m: *Mux) void = null,
+
+    /// Whether a message was read in place of waiting; the lock, which is held, is let go
+    /// meanwhile.
+    pub fn pumped(m: *Mux) bool {
+        const pump_one = m.pump orelse return false;
+        m.lock.unlock(m.io);
+        defer m.lock.lockUncancelable(m.io);
+        pump_one(m);
+        return true;
+    }
 
     /// From here on `outbox` (made with `gpa`, `io`, and `to` only) takes what is sent, and a
     /// task of its own writes it to where the transport did. End it with `Outbox.stop`.

@@ -10,7 +10,8 @@
 //! ```
 //!
 //! Reads and writes are sent ahead of their answers, up to 2 MiB of them, so a transfer runs
-//! at the connection's speed and not one block per round trip. One task uses a client at a
+//! at the connection's speed and not one block per round trip; `ReadAhead` does so across small
+//! reads. One task uses a client at a
 //! time.
 //!
 //! The server is not trusted: lengths are checked before anything is kept, answers must match
@@ -401,6 +402,12 @@ pub const File = struct {
         return @intCast(end - f.offset);
     }
 
+    /// What the server says of the file, as it is open: `stat` of its path may be another's.
+    pub fn stat(f: *File) Error!Stat {
+        var reply = try f.sftp.callPath(fxp.fstat, f.handle());
+        return Stat.read(try reply.of(fxp.attrs));
+    }
+
     /// Writes `bytes`, many blocks at once.
     pub fn write(f: *File, bytes: []const u8) Error!void {
         const Memory = struct {
@@ -520,6 +527,112 @@ pub const File = struct {
             ids[i] = ids[n];
             try reply.status();
         }
+    }
+};
+
+/// Reads anywhere in a file whose size is known. While each read goes on where the last one
+/// ended, up to 2 MiB more are asked for ahead, so that not even small ones wait for a round
+/// trip each; a read elsewhere asks for no more than it needs. Until `deinit`, or `drop`, use the
+/// client for nothing else.
+pub const ReadAhead = struct {
+    file: *File,
+    size: u64,
+    /// A `block` for each of `slots`.
+    memory: []u8,
+    /// Blocks asked for, one after another in the file: `count` of them, the first at `head`.
+    slots: [window]Slot = undefined,
+    head: usize = 0,
+    count: usize = 0,
+    /// Where the last read ended.
+    next: u64 = 0,
+
+    const Slot = struct { offset: u64, len: u32, filled: u32 = 0, id: u32, state: State = .asked };
+    const State = enum { asked, whole, ended };
+
+    /// `file` must stay open, and where it is.
+    pub fn init(file: *File, size: u64) Allocator.Error!ReadAhead {
+        const memory = try file.sftp.gpa.alloc(u8, window * block);
+        return .{ .file = file, .size = size, .memory = memory };
+    }
+
+    pub fn deinit(a: *ReadAhead) void {
+        a.drop();
+        a.file.sftp.gpa.free(a.memory);
+    }
+
+    /// Gives up on what was asked for ahead.
+    pub fn drop(a: *ReadAhead) void {
+        while (a.count > 0) a.pop();
+    }
+
+    /// Fills `buffer` from `offset` on; fewer bytes only at the end of the file (as given to
+    /// `init`, or sooner if it was cut short), none there.
+    pub fn read(a: *ReadAhead, buffer: []u8, offset: u64) Error!usize {
+        errdefer a.drop();
+        const ahead: u64 = if (offset == a.next) window * block else 0;
+        var done: usize = 0;
+        while (done < buffer.len) {
+            const at = offset +| done;
+            if (at >= a.size) break;
+            // What lies before is of no more use; elsewhere, nothing is.
+            while (a.count > 0) {
+                const slot = &a.slots[a.head];
+                if (at >= slot.offset and at - slot.offset < slot.len) break;
+                a.pop();
+            }
+            const stop = @min(a.size, @max(offset +| buffer.len, at +| ahead));
+            while (a.count < window) {
+                const last = &a.slots[(a.head + a.count -% 1) % window];
+                const from = if (a.count == 0) at else last.offset + last.len;
+                if (from >= stop) break;
+                // Whole blocks, unless nothing is wanted ahead.
+                const end = if (ahead > 0) a.size else stop;
+                const len: u32 = @intCast(@min(block, end - from));
+                const id = try a.file.ask(from, len);
+                a.slots[(a.head + a.count) % window] = .{ .offset = from, .len = len, .id = id };
+                a.count += 1;
+            }
+            const slot = &a.slots[a.head];
+            while (slot.state == .asked) try a.receive();
+            const in: u32 = @intCast(at - slot.offset);
+            if (in >= slot.filled) break;
+            const n = @min(buffer.len - done, slot.filled - in);
+            @memcpy(buffer[done..][0..n], a.memory[a.head * block ..][in..][0..n]);
+            done += n;
+        }
+        a.next = offset +| done;
+        return done;
+    }
+
+    fn pop(a: *ReadAhead) void {
+        if (a.slots[a.head].state == .asked) a.file.sftp.abandoned += 1;
+        a.head = (a.head + 1) % window;
+        a.count -= 1;
+    }
+
+    /// Takes one answer, whichever it is.
+    fn receive(a: *ReadAhead) Error!void {
+        const s = a.file.sftp;
+        var reply = try s.receive();
+        const i = for (0..a.count) |i| {
+            const slot = a.slots[(a.head + i) % window];
+            if (slot.state == .asked and slot.id == reply.id) break (a.head + i) % window;
+        } else return s.passOver();
+        const slot = &a.slots[i];
+        // Answered, whatever comes of it.
+        slot.state = .ended;
+        if (reply.isEof()) return;
+        const data = try (try reply.of(fxp.data)).string();
+        if (data.len == 0 or data.len > slot.len - slot.filled) return error.ProtocolError;
+        @memcpy(a.memory[i * block ..][slot.filled..][0..data.len], data);
+        slot.filled += @intCast(data.len);
+        if (slot.filled == slot.len) {
+            slot.state = .whole;
+            return;
+        }
+        // Fewer than asked for is allowed anywhere: the rest is asked for again.
+        slot.id = try a.file.ask(slot.offset + slot.filled, slot.len - slot.filled);
+        slot.state = .asked;
     }
 };
 
@@ -877,6 +990,48 @@ test "many requests at once; answers out of order, short, and past a wrong size"
     f.offset = 0;
     try testing.expectEqual(100, try f.read(got[0..100]));
     try testing.expectEqualSlices(u8, file[0..100], got[0..100]);
+}
+
+test "reading ahead: small reads, reads elsewhere, short answers, and a file cut short" {
+    const gpa = testing.allocator;
+    const file = try pattern(gpa, 5 * 1024 * 1024 + 3);
+    defer gpa.free(file);
+    var server: Contrary = .{ .file = file };
+    defer server.deinit();
+    var s: SftpClient = try .init(gpa, testing.io, server.link());
+    defer s.close();
+    var f = try s.open("f", .{});
+    defer f.close();
+    const got = try gpa.alloc(u8, file.len);
+    defer gpa.free(got);
+    {
+        var a: ReadAhead = try .init(&f, file.len);
+        defer a.deinit();
+        const before = server.waits;
+        var done: usize = 0;
+        while (done < file.len) {
+            const n = try a.read(got[done..@min(done + 10_000, file.len)], done);
+            try testing.expect(n > 0);
+            done += n;
+        }
+        try testing.expectEqualSlices(u8, file, got);
+        try testing.expectEqual(0, try a.read(got, file.len));
+        // 525 reads in a tenth of the round trips.
+        try testing.expect(server.waits - before < 55);
+        // Elsewhere, inside what is there and not, and over the end.
+        for ([_]usize{ 3_000_000, 3_000_100, 5, 3_000_000, file.len - 50, 0 }) |at| {
+            const n = try a.read(got[0..100], at);
+            try testing.expectEqualSlices(u8, file[at..@min(at + 100, file.len)], got[0..n]);
+        }
+        // Again ahead, and then given up on.
+        try testing.expectEqual(100, try a.read(got[0..100], 100));
+    }
+    try testing.expectEqual(null, (try s.stat("f")).mode);
+    // It has less than it said.
+    var a: ReadAhead = try .init(&f, file.len + 200_000);
+    defer a.deinit();
+    try testing.expectEqual(3, try a.read(got[0..100], file.len - 3));
+    try testing.expectEqual(0, try a.read(got[0..100], file.len));
 }
 
 test "a listed name is never a path" {

@@ -2,7 +2,9 @@
 //! packets, key exchange, and encryption. Key exchange is `mlkem768x25519-sha256` (post-
 //! quantum hybrid, OpenSSH's default since 10.0) or `curve25519-sha256`; a server's host key
 //! is Ed25519, and a client checks Ed25519, ECDSA, and RSA host keys; ciphers are
-//! `chacha20-poly1305@openssh.com` and `aes256-gcm@openssh.com`. Strict key exchange
+//! `chacha20-poly1305@openssh.com` and `aes256-gcm@openssh.com`; a client also takes, from
+//! servers that have neither, `aes128-gcm@openssh.com` and `aes256-ctr` with
+//! `hmac-sha2-256-etm@openssh.com`. Strict key exchange
 //! (`kex-strict-*-v00@openssh.com`, against the Terrapin attack) is on whenever both sides
 //! offer it. Either side may re-key at any time, and this one does after a gigabyte or an
 //! hour under one key (`Rekey`).
@@ -18,7 +20,10 @@ const X25519 = std.crypto.dh.X25519;
 const MlKem768 = std.crypto.kem.ml_kem.MLKem768;
 const ChaCha20 = std.crypto.stream.chacha.ChaCha20With64BitNonce;
 const Poly1305 = std.crypto.onetimeauth.Poly1305;
+const Aes128Gcm = std.crypto.aead.aes_gcm.Aes128Gcm;
 const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
+const Aes256 = std.crypto.core.aes.Aes256;
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 
 /// Message numbers.
 pub const msg = struct {
@@ -67,12 +72,17 @@ pub const Reason = enum(u32) {
     too_many_connections = 12,
     auth_cancelled_by_user = 13,
     no_more_auth_methods_available = 14,
+    _,
 };
 
 pub const kex_algorithms = [_][]const u8{
     "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org",
 };
 pub const ciphers = [_][]const u8{ "chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com" };
+/// What a client offers, in its order of preference.
+pub const client_ciphers = ciphers ++ [_][]const u8{ "aes128-gcm@openssh.com", "aes256-ctr" };
+/// The only one, for `aes256-ctr`: the others bring their own integrity.
+const mac_algorithm = "hmac-sha2-256-etm@openssh.com";
 /// The host key algorithms a client accepts, in its order of preference.
 pub const host_key_algorithms = [_][]const u8{
     "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "rsa-sha2-512", "rsa-sha2-256",
@@ -113,9 +123,47 @@ const Cipher = union(enum) {
     none,
     chacha: struct { main: [32]u8, header: [32]u8 },
     gcm: struct { key: [32]u8, iv: [12]u8 },
+    gcm128: struct { key: [16]u8, iv: [12]u8 },
+    ctr: Ctr,
+
+    /// AES-256-CTR, and HMAC-SHA-256 of what it gave.
+    const Ctr = struct {
+        key: [32]u8,
+        counter: [16]u8,
+        mac_key: [32]u8,
+
+        /// Encrypts, or decrypts, whole blocks.
+        fn xor(c: *Ctr, body: []u8) void {
+            const aes = Aes256.initEnc(c.key);
+            std.crypto.core.modes.ctr(@TypeOf(aes), aes, body, body, c.counter, .big);
+            const counter = std.mem.readInt(u128, &c.counter, .big);
+            std.mem.writeInt(u128, &c.counter, counter +% body.len / 16, .big);
+        }
+
+        /// Of the length (in the clear) and the encrypted body.
+        fn mac(c: *const Ctr, seq: u32, packet: []const u8) [32]u8 {
+            var hmac: HmacSha256 = .init(&c.mac_key);
+            hmac.update(&std.mem.toBytes(std.mem.nativeToBig(u32, seq)));
+            hmac.update(packet);
+            var out: [32]u8 = undefined;
+            hmac.final(&out);
+            return out;
+        }
+    };
 
     fn block(c: Cipher) usize {
-        return if (c == .gcm) 16 else 8;
+        return switch (c) {
+            .none, .chacha => 8,
+            .gcm, .gcm128, .ctr => 16,
+        };
+    }
+
+    fn tagLen(c: Cipher) usize {
+        return switch (c) {
+            .none => 0,
+            .chacha, .gcm, .gcm128 => 16,
+            .ctr => 32,
+        };
     }
 };
 
@@ -171,6 +219,8 @@ pub const Transport = struct {
     /// The signature algorithms the server says it takes from keys that log in
     /// (`server-sig-algs`, RFC 8308), comma-separated; null when it did not say. Clients only.
     server_sig_algs: ?[]u8 = null,
+    /// Why the other side hung up (a `Reason`), if it said.
+    peer_reason: ?u32 = null,
     /// The packet last read.
     packet: std.ArrayList(u8) = .empty,
     /// Sends take turns; while keys change, only the exchange sends.
@@ -271,6 +321,12 @@ pub const Transport = struct {
     /// Reads the next packet's payload (valid until the next read), skipping the ones
     /// that carry nothing (ignore, debug, unimplemented).
     pub fn read(t: *Transport) Error![]const u8 {
+        while (true) if (try t.readOrRekey()) |payload| return payload;
+    }
+
+    /// `read`, but null once new keys are in use: a caller that waited only for those, to have
+    /// what was held go out, may get no packet before it.
+    pub fn readOrRekey(t: *Transport) Error!?[]const u8 {
         while (true) {
             const payload = try t.readPacket();
             if (payload.len == 0) return error.ProtocolError;
@@ -286,13 +342,13 @@ pub const Transport = struct {
                     };
                     continue;
                 },
-                msg.disconnect => return error.Disconnected,
+                msg.disconnect => return t.disconnected(payload),
                 msg.kexinit => {
                     // The other side re-keys; its KEXINIT goes to the exchange.
                     const copy = try t.gpa.dupe(u8, payload);
                     defer t.gpa.free(copy);
                     try t.exchangeKeys(copy);
-                    continue;
+                    return null;
                 },
                 else => {
                     // Only the receiving side's counters, which this task alone keeps: the
@@ -306,6 +362,11 @@ pub const Transport = struct {
                 },
             }
         }
+    }
+
+    fn disconnected(t: *Transport, payload: []const u8) Error {
+        if (payload.len >= 5) t.peer_reason = std.mem.readInt(u32, payload[1..5], .big);
+        return error.Disconnected;
     }
 
     fn readPacket(t: *Transport) Error![]const u8 {
@@ -324,7 +385,7 @@ pub const Transport = struct {
         }
         const length = std.mem.readInt(u32, &length_bytes, .big);
         if (length > max_packet or length < 5) return error.PacketTooLarge;
-        const tag_len: usize = if (t.recv_cipher == .none) 0 else 16;
+        const tag_len = t.recv_cipher.tagLen();
         t.packet.clearRetainingCapacity();
         try t.packet.appendSlice(t.gpa, first[0..4]);
         // Read through, not taken: a packet may be longer than the reader's buffer. In
@@ -353,12 +414,20 @@ pub const Transport = struct {
                 ChaCha20.xor(body, body, 1, c.main, nonce);
                 if (length % 8 != 0) return error.ProtocolError;
             },
-            .gcm => |*c| {
+            inline .gcm, .gcm128 => |*c| {
+                const Gcm = if (c.key.len == 32) Aes256Gcm else Aes128Gcm;
                 const tag = whole[4 + length ..][0..16].*;
-                Aes256Gcm.decrypt(body, body, tag, whole[0..4], c.iv, c.key) catch
+                Gcm.decrypt(body, body, tag, whole[0..4], c.iv, c.key) catch
                     return error.MacError;
                 incrementIv(&c.iv);
                 if (length % 16 != 0) return error.ProtocolError;
+            },
+            .ctr => |*c| {
+                const tag = whole[4 + length ..][0..32].*;
+                if (!std.crypto.timing_safe.eql([32]u8, c.mac(t.recv_seq, whole[0 .. 4 + length]), tag))
+                    return error.MacError;
+                if (length % 16 != 0) return error.ProtocolError;
+                c.xor(body);
             },
         }
         const padding = body[0];
@@ -435,25 +504,25 @@ pub const Transport = struct {
         defer t.send_seq +%= 1;
         defer t.send_packets +%= 1;
         const block = t.send_cipher.block();
-        const aead = t.send_cipher != .none;
+        const tag_len = t.send_cipher.tagLen();
         // The length field counts toward the block size only without encryption.
-        const counted = 1 + payload.len + @as(usize, if (aead) 0 else 4);
+        const counted = 1 + payload.len + @as(usize, if (t.send_cipher == .none) 4 else 0);
         var padding = block - counted % block;
         if (padding < 4) padding += block;
         const length = 1 + payload.len + padding;
         if (length > max_packet) return error.PacketTooLarge;
-        var packet = try t.gpa.alloc(u8, 4 + length + 16);
+        var packet = try t.gpa.alloc(u8, 4 + length + tag_len);
         defer t.gpa.free(packet);
         std.mem.writeInt(u32, packet[0..4], @intCast(length), .big);
         packet[4] = @intCast(padding);
         @memcpy(packet[5..][0..payload.len], payload);
-        t.sent_bytes += 4 + length + @as(usize, if (aead) 16 else 0);
+        t.sent_bytes += packet.len;
         t.io.random(packet[5 + payload.len ..][0..padding]);
         var nonce: [8]u8 = undefined;
         std.mem.writeInt(u64, &nonce, t.send_seq, .big);
         const body = packet[4 .. 4 + length];
         switch (t.send_cipher) {
-            .none => return t.out.writeAll(packet[0 .. 4 + length]),
+            .none => {},
             .chacha => |c| {
                 ChaCha20.xor(packet[0..4], packet[0..4], 0, c.header, nonce);
                 ChaCha20.xor(body, body, 1, c.main, nonce);
@@ -465,14 +534,19 @@ pub const Transport = struct {
                     poly_key[0..32],
                 );
             },
-            .gcm => |*c| {
+            inline .gcm, .gcm128 => |*c| {
+                const Gcm = if (c.key.len == 32) Aes256Gcm else Aes128Gcm;
                 var tag: [16]u8 = undefined;
-                Aes256Gcm.encrypt(body, &tag, body, packet[0..4], c.iv, c.key);
+                Gcm.encrypt(body, &tag, body, packet[0..4], c.iv, c.key);
                 @memcpy(packet[4 + length ..][0..16], &tag);
                 incrementIv(&c.iv);
             },
+            .ctr => |*c| {
+                c.xor(body);
+                packet[4 + length ..][0..32].* = c.mac(t.send_seq, packet[0 .. 4 + length]);
+            },
         }
-        try t.out.writeAll(packet[0 .. 4 + length + 16]);
+        try t.out.writeAll(packet);
     }
 
     /// Sends what is buffered.
@@ -526,11 +600,8 @@ pub const Transport = struct {
         else
             try ours.names(&(kex_algorithms ++ .{ strict_client, "ext-info-c" }));
         try ours.names(t.hostAlgorithms());
-        try ours.names(&ciphers);
-        try ours.names(&ciphers);
-        // AEAD ciphers bring their own integrity; the MAC lists are not consulted.
-        try ours.names(&.{"hmac-sha2-256-etm@openssh.com"});
-        try ours.names(&.{"hmac-sha2-256-etm@openssh.com"});
+        for (0..2) |_| try ours.names(t.cipherNames());
+        for (0..2) |_| try ours.names(&.{mac_algorithm});
         try ours.names(&.{"none"});
         try ours.names(&.{"none"});
         try ours.names(&.{});
@@ -542,6 +613,10 @@ pub const Transport = struct {
         try t.sendLocked(ours.bytes());
         try t.out.flush();
         t.exchanging = true;
+    }
+
+    fn cipherNames(t: *const Transport) []const []const u8 {
+        return if (t.role == .client) &client_ciphers else &ciphers;
     }
 
     fn hostAlgorithms(t: *const Transport) []const []const u8 {
@@ -591,8 +666,11 @@ pub const Transport = struct {
         const kex = t.pick(lists[0], &kex_algorithms) orelse return error.KeyExchangeFailed;
         const host_algorithm = t.pick(lists[1], host_algorithms) orelse
             return error.KeyExchangeFailed;
-        const c2s = t.pick(lists[2], &ciphers) orelse return error.KeyExchangeFailed;
-        const s2c = t.pick(lists[3], &ciphers) orelse return error.KeyExchangeFailed;
+        const c2s = t.pick(lists[2], t.cipherNames()) orelse return error.KeyExchangeFailed;
+        const s2c = t.pick(lists[3], t.cipherNames()) orelse return error.KeyExchangeFailed;
+        for ([_][]const u8{ c2s, s2c }, lists[4..6]) |cipher, macs|
+            if (std.mem.eql(u8, cipher, "aes256-ctr") and !wire.listHas(macs, mac_algorithm))
+                return error.KeyExchangeFailed;
         if (t.pick(lists[6], &.{"none"}) == null or t.pick(lists[7], &.{"none"}) == null)
             return error.KeyExchangeFailed;
         // A guessed first exchange packet for another method is dropped.
@@ -616,18 +694,18 @@ pub const Transport = struct {
         if (first) t.session_id = h;
         try t.sendDuringKex(&.{msg.newkeys});
         try t.flushDuringKex();
-        const send_letters: [2]u8 = if (server) .{ 'B', 'D' } else .{ 'A', 'C' };
-        const recv_letters: [2]u8 = if (server) .{ 'A', 'C' } else .{ 'B', 'D' };
+        const send_letters = if (server) "BDF" else "ACE";
+        const recv_letters = if (server) "ACE" else "BDF";
         const s = shared.bytes();
         const id = &t.session_id.?;
         t.send_cipher =
-            deriveCipher(s, &h, id, if (server) s2c else c2s, send_letters[0], send_letters[1]);
+            deriveCipher(s, &h, id, if (server) s2c else c2s, send_letters);
         if (t.strict) t.send_seq = 0;
         t.send_packets = 0;
         t.sent_bytes = 0;
         _ = try t.expect(msg.newkeys, first);
         t.recv_cipher =
-            deriveCipher(s, &h, id, if (server) c2s else s2c, recv_letters[0], recv_letters[1]);
+            deriveCipher(s, &h, id, if (server) c2s else s2c, recv_letters);
         if (t.strict) t.recv_seq = 0;
         t.recv_packets = 0;
         t.received_bytes = 0;
@@ -837,7 +915,7 @@ pub const Transport = struct {
             const payload = try t.readPacket();
             if (payload.len == 0) return error.ProtocolError;
             if (payload[0] == number) return payload;
-            if (payload[0] == msg.disconnect) return error.Disconnected;
+            if (payload[0] == msg.disconnect) return t.disconnected(payload);
             if (!(first and t.strict) and
                 (payload[0] == msg.ignore or payload[0] == msg.debug)) continue;
             return error.ProtocolError;
@@ -863,25 +941,32 @@ fn incrementIv(iv: *[12]u8) void {
 }
 
 /// The cipher state for one direction, from the shared secret (as encoded for hashing),
-/// the exchange hash, and the session: RFC 4253 section 7.2's derivation.
+/// the exchange hash, and the session: RFC 4253 section 7.2's derivation. `letters` are those of
+/// its IV, its key, and its MAC's key.
 fn deriveCipher(
     shared: []const u8,
     h: *const [32]u8,
     session_id: *const [32]u8,
     name: []const u8,
-    iv_letter: u8,
-    key_letter: u8,
+    letters: *const [3]u8,
 ) Cipher {
     if (std.mem.eql(u8, name, "chacha20-poly1305@openssh.com")) {
         var key: [64]u8 = undefined;
-        derive(shared, h, session_id, key_letter, &key);
+        derive(shared, h, session_id, letters[1], &key);
         return .{ .chacha = .{ .main = key[0..32].*, .header = key[32..64].* } };
     }
+    // Shorter keys and IVs are the start of longer ones.
     var key: [32]u8 = undefined;
-    var iv: [12]u8 = undefined;
-    derive(shared, h, session_id, key_letter, &key);
-    derive(shared, h, session_id, iv_letter, &iv);
-    return .{ .gcm = .{ .key = key, .iv = iv } };
+    var iv: [16]u8 = undefined;
+    derive(shared, h, session_id, letters[1], &key);
+    derive(shared, h, session_id, letters[0], &iv);
+    if (std.mem.eql(u8, name, "aes256-gcm@openssh.com"))
+        return .{ .gcm = .{ .key = key, .iv = iv[0..12].* } };
+    if (std.mem.eql(u8, name, "aes128-gcm@openssh.com"))
+        return .{ .gcm128 = .{ .key = key[0..16].*, .iv = iv[0..12].* } };
+    var mac_key: [32]u8 = undefined;
+    derive(shared, h, session_id, letters[2], &mac_key);
+    return .{ .ctr = .{ .key = key, .counter = iv, .mac_key = mac_key } };
 }
 
 fn derive(
@@ -924,6 +1009,8 @@ test "packets round trip under each cipher" {
         .none,
         .{ .chacha = .{ .main = @splat(2), .header = @splat(3) } },
         .{ .gcm = .{ .key = @splat(4), .iv = @splat(5) } },
+        .{ .gcm128 = .{ .key = @splat(4), .iv = @splat(5) } },
+        .{ .ctr = .{ .key = @splat(4), .counter = @splat(0xff), .mac_key = @splat(6) } },
     };
     for (states) |state| {
         out.end = 0;
@@ -949,6 +1036,65 @@ test "packets round trip under each cipher" {
             "\x05again, longer than one block of sixteen bytes",
             try receiver.read(),
         );
+    }
+}
+
+test "packets as others make them" {
+    // Made with Python's `cryptography` and with OpenSSL. The keys are 0, 1, 2...
+    const key64 = comptime key: {
+        var key: [64]u8 = undefined;
+        for (&key, 0..) |*b, i| b.* = i;
+        break :key key;
+    };
+    const iv = "defghijklmno".*;
+    const long = "\x5e\x00\x00\x00\x0ahello sftp\x00\x01\x02\x03\x04\x05";
+    const cases = [_]struct { cipher: Cipher, packet: []const u8, payload: []const u8 }{
+        .{
+            .cipher = .{ .chacha = .{ .main = key64[0..32].*, .header = key64[32..].* } },
+            .packet = "a39afc8a221815434e89423b0001d4d0a4e9a75c34b332357ae63b84486311d48c5e0d5b" ++
+                "753a044686af8c3c783f0d5215356d82",
+            .payload = long,
+        },
+        .{
+            .cipher = .{ .gcm = .{ .key = key64[0..32].*, .iv = iv } },
+            .packet = "000000104245de6679e33efb520e30e8da656afd" ++
+                "c65c9fae0f97e91d3820ea991f4e9642",
+            .payload = long[0..5],
+        },
+        .{
+            .cipher = .{ .gcm128 = .{ .key = key64[0..16].*, .iv = iv } },
+            .packet = "00000010103c4ea5db08d09ff752381086ca2bec" ++
+                "9685cf360beec5fee5e6283b87814233",
+            .payload = long[0..5],
+        },
+        .{
+            // The counter wraps at once.
+            .cipher = .{ .ctr = .{
+                .key = key64[0..32].*,
+                .counter = @splat(0xff),
+                .mac_key = @splat(6),
+            } },
+            .packet = "00000020e3c7e41d4cad18bf3feb7e5b2ee9239ef29102b52e4c99d7a1fa9061d123798f" ++
+                "3c6ef9c8b6a94ed455e60a739cca85f9a3f23480e65285c9fba514cdbea9c3d9",
+            .payload = long,
+        },
+    };
+    for (cases) |case| {
+        var buffer: [128]u8 = undefined;
+        const packet = try std.fmt.hexToBytes(&buffer, case.packet);
+        for ([_]bool{ true, false }) |good| {
+            if (!good) packet[9] ^= 1;
+            var in: Io.Reader = .fixed(packet);
+            var out: Io.Writer = .fixed("");
+            var t: Transport = .initClient(testing.allocator, testing.io, &in, &out, "SSH-2.0-test");
+            defer t.deinit();
+            t.recv_cipher = case.cipher;
+            t.recv_seq = 7;
+            if (good)
+                try testing.expectEqualStrings(case.payload, try t.read())
+            else
+                try testing.expectError(error.MacError, t.read());
+        }
     }
 }
 

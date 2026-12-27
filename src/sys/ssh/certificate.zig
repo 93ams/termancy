@@ -372,7 +372,7 @@ test "certificates ssh-keygen made for ECDSA and RSA keys" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
-    for (keys.test_keys, test_certificates) |pair, line| {
+    for (keys.test_keys[0..3], test_certificates) |pair, line| {
         const blob = (try parseLine(arena, line)).?;
         const c = try parse(blob);
         const public = (try keys.parseLine(arena, pair.public)).?.key;

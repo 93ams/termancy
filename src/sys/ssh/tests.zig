@@ -760,6 +760,7 @@ fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
     );
 
     var f = try s.open(try at.at("d/f"), .{ .write = true });
+    try testing.expectEqual(4, (try f.stat()).size.?);
     try f.write("mo");
     f.offset = 0;
     var buffer: [10]u8 = undefined;
@@ -1133,6 +1134,74 @@ test "sftp: files and directories, through a session" {
     const other = try bare.connect(.{ .user = "a", .verify_host_key = trust });
     defer other.close();
     try testing.expectError(error.Refused, other.sftp());
+}
+
+test "a client that starts no task, on an `Io` that has none" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDir(testing.io, "root", .default_dir);
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPathFile(testing.io, "root", &buffer)];
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .sftp = .{ .root = root },
+            // Keys change all the time, on both sides.
+            .rekey = .{ .bytes = 100_000 },
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    var threaded: Io.Threaded = .init_single_threaded;
+    const io = threaded.io();
+    const address = try Io.net.IpAddress.parse("127.0.0.1", f.port());
+    const config: Client.Config = .{
+        .user = "a",
+        .verify_host_key = trust,
+        .one_task = true,
+        .rekey = .{ .bytes = 100_000 },
+    };
+    const client: *Client =
+        try .connect(testing.allocator, io, try address.connect(io, .{ .mode = .stream }), config);
+    {
+        errdefer client.close();
+        const result = try client.run(testing.allocator, "hello");
+        defer result.deinit(testing.allocator);
+        try testing.expectEqualStrings("hello", result.stdout);
+        try testing.expectEqualStrings("none", result.stderr);
+        try testing.expectEqual(3, result.status);
+        // Past both windows, with a connection within it.
+        const far = client.connectThrough("127.0.0.1", f.port(), config);
+        try testing.expectError(error.ChannelRefused, far);
+        const s = try client.session();
+        defer s.close();
+        try s.exec("sink");
+        const chunk: [65536]u8 = @splat('y');
+        for (0..big / chunk.len) |_| try s.write(&chunk);
+        s.closeInput();
+        var got: usize = 0;
+        while (true) switch (try s.read(.none)) {
+            .data => |d| got += d.len,
+            .closed => break,
+            else => {},
+        };
+        try testing.expectEqual(big, got);
+        try testing.expect(client.transport.exchanges > 10);
+        var sftp = try client.sftp();
+        defer sftp.close();
+        try checkSftp(&sftp, "", tmp.dir);
+    }
+    // Hung up, a session is closed without a word from the server.
+    const s = try client.session();
+    client.hangUp();
+    try testing.expectEqual(.closed, try s.read(.none));
+    s.close();
+    try testing.expectError(error.ChannelRefused, client.session());
+    try client.wait();
+    client.close();
 }
 
 test "sftp: OpenSSH's sftp-server, where there is one" {
