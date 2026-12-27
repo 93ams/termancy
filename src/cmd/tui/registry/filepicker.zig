@@ -525,9 +525,12 @@ const Fixture = struct {
 };
 
 fn expectListing(d: *tui.testing.Driver(FilePicker), root: []const u8, rest: []const u8) !void {
-    const expected = try std.fmt.allocPrint(testing.allocator, "{s}{s}", .{ root, rest });
-    defer testing.allocator.free(expected);
-    try d.expectFrame(expected);
+    var expected: Writer.Allocating = .init(testing.allocator);
+    defer expected.deinit();
+    // Cut as the picker does it: where the tests run may be a long path.
+    try tui.width.truncateLeft(&expected.writer, root, 80, "…");
+    try expected.writer.writeAll(rest);
+    try d.expectFrame(expected.written());
 }
 
 fn styledPicker(io: Io, path: []const u8) !FilePicker {
