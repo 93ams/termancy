@@ -30,6 +30,7 @@ const Setup = struct {
             answer.body = try std.fmt.allocPrint(arena,
                 \\{{"issuer":"{0s}","authorization_endpoint":"{0s}/authorize",
                 \\ "token_endpoint":"{0s}/token","revocation_endpoint":"{0s}/revoke",
+                \\ "device_authorization_endpoint":"{0s}/device",
                 \\ "scopes_supported":["openid","offline_access"],"jwks_uri":"{0s}/jwks"}}
             , .{url});
         };
@@ -154,6 +155,62 @@ test "log in, ask, renew, and log out" {
     try testing.expectEqual(0, hooks.secrets.count());
     try Setup.expectEnd(try s.expectRun(&ask, 1, ""), hint);
     try testing.expectEqual(answers.len, s.server.seen.items.len);
+}
+
+const device =
+    \\{"device_code":"d","user_code":"AB-CD","verification_uri":"https://club.example/go",
+    \\ "expires_in":60,"interval":1}
+;
+const token: Server.Answer = .{
+    .body = "{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+};
+
+test "a code for another device" {
+    var answers = [_]Server.Answer{
+        .{},
+        .{ .body = device },
+        .{ .status = .bad_request, .body = "{\"error\":\"authorization_pending\"}" },
+        token,
+        me,
+    };
+    var s: Setup = undefined;
+    try s.start(&answers);
+    defer s.stop();
+    hooks.visited = "";
+    try testing.expectEqualStrings(
+        "To log in, visit https://club.example/go and enter the code AB-CD\nLogged in.\n",
+        try s.expectRun(&.{ "login", "--device" }, 0, ""),
+    );
+    try s.server.expect(
+        1,
+        "POST /device",
+        "client_id=club-cli&scope=openid%20offline_access%20read%20write%3Aposts",
+        &.{},
+    );
+    const poll = "device_code=d";
+    for (2..4) |n| {
+        const seen = s.server.seen.items[n];
+        try testing.expect(std.mem.startsWith(u8, seen.head, "POST /token "));
+        try testing.expect(std.mem.find(u8, seen.body, poll) != null);
+    }
+    _ = try s.expectRun(&.{ "people", "show-me", "-ojsonl" }, 0, "{\"name\":\"ann\"}\n");
+    try testing.expectEqualStrings("", hooks.visited);
+}
+
+test "a service that has nothing but codes, and says all of its addresses" {
+    var answers = [_]Server.Answer{ .{ .body = device }, token, me };
+    var s: Setup = undefined;
+    try s.start(&answers);
+    defer s.stop();
+    hooks.visited = "";
+    hooks.is_device_only = true;
+    defer hooks.is_device_only = false;
+    // With a browser there, too.
+    _ = try s.expectRun(&.{"login"}, 0, "");
+    try testing.expectEqualStrings("", hooks.visited);
+    try testing.expect(std.mem.startsWith(u8, s.server.seen.items[0].head, "POST /device "));
+    _ = try s.expectRun(&.{ "people", "show-me", "-ojsonl" }, 0, "{\"name\":\"ann\"}\n");
+    try s.server.expect(2, "GET /me", "", &.{.{ .name = "authorization", .value = "Bearer a" }});
 }
 
 test "a program with a secret of its own" {

@@ -100,7 +100,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   they stay outside until they have been used for a release. What counts as breaking may be
   refined in any release.
 - What `termancy cli generate` writes into `src/api/`, `src/api/api.zon` included: new, it may be
-  different after an upgrade, when it is written again. `sys.http.expand`, which it uses: new.
+  different after an upgrade, when it is written again; so may what it looks for in
+  `src/client.zig` (`client_id`, `configureLogin`). `--list -o json` has a `version` of its own.
+  `sys.http.expand`, which it uses: new.
 - `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
   `StarterOptions`, `Rules`, `lint`, `LintOptions`, `isSecretName`, and `env_key`, `cfg.lsp`, and
   `Diagnostic.about`: new.

@@ -1105,7 +1105,7 @@ fn oneValue(
 }
 
 /// Finds where each value of a stream ends.
-const Splitter = struct {
+pub const Splitter = struct {
     gpa: Allocator,
     text: std.ArrayList(u8) = .empty,
     depth: usize = 0,
@@ -1116,7 +1116,7 @@ const Splitter = struct {
     is_first: bool = true,
 
     /// Whether `text` is a whole value with `c`.
-    fn add(s: *Splitter, c: u8) Allocator.Error!bool {
+    pub fn add(s: *Splitter, c: u8) Allocator.Error!bool {
         if (s.depth == 0 and !s.in_string) switch (c) {
             ' ', '\t', '\r', '\n', ',' => return s.text.items.len > 0,
             ']' => if (s.is_list) return s.text.items.len > 0,

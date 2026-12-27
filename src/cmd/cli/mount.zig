@@ -553,6 +553,50 @@ test buildZig {
     , &.{ "sys", "cfg" }), arena);
 }
 
+test "a file that is not as it was is edited into Zig, once, or not at all" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    var bits: std.ArrayList([]const u8) = .empty;
+    defer bits.deinit(testing.allocator);
+    var words = std.mem.splitScalar(u8, "{ } ( ) , . ; \" & // \n \r \x00 .{ .{} cli ++ \\\\a\n x " ++
+        ".name=1, .imports=&.{}, src/main.zig // termancy:subcommands\n", ' ');
+    while (words.next()) |word| try bits.append(testing.allocator, word);
+    for (0..300) |_| {
+        defer _ = state.reset(.retain_capacity);
+        const arena = state.allocator();
+        const is_build = random.boolean();
+        const place: Place = if (random.boolean()) .root else .group;
+        const made = if (is_build)
+            try templates.render(arena, templates.buildZig, .{ "a", @as(templates.Kind, .plain) })
+        else
+            try templates.render(arena, templates.mainZig, .{"a"});
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(arena, made);
+        for (0..random.uintLessThan(usize, 4)) |_| {
+            const at = random.uintLessThan(usize, text.items.len);
+            const cut = @min(random.uintLessThan(usize, 12), text.items.len - at);
+            const word = bits.items[random.uintLessThan(usize, bits.items.len)];
+            const bit = if (random.boolean()) word else "";
+            try text.replaceRange(arena, at, cut, bit);
+        }
+        const modules = [_][]const u8{ "cli", "field", "sys", "cfg" };
+        const once = if (is_build)
+            try buildZig(arena, text.items, &modules)
+        else
+            try mainZig(arena, text.items, place);
+        if (once != .edited) continue;
+        const tree: Ast = try .parse(arena, try arena.dupeSentinel(u8, once.edited, 0), .{});
+        try testing.expectEqual(0, tree.errors.len);
+        const twice = if (is_build)
+            try buildZig(arena, once.edited, &modules)
+        else
+            try mainZig(arena, once.edited, place);
+        try testing.expectEqual(.done, twice);
+    }
+}
+
 test commandName {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();

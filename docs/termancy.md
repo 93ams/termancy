@@ -246,6 +246,9 @@ termancy cli generate --include items --include '/v1/orders/**' --exclude 'DELET
 They are kept in `api.zon` until they are given again (`--include ''` is for all), and types that
 no operation needs are left out. A pattern that is of no operation is an error.
 
+An enum in `src/api/types.zig` also keeps names that came later: ask it with `item.state.is(.NEW)`,
+and make one with `.{ .known = .NEW }`.
+
 - **Where it goes:** the address in the description, or `--server`, or `SHOP_SERVER`.
   Credentials come from the environment only, so none are in the shell's history. A command
   called as a tool can neither send files nor choose the server, whatever the model was told.
@@ -295,7 +298,7 @@ else's:
 | | |
 |---|---|
 | `cli generate` | takes only `https` addresses, without a user or a fragment, and shows them all, the API's servers too: seeing that they are the service's is up to you |
-| `cli generate`, again | refuses a description that has any other address than `api.zon`, until you say `--force` |
+| `cli generate`, again | refuses a description that has any other address than `api.zon`, until you say `--force`, which also replaces files that were edited: do not keep it in a script. A description that had no login before is only shown, as the first time |
 | `shop login` | shows the address that it opens. Of OpenID Connect, only the issuer is in the description; its other addresses are asked of it once, at `login`, and it must answer with its own name |
 | the tokens | are kept for the address they came from and the client they are for, so that a program made of another description does not find them |
 | a tool's call | cannot log in or out, and no flag or variable has a say in these addresses |

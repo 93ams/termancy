@@ -5,6 +5,8 @@ const Io = std.Io;
 const cfg = @import("cfg");
 
 pub var issuer: []const u8 = "";
+/// As of a description with `deviceAuthorization` alone.
+pub var is_device_only = false;
 /// Where the browser was sent.
 pub var visited: []const u8 = "";
 pub var arena: std.mem.Allocator = undefined;
@@ -12,7 +14,12 @@ pub var arena: std.mem.Allocator = undefined;
 pub var secrets: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
 
 pub fn configure(login: anytype) !void {
-    login.provider.issuer = issuer;
+    if (is_device_only) {
+        const p = &login.provider;
+        p.issuer = null;
+        p.device_url = try std.mem.concat(arena, u8, &.{ issuer, "/device" });
+        p.token_url = try std.mem.concat(arena, u8, &.{ issuer, "/token" });
+    } else login.provider.issuer = issuer;
     login.opener = .{ .open = visit };
     login.store = .{ .os = .linux, .runner = .{ .run = keychain } };
 }

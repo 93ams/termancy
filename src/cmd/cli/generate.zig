@@ -44,7 +44,8 @@ const generate_flags = cli.flags(GenerateFlags, field.Set(.{field.Spec(GenerateF
     .exclude = .{ .help = exclude_help },
     .group = .{ .help = "Have the API's commands in a group of this name, not at the root" },
     .list = .{ .help = "Print the operations of the description, and write nothing" },
-    .force = .{ .help = "Replace files in src/api that were edited" },
+    .force = .{ .help = "Replace files in src/api that were edited, and take new addresses for " ++
+        "credentials" },
 } }}), .{ .fields = .{
     .dir = .{ .short = 'C', .value_name = "path" },
     .from = .{ .value_name = "path" },
@@ -82,6 +83,10 @@ pub const command = cli.command(.{
     \\
     \\The files in src/api/ are not to be edited; one that was is not replaced without --force.
     \\What is yours goes into src/client.zig, which is written once, and src/cmd/.
+    \\
+    \\For an API whose users log in (OAuth 2.0, OpenID Connect) there are login and logout. The
+    \\description says where credentials then go: the addresses are shown, for you to check, and
+    \\others in a later version of it are refused without --force.
     \\
     \\A service in a .proto file is a group of commands, called over HTTP/1.1 with JSON, by the
     \\Connect protocol or google.api.http rules. A server that speaks only native gRPC, which
@@ -1027,6 +1032,73 @@ test "where credentials go does not change unseen" {
         const forced = try termancy(tmp.dir, &(generate_zoo ++ .{"--force"}));
         defer forced.deinit();
         try testing.expectEqual(0, forced.status);
+    }
+}
+
+test "a stream splits into the values that it was made of" {
+    const Splitter = @import("gen/api/runtime.zig").Splitter;
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..300) |_| {
+        const is_list = random.boolean();
+        var stream: std.ArrayList(u8) = .empty;
+        defer stream.deinit(gpa);
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(gpa);
+        if (is_list) try stream.append(gpa, '[');
+        for (0..random.uintLessThan(usize, 5)) |i| {
+            const start = stream.items.len;
+            if (i > 0 and is_list) try stream.append(gpa, ',');
+            for (0..random.uintLessThan(usize, 3)) |_|
+                try stream.append(gpa, " \t\r\n"[random.uintLessThan(usize, 4)]);
+            const at = stream.items.len;
+            // Alone, a list cannot be told from the list of all.
+            try randomJson(&stream, random, if (is_list or i > 0) 0 else 1);
+            try want.print(gpa, "{s}|", .{stream.items[at..]});
+            try stream.append(gpa, '\n');
+            std.debug.assert(stream.items.len > start);
+        }
+        if (is_list) try stream.append(gpa, ']');
+        var splitter: Splitter = .{ .gpa = gpa };
+        defer splitter.text.deinit(gpa);
+        var found: std.ArrayList(u8) = .empty;
+        defer found.deinit(gpa);
+        for (stream.items) |c| if (try splitter.add(c)) {
+            try found.print(gpa, "{s}|", .{splitter.text.items});
+            splitter.text.clearRetainingCapacity();
+        };
+        try testing.expectEqualStrings(want.items, found.items);
+        // Anything else is only not to crash it.
+        for (0..200) |_| _ = try splitter.add(random.int(u8));
+    }
+}
+
+/// `depth` 1 for an object only.
+fn randomJson(out: *std.ArrayList(u8), random: std.Random, depth: usize) !void {
+    const gpa = testing.allocator;
+    const kind = if (depth == 1) 3 else random.uintLessThan(usize, if (depth > 4) 3 else 5);
+    switch (kind) {
+        0 => try out.appendSlice(gpa, "-1.5e3"),
+        1 => try out.appendSlice(gpa, "null"),
+        2 => {
+            try out.append(gpa, '"');
+            for (0..random.uintLessThan(usize, 6)) |_| {
+                const parts = [_][]const u8{ "\\\"", "\\\\", "{", "]", ",", " " };
+                try out.appendSlice(gpa, parts[random.uintLessThan(usize, parts.len)]);
+            }
+            try out.append(gpa, '"');
+        },
+        3 => {
+            try out.appendSlice(gpa, "{\"a\": ");
+            try randomJson(out, random, @max(depth, 1) + 1);
+            try out.append(gpa, '}');
+        },
+        else => {
+            try out.append(gpa, '[');
+            try randomJson(out, random, @max(depth, 1) + 1);
+            try out.appendSlice(gpa, ", 1]");
+        },
     }
 }
 
