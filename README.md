@@ -15,8 +15,9 @@ Zig **0.17.0**, standard library only.
 
 `cli` and `tui` build on `term`, and `cli` and `cfg` on `field`; otherwise no library imports
 another, so `cli` and `cfg` work alone or together. `cfg`, `cli`, `tui`, and `sys` share a small
-file watcher, `src/watch` (`sys.watch`), and `cli`, `tui`, and `sys` the stopping of child
-processes with what they started, `src/proctree` (`sys.process.Tree`); both import only `std`.
+file watcher, `src/watch` (`sys.watch`), and the replacing of a user's file, `src/replace`
+(`sys.files.replace`), and `cli`, `tui`, and `sys` the stopping of child processes with what they
+started, `src/proctree` (`sys.process.Tree`); all three import only `std`.
 
 [cobra]: https://github.com/spf13/cobra
 [viper]: https://github.com/spf13/viper

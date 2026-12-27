@@ -313,7 +313,8 @@ fn runEdit(ctx: *cli.Context) !void {
     const cwd = std.Io.Dir.cwd();
     const stat = cwd.statFile(ctx.io, file, .{}) catch |err|
         return ctx.fail("{s}: {s}", .{ file, @errorName(err) });
-    sys.files.writeAtomic(ctx.io, cwd, copy, original, .{ .permissions = stat.permissions }) catch |err|
+    const like: sys.files.WriteOptions = .{ .permissions = stat.permissions };
+    sys.files.writeAtomic(ctx.io, cwd, copy, original, like) catch |err|
         return ctx.fail("{s}: cannot write: {s}", .{ copy, @errorName(err) });
     var keep = false;
     defer if (!keep) cwd.deleteFile(ctx.io, copy) catch {};
@@ -502,7 +503,8 @@ test "validate: regular expressions of a schema, and what it does not check" {
         \\{"patternProperties": {"^[a-z]+$": {"pattern": "^v[0-9]+"}},
         \\ "additionalProperties": false, "minProperties": 1}
     });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = "a = \"v1\"\nb = \"1\"\nC = 1\n" });
+    const values = "a = \"v1\"\nb = \"1\"\nC = 1\n";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = values });
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir);
     const schema = try std.fs.path.join(testing.allocator, &.{ dir, "s.json" });

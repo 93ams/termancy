@@ -1610,7 +1610,8 @@ test "validate and lint: $ref within the schema, one without end, and patternPro
             return std.mem.startsWith(u8, text, pattern[1..]);
         }
     };
-    try testing.expect(!try validate(a, patterns, keyed, .{ .matches = Prefix.matches }, &problems));
+    const matching: ValidateOptions = .{ .matches = Prefix.matches };
+    try testing.expect(!try validate(a, patterns, keyed, matching, &problems));
     try testing.expectEqual(3, problems.items.len);
     try testing.expectEqualStrings("z1", problems.items[1].key);
     try testing.expectEqualStrings("y", problems.items[2].key);

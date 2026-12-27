@@ -142,7 +142,8 @@ pub fn value(ed: *const Editor) []const u8 {
     return ed.area.value();
 }
 
-/// Replaces the text, as one step undo takes back, and highlights it.
+/// Replaces the text, as one step undo takes back, and highlights it. Its tabs become four
+/// spaces: see `Textarea.setValue` before writing `value` back to a file.
 pub fn setValue(ed: *Editor, text: []const u8) Allocator.Error!void {
     try ed.area.setValue(text);
     ed.refresh();

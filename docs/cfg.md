@@ -317,7 +317,9 @@ are lists) is reported too
 (TOML and YAML reject it while parsing).
 
 `cfg.schema.write(settings, arena, writer)` emits JSON Schema (draft-07), and `cfg.schema.validate`
-checks an untyped tree against one, following each `$ref` within it. `cfg.schema.lint` adds what
+checks an untyped tree against one, following each `$ref` within it. Its regular expressions
+are checked with a matcher of yours (`ValidateOptions.matches`; `termancy cfg validate` gives
+`term.Regex`), and `ValidateOptions.unchecked` lists what the schema asks that was not. `cfg.schema.lint` adds what
 conforms but is likely a mistake: keys the schema does not declare, deprecated ones, secrets in
 plain text. Each `Diagnostic` says which key, and `.about` whether it is the key, its value, or
 that it is missing. A setting's own variable (a place's `.env`) is in the schema as `x-env`
@@ -461,7 +463,8 @@ for (files) |file| if (file.text != null) {
   blob the secret's UTF-8 bytes), elsewhere the Secret Service through `secret-tool`
   (attributes `service` and `account`). The commands run at load; without one, the load
   fails with `no secret ... (no keychain: ...)`. `termancy cfg secret set|get|delete`
-  keeps them.
+  keeps them; macOS keeps only secrets of printable ASCII, up to about 4000 characters
+  (`error.InvalidSecret` for others, as `security` would give back something else).
 - `${secret:cmd:<command line>}` runs a program and uses what it prints, without the final
   line break: a password manager's or a cloud secret store's command line. Off until
   `config.useSecretCommands(.{ .allow = &.{ "op", "vault" } })` names the programs that may

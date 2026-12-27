@@ -311,7 +311,7 @@ one, finds `E12` for `E0012`, and suggests the nearest code for a typo.
 - **Crash reports:** `pub const panic = cli.crash.handler(.{ .issues_url = "..." })` in the
   root source file puts the terminal back on a panic, saves a report (the version, the
   system, the command line with secret flags' values redacted, the message, and the stack
-  trace) to `crash-<seconds>.txt` in the app's state directory, prints its path and where
+  trace) to `crash-<seconds>.txt` (`-2` and so on after another in that second) in the app's state directory, prints its path and where
   to report it, and exits with status 70.
 - **Exit statuses:** 0 success, 1 failure, 2 usage error, 78 configuration error
   (`ctx.configError`), 141 when stdout closes early (`app | head`). `App.error_status` can map

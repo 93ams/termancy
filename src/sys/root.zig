@@ -3,8 +3,10 @@
 //! re-exported under a flat name (`sys.dirs`, `sys.log`, ...).
 //!
 //! The module imports only `std`, `watch`, the file watcher it shares with `cfg` and
-//! `tui` (`sys.watch`), and `proctree`, which it shares with `tui` (`sys.process.Tree`). Nothing here starts a thread, opens a socket, or writes a
-//! file unless the caller calls a function that says it does.
+//! `tui` (`sys.watch`), `proctree`, which it shares with `tui` (`sys.process.Tree`), and
+//! `replace`, which it shares with `cfg`, `cli`, and `tui` (`sys.files.replace`). Nothing
+//! here starts a thread, opens a socket, or writes a file unless the caller calls a function
+//! that says it does.
 
 const std = @import("std");
 

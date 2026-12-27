@@ -249,7 +249,8 @@ pub fn wait(p: *Pty) error{WaitFailed}!Exit {
 pub fn poll(p: *Pty) ?Exit {
     if (!supported) return null;
     if (p.exited == null) switch (native_os) {
-        .windows => if (win.WaitForSingleObject(p.process.handle, 0) == 0) return p.wait() catch null,
+        .windows => if (win.WaitForSingleObject(p.process.handle, 0) == 0)
+            return p.wait() catch null,
         else => p.exited = sys.poll(p.process.pid),
     };
     return p.exited;

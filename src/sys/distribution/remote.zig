@@ -14,7 +14,8 @@
 //! ```
 //!
 //! The cache holds two files per URL, named by a hash of it: `<hash>.body` and
-//! `<hash>.etag`, which also says which body it is of. Nothing is fetched or cached except when `get` is called.
+//! `<hash>.etag`, which also says which body it is of. Nothing is fetched
+//! or cached except when `get` is called.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

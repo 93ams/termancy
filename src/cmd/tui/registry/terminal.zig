@@ -479,7 +479,8 @@ test "a program that closed its terminal and runs on does not hold the stream" {
             dropped(testing.allocator, msg);
         }
     }.send };
-    var pumping = try io.concurrent(stream, .{ io, testing.allocator, 0, @intFromPtr(t.pty), nowhere });
+    const id = @intFromPtr(t.pty);
+    var pumping = try io.concurrent(stream, .{ io, testing.allocator, 0, id, nowhere });
     try io.sleep(.fromMilliseconds(200), .awake);
     const before: std.Io.Timestamp = .now(io, .awake);
     pumping.cancel(io);

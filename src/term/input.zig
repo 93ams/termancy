@@ -233,7 +233,8 @@ pub const Report = union(enum) {
     /// Where the cursor is, counting from 0 (DECXCPR), from `ansi.queryCursorPosition`.
     cursor: struct { row: u16, column: u16 },
     /// The clipboard's contents in base64, as the terminal sent them (OSC 52), from
-    /// `ansi.queryClipboard`; one of more than 4 MiB is dropped. Points into the decoder's buffer: valid until the next `feed`.
+    /// `ansi.queryClipboard`; one of more than 4 MiB is dropped.
+    /// Points into the decoder's buffer: valid until the next `feed`.
     clipboard: []const u8,
 
     /// What DECRPM says about a mode.
@@ -319,7 +320,8 @@ pub const Decoder = struct {
     /// Whether a paste or a clipboard reply is still arriving: long, and maybe in many
     /// reads, so a quiet moment does not end it as the escape timeout ends a sequence.
     pub fn receiving(d: *const Decoder) bool {
-        return d.pasting or d.discarding or std.mem.startsWith(u8, d.buffer.items[d.start..], clipboard_reply);
+        return d.pasting or d.discarding or
+            std.mem.startsWith(u8, d.buffer.items[d.start..], clipboard_reply);
     }
 
     fn decode(d: *Decoder, final: bool) ?Event {

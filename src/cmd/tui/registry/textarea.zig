@@ -169,7 +169,9 @@ pub fn value(area: *const Textarea) []const u8 {
 }
 
 /// Replaces the text (cut to `char_limit`) and puts the cursor at its end, as one
-/// step ctrl+z takes back.
+/// step ctrl+z takes back. It is kept as it can be typed: a tab as four spaces, `\r\n` as
+/// `\n`, no other control character. So before writing `value` back to where the text came
+/// from (a makefile, say), compare the two here, and warn or refuse when they differ.
 pub fn setValue(area: *Textarea, text: []const u8) Allocator.Error!void {
     area.remember(.other);
     area.text.clearRetainingCapacity();
@@ -871,6 +873,13 @@ fn startArea(d: *Driver, area: Textarea) !void {
 
 fn finish(d: *Driver) void {
     d.deinit();
+}
+
+test "a text is kept as it can be typed" {
+    var area: Textarea = .{ .gpa = testing.allocator };
+    defer area.deinit();
+    try area.setValue("a\tb\r\nc\x07\x1b[31md");
+    try testing.expectEqualStrings("a    b\ncd", area.value());
 }
 
 test "asked plainly: lines until an empty line twice" {

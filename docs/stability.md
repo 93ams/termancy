@@ -45,6 +45,9 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`, `sys.listen`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
   (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.package_owner`,
+  `sys.files.replace` and `hold`, `sys.update_notice.Options.wait`,
+  `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
+  `term.Regex.max_nesting`,
   `sys.ssh.config`, `sys.ssh.SftpClient`, `sys.login`, in `sys.ssh.Client` `connectThrough`,
   `connectCommand`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
   `Interactive`, `max_channels`, and the fields of `Config` for keys and certificates,
@@ -103,7 +106,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   different after an upgrade, when it is written again; so may what it looks for in
   `src/client.zig` (`client_id`, `configureLogin`). `--list -o json` has a `version` of its own.
   `sys.http.expand`, which it uses: new.
-- `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
+- `cfg.schema.ValidateOptions.matches` and `unchecked`,
+  `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
   `StarterOptions`, `Rules`, `lint`, `LintOptions`, `isSecretName`, and `env_key`, `cfg.lsp`, and
   `Diagnostic.about`: new.
 - `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,

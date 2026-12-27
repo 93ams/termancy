@@ -246,7 +246,8 @@ pub fn main(init: std.process.Init) u8 {
 ```
 
 - the lookup (`sys.update.latest`) runs while the command does, when the last one is a
-  day old (`interval`); a command that ends first cancels it;
+  day old (`interval`); a command that ends first waits for it at most half a
+  second (`wait`);
 - the line shows what an earlier lookup found, cached in `update-check` in the app's state
   directory;
 - where a package manager owns the executable, the line names its command (`apt install

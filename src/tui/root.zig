@@ -89,7 +89,8 @@
 //! `Program` lowers them to the terminal's capability. The one global is
 //! `Terminal.restoreOnPanic`'s record of the raw-mode terminal.
 //!
-//! The module imports `std` and `term`.
+//! The module imports `std`, `term`, and the small shared modules `watch`, `proctree`, and
+//! `replace`.
 
 const std = @import("std");
 

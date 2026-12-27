@@ -208,7 +208,9 @@ test "each crash has a report of its own, also in the same second" {
     defer state = previous;
     state = .{ .name = "app", .version = null, .args = &.{}, .dir = dir, .messages = &.english };
     var buffer: [1024]u8 = undefined;
-    for (0..3) |_| try testing.expect(writeFile(testing.io, &buffer, "x", @returnAddress()) != null);
+    for (0..3) |_| {
+        try testing.expect(writeFile(testing.io, &buffer, "x", @returnAddress()) != null);
+    }
     var it = tmp.dir.iterate();
     var count: usize = 0;
     while (try it.next(testing.io)) |_| count += 1;

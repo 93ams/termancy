@@ -36,8 +36,9 @@
 //! ```
 //!
 //! The module imports `std`, `term` (for display widths, color detection, and the styles
-//! of `Theme`), `field` (specs, shared with `cfg`), and, for `mcp` and `.watch` alone,
-//! `proctree` and `watch`. Flag types may follow the `parse` convention shared with `cfg`
+//! of `Theme`), `field` (specs, shared with `cfg`), `replace` (files written whole), and, for
+//! `mcp` and `.watch` alone, `proctree` and `watch`. Flag types may follow the `parse`
+//! convention shared with `cfg`
 //! (`pub fn parse(text: []const u8) !T`), and `Context.changedFlags` returns
 //! records that `cfg.Config.bindFlags` accepts.
 

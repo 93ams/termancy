@@ -36,7 +36,8 @@
 //! try config.setDefaults(app, defaults);
 //! ```
 //!
-//! The module imports `std` and `field`, whose specs it shares with `cli`. It shares one
+//! The module imports `std`, `field`, whose specs it shares with `cli`, and the small shared
+//! modules `watch` and `replace`. It shares one
 //! convention with `cli` besides: any type with
 //! `pub fn parse(text: []const u8) !T` decodes from text, so `Duration` and `ByteSize`
 //! work as configuration fields and as flag types.

@@ -995,7 +995,12 @@ test "a systemd unit has every argument, however many" {
     const args: [100][]const u8 = @splat("-v");
     var w: Io.Writer.Allocating = .init(testing.allocator);
     defer w.deinit();
-    const many: Service = .{ .name = "app", .description = "x", .program = "/opt/app", .args = &args };
+    const many: Service = .{
+        .name = "app",
+        .description = "x",
+        .program = "/opt/app",
+        .args = &args,
+    };
     try write(many, .{ .os = .linux }, &w.writer);
     try testing.expectEqual(100, std.mem.count(u8, w.written(), " -v"));
 }
