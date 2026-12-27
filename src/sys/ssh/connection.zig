@@ -9,12 +9,17 @@ const Io = std.Io;
 const wire = @import("wire.zig");
 const transport = @import("transport.zig");
 const Transport = transport.Transport;
+const Outbox = @import("Outbox.zig");
 const msg = transport.msg;
 
 /// Our window: what the other side may send before we ask for more.
 pub const window_size = 2 * 1024 * 1024;
 pub const max_packet = 32 * 1024;
-pub const max_channels = 8;
+/// The most of it that `Channel.next` hands over at once.
+const max_event = 256 * 1024;
+/// The channels a connection has at once unless told otherwise. One whose data nobody takes
+/// holds a window of it, which with the room a list grows by is about 3 MiB.
+pub const default_max_channels = 64;
 
 /// A terminal's size, in cells.
 pub const Size = struct { width: u16, height: u16 };
@@ -54,6 +59,11 @@ pub const Channel = struct {
     inbox: std.ArrayList(u8) = .empty,
     errbox: std.ArrayList(u8) = .empty,
     taken: std.ArrayList(u8) = .empty,
+    /// Signaled when any of what follows changes, or data or window arrives. A channel's own:
+    /// a busy one wakes nobody else.
+    changed: Io.Condition = .init,
+    /// The next one of the list that `Mux.closeAll` gives.
+    next_closed: ?*Channel = null,
     resize: ?Size = null,
     signal: ?[]const u8 = null,
     /// The exit status the server sent for the command.
@@ -113,10 +123,14 @@ pub const Channel = struct {
             inline for (.{ "inbox", "errbox" }) |box| {
                 const list = &@field(c, box);
                 if (list.items.len > 0) {
+                    const n = @min(list.items.len, max_event);
                     c.taken.clearRetainingCapacity();
-                    c.taken.appendSlice(m.gpa, list.items) catch return .closed;
-                    c.local_window -= @intCast(list.items.len);
-                    list.clearRetainingCapacity();
+                    c.taken.appendSlice(m.gpa, list.items[0..n]) catch return .closed;
+                    c.local_window -= @intCast(n);
+                    list.replaceRangeAssumeCapacity(0, n, "");
+                    // A channel that was behind once does not hold on to the memory of it.
+                    if (list.items.len == 0 and list.capacity > max_event)
+                        list.clearAndFree(m.gpa);
                     if (c.local_window < window_size / 2) {
                         adjust.* = window_size - c.local_window;
                         c.local_window = window_size;
@@ -132,7 +146,7 @@ pub const Channel = struct {
                 c.eof = false;
                 return .eof;
             }
-            m.changed.waitTimeout(m.io, &m.lock, deadline) catch |err| switch (err) {
+            c.changed.waitTimeout(m.io, &m.lock, deadline) catch |err| switch (err) {
                 error.Timeout => return .timeout,
                 error.Canceled => return error.Canceled,
             };
@@ -148,8 +162,9 @@ pub const Channel = struct {
             {
                 try m.lock.lock(m.io);
                 defer m.lock.unlock(m.io);
-                while (c.remote_window == 0 and !c.closed) try m.changed.wait(m.io, &m.lock);
+                while (c.remote_window == 0 and !c.closed) try c.changed.wait(m.io, &m.lock);
             }
+            if (m.outbox) |outbox| try outbox.room();
             try c.sending.lock(m.io);
             defer c.sending.unlock(m.io);
             var n: usize = undefined;
@@ -221,7 +236,7 @@ pub const Channel = struct {
         const m = c.mux;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        while (!c.closed) m.changed.waitUncancelable(m.io, &m.lock);
+        while (!c.closed) c.changed.waitUncancelable(m.io, &m.lock);
     }
 
     /// Waits for the answer to an open this side sent; error.ChannelRefused if refused.
@@ -230,7 +245,7 @@ pub const Channel = struct {
         const m = c.mux;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        while (c.opening and !c.closed) m.changed.waitUncancelable(m.io, &m.lock);
+        while (c.opening and !c.closed) c.changed.waitUncancelable(m.io, &m.lock);
         if (c.closed) return error.ChannelRefused;
     }
 
@@ -259,7 +274,7 @@ pub const Channel = struct {
         if (!want_reply) return true;
         try m.lock.lock(m.io);
         defer m.lock.unlock(m.io);
-        while (c.reply == null and !c.closed) try m.changed.wait(m.io, &m.lock);
+        while (c.reply == null and !c.closed) try c.changed.wait(m.io, &m.lock);
         return c.reply orelse error.Disconnected;
     }
 
@@ -277,27 +292,54 @@ pub const Mux = struct {
     gpa: std.mem.Allocator,
     io: Io,
     transport: *Transport,
-    channels: [max_channels]?*Channel = @splat(null),
+    /// What the transport writes to, if it is not to wait for the other side.
+    outbox: ?*Outbox = null,
+    /// Each at the place its number says.
+    channels: std.ArrayList(?*Channel) = .empty,
+    /// The most there may be at once.
+    max_channels: u32 = default_max_channels,
     lock: Io.Mutex = .init,
+    /// Signaled when something that is no channel's own changes.
     changed: Io.Condition = .init,
 
-    /// Gives `c` a number; error.TooManyChannels when all are in use.
-    pub fn add(m: *Mux, c: *Channel) error{ TooManyChannels, Canceled }!void {
+    /// From here on `outbox` (made with `gpa`, `io`, and `to` only) takes what is sent, and a
+    /// task of its own writes it to where the transport did. End it with `Outbox.stop`.
+    pub fn startOutbox(m: *Mux, outbox: *Outbox) Io.ConcurrentError!void {
+        // Beside the messages that nobody waits to send, each channel may be at its last
+        // packet when the room runs out.
+        outbox.max +|= @as(usize, m.max_channels) *| (2 * max_packet);
+        outbox.held = &m.transport.held_len;
+        try outbox.start();
+        m.transport.out = &outbox.interface;
+        // A write to it is never cut off.
+        m.transport.socket_write_err = null;
+        m.outbox = outbox;
+    }
+
+    /// Once no channel is left.
+    pub fn deinit(m: *Mux) void {
+        m.channels.deinit(m.gpa);
+    }
+
+    /// Gives `c` a number; error.TooManyChannels when there are `max_channels`.
+    pub fn add(m: *Mux, c: *Channel) error{ TooManyChannels, Canceled, OutOfMemory }!void {
         try m.lock.lock(m.io);
         defer m.lock.unlock(m.io);
-        for (&m.channels, 0..) |*slot, i| if (slot.* == null) {
+        for (m.channels.items, 0..) |*slot, i| if (slot.* == null) {
             slot.* = c;
             c.local_id = @intCast(i);
             return;
         };
-        return error.TooManyChannels;
+        if (m.channels.items.len >= m.max_channels) return error.TooManyChannels;
+        try m.channels.append(m.gpa, c);
+        c.local_id = @intCast(m.channels.items.len - 1);
     }
 
     pub fn get(m: *Mux, id: u32) ?*Channel {
-        if (id >= max_channels) return null;
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        const c = m.channels[id] orelse return null;
+        if (id >= m.channels.items.len) return null;
+        const c = m.channels.items[id] orelse return null;
         return if (c.accepting) null else c;
     }
 
@@ -305,7 +347,8 @@ pub const Mux = struct {
     pub fn drop(m: *Mux, c: *Channel) void {
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        if (m.channels[c.local_id] == c) m.channels[c.local_id] = null;
+        const slot = &m.channels.items[c.local_id];
+        if (slot.* == c) slot.* = null;
     }
 
     /// Takes the channel they opened, which must be `add`ed and `accepting`.
@@ -331,9 +374,7 @@ pub const Mux = struct {
     pub fn open(m: *Mux, c: *Channel, kind: []const u8, extra: []const u8) !void {
         try m.add(c);
         m.sendOpen(c, kind, extra) catch |err| {
-            m.lock.lockUncancelable(m.io);
-            defer m.lock.unlock(m.io);
-            if (m.channels[c.local_id] == c) m.channels[c.local_id] = null;
+            m.drop(c);
             return err;
         };
     }
@@ -394,8 +435,8 @@ pub const Mux = struct {
             m.lock.lockUncancelable(m.io);
             defer m.lock.unlock(m.io);
             c.closed = true;
-            m.channels[c.local_id] = null;
-            m.changed.broadcast(m.io);
+            m.channels.items[c.local_id] = null;
+            c.changed.broadcast(m.io);
             return .{ .closed = c };
         }
         var close_now = false;
@@ -403,7 +444,7 @@ pub const Mux = struct {
         {
             try m.lock.lock(m.io);
             defer m.lock.unlock(m.io);
-            defer m.changed.broadcast(m.io);
+            defer c.changed.broadcast(m.io);
             switch (payload[0]) {
                 msg.channel_window_adjust => c.remote_window +|= try r.int(),
                 msg.channel_data, msg.channel_extended_data => {
@@ -424,7 +465,7 @@ pub const Mux = struct {
                     c.closed = true;
                     c.refused = true;
                     c.opening = false;
-                    m.channels[c.local_id] = null;
+                    m.channels.items[c.local_id] = null;
                     result = .{ .closed = c };
                 },
                 msg.channel_open_confirmation => {
@@ -444,24 +485,26 @@ pub const Mux = struct {
         return result;
     }
 
-    /// Marks every channel closed (the connection ended) and empties the table; returns
-    /// how many it held, put in `out` for their owners.
-    pub fn closeAll(m: *Mux, out: *[max_channels]*Channel) usize {
+    /// Marks every channel closed (the connection ended) and empties the table; returns those
+    /// it held, linked by `next_closed`, for a caller that owns them: another owner may free
+    /// one at once.
+    pub fn closeAll(m: *Mux) ?*Channel {
         m.lock.lockUncancelable(m.io);
         defer m.lock.unlock(m.io);
-        var n: usize = 0;
-        for (&m.channels) |*slot| if (slot.*) |c| {
+        var first: ?*Channel = null;
+        for (m.channels.items) |*slot| if (slot.*) |c| {
             c.closed = true;
             c.opening = false;
             // Nothing more goes out on it.
             c.sent_eof = true;
             c.sent_close = true;
-            out[n] = c;
-            n += 1;
+            c.next_closed = first;
+            first = c;
             slot.* = null;
+            c.changed.broadcast(m.io);
         };
         m.changed.broadcast(m.io);
-        return n;
+        return first;
     }
 };
 
@@ -537,9 +580,26 @@ pub fn dial(io: Io, host: []const u8, port: u16) !Io.net.Stream {
     return name.connect(io, port, options);
 }
 
+/// How long `accept` waits before trying again after running out of descriptors.
+const accept_backoff: Io.Duration = .fromMilliseconds(100);
+
+/// The next connection. A peer that hung up before, or a passing shortage of descriptors
+/// (often because of many connections, which go on), is no error.
+pub fn accept(io: Io, listener: *Io.net.Server) Io.net.Server.AcceptError!Io.net.Stream {
+    while (true) return listener.accept(io) catch |err| switch (err) {
+        error.ConnectionAborted => continue,
+        error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded, error.SystemResources => {
+            try io.sleep(accept_backoff, .awake);
+            continue;
+        },
+        else => err,
+    };
+}
+
 /// Carries a channel's data to and from `stream` until either side ends; closes the
-/// stream. The channel is closed (on both sides) when this returns.
-pub fn pump(c: *Channel, stream: Io.net.Stream) void {
+/// stream. The channel is closed (on both sides) when this returns. `early` goes first: what
+/// was read from the stream already.
+pub fn pump(c: *Channel, stream: Io.net.Stream, early: []const u8) void {
     const io = c.mux.io;
     defer stream.close(io);
     {
@@ -548,7 +608,7 @@ pub fn pump(c: *Channel, stream: Io.net.Stream) void {
         defer m.lock.unlock(m.io);
         c.close_after_eof = true;
     }
-    var up = io.concurrent(pumpUp, .{ c, stream }) catch {
+    var up = io.concurrent(pumpUp, .{ c, stream, early }) catch {
         c.close();
         return;
     };
@@ -568,7 +628,8 @@ pub fn pump(c: *Channel, stream: Io.net.Stream) void {
 }
 
 /// The stream's data to the channel, then EOF.
-fn pumpUp(c: *Channel, stream: Io.net.Stream) void {
+fn pumpUp(c: *Channel, stream: Io.net.Stream, early: []const u8) void {
+    c.write(msg.channel_data, early) catch return;
     var buffer: [max_packet]u8 = undefined;
     var r = stream.reader(c.mux.io, &buffer);
     while (true) {
@@ -589,6 +650,7 @@ test "a channel not confirmed yet is out of the other side's reach, and can be t
     var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
     defer t.deinit();
     var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    defer m.deinit();
     var c: Channel = .{ .mux = &m, .accepting = true };
     defer c.deinit();
     try m.add(&c);
@@ -612,6 +674,7 @@ test "closing a channel keeps a cancelation for the reader" {
     var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
     defer t.deinit();
     var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    defer m.deinit();
     var c: Channel = .{ .mux = &m };
     defer c.deinit();
     const closing = struct {
@@ -635,6 +698,7 @@ test "nothing follows our CLOSE: its number may be another channel's by then" {
     var t: Transport = .initClient(testing.allocator, testing.io, &in, &out.writer, "SSH-2.0-x");
     defer t.deinit();
     var m: Mux = .{ .gpa = testing.allocator, .io = testing.io, .transport = &t };
+    defer m.deinit();
     var c: Channel = .{ .mux = &m, .remote_window = 100, .remote_max_packet = 100 };
     defer c.deinit();
     // Enough input that reading it asks for more window.

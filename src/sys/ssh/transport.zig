@@ -183,6 +183,8 @@ pub const Transport = struct {
     /// have: only the exchange may send in between (RFC 4253 section 7.1). Held rather than
     /// waited on, since the task that reads the other side's half also writes.
     held: std.ArrayList(u8) = .empty,
+    /// The length of `held`, for those who do not have the send lock.
+    held_len: std.atomic.Value(usize) = .init(0),
 
     pub fn init(
         gpa: Allocator,
@@ -402,6 +404,7 @@ pub const Transport = struct {
         std.mem.writeInt(u32, &length, @intCast(payload.len), .big);
         t.held.appendSliceAssumeCapacity(&length);
         t.held.appendSliceAssumeCapacity(payload);
+        t.held_len.store(t.held.items.len, .release);
     }
 
     /// Starts a re-key once the sending side's keys have done enough (`rekey`); the send
@@ -645,12 +648,12 @@ pub const Transport = struct {
             try t.sendDuringKex(info.bytes());
         }
         // The new keys are in use both ways: out with what was held. shortcut: the drain
-        // writes under the new keys without checking `rekey`, so a key may carry up to the
-        // channel windows' worth past its limit; and it blocks this reading task, so two
-        // termancy ends each holding more than the sockets buffer could stall each other
-        // (OpenSSH peers keep reading); move the drain to a writer task if that shows up.
+        // writes under the new keys without checking `rekey`, so a key may carry what
+        // `Outbox.room` lets pile up past its limit; check it here if that ever counts.
         try t.send_lock.lock(t.io);
         defer t.send_lock.unlock(t.io);
+        // First: whoever waits in `Outbox.room` is woken by what follows.
+        t.held_len.store(0, .release);
         var rest = t.held.items;
         while (rest.len > 0) {
             const length = std.mem.readInt(u32, rest[0..4], .big);

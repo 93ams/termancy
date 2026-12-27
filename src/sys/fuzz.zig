@@ -27,6 +27,8 @@ const ctap = @import("security/ctap.zig");
 const certificate = @import("ssh/certificate.zig");
 const known_hosts = @import("ssh/known_hosts.zig");
 const config = @import("ssh/config.zig");
+const socks = @import("ssh/socks.zig");
+const forwarding = @import("ssh/forwarding.zig");
 const Client = @import("ssh/Client.zig");
 const SftpClient = @import("ssh/SftpClient.zig");
 const sftp = @import("ssh/sftp.zig");
@@ -283,6 +285,60 @@ fn fuzzExtInfo(_: void, smith: *testing.Smith) anyerror!void {
     const list = (transport.serverSigAlgs(bytes) catch return) orelse return;
     try testing.expect(list.len < bytes.len);
     _ = wire.listHas(list, "rsa-sha2-512");
+}
+
+test "fuzz: SOCKS requests" {
+    try fuzzWith(fuzzSocks, &.{
+        "\x05\x01\x00\x05\x01\x00\x03\x05a.lan\x01\xbbGET / HTTP/1.1\r\n",
+        "\x05\x02\x02\x00\x05\x01\x00\x04\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+            "\x00\x00\x01\x00\x16",
+        "\x05\x01\x00\x05\x01\x00\x01\x7f\x00\x00\x01\x00\x50",
+        "\x04\x01\x00\x50\x00\x00\x00\x07me\x00a.lan\x00",
+        "\x04\x01\x00\x50\x0a\x00\x00\x01\x00",
+    });
+}
+
+fn fuzzSocks(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    // As from a socket: a buffer that is smaller than the request.
+    var source: std.Io.Reader = .fixed(bytes);
+    var in_buffer: [16]u8 = undefined;
+    var limited = source.limited(.unlimited, &in_buffer);
+    var out_buffer: [12]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&out_buffer);
+    var host: [socks.max_host]u8 = undefined;
+    const asked = socks.read(&limited.interface, &out, &host) catch |err| switch (err) {
+        error.Refused, error.EndOfStream => return,
+        // No more is ever said than fits, and nothing else fails.
+        error.WriteFailed, error.ReadFailed => return err,
+    };
+    try testing.expect(asked.host.len > 0);
+    for (asked.host) |b| try testing.expect(b > ' ' and b < 0x7f);
+}
+
+test "fuzz: what -L, -R, and -D take" {
+    try fuzzWith(fuzzForwarding, &.{
+        "8080:localhost:80", "[::1]:0:[fe80::1]:22", "*:1:h:2", ":1:h:2", "127.0.0.1:1080",
+        "1:2:3:4:5",         "[::1",                 "[]:[]",   "65536",
+    });
+}
+
+fn fuzzForwarding(_: void, smith: *testing.Smith) anyerror!void {
+    const text = try take(smith);
+    defer testing.allocator.free(text);
+    if (forwarding.Listen.parse(text)) |listen| {
+        _ = listen.address();
+        try testing.expectEqual(null, std.mem.indexOfScalar(u8, listen.remoteAddress(), '/'));
+    } else |_| {}
+    const f = forwarding.Forward.parse(text) catch return;
+    _ = f.listen.address();
+    // Written out, it is what it was.
+    const again = try std.fmt.allocPrint(testing.allocator, "{d}:{f}", .{ f.listen.port, f });
+    defer testing.allocator.free(again);
+    const back: forwarding.Forward = try .parse(again);
+    try testing.expectEqualStrings(f.host, back.host);
+    try testing.expectEqual(f.host_port, back.host_port);
 }
 
 test "fuzz: ssh ext-info" {

@@ -22,6 +22,7 @@ const wire = @import("wire.zig");
 const keys = @import("keys.zig");
 const transport = @import("transport.zig");
 const connection = @import("connection.zig");
+const Outbox = @import("Outbox.zig");
 const certificate = @import("certificate.zig");
 const sftp = @import("sftp.zig");
 const Transport = transport.Transport;
@@ -80,6 +81,9 @@ pub const Config = struct {
     max_auth_tries: u8 = 6,
     /// Connections at once; more are turned away.
     max_connections: usize = 256,
+    /// Channels at once on a connection: its sessions, at most `max_sessions`, and forwarded
+    /// connections, each of which may hold some 3 MiB when nobody takes what the client sends.
+    max_channels: u32 = connection.default_max_channels,
     /// Hang up on a connection quiet this long before logging in.
     login_timeout: Io.Duration = .fromSeconds(60),
     /// When to exchange new keys.
@@ -203,11 +207,17 @@ const Served = struct {
     subsystem: bool = false,
     /// The task serving it.
     future: ?Io.Future(void) = null,
+    /// Set by a session's task at its very end.
+    done: std.atomic.Value(bool) = .init(false),
     /// A forwarded connection, whose task is canceled rather than awaited at the end.
     forward: bool = false,
     /// What its requests keep (terminal type, variables, command); freed with it.
     arena: std.heap.ArenaAllocator,
 };
+
+/// The most sessions at once on a connection, whatever `Config.max_channels`: each runs the
+/// handler, where a forwarded connection only carries data.
+const max_sessions = 8;
 
 /// The most variables (`env` requests) a session keeps, and the longest one.
 const max_env = 64;
@@ -252,6 +262,9 @@ const Connection = struct {
     /// What the login may do: all of it, or what its certificate grants.
     permits: certificate.Permits = .all,
     mux: connection.Mux,
+    outbox: Outbox,
+    /// Sessions the client closed whose handler has yet to notice, linked by `next_closed`.
+    leaving: ?*Channel = null,
     forwards: [max_forwards]?*Forward = @splat(null),
     agent: ?*AgentSocket = null,
 
@@ -421,6 +434,7 @@ const Connection = struct {
     }
 
     fn serve(conn: *Connection) !void {
+        try conn.mux.startOutbox(&conn.outbox);
         defer conn.closeAll();
         const t = &conn.transport;
         while (true) {
@@ -431,7 +445,7 @@ const Connection = struct {
             switch (try conn.mux.dispatch(payload)) {
                 .done => continue,
                 .closed => |c| {
-                    conn.release(@fieldParentPtr("channel", c));
+                    conn.retire(c);
                     continue;
                 },
                 .unhandled => {},
@@ -518,6 +532,8 @@ const Connection = struct {
             port = @intCast(asked);
         } else if (!session) return conn.refuse(sender, 3, "only sessions and direct-tcpip");
         conn.sweep();
+        if (session and conn.sessions() >= max_sessions)
+            return conn.refuse(sender, 4, "too many sessions");
         const s = try conn.newServed(!session);
         s.channel.remote_id = sender;
         s.channel.remote_window = window;
@@ -534,6 +550,20 @@ const Connection = struct {
             conn.sweep();
             return conn.refuse(sender, 2, "cannot connect here");
         };
+    }
+
+    fn sessions(conn: *Connection) usize {
+        const m = &conn.mux;
+        m.lock.lockUncancelable(conn.io);
+        defer m.lock.unlock(conn.io);
+        var n: usize = 0;
+        for (m.channels.items) |slot| if (slot) |c| {
+            const s: *const Served = @fieldParentPtr("channel", c);
+            if (!s.forward) n += 1;
+        };
+        var left = conn.leaving;
+        while (left) |c| : (left = c.next_closed) n += 1;
+        return n;
     }
 
     fn confirm(conn: *Connection, c: *Channel) !void {
@@ -560,24 +590,31 @@ const Connection = struct {
             return;
         };
         conn.confirm(c) catch return stream.close(conn.io);
-        connection.pump(c, stream);
+        connection.pump(c, stream, "");
     }
 
-    /// Frees the channels refused after all (their forwarding could not connect).
+    /// Frees the channels refused after all (their forwarding could not connect), and those
+    /// whose handler is done.
     fn sweep(conn: *Connection) void {
-        var dead: [connection.max_channels]*Channel = undefined;
-        var n: usize = 0;
+        var dead: ?*Channel = null;
         {
             const m = &conn.mux;
             m.lock.lockUncancelable(conn.io);
             defer m.lock.unlock(conn.io);
-            for (&m.channels) |*slot| if (slot.*) |c| if (c.refused) {
-                dead[n] = c;
-                n += 1;
+            for (m.channels.items) |*slot| if (slot.*) |c| if (c.refused) {
+                c.next_closed = dead;
+                dead = c;
                 slot.* = null;
             };
         }
-        for (dead[0..n]) |c| conn.release(@fieldParentPtr("channel", c));
+        conn.releaseAll(dead);
+        const leaving = conn.leaving;
+        conn.leaving = null;
+        var next = leaving;
+        while (next) |c| {
+            next = c.next_closed;
+            conn.retire(c);
+        }
     }
 
     fn request(conn: *Connection, r: *wire.Reader) !void {
@@ -614,7 +651,7 @@ const Connection = struct {
             defer conn.mux.lock.unlock(conn.io);
             if (s.session.pty) |*pty| pty.size = size;
             c.resize = size;
-            conn.mux.changed.broadcast(conn.io);
+            c.changed.broadcast(conn.io);
         } else if (std.mem.eql(u8, kind, "signal")) {
             const asked = try r.string();
             for (signal_names) |name| {
@@ -622,7 +659,7 @@ const Connection = struct {
                 try conn.mux.lock.lock(conn.io);
                 defer conn.mux.lock.unlock(conn.io);
                 c.signal = name;
-                conn.mux.changed.broadcast(conn.io);
+                c.changed.broadcast(conn.io);
                 break;
             } else ok = false;
         } else if ((std.mem.eql(u8, kind, "shell") or std.mem.eql(u8, kind, "exec") or
@@ -666,6 +703,7 @@ const Connection = struct {
     }
 
     fn runHandler(s: *Served) void {
+        defer s.done.store(true, .release);
         const conn: *Connection = @fieldParentPtr("mux", s.channel.mux);
         const result = if (s.subsystem)
             sftp.serve(conn.gpa, conn.io, &s.session, conn.config.sftp.?)
@@ -690,6 +728,23 @@ const Connection = struct {
         s.channel.deinit();
         s.arena.deinit();
         conn.gpa.destroy(s);
+    }
+
+    /// Frees a channel the client closed, now or, if its handler goes on for a while, once
+    /// that is over: the other channels do not wait for it.
+    fn retire(conn: *Connection, c: *Channel) void {
+        const s: *Served = @fieldParentPtr("channel", c);
+        if (s.forward or s.future == null or s.done.load(.acquire)) return conn.release(s);
+        c.next_closed = conn.leaving;
+        conn.leaving = c;
+    }
+
+    fn releaseAll(conn: *Connection, first: ?*Channel) void {
+        var next = first;
+        while (next) |c| {
+            next = c.next_closed;
+            conn.release(@fieldParentPtr("channel", c));
+        }
     }
 
     /// `tcpip-forward`: listens where asked, if allowed; whether it does.
@@ -756,10 +811,7 @@ const Connection = struct {
     /// Opens a `forwarded-tcpip` channel for each connection `f` accepts.
     fn acceptForwarded(conn: *Connection, f: *Forward) void {
         while (true) {
-            const stream = f.listener.accept(conn.io) catch |err| switch (err) {
-                error.ConnectionAborted => continue,
-                else => return,
-            };
+            const stream = connection.accept(conn.io, &f.listener) catch return;
             if (!conn.wentOn(stream, conn.forwardBack(f, stream))) return;
         }
     }
@@ -853,10 +905,7 @@ const Connection = struct {
     /// Opens an `auth-agent@openssh.com` channel for each connection to the agent socket.
     fn acceptAgent(conn: *Connection, a: *AgentSocket) void {
         while (true) {
-            const stream = a.listener.accept(conn.io) catch |err| switch (err) {
-                error.ConnectionAborted => continue,
-                else => return,
-            };
+            const stream = connection.accept(conn.io, &a.listener) catch return;
             const opened = conn.openBack(stream, "auth-agent@openssh.com", "");
             if (!conn.wentOn(stream, opened)) return;
         }
@@ -874,7 +923,7 @@ const Connection = struct {
 
     fn forwardOpened(c: *Channel, stream: Io.net.Stream) void {
         c.waitOpen() catch return stream.close(c.mux.io);
-        connection.pump(c, stream);
+        connection.pump(c, stream, "");
     }
 
     fn closeAll(conn: *Connection) void {
@@ -887,9 +936,10 @@ const Connection = struct {
             conn.endAgent(a);
             conn.agent = null;
         }
-        var left: [connection.max_channels]*Channel = undefined;
-        const n = conn.mux.closeAll(&left);
-        for (left[0..n]) |c| conn.release(@fieldParentPtr("channel", c));
+        conn.outbox.end();
+        conn.releaseAll(conn.mux.closeAll());
+        conn.releaseAll(conn.leaving);
+        conn.leaving = null;
     }
 };
 
@@ -930,13 +980,21 @@ pub fn serveConnection(
             config.version,
         ),
         .remote = remote,
-        .mux = .{ .gpa = gpa, .io = io, .transport = undefined },
+        .mux = .{
+            .gpa = gpa,
+            .io = io,
+            .transport = undefined,
+            .max_channels = config.max_channels,
+        },
+        .outbox = .{ .gpa = gpa, .io = io, .to = &writer.interface },
     };
     conn.transport.socket_err = &reader.err;
     conn.transport.socket_write_err = &writer.err;
     conn.transport.rekey = config.rekey;
     conn.mux.transport = &conn.transport;
     defer conn.transport.deinit();
+    defer conn.mux.deinit();
+    defer conn.outbox.stop();
     conn.run() catch |err| switch (err) {
         error.ProtocolError,
         error.MacError,
@@ -956,9 +1014,6 @@ pub fn listen(gpa: Allocator, io: Io, address: Io.net.IpAddress, config: Config)
     try serve(gpa, io, &server, &config);
 }
 
-/// How long `serve` waits before accepting again after running out of descriptors.
-const accept_backoff_ms = 100;
-
 /// Serves every connection `server` accepts, each on its own task, until canceled. A
 /// failed accept that only concerns one connection, or a passing shortage of descriptors,
 /// does not end it.
@@ -967,17 +1022,7 @@ pub fn serve(gpa: Allocator, io: Io, server: *Io.net.Server, config: *const Conf
     defer group.cancel(io);
     var active: std.atomic.Value(usize) = .init(0);
     while (true) {
-        const stream = server.accept(io) catch |err| switch (err) {
-            // A peer that hung up before the accept: nothing to serve.
-            error.ConnectionAborted => continue,
-            // Out of descriptors or buffers, often because of many idle connections: the
-            // sessions already open keep running, and accepting resumes once some close.
-            error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded, error.SystemResources => {
-                try io.sleep(.fromMilliseconds(accept_backoff_ms), .awake);
-                continue;
-            },
-            else => |e| return e,
-        };
+        const stream = try connection.accept(io, server);
         if (active.fetchAdd(1, .monotonic) >= config.max_connections) {
             _ = active.fetchSub(1, .monotonic);
             stream.close(io);

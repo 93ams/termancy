@@ -447,6 +447,233 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
     try testing.expectEqualStrings("ping through the tunnel", back);
 }
 
+/// A server that forwards, a client of it, and a listener of `forwardDynamic`'s.
+const Proxy = struct {
+    f: Fixture,
+    failures: Failures,
+    client: *Client,
+    listener: Io.net.Server,
+    proxying: Io.Future(void),
+
+    fn start(p: *Proxy, max_channels: u32) !void {
+        p.f = .{ .listener = undefined, .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .anyone = true,
+            .direct_tcpip = anywhere,
+            .rekey = .{ .bytes = 4 << 20 },
+        } };
+        try p.f.start();
+        p.failures = .{};
+        p.client = try p.f.connect(.{
+            .user = "ann",
+            .verify_host_key = trust,
+            .forward_failure = p.failures.to(),
+            .max_channels = max_channels,
+        });
+        p.listener = try any_port.listen(testing.io, .{});
+        p.proxying = try testing.io.concurrent(run, .{p});
+    }
+
+    const any_port: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+
+    fn run(p: *Proxy) void {
+        p.client.forwardDynamic(&p.listener) catch {};
+    }
+
+    fn anywhere(_: ?*anyopaque, _: []const u8, _: []const u8, _: u16) bool {
+        return true;
+    }
+
+    fn stop(p: *Proxy) void {
+        p.proxying.cancel(testing.io);
+        p.listener.deinit(testing.io);
+        p.client.close();
+        p.f.stop();
+    }
+
+    /// Asks the proxy for `request` and expects `answer`.
+    fn ask(p: *Proxy, request: []const u8, answer: []const u8) !Io.net.Stream {
+        const stream = try p.listener.socket.address.connect(testing.io, .{ .mode = .stream });
+        errdefer stream.close(testing.io);
+        var w = stream.writer(testing.io, &.{});
+        try w.interface.writeAll(request);
+        var got: [16]u8 = undefined;
+        var r = stream.reader(testing.io, &.{});
+        try r.interface.readSliceAll(got[0..answer.len]);
+        if (!std.mem.eql(u8, answer, got[0..answer.len])) return error.OtherAnswer;
+        return stream;
+    }
+
+    /// The same for `127.0.0.1`:`port`.
+    fn through(p: *Proxy, port: u16) !Io.net.Stream {
+        var request = "\x05\x01\x00\x05\x01\x00\x01\x7f\x00\x00\x01??".*;
+        std.mem.writeInt(u16, request[11..13], port, .big);
+        return p.ask(&request, "\x05\x00" ++ connected);
+    }
+
+    const connected = "\x05\x00\x00\x01" ++ no_address;
+    const no_address = "\x00\x00\x00\x00\x00\x00";
+};
+
+/// Echoes every connection, each on a task of its own.
+fn echoAll(listener: *Io.net.Server) void {
+    var group: Io.Group = .init;
+    defer group.cancel(testing.io);
+    while (true) {
+        const stream = listener.accept(testing.io) catch return;
+        group.concurrent(testing.io, echoOne, .{stream}) catch return;
+    }
+}
+
+fn echoOne(stream: Io.net.Stream) void {
+    defer stream.close(testing.io);
+    var in: [16 * 1024]u8 = undefined;
+    var r = stream.reader(testing.io, &in);
+    var w = stream.writer(testing.io, &.{});
+    while (r.interface.peekGreedy(1)) |got| {
+        w.interface.writeAll(got) catch return;
+        r.interface.toss(got.len);
+    } else |_| {}
+}
+
+test "a SOCKS proxy (ssh -D): by address and by name, versions 5 and 4a, data sent early" {
+    var p: Proxy = undefined;
+    try p.start(connection.default_max_channels);
+    defer p.stop();
+    var target = try Proxy.any_port.listen(testing.io, .{});
+    defer target.deinit(testing.io);
+    var echoing = try testing.io.concurrent(echoAll, .{&target});
+    defer echoing.cancel(testing.io);
+    var port: [2]u8 = undefined;
+    std.mem.writeInt(u16, &port, target.socket.address.getPort(), .big);
+    const none = Proxy.no_address;
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "\x05\x01\x00\x05\x01\x00\x01\x7f\x00\x00\x01", "", "\x05\x00\x05\x00\x00\x01" ++ none },
+        .{ "\x05\x01\x00\x05\x01\x00\x03\x09localhost", "", "\x05\x00\x05\x00\x00\x01" ++ none },
+        .{ "\x04\x01", "\x00\x00\x00\x01me\x00localhost\x00", "\x00\x5a" ++ none },
+        .{ "\x04\x01", "\x7f\x00\x00\x01\x00", "\x00\x5a" ++ none },
+    }) |case| {
+        const before, const after, const answer = case;
+        var buffer: [64]u8 = undefined;
+        const request = try std.fmt.bufPrint(&buffer, "{s}{s}{s}early ", .{ before, &port, after });
+        const stream = try p.ask(request, answer);
+        defer stream.close(testing.io);
+        var w = stream.writer(testing.io, &.{});
+        try w.interface.writeAll("and late");
+        // Half closed: what was sent still comes back, then the end.
+        try stream.shutdown(testing.io, .send);
+        var in: [64]u8 = undefined;
+        var r = stream.reader(testing.io, &in);
+        const back = try r.interface.allocRemaining(testing.allocator, .limited(64));
+        defer testing.allocator.free(back);
+        try testing.expectEqualStrings("early and late", back);
+    }
+
+    // A port nothing listens on: said to the program and to who started the proxy.
+    var gone = try Proxy.any_port.listen(testing.io, .{});
+    const gone_port = gone.socket.address.getPort();
+    std.mem.writeInt(u16, &port, gone_port, .big);
+    gone.deinit(testing.io);
+    const failed = try p.ask("\x05\x01\x00\x05\x01\x00\x03\x09localhost" ++ port, "\x05\x00" ++
+        "\x05\x01\x00\x01" ++ none);
+    failed.close(testing.io);
+    try testing.expectEqual(gone_port, p.failures.port.load(.acquire));
+    try testing.expectEqual(error.ChannelRefused, p.failures.err);
+    (try p.ask("\x05\x01\x02", "\x05\xff")).close(testing.io);
+}
+
+test "no more connections than `max_channels`, and room again once one ends" {
+    var p: Proxy = undefined;
+    try p.start(2);
+    defer p.stop();
+    var target = try Proxy.any_port.listen(testing.io, .{});
+    defer target.deinit(testing.io);
+    var echoing = try testing.io.concurrent(echoAll, .{&target});
+    defer echoing.cancel(testing.io);
+    const port = target.socket.address.getPort();
+    const one = try p.through(port);
+    const two = try p.through(port);
+    defer two.close(testing.io);
+    try testing.expectError(error.OtherAnswer, p.through(port));
+    try testing.expectEqual(error.TooManyChannels, p.failures.err);
+    one.close(testing.io);
+    for (0..1000) |_| {
+        const again = p.through(port) catch {
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+            continue;
+        };
+        break again.close(testing.io);
+    } else return error.NoRoom;
+}
+
+/// Sends `size` bytes made from `seed`, and expects them back.
+fn exchange(stream: Io.net.Stream, seed: u8, size: usize) anyerror!void {
+    const io = testing.io;
+    const send = struct {
+        fn send(to: Io.net.Stream, from: u8, n: usize) anyerror!void {
+            var buffer: [8 * 1024]u8 = undefined;
+            var w = to.writer(io, &buffer);
+            for (0..n) |i| try w.interface.writeByte(from +% @as(u8, @truncate(i *% 7)));
+            try w.interface.flush();
+            try to.shutdown(io, .send);
+        }
+    }.send;
+    var sending = try io.concurrent(send, .{ stream, seed, size });
+    defer _ = sending.cancel(io) catch {};
+    var buffer: [8 * 1024]u8 = undefined;
+    var r = stream.reader(io, &buffer);
+    for (0..size) |i| {
+        const wanted = seed +% @as(u8, @truncate(i *% 7));
+        if (try r.interface.takeByte() != wanted) return error.Garbled;
+    }
+    try testing.expectError(error.EndOfStream, r.interface.takeByte());
+    try sending.await(io);
+}
+
+test "many connections at once, and one that nobody reads does not hold up the others" {
+    const io = testing.io;
+    var p: Proxy = undefined;
+    try p.start(connection.default_max_channels);
+    defer p.stop();
+    var target = try Proxy.any_port.listen(io, .{});
+    defer target.deinit(io);
+    var echoing = try io.concurrent(echoAll, .{&target});
+    defer echoing.cancel(io);
+    const port = target.socket.address.getPort();
+    // More than the windows of both ways and what the sockets hold.
+    const stuck = try p.through(port);
+    defer stuck.close(io);
+    const flood = struct {
+        fn flood(to: Io.net.Stream) void {
+            var w = to.writer(io, &.{});
+            const block: [64 * 1024]u8 = @splat('x');
+            while (true) w.interface.writeAll(&block) catch return;
+        }
+    }.flood;
+    var flooding = try io.concurrent(flood, .{stuck});
+    defer flooding.cancel(io);
+    for (0..2) |_| {
+        var tasks: [40]Io.Future(anyerror!void) = undefined;
+        var streams: [tasks.len]Io.net.Stream = undefined;
+        for (&tasks, &streams, 0..) |*task, *stream, i| {
+            stream.* = try p.through(port);
+            task.* = try io.concurrent(exchange, .{ stream.*, @as(u8, @intCast(i)), 300_000 });
+        }
+        var result: anyerror!void = {};
+        for (&tasks, streams) |*task, stream| {
+            task.await(io) catch |err| {
+                result = err;
+            };
+            stream.close(io);
+        }
+        try result;
+    }
+    // Nobody took it, and the window is all it may hold.
+    const held = p.client.mux.get(0).?;
+    try testing.expect(held.inbox.items.len <= connection.window_size);
+}
+
 /// Speaks SFTP with the server in `sftp`, or with OpenSSH's over a subprocess's pipes.
 fn checkSftp(s: *SftpClient, base: []const u8, tmp: Io.Dir) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -581,6 +808,7 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     }
     f.stop();
     f.config.tcpip_forward = allowListen;
+    f.config.max_channels = 8;
     try f.start();
     var failures: Failures = .{};
     const client = try f.connect(.{
@@ -609,7 +837,7 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     nowhere.cancel();
 
     // More connections than there are channels: the server cannot open them all.
-    var held: [connection.max_channels + 2]Io.net.Stream = undefined;
+    var held: [10]Io.net.Stream = undefined;
     const address = try Io.net.IpAddress.parse("127.0.0.1", forwarded.port);
     for (&held) |*stream| stream.* = try address.connect(testing.io, .{ .mode = .stream });
     for (held) |stream| stream.close(testing.io);
@@ -1814,4 +2042,36 @@ test "agent forwarding (ssh -A): refused unless both sides allow it, then carrie
     s.close();
     try testing.expectEqualStrings("3 keys, signed", out.items);
     try testing.expectEqual(1, agent.signed);
+}
+
+test "a handler that goes on after its session was closed holds up nothing else" {
+    const io = testing.io;
+    const Slow = struct {
+        var go: Io.Event = .unset;
+        var ended: std.atomic.Value(u32) = .init(0);
+        fn handler(_: ?*anyopaque, s: *Server.Session) anyerror!void {
+            const command = s.command orelse "";
+            if (std.mem.eql(u8, command, "slow")) try go.wait(io);
+            _ = ended.fetchAdd(1, .monotonic);
+        }
+    };
+    var f: Fixture = .{
+        .config = .{ .host_key = hostKey(), .handler = Slow.handler, .anyone = true },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    defer Slow.go.set(io);
+    const client = try f.connect(.{ .user = "ann", .verify_host_key = trust });
+    defer client.close();
+    for (0..8) |_| {
+        const s = try client.session();
+        try s.exec("slow");
+        s.close();
+    }
+    // They still count: a client cannot start handlers without end.
+    try testing.expectError(error.ChannelRefused, client.session());
+    Slow.go.set(io);
+    while (Slow.ended.load(.monotonic) < 8) try io.sleep(.fromMilliseconds(1), .awake);
+    try testing.expectEqual(0, (try client.run(testing.allocator, "quick")).status);
 }

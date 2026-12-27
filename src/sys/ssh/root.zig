@@ -5,7 +5,9 @@
 //! |---|---|
 //! | `keys` | public keys, fingerprints, `authorized_keys`, signatures; private key files |
 //! | `Server`, `Session` | the server: logins, sessions with terminals, forwarding |
-//! | `Client` | the client: host key checks, logins, commands, shells, `ssh -L`, `-R` |
+//! | `Client` | the client: host key checks, logins, commands, shells, `ssh -L`, `-R`, `-D` |
+//! | `forwarding` | what `-L`, `-R`, and `-D` take, parsed |
+//! | `socks` | the proxy's side of SOCKS 5, 4, and 4a, for `-D` |
 //! | `Agent` | an ssh-agent's keys and signatures, over `$SSH_AUTH_SOCK` |
 //! | `known_hosts` | OpenSSH's `known_hosts`: host keys checked and recorded |
 //! | `config` | OpenSSH's `~/.ssh/config`: what it says of a host, jump hosts included |
@@ -31,6 +33,8 @@ pub const Server = @import("Server.zig");
 pub const Session = Server.Session;
 pub const Client = @import("Client.zig");
 pub const Agent = @import("Agent.zig");
+pub const forwarding = @import("forwarding.zig");
+pub const socks = @import("socks.zig");
 
 test {
     std.testing.refAllDecls(keys);
@@ -45,5 +49,8 @@ test {
     std.testing.refAllDecls(sftp);
     std.testing.refAllDecls(SftpClient);
     std.testing.refAllDecls(connection);
+    std.testing.refAllDecls(forwarding);
+    std.testing.refAllDecls(socks);
+    std.testing.refAllDecls(@import("Outbox.zig"));
     _ = @import("tests.zig");
 }

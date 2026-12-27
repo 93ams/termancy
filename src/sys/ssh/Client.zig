@@ -2,9 +2,10 @@
 //! or a function of the caller's; nothing is trusted silently), logs in with a key, answers
 //! to the server's questions, or a password, or several of them where the server wants
 //! several, and opens sessions: commands with their input, output, and exit status, or
-//! shells on a terminal. It also forwards local connections through the server (`ssh -L`)
-//! and the server's to here (`ssh -R`), and reaches further servers through it (`ssh -J`,
-//! `connectThrough`), or its server through a program (`ProxyCommand`, `connectCommand`).
+//! shells on a terminal. It also forwards local connections through the server, to one place
+//! (`ssh -L`) or as a SOCKS proxy (`ssh -D`), and the server's to here (`ssh -R`), and reaches
+//! further servers through it (`ssh -J`, `connectThrough`), or its server through a program
+//! (`ProxyCommand`, `connectCommand`).
 //! One task, started by `connect`, reads the connection. Keys are tried as OpenSSH tries
 //! them: `identity` and `identities`, then the keys an ssh-agent holds, then
 //! `default_identities`; RSA keys sign with SHA-2 only. A key with a certificate among
@@ -33,7 +34,10 @@ const certificate = @import("certificate.zig");
 const transport_layer = @import("transport.zig");
 const connection = @import("connection.zig");
 const Agent = @import("Agent.zig");
+const Outbox = @import("Outbox.zig");
 const SftpClient = @import("SftpClient.zig");
+const socks = @import("socks.zig");
+const withTimeout = @import("../distribution/download.zig").withTimeout;
 const Transport = transport_layer.Transport;
 const Channel = connection.Channel;
 const msg = transport_layer.msg;
@@ -45,6 +49,7 @@ in_buffer: [64 * 1024]u8,
 out_buffer: [64 * 1024]u8,
 transport: Transport,
 mux: connection.Mux,
+outbox: Outbox,
 reading: ?Io.Future(void) = null,
 /// Set before `reading` is canceled: a cancelation that reached a write is only a failed write.
 hung_up: std.atomic.Value(bool) = .init(false),
@@ -127,17 +132,20 @@ pub const Config = struct {
     host_key_algorithms: []const []const u8 = &transport_layer.host_key_algorithms,
     /// When to exchange new keys.
     rekey: transport_layer.Rekey = .{},
-    /// Told of the connections `forwardLocal` and `forwardRemote` took and could not carry
-    /// on, which are only closed otherwise.
+    /// The channels at once: sessions, SFTP, and forwarded connections, each of which may hold
+    /// some 3 MiB when nobody takes what the server sends.
+    max_channels: u32 = connection.default_max_channels,
+    /// Told of the connections `forwardLocal` and its kin took and could not carry on, which are
+    /// only closed otherwise.
     forward_failure: ?ForwardFailure = null,
 };
 
 /// Who is told of a forwarded connection that came to nothing.
 pub const ForwardFailure = struct {
     context: ?*anyopaque = null,
-    /// `host` and `port` could not be connected to: by the server for `forwardLocal`
-    /// (error.ChannelRefused), from here for `forwardRemote`. Or there were
-    /// `connection.max_channels` already (error.TooManyChannels). Called from the tasks that
+    /// `host` and `port` could not be connected to: by the server for `forwardLocal` and
+    /// `forwardDynamic` (error.ChannelRefused), from here for `forwardRemote`. Or there were
+    /// `Config.max_channels` already (error.TooManyChannels). Called from the tasks that
     /// carry the connections, several at once.
     report: *const fn (context: ?*anyopaque, host: []const u8, port: u16, err: anyerror) void,
 
@@ -239,7 +247,7 @@ pub fn connectThrough(
     port: u16,
     config: Config,
 ) (Error || error{ ChannelRefused, TooManyChannels })!*Client {
-    const channel = try via.openForward(host, port);
+    const channel = try via.openDirect(host, port);
     const c = via.gpa.create(Client) catch |err| {
         via.finishChannel(channel);
         return err;
@@ -292,7 +300,13 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
     c.io = io;
     c.transport.host_key_preference = config.host_key_algorithms;
     c.transport.rekey = config.rekey;
-    c.mux = .{ .gpa = gpa, .io = io, .transport = &c.transport };
+    c.mux = .{
+        .gpa = gpa,
+        .io = io,
+        .transport = &c.transport,
+        .max_channels = config.max_channels,
+    };
+    c.outbox = .{ .gpa = gpa, .io = io, .to = c.transport.out };
     c.reading = null;
     c.hung_up = .init(false);
     c.carried = .init;
@@ -315,6 +329,7 @@ fn start(c: *Client, gpa: Allocator, io: Io, config: Config) Error!*Client {
         return error.HostKeyRejected;
     }
     try c.authenticate(config);
+    try c.mux.startOutbox(&c.outbox);
     c.reading = try io.concurrent(readLoop, .{c});
     return c;
 }
@@ -345,6 +360,7 @@ pub fn close(c: *Client) void {
         f.free();
     }
     c.transport.disconnect(.by_application, "bye");
+    c.outbox.stop();
     switch (c.link) {
         .stream => |l| {
             l.stream.shutdown(c.io, .both) catch {};
@@ -353,6 +369,7 @@ pub fn close(c: *Client) void {
         .channel => |l| l.via.finishChannel(l.channel),
         .process => |*l| l.stop(&l.tree, c.io),
     }
+    c.mux.deinit();
     c.transport.deinit();
     c.gpa.destroy(c);
 }
@@ -642,8 +659,8 @@ fn readLoop(c: *Client) void {
         c.mux.lock.lockUncancelable(c.io);
         c.ended = true;
         c.mux.lock.unlock(c.io);
-        var left: [connection.max_channels]*Channel = undefined;
-        _ = c.mux.closeAll(&left);
+        c.outbox.end();
+        _ = c.mux.closeAll();
     }
     while (!c.hung_up.load(.acquire)) {
         const payload = c.transport.read() catch return;
@@ -760,7 +777,7 @@ fn carry(c: *Client, ch: *Channel, target: Target) void {
         return c.refuseOpen(ch.remote_id, .connect_failed) catch {};
     };
     if (c.mux.confirm(ch)) |_| {
-        connection.pump(ch, stream);
+        connection.pump(ch, stream, "");
     } else |_| {
         stream.close(c.io);
         ch.close();
@@ -821,7 +838,7 @@ pub const RemoteForward = struct {
 
 /// Asks the server to listen on `address` (`""` for all of its own, `"localhost"`) and `port`
 /// (0 for one it chooses: `RemoteForward.port`), and connects each connection made there to
-/// `host`:`host_port` as seen from here (`ssh -R`), at most `connection.max_channels` at once,
+/// `host`:`host_port` as seen from here (`ssh -R`), at most `Config.max_channels` at once,
 /// sessions included. error.Refused when it will not. End it with `cancel`, or with the client.
 pub fn forwardRemote(
     c: *Client,
@@ -1122,16 +1139,35 @@ pub fn run(c: *Client, gpa: Allocator, command: []const u8) !Result {
 /// Forwards each connection `listener` accepts to `host`:`port` as the server sees it
 /// (`ssh -L`), each on its own task, until canceled.
 pub fn forwardLocal(c: *Client, listener: *Io.net.Server, host: []const u8, port: u16) !void {
+    return c.forwardEach(listener, forwardOne, .{ host, port });
+}
+
+/// Is a SOCKS proxy (versions 5, 4, and 4a, without authentication) for the connections
+/// `listener` accepts: each goes from the server to where it asks, names resolved there
+/// (`ssh -D`), on its own task, until canceled. Whoever can connect to `listener` can reach
+/// what the server can, so listen on the loopback.
+pub fn forwardDynamic(c: *Client, listener: *Io.net.Server) !void {
+    return c.forwardEach(listener, forwardAsked, .{});
+}
+
+fn forwardEach(c: *Client, listener: *Io.net.Server, comptime one: anytype, args: anytype) !void {
     var group: Io.Group = .init;
     defer group.cancel(c.io);
     while (true) {
-        const stream = try listener.accept(c.io);
-        group.concurrent(c.io, forwardOne, .{ c, stream, host, port }) catch stream.close(c.io);
+        const stream = try connection.accept(c.io, listener);
+        group.concurrent(c.io, one, .{ c, stream } ++ args) catch stream.close(c.io);
     }
 }
 
-/// Opens a channel to `host`:`port` as the server sees it.
-fn openForward(c: *Client, host: []const u8, port: u16) !*Channel {
+/// Opens a channel to `host`:`port` as the server sees it; null, once it is told, if it cannot.
+fn openForward(c: *Client, host: []const u8, port: u16) ?*Channel {
+    return c.openDirect(host, port) catch |err| {
+        ForwardFailure.tell(c.forward_failure, host, port, err);
+        return null;
+    };
+}
+
+fn openDirect(c: *Client, host: []const u8, port: u16) !*Channel {
     var b: wire.Builder = .init(c.gpa);
     defer b.deinit();
     try b.string(host);
@@ -1142,10 +1178,36 @@ fn openForward(c: *Client, host: []const u8, port: u16) !*Channel {
 }
 
 fn forwardOne(c: *Client, stream: Io.net.Stream, host: []const u8, port: u16) void {
-    const ch = c.openForward(host, port) catch |err| {
-        ForwardFailure.tell(c.forward_failure, host, port, err);
-        return stream.close(c.io);
-    };
-    connection.pump(ch, stream);
+    const ch = c.openForward(host, port) orelse return stream.close(c.io);
+    connection.pump(ch, stream, "");
     c.finishChannel(ch);
 }
+
+/// How long a program may take to say where it wants to go.
+const socks_timeout: Io.Duration = .fromSeconds(60);
+
+fn forwardAsked(c: *Client, stream: Io.net.Stream) void {
+    var in_buffer: [1024]u8 = undefined;
+    var out_buffer: [16]u8 = undefined;
+    var in = stream.reader(c.io, &in_buffer);
+    var out = stream.writer(c.io, &out_buffer);
+    const ch, const version = open: {
+        var host: [socks.max_host]u8 = undefined;
+        const asked = withTimeout(c.io, socks_timeout, socks.read, .{
+            &in.interface, &out.interface, &host,
+        }, {}, dropNothing) catch return stream.close(c.io);
+        const ch = c.openForward(asked.host, asked.port) orelse {
+            socks.answer(&out.interface, asked.version, false) catch {};
+            return stream.close(c.io);
+        };
+        break :open .{ ch, asked.version };
+    };
+    if (socks.answer(&out.interface, version, true)) |_|
+        // Programs may send before they are answered.
+        connection.pump(ch, stream, in.interface.buffered())
+    else |_|
+        stream.close(c.io);
+    c.finishChannel(ch);
+}
+
+fn dropNothing(_: void, _: socks.Request) void {}
