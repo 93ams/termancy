@@ -399,7 +399,7 @@ const Store = struct {
     config: *cfg.Config,
     io: std.Io,
     /// What `file` is relative to.
-    dir: std.Io.Dir = .cwd(),
+    dir: std.Io.Dir,
     file: []const u8,
     diag: cfg.Diagnostic = .{},
 
@@ -476,7 +476,7 @@ fn edit(ctx: *cli.Context) !void {
     var config = try load(ctx);
     defer config.deinit();
     try offerMigration(ctx, &config);
-    var store: Store = .{ .config = &config, .io = ctx.io, .file = global.file };
+    var store: Store = .{ .config = &config, .io = ctx.io, .dir = .cwd(), .file = global.file };
     var form = try settingsForm(ctx.arena, ctx.gpa, &config, &store);
     defer form.deinit();
     form.form.title = "Shop settings";

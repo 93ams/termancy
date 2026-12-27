@@ -434,6 +434,45 @@ const Modules = struct {
     }
 };
 
+/// The registry's components, which a project would copy in with `termancy tui add`.
+fn componentsModule(
+    b: *std.Build,
+    m: Modules,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/cmd/tui/registry/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "tui", .module = m.libs[library("tui")] }},
+    });
+}
+
+fn exampleModule(
+    b: *std.Build,
+    example: Example,
+    m: Modules,
+    components: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    const main_zig = b.path(b.fmt("examples/{s}/main.zig", .{example.name}));
+    const root_source_file = if (example.components) assembled: {
+        const project = b.addWriteFiles();
+        _ = project.addCopyDirectory(b.path("src/cmd/tui/registry"), "ui", .{});
+        break :assembled project.addCopyFile(main_zig, "main.zig");
+    } else main_zig;
+    const module = b.createModule(.{
+        .root_source_file = root_source_file,
+        .target = target,
+        .optimize = optimize,
+    });
+    for (libraries, m.libs) |name, lib| module.addImport(name, lib);
+    module.addImport("components", components);
+    return module;
+}
+
 /// The libraries that import `watch` and `replace`.
 fn importsFiles(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "cli") or
@@ -657,34 +696,9 @@ pub fn build(b: *std.Build) void {
     }
 
     const examples_step = b.step("examples", "Build, test, and run the apps in examples/");
-    // The registry's components, which a project would copy in with `termancy tui add`.
-    const components = b.createModule(.{
-        .root_source_file = b.path("src/cmd/tui/registry/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "tui", .module = host.libs[library("tui")] }},
-    });
+    const components = componentsModule(b, host, target, optimize);
     for (examples) |example| {
-        const main_zig = b.path(b.fmt("examples/{s}/main.zig", .{example.name}));
-        const root_source_file = if (example.components) assembled: {
-            const project = b.addWriteFiles();
-            _ = project.addCopyDirectory(b.path("src/cmd/tui/registry"), "ui", .{});
-            break :assembled project.addCopyFile(main_zig, "main.zig");
-        } else main_zig;
-        const module = b.createModule(.{
-            .root_source_file = root_source_file,
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "term", .module = host.libs[library("term")] },
-                .{ .name = "field", .module = host.libs[library("field")] },
-                .{ .name = "cli", .module = host.libs[library("cli")] },
-                .{ .name = "cfg", .module = host.libs[library("cfg")] },
-                .{ .name = "tui", .module = host.libs[library("tui")] },
-                .{ .name = "sys", .module = host.libs[library("sys")] },
-                .{ .name = "components", .module = components },
-            },
-        });
+        const module = exampleModule(b, example, host, components, target, optimize);
         const example_exe = b.addExecutable(.{ .name = example.name, .root_module = module });
         examples_step.dependOn(&b.addInstallArtifact(example_exe, .{}).step);
         // Tests read the example's files by their paths from the repository's root.
@@ -924,13 +938,19 @@ pub fn build(b: *std.Build) void {
 
     const check = b.step("check", "Compile everything for every supported target");
     for (check_targets) |query| {
-        const cross = modules(b, b.resolveTargetQuery(query), optimize, false, build_options);
+        const cross_target = b.resolveTargetQuery(query);
+        const cross = modules(b, cross_target, optimize, false, build_options);
         check.dependOn(
             &b.addExecutable(.{ .name = "termancy", .root_module = cross.termancy }).step,
         );
         for (cross.all()) |module| {
             check.dependOn(&b.addTest(.{ .root_module = module }).step);
         }
+        const cross_components = componentsModule(b, cross, cross_target, optimize);
+        for (examples) |example| check.dependOn(&b.addExecutable(.{
+            .name = example.name,
+            .root_module = exampleModule(b, example, cross, cross_components, cross_target, optimize),
+        }).step);
     }
     // The unit tests, compiled (not run) for a second architecture whose page size is known
     // only at run time, so code that assumes a comptime page size cannot creep back in.
