@@ -1095,6 +1095,8 @@ fn readWhole(c: *Client, call: *Call, s: *Stream) AttemptError!void {
     if (!s.isWhole()) _ = s.request.reader.interface.discard(.limited(1)) catch |err|
         return call.failed(causeOf(&s.request, err));
     if (!s.isWhole()) return call.failed(error.EndOfStream);
+    // A server may take a body that was cut short for all of it.
+    try sourceFailure(call, s);
     s.close();
 }
 
