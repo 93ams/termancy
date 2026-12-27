@@ -41,8 +41,16 @@ const Io = std.Io;
 const http = std.http;
 const WebSocket = http.Server.WebSocket;
 
-/// The page served at `/`: xterm.js and its fit addon, pinned, with integrity hashes.
+/// The page served at `/`. It loads xterm.js 5.5.0 and its fit addon 0.10.0 from this server
+/// (`assets`), so a visitor's browser contacts no other host.
 pub const page = @embedFile("terminal.html");
+
+/// What the page loads, served next to it and behind the same token.
+const assets = [_]struct { path: []const u8, type: []const u8, data: []const u8 }{
+    .{ .path = "/xterm.css", .type = "text/css; charset=utf-8", .data = @embedFile("xterm/xterm.css") },
+    .{ .path = "/xterm.js", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/xterm.js") },
+    .{ .path = "/addon-fit.js", .type = "text/javascript; charset=utf-8", .data = @embedFile("xterm/addon-fit.js") },
+};
 
 /// What `serve` serves, and to whom.
 pub const Config = struct {
@@ -58,7 +66,8 @@ pub const Config = struct {
     /// listener, `Host` must then be `localhost` or an address, so a site whose name resolves
     /// here (DNS rebinding) cannot open sessions: a proxy in front must keep such a `Host`.
     anyone: bool = false,
-    /// The page served at `/`.
+    /// The page served at `/`. It may load `xterm.css`, `xterm.js`, and `addon-fit.js`, which
+    /// are served next to it.
     page: []const u8 = page,
     /// The browser tab's title, in place of the page's `<title>terminal</title>` (escaped
     /// as HTML); null keeps the page's own.
@@ -560,7 +569,10 @@ fn accept(
     const path = target[0 .. q orelse target.len];
     const query = if (q) |i| target[i + 1 ..] else "";
     const socket = std.mem.eql(u8, path, "/ws");
-    if (!socket and !std.mem.eql(u8, path, "/"))
+    const asset = for (&assets) |*a| {
+        if (std.mem.eql(u8, path, a.path)) break a;
+    } else null;
+    if (!socket and asset == null and !std.mem.eql(u8, path, "/"))
         return refuse(request, .not_found, "not found\n");
     if (config.anyone and local and !hostIsOurs(request, config.tls))
         return refuse(request, .misdirected_request, "open it as localhost or by address\n");
@@ -569,6 +581,17 @@ fn accept(
     const given = from_link orelse headerCookie(request, &name);
     if (!config.anyone and !tokenMatches(config.token, given))
         return refuse(request, .unauthorized, "open the link the server printed, token and all\n");
+    if (asset) |a| {
+        try request.respond(a.data, .{
+            .keep_alive = false,
+            .extra_headers = &.{
+                .{ .name = "content-type", .value = a.type },
+                .{ .name = "cache-control", .value = "no-store" },
+                .{ .name = "x-content-type-options", .value = "nosniff" },
+            },
+        });
+        return null;
+    }
     if (!socket and !config.anyone and from_link != null) {
         // Trade the link's token for a cookie, so it leaves the address bar and the history.
         // No Path: it defaults to this page's directory, behind a proxy's prefix too.
@@ -862,12 +885,16 @@ test "the page and the socket want the token and this server's origin" {
     const ws_target = try std.fmt.bufPrint(&target_buffer, "/ws?token={s}", .{&token});
     var page_buffer: [64]u8 = undefined;
     const page_target = try std.fmt.bufPrint(&page_buffer, "/?token={s}", .{&token});
+    var asset_buffer: [64]u8 = undefined;
+    const asset_target = try std.fmt.bufPrint(&asset_buffer, "/xterm.js?token={s}", .{&token});
     const Case = struct { target: []const u8, origin: ?[]const u8, status: u16 };
     const cases = [_]Case{
         .{ .target = "/", .origin = null, .status = 401 },
         .{ .target = "/?token=nope", .origin = null, .status = 401 },
         .{ .target = page_target, .origin = null, .status = 303 },
         .{ .target = "/elsewhere", .origin = null, .status = 404 },
+        .{ .target = "/xterm.js", .origin = null, .status = 401 },
+        .{ .target = asset_target, .origin = null, .status = 200 },
         .{ .target = "/ws", .origin = origin, .status = 401 },
         .{ .target = ws_target, .origin = "http://evil.example", .status = 403 },
         .{ .target = ws_target, .origin = null, .status = 400 },
@@ -881,6 +908,12 @@ test "the page and the socket want the token and this server's origin" {
             return err;
         };
     }
+}
+
+test "the page loads nothing from another host" {
+    try testing.expect(std.mem.indexOf(u8, page, "//cdn") == null);
+    try testing.expect(std.mem.indexOf(u8, page, "https://") == null);
+    for (assets) |a| try testing.expect(std.mem.indexOf(u8, page, a.path[1..]) != null);
 }
 
 test "a head that ends in no empty line is no request" {

@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `Server`, `Session` | the server: a page, a WebSocket per session, `Session.next` |
 //! | `Client` | a minimal WebSocket client, for tests and scripts |
-//! | `page` | the page it serves: xterm.js, from jsDelivr, pinned and checked |
+//! | `page` | the page it serves: xterm.js, embedded and served from this server |
 
 const std = @import("std");
 
