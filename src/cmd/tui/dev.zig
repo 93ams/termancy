@@ -256,14 +256,20 @@ const Source = struct {
 };
 
 const Program = struct {
-    pty: Pty,
+    pty: *Pty,
+    /// What is typed goes through it: a program that has stopped reading holds up nothing.
+    typist: *Pty.Typist,
     source: Source,
     /// When a program that was asked to stop is ended.
     deadline: ?Io.Timestamp = null,
 
     fn deinit(p: *Program, io: Io) void {
         p.source.task.cancel(io);
+        const gpa = p.typist.gpa;
+        p.typist.stop();
+        gpa.destroy(p.typist);
         p.pty.deinit();
+        gpa.destroy(p.pty);
     }
 };
 
@@ -429,10 +435,8 @@ const Dev = struct {
         // As a byte, and in the kitty keyboard protocol.
         if (isKey(bytes, 0x1c, '\\')) return sys.signal.exit_status;
         if (dev.program) |*p| {
-            // shortcut: blocks on a program that has stopped reading once the system's buffer
-            // is full (4 KiB on Linux); a queue and a writing task when that is met.
-            if (p.deadline == null) p.pty.write(bytes) catch |err| switch (err) {
-                error.Canceled => return error.Canceled,
+            if (p.deadline == null) p.typist.write(bytes) catch |err| switch (err) {
+                error.Canceled, error.OutOfMemory => |e| return e,
                 error.WriteFailed => {}, // it is ending
             };
             return null;
@@ -454,8 +458,7 @@ const Dev = struct {
             return null;
         }
         // One that closed its terminal and runs on would never be waited for.
-        p.pty.kill();
-        const status = if (p.pty.wait()) |exit| exit.status() else |_| 1;
+        const status = if (p.pty.stop()) |exit| exit.status() else |_| 1;
         p.deinit(dev.io);
         dev.program = null;
         if (status == 130 or (status == 0 and !dev.preview)) return status;
@@ -519,7 +522,7 @@ const Dev = struct {
             };
             if (p.deadline != null) return; // already on its way out
             // A program written with tui stops in order at a hangup, and at ctrl+c.
-            if (is_windows) p.pty.write("\x03") catch {} else p.pty.kill();
+            if (is_windows) p.typist.write("\x03") catch {} else p.pty.kill();
             p.deadline = Io.Timestamp.now(dev.io, .awake).addDuration(grace);
         } else try dev.startProgram();
     }
@@ -583,14 +586,25 @@ const Dev = struct {
             path = copy;
         }
         try dev.relay.replace();
-        var pty = Pty.spawn(dev.io, dev.ctx.gpa, .{
+        const gpa = dev.ctx.gpa;
+        const pty = try gpa.create(Pty);
+        pty.* = Pty.spawn(dev.io, gpa, .{
             .argv = try std.mem.concat(arena, []const u8, &.{ &.{path}, dev.program_args }),
             .environ = dev.ctx.environ,
             .cwd = dev.root,
             .size = dev.relay.screen.size,
-        }) catch |err| return dev.fail(" cannot run the program ", @errorName(err));
+        }) catch |err| {
+            gpa.destroy(pty);
+            return dev.fail(" cannot run the program ", @errorName(err));
+        };
+        errdefer gpa.destroy(pty);
         errdefer pty.deinit();
-        dev.program = .{ .pty = pty, .source = try .start(dev, pty.output) };
+        const typist = try gpa.create(Pty.Typist);
+        errdefer gpa.destroy(typist);
+        typist.* = .{ .gpa = gpa, .pty = pty };
+        errdefer typist.stop();
+        try typist.start();
+        dev.program = .{ .pty = pty, .typist = typist, .source = try .start(dev, pty.output) };
     }
 
     fn startBuilder(dev: *Dev) !void {

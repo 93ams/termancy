@@ -126,13 +126,85 @@ pub fn read(p: *Pty, buffer: []u8) Io.Cancelable!usize {
     };
 }
 
-/// Types `bytes` into the program.
+/// Types `bytes` into the program. Waits while the program does not read and the system's
+/// buffer is full (4 KiB on Linux): a user interface writes with a `Typist`.
 pub fn write(p: *Pty, bytes: []const u8) error{ WriteFailed, Canceled }!void {
     p.input.writeStreamingAll(p.io, bytes) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         else => error.WriteFailed,
     };
 }
+
+/// Types into a program from a task of its own, so that one that has stopped reading holds up
+/// nobody else.
+///
+/// ```zig
+/// var typist: term.Pty.Typist = .{ .gpa = gpa, .pty = &pty };
+/// try typist.start(); // it stays where it is from here on
+/// defer typist.stop(); // before `pty.deinit`
+/// try typist.write("ls\r");
+/// ```
+pub const Typist = struct {
+    gpa: Allocator,
+    pty: *Pty,
+    mutex: Io.Mutex = .init,
+    ready: Io.Condition = .init,
+    /// What the program has yet to take.
+    // shortcut: all of it is kept however long the program does not read; refuse more past
+    // some megabytes if a program types by itself.
+    waiting: std.ArrayList(u8) = .empty,
+    /// The program takes nothing more: it ended.
+    ended: bool = false,
+    task: ?Io.Future(void) = null,
+
+    /// Starts the task. Where the `Io` has no concurrency, `write` waits as `Pty.write` does.
+    pub fn start(t: *Typist) Io.ConcurrentError!void {
+        t.task = try t.pty.io.concurrent(run, .{t});
+    }
+
+    /// Ends the task, even in the middle of a write, and drops what was not typed.
+    pub fn stop(t: *Typist) void {
+        if (t.task) |*task| task.cancel(t.pty.io);
+        t.waiting.deinit(t.gpa);
+        t.* = undefined;
+    }
+
+    /// Has `bytes` typed after what is waiting. Returns at once.
+    pub fn write(t: *Typist, bytes: []const u8) error{ OutOfMemory, WriteFailed, Canceled }!void {
+        if (t.task == null) return t.pty.write(bytes);
+        const io = t.pty.io;
+        try t.mutex.lock(io);
+        defer t.mutex.unlock(io);
+        if (t.ended) return error.WriteFailed;
+        try t.waiting.appendSlice(t.gpa, bytes);
+        t.ready.signal(io);
+    }
+
+    fn run(t: *Typist) void {
+        var buffer: [1024]u8 = undefined;
+        while (true) {
+            const n = t.next(&buffer) catch return;
+            t.pty.write(buffer[0..n]) catch |err| {
+                if (err == error.Canceled) return;
+                t.mutex.lockUncancelable(t.pty.io);
+                defer t.mutex.unlock(t.pty.io);
+                t.ended = true;
+                return;
+            };
+        }
+    }
+
+    fn next(t: *Typist, buffer: []u8) Io.Cancelable!usize {
+        const io = t.pty.io;
+        try t.mutex.lock(io);
+        defer t.mutex.unlock(io);
+        while (t.waiting.items.len == 0) try t.ready.wait(io, &t.mutex);
+        const n = @min(buffer.len, t.waiting.items.len);
+        @memcpy(buffer[0..n], t.waiting.items[0..n]);
+        t.waiting.replaceRangeAssumeCapacity(0, n, "");
+        return n;
+    }
+};
 
 /// Changes the terminal's size; the program gets `SIGWINCH` (a resize event on Windows).
 pub fn resize(p: *Pty, size: Size) error{ResizeFailed}!void {
@@ -173,6 +245,16 @@ pub fn wait(p: *Pty) error{WaitFailed}!Exit {
     return result;
 }
 
+/// How the program ended, or null while it runs: `wait` without waiting.
+pub fn poll(p: *Pty) ?Exit {
+    if (!supported) return null;
+    if (p.exited == null) switch (native_os) {
+        .windows => if (win.WaitForSingleObject(p.process.handle, 0) == 0) return p.wait() catch null,
+        else => p.exited = sys.poll(p.process.pid),
+    };
+    return p.exited;
+}
+
 /// Ends the program: `SIGHUP`, as when a terminal window closes (it ends the process on
 /// Windows).
 pub fn kill(p: *Pty) void {
@@ -183,12 +265,17 @@ pub fn kill(p: *Pty) void {
     }
 }
 
-/// Ends the program if it still runs, and closes the terminal. A program that ignores
-/// `kill`'s `SIGHUP` for a second gets `SIGKILL`, with its whole process group.
-pub fn deinit(p: *Pty) void {
+/// Ends the program if it still runs, and returns how it ended. One that ignores `kill`'s
+/// `SIGHUP` for a second gets `SIGKILL`, with its whole process group.
+pub fn stop(p: *Pty) error{WaitFailed}!Exit {
     p.kill();
     if (comptime supported and native_os != .windows) p.escalate();
-    _ = p.wait() catch {};
+    return p.wait();
+}
+
+/// Ends the program if it still runs (`stop`), and closes the terminal.
+pub fn deinit(p: *Pty) void {
+    _ = p.stop() catch {};
     switch (native_os) {
         .windows => {
             // The closer has closed the console, which ends the reads blocked on its output.
@@ -209,12 +296,8 @@ pub fn deinit(p: *Pty) void {
 /// program leads its own session, so the group's id is its pid), so `wait` cannot block
 /// forever on a program that ignores `SIGHUP`.
 fn escalate(p: *Pty) void {
-    if (p.exited != null) return;
     for (0..20) |_| {
-        if (sys.poll(p.process.pid)) |e| {
-            p.exited = e;
-            return;
-        }
+        if (p.poll() != null) return;
         p.io.sleep(.fromMilliseconds(50), .awake) catch break;
     }
     _ = sys.kill(-p.process.pid, posix.SIG.KILL);
@@ -874,6 +957,26 @@ test "a program on a pseudo console sees its size and its input, on Windows" {
     const text = output.items;
     try testing.expect(std.mem.indexOf(u8, text, "33") != null); // `mode con`: Columns
     try testing.expect(std.mem.indexOf(u8, text, "got hello") != null);
+}
+
+test "a Typist does not wait for a program that does not read" {
+    if (native_os == .windows or !supported) return error.SkipZigTest;
+    const io = testing.io;
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var pty: Pty = spawn(io, testing.allocator, .{
+        // Raw, as a full-screen program has it: the system then keeps what is not read.
+        .argv = &.{ "/bin/sh", "-c", "stty raw -echo; printf ready; sleep 1000" },
+        .environ = &environ,
+    }) catch return error.SkipZigTest;
+    defer pty.deinit();
+    var buffer: [64]u8 = undefined;
+    try testing.expect(try pty.read(&buffer) > 0);
+    var typist: Typist = .{ .gpa = testing.allocator, .pty = &pty };
+    try typist.start();
+    defer typist.stop();
+    for (0..200) |_| try typist.write(&@as([100]u8, @splat('x')));
+    try testing.expectEqual(null, pty.poll());
 }
 
 test "a program that does not exist fails to spawn" {

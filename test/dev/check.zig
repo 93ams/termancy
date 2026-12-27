@@ -98,8 +98,27 @@ const Check = struct {
                 _ = try dev.pty.wait();
                 try check.expectNoProcesses();
                 check.dir.deleteTree(check.io, ".zig-cache/tmp") catch {};
+                // zig 0.17 fails with FileNotFound where it is missing but the rest is there.
+                try check.dir.createDirPath(check.io, ".zig-cache/tmp");
             } else try dev.expectEnd(status);
         }
+    }
+
+    /// A program that reads nothing holds up neither the terminal nor the end.
+    fn stuck(check: *const Check) !void {
+        const state = try std.fs.path.join(check.arena, &.{ check.path, "count.zon" });
+        var dev = try check.start(&.{ "tui", "dev", "--", "--", state });
+        defer dev.deinit();
+        try dev.expect(&.{"version three"});
+        try dev.pty.write("s");
+        for (0..20) |_| {
+            try dev.pty.write(&@as([1000]u8, @splat('+')));
+            try check.io.sleep(.fromMilliseconds(20), .awake);
+        }
+        try check.io.sleep(.fromMilliseconds(200), .awake);
+        try dev.pty.write("\x1c");
+        try dev.expectEnd(130);
+        try check.expectNoProcesses();
     }
 
     /// A component by itself, and its source being edited.
@@ -327,5 +346,6 @@ pub fn main(init: std.process.Init) !void {
 
     try check.program(app);
     try check.endings();
+    try check.stuck();
     try check.component();
 }

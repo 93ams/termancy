@@ -38,6 +38,8 @@ const Terminal = @This();
 
 gpa: Allocator,
 pty: *Pty,
+/// What is typed into the program: from a task, as one may have stopped reading.
+typist: *Pty.Typist,
 screen: vt.Screen,
 /// Keys go to the program.
 focused: bool = true,
@@ -85,12 +87,18 @@ pub fn init(gpa: Allocator, io: std.Io, options: Pty.SpawnOptions) !Terminal {
         .scrollback = default_scrollback,
     });
     errdefer screen.deinit();
+    const typist = try gpa.create(Pty.Typist);
+    errdefer gpa.destroy(typist);
     pty.* = try .spawn(io, gpa, options);
-    return .{ .gpa = gpa, .pty = pty, .screen = screen };
+    typist.* = .{ .gpa = gpa, .pty = pty };
+    typist.start() catch {}; // it then writes as it is called
+    return .{ .gpa = gpa, .pty = pty, .typist = typist, .screen = screen };
 }
 
 /// Ends the program if it still runs (`Pty.deinit`) and frees everything.
 pub fn deinit(t: *Terminal) void {
+    t.typist.stop();
+    t.gpa.destroy(t.typist);
     t.pty.deinit();
     t.gpa.destroy(t.pty);
     t.screen.deinit();
@@ -137,9 +145,12 @@ pub fn pump(
         const bytes = gpa.dupe(u8, buffer[0..n]) catch return;
         sink.send(wrap(.{ .output = bytes })) catch return gpa.free(bytes);
     }
-    // shortcut: waits here, so a program that closes its terminal but keeps running holds
-    // the stream; poll the process if such programs matter.
-    const exit = pty.wait() catch return;
+    // Asked, not waited for: one that closed its terminal and runs on must not keep the
+    // stream from being canceled.
+    const exit = while (true) {
+        if (pty.poll()) |exit| break exit;
+        pty.io.sleep(.fromMilliseconds(20), .awake) catch return;
+    };
     sink.send(wrap(.{ .exit = exit })) catch {};
 }
 
@@ -185,9 +196,9 @@ pub fn update(t: *Terminal, msg: tui.Message(Message)) tui.Cmd {
         },
         .paste => |text| if (t.focused and t.exit == null) {
             const wrapped = t.screen.bracketed_paste;
-            if (wrapped) t.pty.write("\x1b[200~") catch {};
-            t.pty.write(text) catch {};
-            if (wrapped) t.pty.write("\x1b[201~") catch {};
+            if (wrapped) t.typist.write("\x1b[200~") catch {};
+            t.typist.write(text) catch {};
+            if (wrapped) t.typist.write("\x1b[201~") catch {};
         },
         .mouse => |mouse| t.handleMouse(mouse),
         else => {},
@@ -199,7 +210,7 @@ pub fn update(t: *Terminal, msg: tui.Message(Message)) tui.Cmd {
 fn answer(t: *Terminal) void {
     const responses = t.screen.takeResponses() catch return;
     defer t.gpa.free(responses);
-    if (responses.len > 0 and t.exit == null) t.pty.write(responses) catch {};
+    if (responses.len > 0 and t.exit == null) t.typist.write(responses) catch {};
 }
 
 fn ended(t: *Terminal, exit: Pty.Exit) void {
@@ -222,9 +233,7 @@ fn send(t: *Terminal, key: tui.input.Key) void {
     var buffer: [64]u8 = undefined;
     var w: Writer = .fixed(&buffer);
     encodeKey(&w, key, t.screen.application_cursor) catch return;
-    // shortcut: writes on the UI thread, which waits while the program's input is full;
-    // queue them for a writer stream when programs that stop reading matter.
-    t.pty.write(w.buffered()) catch {};
+    t.typist.write(w.buffered()) catch {};
 }
 
 /// The legacy encoding programs expect without the kitty keyboard protocol: control
@@ -306,7 +315,7 @@ fn handleMouse(t: *Terminal, mouse: tui.input.Mouse) void {
         // shortcut: always the SGR encoding (mode 1006), which every current program asks
         // for; add X10's bytes for one that does not.
         tui.input.encode(&w, .{ .mouse = local }) catch return;
-        t.pty.write(w.buffered()) catch {};
+        t.typist.write(w.buffered()) catch {};
         return;
     }
     if (t.screen.on_alt) return;
@@ -452,6 +461,30 @@ test "keys go to the program while focused; ctrl+] releases it and a click focus
     try driver.press("f12");
     try testing.expect(t.screen.contains("got hi"));
     try testing.expect(!t.screen.contains("XX"));
+}
+
+test "a program that closed its terminal and runs on does not hold the stream" {
+    if (!Pty.supported) return error.SkipZigTest;
+    const io = testing.io;
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    const script = "trap '' HUP; exec </dev/null >/dev/null 2>&1; exec sleep 1000";
+    var t = Terminal.init(testing.allocator, io, .{
+        .argv = &.{ "/bin/sh", "-c", script },
+        .environ = &environ,
+    }) catch return error.SkipZigTest;
+    defer t.deinit();
+    const nowhere: tui.Sink(Message) = .{ .context = undefined, .sendFn = struct {
+        fn send(_: *anyopaque, msg: Message) Allocator.Error!void {
+            dropped(testing.allocator, msg);
+        }
+    }.send };
+    var pumping = try io.concurrent(stream, .{ io, testing.allocator, 0, @intFromPtr(t.pty), nowhere });
+    try io.sleep(.fromMilliseconds(200), .awake);
+    const before: std.Io.Timestamp = .now(io, .awake);
+    pumping.cancel(io);
+    const took = before.durationTo(.now(io, .awake));
+    try testing.expect(took.toMilliseconds() < 5000);
 }
 
 test "the wheel scrolls back through lines that left the top" {
