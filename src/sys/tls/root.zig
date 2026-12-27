@@ -1,12 +1,34 @@
-//! TLS that agrees on HTTP/2 (ALPN, RFC 7301), for gRPC, and lasts through changes of
-//! keys: `Client` is std's but for that. Only what names `sys.grpc.tls` has any of it in its
-//! program.
+//! TLS. A server's side of version 1.3, and what it shows for itself, so that `sys.web` and
+//! `sys.mcp` serve HTTPS without a proxy in front:
+//!
+//! ```zig
+//! var identity: sys.tls.Identity = try .load(gpa, io, .cwd(), "cert.pem", "key.pem");
+//! defer identity.deinit();
+//! const config: sys.web.Server.Config = .{ .tls = sys.tls.https(&identity), ... };
+//! ```
+//!
+//! And `Client`, for gRPC: std's, but it agrees on HTTP/2 (ALPN, RFC 7301), lasts through
+//! changes of keys, and shows a certificate to a server that asks for one. Only what names
+//! `https` or `sys.grpc.tls` has any of it in its program.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
 
 pub const Client = @import("Client.zig");
+pub const Identity = @import("Identity.zig");
+pub const Server = @import("Server.zig");
+pub const Https = @import("Https.zig");
+
+/// For the `tls` of `sys.web.Server.Config` and `sys.mcp.Server.Options`. `identity` must
+/// outlive the server. A renewed certificate is served after a restart.
+pub fn https(identity: *const Identity) Https {
+    return .{ .identity = identity, .vtable = &Https.default };
+}
+
+test {
+    _ = @import("tests.zig");
+}
 
 /// The release that the copy was made from, and what it had been before `changes`.
 const origin = .{
@@ -227,6 +249,204 @@ const changes = [_][2][]const u8{
         \\
         ,
         \\                            .update_requested => c.owes_key_update = true, // CHANGED
+        \\
+        ,
+    },
+    .{
+        \\    /// Populated when `error.TlsAlert` is returned from `init`.
+        \\    alert: ?*tls.Alert = null,
+        \\
+        ,
+        \\    /// Populated when `error.TlsAlert` is returned from `init`.
+        \\    alert: ?*tls.Alert = null,
+        \\    /// CHANGED: for a server that asks who the client is.
+        \\    identity: ?Mine = null,
+        \\
+        ,
+    },
+    .{
+        \\    var handshake_state: HandshakeState = .hello;
+        \\
+        ,
+        \\    var handshake_state: HandshakeState = .hello;
+        \\    var asked: ?Asked = null; // CHANGED
+        \\
+        ,
+    },
+    .{
+        \\                        handshake_state = .certificate;
+        \\                    },
+        \\                    .certificate => cert: {
+        \\
+        ,
+        \\                        handshake_state = .certificate;
+        \\                    },
+        \\                    // CHANGED
+        \\                    .certificate_request => {
+        \\                        if (tls_version != .tls_1_3) return error.TlsClientCertificateNotSupported;
+        \\                        if (cipher_state != .handshake) return error.TlsUnexpectedMessage;
+        \\                        if (handshake_state != .certificate or cert_index > 0 or asked != null) return error.TlsUnexpectedMessage;
+        \\                        switch (handshake_cipher) {
+        \\                            inline else => |*p| p.transcript_hash.update(wrapped_handshake),
+        \\                        }
+        \\                        asked = try .parse(&hsd, options.identity);
+        \\                    },
+        \\                    .certificate => cert: {
+        \\
+        ,
+    },
+    .{
+        \\                                    const handshake_hash = p.transcript_hash.finalResult();
+        \\                                    const verify_data = tls.hmac(P.Hmac, &handshake_hash, pv.client_finished_key);
+        \\
+        ,
+        \\                                    // CHANGED: the client's certificate goes in between, if one was asked for.
+        \\                                    const handshake_hash = p.transcript_hash.peek();
+        \\                                    const told = if (asked) |a| try a.answer(P, output, &p.transcript_hash, pv, &client_change_cipher_spec_msg) else 0;
+        \\                                    const verify_data = tls.hmac(P.Hmac, &p.transcript_hash.peek(), pv.client_finished_key);
+        \\
+        ,
+    },
+    .{
+        \\                                    const nonce = pv.client_handshake_iv;
+        \\                                    P.AEAD.encrypt(ciphertext, auth_tag, &out_cleartext, ad, nonce, pv.client_handshake_key);
+        \\
+        \\                                    var all_msgs_vec: [2][]const u8 = .{
+        \\                                        &client_change_cipher_spec_msg,
+        \\                                        &finished_msg,
+        \\                                    };
+        \\                                    try output.writeVecAll(&all_msgs_vec);
+        \\
+        ,
+        \\                                    // CHANGED: the records before it count.
+        \\                                    var nonce = pv.client_handshake_iv;
+        \\                                    for (nonce[nonce.len - 8 ..], mem.toBytes(big(@as(u64, told)))) |*n, b| n.* ^= b;
+        \\                                    P.AEAD.encrypt(ciphertext, auth_tag, &out_cleartext, ad, nonce, pv.client_handshake_key);
+        \\
+        \\                                    var all_msgs_vec: [2][]const u8 = .{
+        \\                                        if (asked == null) &client_change_cipher_spec_msg else "", // CHANGED
+        \\                                        &finished_msg,
+        \\                                    };
+        \\                                    try output.writeVecAll(&all_msgs_vec);
+        \\
+        ,
+    },
+    .{
+        \\const Certificate = std.crypto.Certificate;
+        \\const Reader = std.Io.Reader;
+        \\
+        ,
+        \\const Certificate = std.crypto.Certificate;
+        \\const Identity = @import("Identity.zig"); // CHANGED
+        \\const Server = @import("Server.zig"); // CHANGED
+        \\const Reader = std.Io.Reader;
+        \\
+        ,
+    },
+    .{
+        \\    LockViolation,
+        \\    NotOpenForWriting,
+        \\    /// The alert description will be stored in `alert`.
+        \\
+        ,
+        \\    LockViolation,
+        \\    NotOpenForWriting,
+        \\    /// CHANGED: only TLS 1.3 servers are shown a certificate.
+        \\    TlsClientCertificateNotSupported,
+        \\    InvalidKey, // CHANGED
+        \\    /// The alert description will be stored in `alert`.
+        \\
+        ,
+    },
+    .{
+        "",
+        \\/// CHANGED: what the client shows for itself.
+        \\pub const Mine = struct { identity: *const Identity, io: std.Io };
+        \\
+        \\/// CHANGED: a server's wish to know who the client is.
+        \\const Asked = struct {
+        \\    /// Null for one that has nothing to show, or whose key the server does not take: the server
+        \\    /// then decides whether it goes on.
+        \\    shown: ?struct { mine: Mine, scheme: tls.SignatureScheme },
+        \\
+        \\    fn parse(hsd: *tls.Decoder, mine: ?Mine) !Asked {
+        \\        try hsd.ensure(1 + 2);
+        \\        if (hsd.decode(u8) != 0) return error.TlsIllegalParameter; // a context is for later requests
+        \\        var all_extd = try hsd.sub(hsd.decode(u16));
+        \\        var schemes: []const u8 = "";
+        \\        while (!all_extd.eof()) {
+        \\            try all_extd.ensure(4);
+        \\            const et = all_extd.decode(tls.ExtensionType);
+        \\            var extd = try all_extd.sub(all_extd.decode(u16));
+        \\            if (et != .signature_algorithms) continue;
+        \\            try extd.ensure(2);
+        \\            const list = try extd.sub(extd.decode(u16));
+        \\            schemes = list.rest();
+        \\        }
+        \\        const m = mine orelse return .{ .shown = null };
+        \\        const scheme = m.identity.schemeIn(schemes) orelse return .{ .shown = null };
+        \\        return .{ .shown = .{ .mine = m, .scheme = scheme } };
+        \\    }
+        \\
+        \\    /// Writes the messages that answer it, and how many records they took.
+        \\    fn answer(asked: Asked, comptime P: type, output: *Writer, transcript: *P.Hash, pv: anytype, ccs: []const u8) !u64 {
+        \\        try output.writeAll(ccs);
+        \\        var buf: [2048]u8 = undefined;
+        \\        var w: Sealed(P.AEAD) = .{ .output = output, .key = pv.client_handshake_key, .iv = pv.client_handshake_iv, .writer = .{
+        \\            .buffer = &buf,
+        \\            .vtable = &.{ .drain = Sealed(P.AEAD).drain },
+        \\        } };
+        \\        const shown = asked.shown orelse {
+        \\            try Server.sayCertificate(&w.writer, transcript, &.{});
+        \\            try w.writer.flush();
+        \\            return w.seq;
+        \\        };
+        \\        try Server.sayCertificate(&w.writer, transcript, shown.mine.identity.chain);
+        \\        try Server.sayVerify(&w.writer, transcript, shown.mine.io, shown.mine.identity, shown.scheme, .client);
+        \\        try w.writer.flush();
+        \\        return w.seq;
+        \\    }
+        \\};
+        \\
+        \\/// CHANGED: writes handshake messages as records.
+        \\fn Sealed(comptime Aead: type) type {
+        \\    return struct {
+        \\        output: *Writer,
+        \\        key: [Aead.key_length]u8,
+        \\        iv: [Aead.nonce_length]u8,
+        \\        seq: u64 = 0,
+        \\        writer: Writer,
+        \\
+        \\        fn drain(w: *Writer, data: []const []const u8, _: usize) Writer.Error!usize {
+        \\            const s: *@This() = @alignCast(@fieldParentPtr("writer", w));
+        \\            // What does not fit in the buffer goes by itself.
+        \\            const bytes = if (w.end > 0) w.buffered() else data[0];
+        \\            const len = @min(bytes.len, 2048);
+        \\            const buffer = try s.output.writableSliceGreedy(len + tls.record_header_len + 1 + Aead.tag_length);
+        \\            const header = buffer[0..tls.record_header_len];
+        \\            header.* = .{@backingInt(tls.ContentType.application_data)} ++ int(u16, @backingInt(tls.ProtocolVersion.tls_1_2)) ++
+        \\                int(u16, @intCast(len + 1 + Aead.tag_length));
+        \\            const inner = buffer[header.len..][0 .. len + 1];
+        \\            @memcpy(inner[0..len], bytes[0..len]);
+        \\            inner[len] = @backingInt(tls.ContentType.handshake);
+        \\            var nonce = s.iv;
+        \\            for (nonce[nonce.len - 8 ..], mem.toBytes(big(s.seq))) |*n, b| n.* ^= b;
+        \\            Aead.encrypt(inner, buffer[header.len + inner.len ..][0..Aead.tag_length], inner, header, nonce, s.key);
+        \\            s.output.advance(header.len + inner.len + Aead.tag_length);
+        \\            s.seq += 1;
+        \\            return w.consume(len);
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\
+        ,
+    },
+    .{
+        \\                cleartext_fragment_start = ctd.idx;
+        \\
+        ,
+        \\                cleartext_fragment_start = cleartext_fragment_end -| (ctd.buf.len - ctd.idx); // CHANGED: counted from where `ctd` begins
         \\
         ,
     },

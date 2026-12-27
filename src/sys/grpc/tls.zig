@@ -5,7 +5,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Client = @import("../tls/root.zig").Client;
+const Channel = @import("Channel.zig");
+const Client = @import("../tls/Client.zig");
+const Identity = @import("../tls/Identity.zig");
 const Transport = @import("../http2/root.zig").Transport;
 const Bundle = std.crypto.Certificate.Bundle;
 const record = std.crypto.tls.max_ciphertext_len;
@@ -16,7 +18,7 @@ pub fn connect(
     io: Io,
     stream: Io.net.Stream,
     host: []const u8,
-    ca_file: ?[]const u8,
+    channel: *const Channel,
 ) anyerror!Transport {
     const s = gpa.create(Secure) catch |err| {
         stream.close(io);
@@ -37,7 +39,7 @@ pub fn connect(
     const now = Io.Clock.real.now(io);
     var authorities: Bundle = .empty;
     defer authorities.deinit(gpa);
-    if (ca_file) |path| {
+    if (channel.ca_file) |path| {
         authorities.addCertsFromFilePath(gpa, io, now, .cwd(), path) catch |err| return switch (err) {
             error.Canceled, error.OutOfMemory => |e| e,
             else => error.AuthoritiesNotRead,
@@ -46,6 +48,17 @@ pub fn connect(
         error.Canceled, error.OutOfMemory => |e| e,
         else => error.AuthoritiesNotRead,
     };
+    var identity: ?Identity = if (channel.cert_file == null and channel.key_file == null) null else Identity.load(
+        gpa,
+        io,
+        .cwd(),
+        channel.cert_file orelse return error.CertificateNotRead,
+        channel.key_file orelse return error.CertificateNotRead,
+    ) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => |e| return if (isOurs(e)) e else error.CertificateNotRead,
+    };
+    defer if (identity) |*own| own.deinit();
     var lock: Io.RwLock = .init;
     var entropy: [Client.Options.entropy_len]u8 = undefined;
     io.random(&entropy);
@@ -58,6 +71,7 @@ pub fn connect(
         .entropy = &entropy,
         .realtime_now = now,
         .alert = &alert,
+        .identity = if (identity) |*own| .{ .identity = own, .io = io } else null,
     }) catch |err| return switch (err) {
         error.ReadFailed => s.socket_reader.err orelse err,
         error.WriteFailed => s.socket_writer.err orelse err,
@@ -76,6 +90,13 @@ pub fn connect(
         .cause = Secure.cause,
         .deinit = Secure.deinit,
     } };
+}
+
+/// Whether `err` says what is wrong inside the files, not that they cannot be read.
+fn isOurs(err: anyerror) bool {
+    inline for (@typeInfo(Identity.Error).error_set.error_names.?) |name|
+        if (std.mem.eql(u8, name, @errorName(err))) return true;
+    return false;
 }
 
 const Secure = struct {

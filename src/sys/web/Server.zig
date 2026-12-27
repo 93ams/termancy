@@ -14,8 +14,9 @@
 //! link's `?token=` once, which the page trades for an HttpOnly cookie and a redirect to the
 //! clean URL, then the cookie (scripts may keep sending `?token=`). A socket's `Origin` must
 //! be its `Host`, so other sites cannot open one with the visitor's browser. At most
-//! `max_sessions` sockets are open at once; past that, upgrades get 503. There is no TLS:
-//! off the loopback, put a reverse proxy in front (it should set `X-Forwarded-Proto`).
+//! `max_sessions` sockets are open at once; past that, upgrades get 503. Off the loopback, set
+//! `Config.tls`, or put a reverse proxy in front that adds TLS (and sets `X-Forwarded-Proto`):
+//! else whoever is on the way reads the token and the session.
 //!
 //! ```zig
 //! const Server = sys.web.Server;
@@ -34,6 +35,7 @@
 
 const std = @import("std");
 const event = @import("../system/event.zig");
+const Https = @import("../tls/Https.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const http = std.http;
@@ -68,7 +70,10 @@ pub const Config = struct {
     idle_timeout: Io.Duration = .fromSeconds(120),
     /// The most sessions open at once; more sockets are refused with 503.
     max_sessions: u32 = 32,
-    /// How long a connection may take to send its request, before it is hung up on.
+    /// Serve HTTPS: `sys.tls.https(&identity)`.
+    tls: ?Https = null,
+    /// How long a connection may take to send its request, before it is hung up on. With `tls`,
+    /// its handshake may take as long before that.
     head_timeout: Io.Duration = .fromSeconds(10),
 };
 
@@ -89,22 +94,37 @@ pub fn handlerFor(
 }
 
 /// The link to print for `config` served at `address`, as `{f}`: `http://host:port/`,
-/// with `?token=` unless `config.anyone`.
+/// with `?token=` unless `config.anyone`. With `config.tls`, `https`, and the host is the first
+/// name of the certificate.
 pub fn link(address: Io.net.IpAddress, config: *const Config) Link {
-    return .{ .address = address, .token = if (config.anyone) "" else config.token };
+    return .{
+        .address = address,
+        .token = if (config.anyone) "" else config.token,
+        .tls = config.tls,
+    };
 }
 
 /// See `link`.
 pub const Link = struct {
     address: Io.net.IpAddress,
     token: []const u8,
+    tls: ?Https = null,
 
     /// Writes the link.
     pub fn format(l: Link, w: *Io.Writer) Io.Writer.Error!void {
-        try w.print("http://{f}/", .{l.address});
+        try writeOrigin(w, l.address, l.tls);
+        try w.writeByte('/');
         if (l.token.len > 0) try w.print("?token={s}", .{l.token});
     }
 };
+
+/// `https://name:port` of a server at `address`, or `http://address:port` without `tls`.
+pub fn writeOrigin(w: *Io.Writer, address: Io.net.IpAddress, tls: ?Https) Io.Writer.Error!void {
+    const https = tls orelse return w.print("http://{f}", .{address});
+    if (https.vtable.name(https)) |name|
+        return w.print("https://{s}:{d}", .{ name, address.getPort() });
+    return w.print("https://{f}", .{address});
+}
 
 /// The largest message (and request head) a browser may send; the page sends no more.
 pub const max_message = 64 * 1024;
@@ -441,7 +461,16 @@ fn serveConnection(
     var out_buffer: [16 * 1024]u8 = undefined;
     var reader = stream.reader(io, &in_buffer);
     var writer = stream.writer(io, &out_buffer);
-    var server: http.Server = .init(&reader.interface, &writer.interface);
+    const secure: ?*Https.Connection = if (config.tls) |tls|
+        tls.vtable.accept(tls, gpa, io, stream, &in_buffer, &out_buffer, config.head_timeout) catch
+            return
+    else
+        null;
+    defer if (secure) |c| config.tls.?.vtable.close(c);
+    var server: http.Server = if (secure) |c|
+        .init(&c.server.reader, &c.server.writer)
+    else
+        .init(&reader.interface, &writer.interface);
     // Slow (or no) requests must not hold a task each forever. The read is canceled, not
     // cut off with `shutdown`: on Windows that does not wake a pending read
     // (docs/zig-issues.md, issue 4).
@@ -533,7 +562,7 @@ fn accept(
     const socket = std.mem.eql(u8, path, "/ws");
     if (!socket and !std.mem.eql(u8, path, "/"))
         return refuse(request, .not_found, "not found\n");
-    if (config.anyone and local and !hostIsLiteral(request))
+    if (config.anyone and local and !hostIsOurs(request, config.tls))
         return refuse(request, .misdirected_request, "open it as localhost or by address\n");
     const name = cookieName(config.token);
     const from_link = queryValue(query, "token");
@@ -552,7 +581,7 @@ fn accept(
                 .{ .name = "set-cookie", .value = try std.fmt.bufPrint(
                     &cookie,
                     "{s}={s}; HttpOnly; SameSite=Strict{s}",
-                    .{ &name, config.token, if (viaHttps(request)) "; Secure" else "" },
+                    .{ &name, config.token, if (config.tls != null or viaHttps(request)) "; Secure" else "" },
                 ) },
                 .{ .name = "cache-control", .value = "no-store" },
                 .{ .name = "referrer-policy", .value = "no-referrer" },
@@ -730,16 +759,28 @@ pub fn sameOrigin(request: *const http.Server.Request) bool {
 
 /// Whether `Host` is `localhost` or an address, port or not: no name DNS could rebind.
 pub fn hostIsLiteral(request: *const http.Server.Request) bool {
+    const host = hostOf(request) orelse return false;
+    return std.ascii.eqlIgnoreCase(host, "localhost") or
+        if (Io.net.IpAddress.parse(host, 0)) |_| true else |_| false;
+}
+
+/// `hostIsLiteral`, or a name that the certificate is for: a browser shows no other site's page
+/// under that.
+pub fn hostIsOurs(request: *const http.Server.Request, tls: ?Https) bool {
+    if (hostIsLiteral(request)) return true;
+    const https = tls orelse return false;
+    return https.vtable.isFor(https, hostOf(request) orelse return false);
+}
+
+/// `Host`, without the port and an IPv6 address's brackets.
+fn hostOf(request: *const http.Server.Request) ?[]const u8 {
     var it = request.iterateHeaders();
     const value = while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "host")) break h.value;
-    } else return false;
-    var host = value;
-    if (std.mem.startsWith(u8, value, "[")) {
-        host = value[1 .. std.mem.indexOfScalar(u8, value, ']') orelse return false];
-    } else if (std.mem.indexOfScalar(u8, value, ':')) |colon| host = value[0..colon];
-    return std.ascii.eqlIgnoreCase(host, "localhost") or
-        if (Io.net.IpAddress.parse(host, 0)) |_| true else |_| false;
+    } else return null;
+    if (std.mem.startsWith(u8, value, "["))
+        return value[1 .. std.mem.indexOfScalar(u8, value, ']') orelse return null];
+    return value[0 .. std.mem.indexOfScalar(u8, value, ':') orelse value.len];
 }
 
 /// How long `serve` waits before accepting again after running out of descriptors.
@@ -1190,4 +1231,111 @@ test "a connection that never sends its request is hung up on" {
     defer serving.cancel(io) catch {};
     var out: [64]u8 = undefined;
     try testing.expectEqual(0, (try raw(io, address, "GET / HTTP/1.1\r\n", &out)).len);
+}
+
+test "over TLS: the page by the certificate's name, a secure cookie, and no plain HTTP" {
+    const io = testing.io;
+    const with = @import("../tls/tests.zig");
+    const tls = @import("../tls/root.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var identity: tls.Identity = try .parse(arena, with.files[0][0], with.files[0][1]);
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    const address = listener.socket.address;
+    for ([_]bool{ false, true }) |anyone| {
+        const config: Config = .{
+            .handler = undefined,
+            .token = "s3cret",
+            .anyone = anyone,
+            .tls = tls.https(&identity),
+        };
+        const shown = try std.fmt.allocPrint(arena, "{f}", .{link(address, &config)});
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "https://localhost:{d}/{s}", .{
+            address.getPort(), if (anyone) "" else "?token=s3cret",
+        }), shown);
+        var serving = try io.concurrent(serve, .{ testing.allocator, io, &listener, &config });
+        defer serving.cancel(io) catch {};
+        const Case = struct { []const u8, []const u8, []const u8 };
+        for (if (anyone) &[_]Case{
+            .{ "/", "a.example.com", "HTTP/1.1 200 OK" },
+            .{ "/", "evil.test", "HTTP/1.1 421 " },
+        } else &[_]Case{
+            .{ "/", "localhost", "HTTP/1.1 401 " },
+            .{ "/?token=s3cret", "localhost", "; Secure\r\n" },
+        }) |case| {
+            const peer = try arena.create(with.Peer);
+            peer.stream = try address.connect(io, .{ .mode = .stream });
+            defer peer.stream.close(io);
+            try peer.shake("localhost", null);
+            try peer.send(try std.fmt.allocPrint(arena, "GET {s} HTTP/1.1\r\nHost: {s}\r\n\r\n", .{
+                case[0], case[1],
+            }));
+            // To the end, which is said to be one: nothing was cut off.
+            const got = try peer.client.reader.allocRemaining(arena, .limited(1 << 20));
+            try testing.expect(std.mem.indexOf(u8, got, case[2]) != null);
+        }
+        const plain = try address.connect(io, .{ .mode = .stream });
+        defer plain.close(io);
+        var writer = plain.writer(io, &.{});
+        try writer.interface.writeAll("GET /?token=s3cret HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        var buffer: [512]u8 = undefined;
+        var reader = plain.reader(io, &buffer);
+        const got = try reader.interface.allocRemaining(arena, .limited(1 << 16));
+        try testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 400 "));
+        try testing.expect(std.mem.indexOf(u8, got, "https://") != null);
+    }
+}
+
+test "over TLS: a session, its terminal's bytes, and a connection that never shakes hands" {
+    const io = testing.io;
+    const with = @import("../tls/tests.zig");
+    const tls = @import("../tls/root.zig");
+    const Echo = struct {
+        fn handle(_: ?*anyopaque, session: *Session) anyerror!void {
+            const got = try session.next(.none);
+            try session.write(got.data);
+            // More than a record.
+            const much: [40_000]u8 = @splat('x');
+            try session.write(&much);
+            session.exit(7);
+        }
+    };
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var identity: tls.Identity = try .parse(arena, with.files[0][0], with.files[0][1]);
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    const config: Config = .{
+        .handler = Echo.handle,
+        .token = "s3cret",
+        .tls = tls.https(&identity),
+        .head_timeout = .fromMilliseconds(3000),
+    };
+    var serving = try io.concurrent(serve, .{ testing.allocator, io, &listener, &config });
+    defer serving.cancel(io) catch {};
+    const silent = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer silent.close(io);
+
+    const peer = try arena.create(with.Peer);
+    peer.stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer peer.stream.close(io);
+    try peer.shake("localhost", null);
+    try peer.send("GET /ws?token=s3cret HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\n" ++
+        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+    // Masked with zeros: the size, then typed text.
+    try peer.send("\x81\xa5\x00\x00\x00\x00{\"type\":\"resize\",\"cols\":90,\"rows\":30}");
+    try peer.send("\x82\x85\x00\x00\x00\x00hello");
+    const got = try peer.client.reader.allocRemaining(arena, .limited(1 << 20));
+    try testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 101 "));
+    try testing.expect(std.mem.indexOf(u8, got, "\x82\x05hello\x82\x7e") != null);
+    try testing.expectEqual(40_000, std.mem.count(u8, got[got.len - 40_050 ..], "x") - 1);
+    try testing.expect(std.mem.indexOf(u8, got, "\"status\":7}") != null);
+
+    var buffer: [16]u8 = undefined;
+    var reader = silent.reader(io, &buffer);
+    try testing.expectError(error.EndOfStream, reader.interface.takeByte());
 }

@@ -16,6 +16,7 @@ const EcdsaP384 = std.crypto.sign.ecdsa.EcdsaP384Sha384;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const rsa = std.crypto.Certificate.rsa;
+const Rsa = @import("../security/Rsa.zig");
 const base64 = std.base64.standard;
 
 pub const Error = error{ InvalidKey, UnsupportedKey, BadSignature } || wire.Error;
@@ -414,9 +415,9 @@ pub const PrivateKey = union(PublicKey.Kind) {
             .rsa => |*k| {
                 var out: [Rsa.max_len]u8 = undefined;
                 try b.string(if (std.mem.eql(u8, algorithm, "rsa-sha2-512"))
-                    try k.sign(Sha512, data, &out)
+                    try k.signPkcs1(Sha512, data, &out)
                 else
-                    try k.sign(Sha256, data, &out));
+                    try k.signPkcs1(Sha256, data, &out));
             },
         }
         try public.verify(b.bytes(), data);
@@ -504,7 +505,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         else if (std.mem.eql(u8, name, "ecdsa-sha2-nistp384"))
             .{ .ecdsa_p384 = try readEcdsa(EcdsaP384, "nistp384", &p) }
         else if (std.mem.eql(u8, name, "ssh-rsa"))
-            .{ .rsa = try Rsa.read(&p) }
+            .{ .rsa = try readRsa(&p) }
         else
             return error.UnsupportedKey;
         if (comment) |c| c.* = try arena.dupe(u8, try p.string());
@@ -532,61 +533,14 @@ pub const PrivateKey = union(PublicKey.Kind) {
     }
 };
 
-/// An RSA private key of 1024, 2048, 3072, or 4096 bits: the sizes `PublicKey.verify` takes.
-/// Only the modulus and the exponents are kept. Signing without the primes (no CRT) is
-/// slower, and cannot give them away when a computation goes wrong.
-const Rsa = struct {
-    /// The modulus's length in bytes.
-    len: usize,
-    n: [max_len]u8,
-    e: [4]u8,
-    /// As long as the modulus, so that how long it is tells nothing.
-    d: [max_len]u8,
-
-    const max_len = 512;
-    const Modulus = std.crypto.ff.Modulus(max_len * 8);
-
-    /// The fields after the key's type in the private section, up to the comment.
-    fn read(p: *wire.Reader) (PrivateKey.ReadError || wire.Error)!Rsa {
-        const n = try p.mpint();
-        const e = try p.mpint();
-        const d = try p.mpint();
-        for (0..3) |_| _ = try p.mpint(); // the inverse of q, p, q
-        switch (n.len) {
-            128, 256, 384, 512 => {},
-            else => return error.UnsupportedKey,
-        }
-        if (e.len > 4 or d.len > n.len) return error.InvalidKey;
-        _ = rsa.PublicKey.fromBytes(e, n) catch return error.InvalidKey;
-        var key: Rsa = .{ .len = n.len, .n = @splat(0), .e = @splat(0), .d = @splat(0) };
-        @memcpy(key.n[0..n.len], n);
-        @memcpy(key.e[4 - e.len ..], e);
-        @memcpy(key.d[n.len - d.len .. n.len], d);
-        return key;
-    }
-
-    /// RSASSA-PKCS1-v1_5 (RFC 8017 8.2.1), not checked yet: see `PrivateKey.sign`. The
-    /// exponentiation is std's constant-time one.
-    fn sign(key: *const Rsa, comptime Hash: type, data: []const u8, out: *[max_len]u8) Error![]u8 {
-        // DigestInfo up to the hash itself: SEQUENCE { SEQUENCE { OID, NULL }, OCTET STRING }.
-        const prefix = [_]u8{ 0x30, 0x11 + Hash.digest_length } ++ "\x30\x0d\x06\x09" ++
-            "\x60\x86\x48\x01\x65\x03\x04\x02" ++
-            [_]u8{ if (Hash == Sha256) 1 else 3, 0x05, 0x00, 0x04, Hash.digest_length };
-        const em = out[0..key.len];
-        const at = em.len - prefix.len - Hash.digest_length;
-        em[0..2].* = .{ 0, 1 };
-        @memset(em[2 .. at - 1], 0xff);
-        em[at - 1] = 0;
-        @memcpy(em[at..][0..prefix.len], prefix);
-        Hash.hash(data, em[at + prefix.len ..][0..Hash.digest_length], .{});
-        const n = Modulus.fromBytes(key.n[0..key.len], .big) catch return error.InvalidKey;
-        const m = Modulus.Fe.fromBytes(n, em, .big) catch return error.InvalidKey;
-        const s = n.powWithEncodedExponent(m, key.d[0..key.len], .big) catch
-            return error.InvalidKey;
-        s.toBytes(em, .big) catch return error.InvalidKey;
-        return em;
-    }
-};
+/// The fields after an RSA key's type in the private section, up to the comment.
+fn readRsa(p: *wire.Reader) (PrivateKey.ReadError || wire.Error)!Rsa {
+    const n = try p.mpint();
+    const e = try p.mpint();
+    const d = try p.mpint();
+    for (0..3) |_| _ = try p.mpint(); // the inverse of q, p, q
+    return .init(n, e, d);
+}
 
 /// Who signed `message`, after checking that `armored` (a `-----BEGIN SSH SIGNATURE-----`
 /// block, as `ssh-keygen -Y sign` writes it) signs it in `namespace`. Whether that key is

@@ -20,6 +20,10 @@ url: []const u8,
 tls: ?*const Tls = null,
 /// Authorities that a server's certificate must be from (PEM), instead of the system's.
 ca_file: ?[]const u8 = null,
+/// The client's own certificate and private key (PEM), for a server that asks who it is (TLS
+/// 1.3 only). See `sys.tls.Identity`.
+cert_file: ?[]const u8 = null,
+key_file: ?[]const u8 = null,
 connection: http2.Connection.Options = .{},
 /// The longest that making a connection may take.
 connect_timeout: Io.Duration = .fromSeconds(20),
@@ -39,7 +43,7 @@ pub const Tls = struct {
         io: Io,
         stream: Io.net.Stream,
         host: []const u8,
-        ca_file: ?[]const u8,
+        channel: *const Channel,
     ) anyerror!http2.Transport,
 };
 
@@ -69,6 +73,8 @@ pub const Error = error{
     Http2NotAgreed,
     /// `ca_file`, or the system's list of authorities, cannot be read.
     AuthoritiesNotRead,
+    /// `cert_file` or `key_file` cannot be read, or only one of them is given.
+    CertificateNotRead,
     Timeout,
 };
 
@@ -161,7 +167,7 @@ fn dial(c: *Channel, uri: std.Uri) anyerror!http2.Transport {
         const name = Io.net.HostName.init(host) catch return error.InvalidUrl;
         break :name try name.connect(c.io, port, options);
     };
-    if (is_https) return c.tls.?.connect(c.gpa, c.io, stream, bare, c.ca_file);
+    if (is_https) return c.tls.?.connect(c.gpa, c.io, stream, bare, c);
     return http2.Transport.plain(c.gpa, c.io, stream) catch |err| {
         stream.close(c.io);
         return err;

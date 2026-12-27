@@ -17,6 +17,8 @@ const Allocator = std.mem.Allocator;
 const Flags = struct {
     listen: ?[]const u8 = null,
     web: bool = false,
+    tls_cert: ?[]const u8 = null,
+    tls_key: ?[]const u8 = null,
     host_key: ?[]const u8 = null,
     authorized_keys: ?[]const u8 = null,
     trusted_user_ca: ?[]const u8 = null,
@@ -30,6 +32,9 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .listen = .{ .help = "The address and port to listen on (default: " ++
         "127.0.0.1:2222, or 127.0.0.1:7681 with --web)" },
     .web = .{ .help = "Serve to browsers instead: a page with a terminal, behind a token" },
+    .tls_cert = .{ .help = "With --web, serve HTTPS with this certificate and those between " ++
+        "it and its authority (PEM, as certbot's fullchain.pem or mkcert's); needs --tls-key" },
+    .tls_key = .{ .help = "The private key of --tls-cert (PEM, without a passphrase)" },
     .host_key = .{ .help = "The server's Ed25519 key (made when missing; default: in " ++
         "termancy's state directory)" },
     .authorized_keys = .{ .help = "Who may connect: an authorized_keys file " ++
@@ -64,8 +69,9 @@ pub const command = cli.command(.{
     \\
     \\With --web, browsers connect instead: open the link it prints, whose token (new each
     \\run) lets you in; --anyone drops the token. Each tab runs its own command, with
-    \\TERM=xterm-256color and COLORTERM=truecolor. There is no TLS: off this machine, put
-    \\it behind a reverse proxy that adds it.
+    \\TERM=xterm-256color and COLORTERM=truecolor. Off this machine, give --tls-cert and
+    \\--tls-key for HTTPS (TLS 1.3), or put it behind a reverse proxy that adds it: else whoever
+    \\is on the way reads all of it. A renewed certificate is served after a restart.
     ,
     .args = .{ .max = null, .usage = "-- command...", .passthrough = true },
     .flags = flags_flags,
@@ -75,6 +81,7 @@ pub const command = cli.command(.{
     \\termancy serve --anyone -l 0.0.0.0:2222 -- htop
     \\ssh -p 2222 localhost
     \\termancy serve --web -- htop
+    \\termancy serve --web --tls-cert cert.pem --tls-key key.pem -l 0.0.0.0:7681 -- htop
     \\termancy serve --sftp ~/shared --sftp-read-only
     ,
     .run = run,
@@ -109,6 +116,8 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         if (flags.sftp != null) return ctx.usageError("--sftp is for SSH", .{});
         return serveWeb(ctx, flags, argv);
     }
+    if (flags.tls_cert != null or flags.tls_key != null)
+        return ctx.usageError("--tls-cert and --tls-key are for --web: SSH has its own keys", .{});
     if (flags.sftp) |root| Io.Dir.cwd().access(ctx.io, root, .{}) catch |err|
         return ctx.fail("--sftp {s}: {t}", .{ root, err });
     const listen = flags.listen orelse "127.0.0.1:2222";
@@ -205,6 +214,26 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
 fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
     if (flags.host_key != null or flags.authorized_keys != null or flags.banner.len > 0)
         return ctx.usageError("--host-key, --authorized-keys and --banner are for SSH", .{});
+    if ((flags.tls_cert == null) != (flags.tls_key == null))
+        return ctx.usageError("--tls-cert and --tls-key go together", .{});
+    var identity: ?sys.tls.Identity = null;
+    defer if (identity) |*i| i.deinit();
+    if (flags.tls_cert) |cert| identity = sys.tls.Identity.load(
+        ctx.gpa,
+        ctx.io,
+        .cwd(),
+        cert,
+        flags.tls_key.?,
+    ) catch |err| return ctx.fail("{s} and {s}: {s}", .{ cert, flags.tls_key.?, switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidCertificate => "no certificate in PEM form in the first",
+        error.NoKey => "no private key in PEM form in the second",
+        error.InvalidKey => "the private key is broken",
+        error.EncryptedKey => "the private key has a passphrase (openssl pkey takes it off)",
+        error.UnsupportedKey => "the private key is not P-256, P-384, or RSA of 2048 to 4096 bits",
+        error.KeyMismatch => "the private key is not the certificate's",
+        else => @errorName(err),
+    } });
     const listen = flags.listen orelse "127.0.0.1:7681";
     const address = parseAddress(listen) orelse
         return ctx.usageError("--listen {s}: give an address and port, as 127.0.0.1:7681", .{
@@ -226,9 +255,9 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         "{f} is reachable from other machines, with no token: anyone who reaches it, or " ++
             "a web page they visit, runs the command as you.",
         .{bound},
-    ) else ctx.warn(
+    ) else if (identity == null) ctx.warn(
         "{f} is reachable from other machines over plain HTTP: anyone on the way " ++
-            "can read the token and the session. Put a TLS reverse proxy in front.",
+            "can read the token and the session. Give --tls-cert, or put a TLS proxy in front.",
         .{bound},
     );
     const token = web.Server.newToken(ctx.io);
@@ -237,6 +266,7 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         .context = &served,
         .token = &token,
         .anyone = flags.anyone,
+        .tls = if (identity) |*i| sys.tls.https(i) else null,
         .title = std.fs.path.basename(argv[0]),
     };
     try ctx.err.print("serving {s} on {f}{s}\n", .{

@@ -25,13 +25,14 @@
 //!
 //! A client that hangs up cancels its call. For revisions before 2026-07-28, whose streams
 //! could be resumed, that is stricter than their text; `notifications/cancelled` works too.
-//! There is no TLS: off the loopback, put a proxy in front, and its name in `hosts`. There is
-//! no CORS either: pages of other origins are refused, not invited.
+//! Off the loopback, set `Options.tls`, or put a proxy that adds TLS in front, and its name in
+//! `hosts`. There is no CORS: pages of other origins are refused, not invited.
 
 const std = @import("std");
 const download = @import("../distribution/download.zig");
 const alone = @import("../system/listen.zig");
 const web = @import("../web/Server.zig");
+const Https = @import("../tls/Https.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Value = std.json.Value;
@@ -47,10 +48,12 @@ made: ?[32]u8,
 
 pub const Options = struct {
     /// The loopback with a free port. On any other address, whoever reaches it and has the
-    /// token, which crosses the network as it is, can call the tools.
+    /// token, which crosses the network as it is without `tls`, can call the tools.
     address: Io.net.IpAddress = .{ .ip4 = .loopback(0) },
     path: []const u8 = "/mcp",
     auth: Auth = .new_token,
+    /// Serve HTTPS: `sys.tls.https(&identity)`. The certificate's names may be in `Host`.
+    tls: ?Https = null,
     /// Names a request may have in `Host`, without the port, beside `localhost` and
     /// addresses: the public name when a proxy passes it on.
     hosts: []const []const u8 = &.{},
@@ -115,7 +118,8 @@ pub fn deinit(server: *Server, io: Io) void {
 /// The URL and, on a line of its own, the header with the token if it was made here. For the
 /// person who starts the server, not for a log.
 pub fn format(server: Server, w: *Io.Writer) Io.Writer.Error!void {
-    try w.print("http://{f}{s}", .{ server.listener.socket.address, server.options.path });
+    try web.writeOrigin(w, server.listener.socket.address, server.options.tls);
+    try w.writeAll(server.options.path);
     if (server.made) |token| try w.print("\nAuthorization: Bearer {s}", .{&token});
 }
 
@@ -171,6 +175,11 @@ pub fn serve(server: *Server, gpa: Allocator, io: Io, host: anytype) !void {
         if (web.takeSlot(&shared.connections, server.options.max_connections)) {
             if (group.concurrent(io, serveConnection, .{ &shared, stream })) continue else |_| {}
             _ = shared.connections.fetchSub(1, .release);
+        }
+        // Without a handshake, there is nothing to say it with.
+        if (server.options.tls != null) {
+            stream.close(io);
+            continue;
         }
         // This fits a new socket's buffer, so it does not wait for the client.
         var writer = stream.writer(io, &.{});
@@ -297,7 +306,7 @@ const Exchange = struct {
         const head = &request.head;
 
         const host = x.header("host") catch null;
-        if (host == null or !(web.hostIsLiteral(request) or listed(options.hosts, host.?)))
+        if (host == null or !(web.hostIsOurs(request, options.tls) or listed(options.hosts, host.?)))
             return x.refuse(.misdirected_request, "this server does not go by that name");
         const origin = x.header("origin") catch "";
         if (origin != null and !web.sameOrigin(request))
@@ -691,19 +700,28 @@ fn serveConnection(shared: *Shared, stream: Io.net.Stream) void {
     var out_buffer: [4096]u8 = undefined;
     var reader = stream.reader(io, &in_buffer);
     var writer = stream.writer(io, &out_buffer);
+    const timeout = shared.options.request_timeout;
+    const secure: ?*Https.Connection = if (shared.options.tls) |tls|
+        tls.vtable.accept(tls, shared.gpa, io, stream, &in_buffer, &out_buffer, timeout) catch return
+    else
+        null;
+    defer if (secure) |c| shared.options.tls.?.vtable.close(c);
     var x: Exchange = .{
         .shared = shared,
-        .server = .init(&reader.interface, &writer.interface),
+        .server = if (secure) |c|
+            .init(&c.server.reader, &c.server.writer)
+        else
+            .init(&reader.interface, &writer.interface),
         .arena = arena_state.allocator(),
     };
     defer x.queue.deinit(shared.gpa);
-    const timeout = shared.options.request_timeout;
     download.withTimeout(io, timeout, Exchange.receive, .{&x}, {}, noDiscard) catch return;
     const message = x.message orelse {
         // Closing with something unread would take the refusal back before it is read.
+        if (secure) |c| shared.options.tls.?.vtable.end(c);
         stream.shutdown(io, .send) catch return;
         const last: Io.Duration = .fromSeconds(1);
-        download.withTimeout(io, last, discard, .{&reader.interface}, {}, noDiscard) catch {};
+        download.withTimeout(io, last, discard, .{x.server.reader.in}, {}, noDiscard) catch {};
         return;
     };
     if (x.legacy and x.session != null and x.id == null) if (canceledId(message)) |id| {
@@ -1147,4 +1165,35 @@ test "a request that does not arrive in time is dropped" {
     var buffer: [64]u8 = undefined;
     var reader = stream.reader(testing.io, &buffer);
     try testing.expectError(error.EndOfStream, reader.interface.takeByte());
+}
+
+test "over TLS" {
+    const with = @import("../tls/tests.zig");
+    const tls = @import("../tls/root.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var identity: tls.Identity = try .parse(arena, with.files[0][0], with.files[0][1]);
+    var f: Fixture = undefined;
+    try f.start(.{ .auth = .{ .token = "s3cret" }, .tls = tls.https(&identity) });
+    defer f.stop();
+    const port = f.server.listener.socket.address.getPort();
+    try testing.expectEqualStrings(
+        try std.fmt.allocPrint(arena, "https://localhost:{d}/mcp", .{port}),
+        try std.fmt.allocPrint(arena, "{f}", .{f.server}),
+    );
+    const good = comptime testRequest("", testMessage("ping"));
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "tools.example.com", "HTTP/1.1 200 " },
+        .{ "tools.test", "HTTP/1.1 421 " },
+    }) |case| {
+        const peer = try arena.create(with.Peer);
+        peer.stream = try f.connect();
+        defer peer.stream.close(testing.io);
+        try peer.shake("localhost", null);
+        try peer.send(try std.mem.replaceOwned(u8, arena, good, "@", case[0]));
+        const got = try peer.client.reader.allocRemaining(arena, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, got, case[1]));
+    }
+    try testing.expect(std.mem.startsWith(u8, try f.say(arena, good), "HTTP/1.1 400 "));
 }

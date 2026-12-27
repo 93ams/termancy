@@ -555,7 +555,7 @@ const Failing = struct {
         io: Io,
         stream: Io.net.Stream,
         _: []const u8,
-        _: ?[]const u8,
+        _: *const Channel,
     ) anyerror!http2.Transport {
         defer stream.close(io);
         _ = attempts.fetchAdd(1, .monotonic);

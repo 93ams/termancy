@@ -9,7 +9,8 @@
 //! schedules, and what service managers say of a job; what goes into a package and a bill of
 //! materials; server-sent events; what `sys.http` reads in an answer: links, rate limits,
 //! and errors; requests to an MCP server, and what one says to a client; HTTP/2's frames and
-//! headers, a gRPC server's answers, and protobuf messages.
+//! headers, a gRPC server's answers, protobuf messages, and what a client says to a TLS server
+//! before it has keys, and the PEM files of a certificate and its key.
 //!
 //! `zig build fuzz --fuzz` (or `--fuzz=100K` for a bounded run) explores them from the seeds
 //! below; a plain `zig build fuzz` (and `zig build unit`) replays the seeds and the
@@ -49,6 +50,8 @@ const mcp_login = @import("mcp/login.zig");
 const McpResponse = @import("http/Response.zig");
 const http2 = @import("http2/root.zig");
 const grpc = @import("grpc/root.zig");
+const TlsServer = @import("tls/Server.zig");
+const TlsIdentity = @import("tls/Identity.zig");
 const protobuf = @import("protobuf/root.zig");
 const protobuf_tests = @import("protobuf/tests.zig");
 
@@ -1751,4 +1754,73 @@ test "fuzz: protobuf messages" {
         "\xba\x01\x11\x0a\x0bx.y/t.Inner\x12\x02\x08\x01\xca\x01\x02\x08\x05\xd2\x01\x00",
         "\xc2\x01\x13\x2a\x11\x0a\x0f\x0a\x01k\x12\x0a\x32\x08\x0a\x02\x08\x00\x0a\x02\x20\x01",
     } ++ protobuf_regressions);
+}
+
+/// What a client says first, and says again when it is asked to. No one here has a key, so
+/// nothing gets past that.
+fn fuzzTls(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    var identity: TlsIdentity = try .parse(
+        testing.allocator,
+        @embedFile("tls/testdata/p256.pem"),
+        @embedFile("tls/testdata/p256.key"),
+    );
+    defer identity.deinit();
+    var in: [TlsServer.min_input]u8 = undefined;
+    var fixed: std.Io.Reader = .fixed(bytes);
+    var limited = fixed.limited(.unlimited, &in);
+    var out_buffer: [TlsServer.min_output]u8 = undefined;
+    var out: std.Io.Writer.Discarding = .init(&out_buffer);
+    _ = TlsServer.init(&limited.interface, &out.writer, .{
+        .identity = &identity,
+        .io = testing.io,
+        .read_buffer = &.{},
+        .write_buffer = &.{},
+    }) catch return;
+    return error.LetInWithoutKeys;
+}
+
+test "fuzz: what a client says to a TLS server" {
+    const random: [32]u8 = @splat(1);
+    const start = "\x03\x03" ++ random ++ "\x02ab\x00\x02\x13\x01\x01\x00";
+    const common = "\x00\x2b\x00\x03\x02\x03\x04\x00\x0a\x00\x04\x00\x02\x00\x1d" ++
+        "\x00\x0d\x00\x04\x00\x02\x04\x03\x00\x33\x00";
+    const asks = start ++ "\x00\x1d" ++ common ++ "\x02\x00\x00";
+    const shares = start ++ "\x00\x41" ++ common ++ "\x26\x00\x24\x00\x1d\x00\x20" ++ random;
+    const first = std.fmt.comptimePrint("\x16\x03\x01\x00{c}\x01\x00\x00{c}", .{ asks.len + 4, asks.len }) ++ asks;
+    const second = std.fmt.comptimePrint("\x16\x03\x03\x00{c}\x01\x00\x00{c}", .{ shares.len + 4, shares.len }) ++ shares;
+    const change = "\x14\x03\x03\x00\x01\x01";
+    try fuzzWith(fuzzTls, &.{
+        first,
+        second,
+        first ++ change ++ second ++ change ++ "\x17\x03\x03\x00\x02ab",
+        second ++ "\x15\x03\x03\x00\x02\x02\x28",
+    });
+}
+
+/// Both of a key's text, for a certificate that is good.
+fn fuzzPem(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    for ([_][]const u8{
+        @embedFile("tls/testdata/p256.pem"),
+        @embedFile("tls/testdata/rsa.pem"),
+    }) |chain| {
+        var identity = TlsIdentity.parse(testing.allocator, chain, bytes) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            continue;
+        };
+        identity.deinit();
+    }
+}
+
+test "fuzz: a private key's PEM file" {
+    try fuzzWith(fuzzPem, &.{
+        @embedFile("tls/testdata/p256.key"),
+        @embedFile("tls/testdata/p256-old.key"),
+        @embedFile("tls/testdata/rsa.key"),
+        @embedFile("tls/testdata/rsa-old.key"),
+        @embedFile("tls/testdata/locked.key"),
+    });
 }

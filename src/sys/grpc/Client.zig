@@ -714,6 +714,10 @@ fn noConnection(c: *Client, attempt: *const Attempt, cause: anyerror) Error {
         error.CertificateExpired => "the server's certificate has expired",
         error.TlsCertificateNotVerified => "the server's certificate is from no known authority",
         error.AuthoritiesNotRead => "the authorities for certificates cannot be read",
+        error.CertificateNotRead => "the client's own certificate or key cannot be read",
+        error.KeyMismatch => "the client's own key is not its certificate's",
+        error.TlsClientCertificateNotSupported => "the server wants a client certificate over " ++
+            "TLS 1.2, and only TLS 1.3 is supported for that",
         error.InvalidUrl => "not a URL to connect to",
         else => try std.fmt.allocPrint(arena, "no connection could be made ({t})", .{cause}),
     };

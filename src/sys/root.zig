@@ -48,6 +48,8 @@ pub const ssh = @import("ssh/root.zig");
 
 /// A terminal in the browser: a page and a WebSocket server for terminal programs.
 pub const web = @import("web/root.zig");
+/// TLS 1.3 for servers, and the certificate one shows (see `tls.https`).
+pub const tls = @import("tls/root.zig");
 
 /// A client for web APIs: credentials, JSON, retries, pages, server-sent events.
 pub const http = @import("http/root.zig");
@@ -103,7 +105,7 @@ test {
     std.testing.refAllDecls(http2);
     std.testing.refAllDecls(grpc);
     std.testing.refAllDecls(protobuf);
-    _ = @import("tls/root.zig");
+    std.testing.refAllDecls(tls);
     std.testing.refAllDecls(mcp);
     _ = @import("fuzz.zig");
 }
