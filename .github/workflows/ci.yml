@@ -19,8 +19,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    # A run takes about five minutes; fail a hung one rather than wait out GitHub's six hours.
-    timeout-minutes: 30
+    # A run takes about ten minutes, more on macOS; fail a hung one rather than wait out
+    # GitHub's six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
@@ -30,7 +31,7 @@ jobs:
       # The pseudo-terminal e2e cases need util-linux script(1) and zsh/fish for the
       # completion scripts; install them where the runner lacks them.
       - if: runner.os == 'Linux'
-        run: sudo apt-get install -y zsh fish && zig build e2e --summary all
+        run: sudo apt-get update && sudo apt-get install -y zsh fish && zig build e2e --summary all
       # cli's and tui's console code (prompts, Ctrl-C, the line editor, input, streams) under
       # a pseudo console.
       - if: runner.os == 'Windows'
@@ -65,6 +66,7 @@ jobs:
       # Ubuntu 24.04 dropped the kcov package; build a pinned release instead.
       - name: Install kcov
         run: |
+          sudo apt-get update
           sudo apt-get install -y cmake binutils-dev libcurl4-openssl-dev libdw-dev \
             libiberty-dev libssl-dev zlib1g-dev
           git clone --depth 1 --branch v43 https://github.com/SimonKagstrom/kcov /tmp/kcov

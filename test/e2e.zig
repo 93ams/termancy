@@ -1636,7 +1636,10 @@ const cases = [_]Case{
         .name = "service show for another OS",
         .args = &.{ "service", "show", "--os", "macos", "--", "serve", "a&b" },
         .env = &.{ .{ "HOME", "/home/ann" }, .{ "USERPROFILE", "C:\\Users\\ann" } },
-        .stdout_contains = "    <string>/home/ann/.local/bin/termancy</string>\n" ++
+        // Windows has no home of that kind, so there it is a stand-in.
+        .stdout_contains = "    <string>/home/" ++
+            (if (builtin.os.tag == .windows) "you" else "ann") ++
+            "/.local/bin/termancy</string>\n" ++
             "    <string>serve</string>\n    <string>a&amp;b</string>\n",
     },
     .{
@@ -2084,6 +2087,10 @@ fn addDocumentTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Buil
     const document = b.addRunArtifact(exe);
     document.setName("e2e: docs/termancy.md shows what termancy prints");
     document.clearEnvironment();
+    // The directory for temporary files is found from it there.
+    if (builtin.os.tag == .windows) if (b.graph.environ_map.get("LOCALAPPDATA")) |dir| {
+        document.setEnvironmentVariable("LOCALAPPDATA", dir);
+    };
     document.addArgs(&.{ "cli", "test" });
     document.addFileArg(b.path("docs/termancy.md"));
     document.addPrefixedArtifactArg("--program=termancy=", exe);
@@ -2152,7 +2159,7 @@ fn addServiceChecks(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Buil
         \\"$1" service show --os macos --env 'A=<&>' -- serve "a&b" | xmllint --noout - &&
         \\"$1" service show --os windows -- serve "<x>" | sed -n '1,/<\/Task>/p' |
         \\    sed 's/UTF-16/UTF-8/' | xmllint --noout - &&
-        \\"$1" service schedule sun 03:00 --name s --dry-run --os macos -- /bin/a "x&y" |
+        \\"$1" service schedule sun 03:00 --name s --dry-run --os macos -- /bin/sh "x&y" |
         \\    xmllint --noout - &&
         \\"$1" service schedule every 6h --name s --dry-run --os windows -- 'C:\a.exe' '<x>' |
         \\    sed -n '1,/<\/Task>/p' | sed 's/UTF-16/UTF-8/' | xmllint --noout - && echo valid
