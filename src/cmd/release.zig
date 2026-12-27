@@ -16,7 +16,7 @@ const update = sys.update;
 
 /// Where `sign` reads the secret key when `--key` is not given, so CI can pass it as a
 /// secret without writing it to disk.
-const key_variable = "TERMANCY_SIGNING_KEY";
+pub const key_variable = "TERMANCY_SIGNING_KEY";
 
 pub const command = cli.command(.{
     .name = "release",
@@ -98,14 +98,23 @@ const sign = cli.command(.{
 
 fn runSign(ctx: *cli.Context, flags: SignFlags) !void {
     const text = if (flags.key) |path|
-        try readFile(ctx, path, .limited(1024))
+        sys.files.readPrivate(ctx.arena, ctx.io, .cwd(), path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ReadableByOthers => return ctx.fail(
+                "{s}: others can read this signing key, so it is not used (chmod 600 it, or " ++
+                    "make another if they may have)",
+                .{path},
+            ),
+            else => return ctx.fail("{s}: cannot read: {t}", .{ path, err }),
+        }
     else
         ctx.environ.get(key_variable) orelse
             return ctx.usageError("no key: pass --key or set ${s}", .{key_variable});
-    const pair = parseSecretKey(text) orelse {
+    var pair = parseSecretKey(text) orelse {
         return ctx.fail("{s}: not a signing key made by keygen", .{flags.key orelse
             "$" ++ key_variable});
     };
+    defer std.crypto.secureZero(u8, &pair.secret_key.bytes);
     for (ctx.args) |path| {
         const data = try readFile(ctx, path, .unlimited);
         const signature = try pair.sign(data, null);
@@ -697,6 +706,15 @@ test "keygen, sign, verify: what sys.update accepts" {
     var count: usize = 0;
     while (try entries.next(testing.io)) |_| count += 1;
     try testing.expectEqual(2, count); // The asset and the key.
+
+    if (@hasDecl(std.Io.File.Permissions, "fromMode")) {
+        try tmp.dir.setFilePermissions(testing.io, "release.key", .fromMode(0o644), .{});
+        const open = try termancy(&.{ "release", "sign", "--key", key, asset }, &.{});
+        defer open.deinit();
+        try testing.expectEqual(1, open.status);
+        try testing.expect(std.mem.find(u8, open.err, "others can read") != null);
+        try tmp.dir.setFilePermissions(testing.io, "release.key", .fromMode(0o600), .{});
+    }
 
     const signed = try termancy(&.{ "release", "sign", "--key", key, asset }, &.{});
     defer signed.deinit();

@@ -176,8 +176,9 @@ pub const command = cli.command(.{
             \\when it has none). Keys are Ed25519, with ML-DSA-44 or not, ECDSA (P-256 and P-384),
             \\or RSA, which signs with SHA-2 only; one that others can read is not used. One with
             \\a certificate beside it (key-cert.pub) is offered with it first. Standard
-            \\input is not sent (as ssh -n). At a terminal, what the server asks (a password, a
-            \\code) is asked there; without one, such a login fails.
+            \\input is not sent (as ssh -n). At a terminal, a key's passphrase
+            \\and what the server asks (a password, a code) are asked there; without one, such a
+            \\login fails, unless $TERMANCY_PASSPHRASE has the first.
             \\
             \\A host not in known_hosts is refused unless --accept-new, which records it; a changed
             \\key is always refused. A host certificate from a @cert-authority there passes.
@@ -312,7 +313,7 @@ fn readFile(ctx: *cli.Context, path: []const u8) ![]u8 {
 }
 
 fn readKeyFile(ctx: *cli.Context, path: []const u8) ![]u8 {
-    return keys.readPrivateFile(ctx.arena, ctx.io, .cwd(), path) catch |err| switch (err) {
+    return sys.files.readPrivate(ctx.arena, ctx.io, .cwd(), path) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.ReadableByOthers => ctx.fail(
             "{s}: others can read this private key, so it is not used (chmod 600 it, or make " ++
@@ -329,18 +330,64 @@ fn readPrivate(
     passphrase: []const u8,
     comment: ?*[]const u8,
 ) !keys.KeyPair {
-    const text = try readKeyFile(ctx, path);
-    defer std.crypto.secureZero(u8, text);
-    return keys.KeyPair.readPrivate(ctx.gpa, text, passphrase, comment, ctx.arena) catch |err|
-        return keyFailed(ctx, path, err, "only Ed25519 private keys are supported");
+    const unsupported = "only Ed25519 private keys are supported";
+    var key = try openKey(ctx, path, passphrase, comment, unsupported);
+    if (key == .ed25519) return key.ed25519;
+    key.wipe();
+    return keyFailed(ctx, path, error.UnsupportedKey, unsupported);
 }
 
 /// `readPrivate` for a key to log in with, of any kind.
 fn readLoginKey(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
+    const unsupported = "a private key of a kind or size not supported";
+    return openKey(ctx, path, passphrase, null, unsupported);
+}
+
+/// The key in `path`. One that needs a passphrase nobody gave is asked for at the terminal.
+fn openKey(
+    ctx: *cli.Context,
+    path: []const u8,
+    passphrase: []const u8,
+    comment: ?*[]const u8,
+    unsupported: []const u8,
+) !keys.PrivateKey {
     const text = try readKeyFile(ctx, path);
     defer std.crypto.secureZero(u8, text);
-    return keys.PrivateKey.read(ctx.gpa, text, passphrase, null, ctx.arena) catch |err|
-        return keyFailed(ctx, path, err, "a private key of a kind or size not supported");
+    if (keys.PrivateKey.read(ctx.gpa, text, passphrase, comment, ctx.arena)) |key|
+        return key
+    else |err| if (err != error.PassphraseNeeded or !canAsk(ctx))
+        return keyFailed(ctx, path, err, unsupported);
+    for (0..3) |_| {
+        try ctx.err.print("Passphrase for {s}: ", .{path});
+        const answer = try readHidden(ctx) orelse
+            return keyFailed(ctx, path, error.PassphraseNeeded, unsupported);
+        defer std.crypto.secureZero(u8, answer);
+        return keys.PrivateKey.read(ctx.gpa, text, answer, comment, ctx.arena) catch |err|
+            switch (err) {
+                error.WrongPassphrase, error.PassphraseNeeded => continue,
+                else => keyFailed(ctx, path, err, unsupported),
+            };
+    }
+    return keyFailed(ctx, path, error.WrongPassphrase, unsupported);
+}
+
+fn canAsk(ctx: *const cli.Context) bool {
+    return ctx.interactive and ctx.in != null and ctx.terminal != null;
+}
+
+/// A line typed at the terminal, which does not show it; null at the end of input (Ctrl-D).
+/// Wipe it once used.
+fn readHidden(ctx: *cli.Context) !?[]u8 {
+    try ctx.err.flush();
+    // Never shown because it could not be hidden.
+    const saved = term.Terminal.echoOff(ctx.io, ctx.terminal.?) orelse return error.NotATerminal;
+    defer {
+        term.Terminal.echoRestore(ctx.io, ctx.terminal.?, saved);
+        ctx.err.writeByte('\n') catch {};
+        ctx.err.flush() catch {};
+    }
+    const line = try ctx.in.?.takeDelimiter('\n') orelse return null;
+    return if (std.mem.endsWith(u8, line, "\r")) line[0 .. line.len - 1] else line;
 }
 
 fn keyFailed(
@@ -380,7 +427,9 @@ fn writePair(
             return ctx.fail("{s} exists (--force replaces it)", .{path});
         } else |_| {}
     }
-    var private: Io.Writer.Allocating = .init(ctx.arena);
+    // Room for the whole: growing would leave copies of the key behind.
+    var private: Io.Writer.Allocating = try .initCapacity(ctx.arena, 16 << 10);
+    defer std.crypto.secureZero(u8, private.written());
     try key.writePrivate(ctx.gpa, ctx.io, &private.writer, comment, passphrase, rounds);
     const blob = try key.publicBlob(ctx.arena);
     const public_key = keys.PublicKey.parse(blob) catch unreachable;
@@ -838,6 +887,12 @@ const Remote = struct {
             // As ssh does, one that is not there or will not open is passed over.
             const key = tryPrivate(ctx, path, flags.passphrase) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => |e| return e,
+                error.PassphraseNeeded => if (agent == null and canAsk(ctx))
+                    try readLoginKey(ctx, path, flags.passphrase)
+                else {
+                    ctx.warn("{s}: {t}: not tried", .{ path, err });
+                    continue;
+                },
                 error.FileNotFound => continue,
                 error.ReadableByOthers => continue,
                 else => {
@@ -902,7 +957,7 @@ const Remote = struct {
             .agent = agent,
             .default_identities = defaults.items,
             .certificates = certificates.items,
-            .interactive = if (ctx.interactive and ctx.in != null and ctx.terminal != null)
+            .interactive = if (canAsk(ctx))
                 .{ .context = &asker, .answer = Asker.answer }
             else
                 null,
@@ -1017,7 +1072,6 @@ const Asker = struct {
         answers: *sys.ssh.Client.Answers,
     ) anyerror!void {
         const a: *Asker = @ptrCast(@alignCast(context.?));
-        const io = a.ctx.io;
         const out = a.ctx.err;
         for ([_][]const u8{ challenge.name, challenge.instruction }) |text|
             if (text.len > 0) try out.print("{f}\n", .{Plain{ .text = text }});
@@ -1025,18 +1079,10 @@ const Asker = struct {
             // Who asks, as ssh says it: the rest is the server's text.
             try out.print("({s}@{s}) {f}", .{ a.user, a.host, Plain{ .text = p.text } });
             try out.flush();
-            // Never shown because it could not be hidden.
-            const saved = if (p.echo)
-                null
+            const line = (if (p.echo)
+                try a.ctx.in.?.takeDelimiter('\n')
             else
-                term.Terminal.echoOff(io, a.ctx.terminal.?) orelse return error.NotATerminal;
-            defer if (saved) |mode| {
-                term.Terminal.echoRestore(io, a.ctx.terminal.?, mode);
-                out.writeByte('\n') catch {};
-                out.flush() catch {};
-            };
-            // Null at the end of input (Ctrl-D): no answer.
-            const line = try a.ctx.in.?.takeDelimiter('\n') orelse return error.EndOfStream;
+                try readHidden(a.ctx)) orelse return error.EndOfStream;
             defer std.crypto.secureZero(u8, line);
             try answers.add(std.mem.trimEnd(u8, line, "\r"));
         }
@@ -1094,7 +1140,7 @@ test Plain {
 
 /// `readPrivate` for a key that may be done without.
 fn tryPrivate(ctx: *cli.Context, path: []const u8, passphrase: []const u8) !keys.PrivateKey {
-    const text = keys.readPrivateFile(ctx.arena, ctx.io, .cwd(), path) catch |err| {
+    const text = sys.files.readPrivate(ctx.arena, ctx.io, .cwd(), path) catch |err| {
         if (err == error.ReadableByOthers)
             ctx.warn("{s}: others can read this private key: not used", .{path});
         return err;

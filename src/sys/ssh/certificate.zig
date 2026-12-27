@@ -47,10 +47,13 @@ pub fn suffixFor(algorithm: []const u8) []const u8 {
 
 /// What a certificate's type or algorithm is without its suffix; null for a plain key's.
 pub fn withoutSuffix(algorithm: []const u8) ?[]const u8 {
-    if (std.mem.endsWith(u8, algorithm, suffix)) return algorithm[0 .. algorithm.len - suffix.len];
-    if (std.mem.eql(u8, algorithm, keys.MldsaEd25519.name ++ short_suffix))
-        return keys.MldsaEd25519.name;
-    return null;
+    const plain = if (std.mem.endsWith(u8, algorithm, suffix))
+        algorithm[0 .. algorithm.len - suffix.len]
+    else if (std.mem.endsWith(u8, algorithm, short_suffix))
+        algorithm[0 .. algorithm.len - short_suffix.len]
+    else
+        return null;
+    return if (std.mem.endsWith(u8, algorithm, suffixFor(plain))) plain else null;
 }
 
 pub const user_type = 1;

@@ -37,6 +37,8 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   `--authorized-keys` get in; with `--web`, only holders of the printed token. `--anyone`
   turns both off: it is for demos on trusted networks. With `--web --anyone` off the
   loopback, a web page that someone on that network visits can also reach it.
+  The command gets your environment, less termancy's own secrets (`TERMANCY_PASSPHRASE`, tokens,
+  the signing key): start `serve` without what else its callers should not read.
 - **`sys.ssh.sftp` keeps clients inside its root, not other programs.** Someone who can already
   change files on the server's machine could swap a directory for a symbolic link between the
   check and the use. Do not serve a directory that people you do not trust write to otherwise.

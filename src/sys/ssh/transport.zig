@@ -704,11 +704,17 @@ pub const Transport = struct {
                 return error.KeyExchangeFailed;
         if (t.pick(lists[6], &.{"none"}) == null or t.pick(lists[7], &.{"none"}) == null)
             return error.KeyExchangeFailed;
-        // A guessed first exchange packet for another method is dropped.
-        if (guessed) {
-            var it = std.mem.splitScalar(u8, lists[0], ',');
-            if (!std.mem.eql(u8, it.first(), kex)) _ = try t.readPacket();
-        }
+        // A guessed first exchange packet is right only if both sides like the same method and
+        // host key best (RFC 4253, section 7); another is dropped.
+        if (guessed) for (
+            lists[0..2],
+            [_][]const []const u8{ t.kex_preference, host_algorithms },
+        ) |names, preferred| {
+            var it = std.mem.splitScalar(u8, names, ',');
+            if (std.mem.eql(u8, it.first(), preferred[0])) continue;
+            _ = try t.readPacket();
+            break;
+        };
 
         // The exchange.
         const kex_init: Kex = .{ .ours = ours, .theirs = theirs, .first = first };

@@ -45,7 +45,7 @@ const flags_flags = cli.flags(Flags, field.Set(.{field.Spec(Flags){ .fields = .{
     .trusted_user_ca = .{ .help = "Also let in certificates (ssh-keygen -s) signed by a CA " ++
         "key in this file, as their principals" },
     .revoked_keys = .{ .help = "Refuse the public keys in this file, one a line, and " ++
-        "certificates for them or signed by them" },
+        "certificates for them or signed by them; read again at each login" },
     .post_quantum = .{ .help = "Turn away clients without a key exchange that is safe from " ++
         "quantum computers (OpenSSH has one since 9.9)" },
     .agent_forwarding = .{ .help = "Let clients forward their ssh-agent (ssh -A) to the " ++
@@ -100,13 +100,23 @@ const Served = struct {
     argv: []const []const u8,
     environ: *const std.process.Environ.Map,
     allowed: []const ssh.keys.Authorized,
-    revoked: []const ssh.keys.PublicKey = &.{},
+    /// The file of keys no longer good.
+    revoked_keys: ?[]const u8 = null,
     /// For `log`; sessions report from tasks of their own.
     ctx: *cli.Context,
     mutex: std.Io.Mutex = .init,
 
-    fn isRevoked(served: *const Served, blob: []const u8) bool {
-        for (served.revoked) |key| if (std.mem.eql(u8, key.blob, blob)) return true;
+    /// Whether one of `blobs` is a key no longer good, by the file as it is now; nobody gets in
+    /// while it cannot be read.
+    fn isRevoked(served: *Served, blobs: []const []const u8) bool {
+        const path = served.revoked_keys orelse return false;
+        var arena: std.heap.ArenaAllocator = .init(served.gpa);
+        defer arena.deinit();
+        const revoked = readRevoked(arena.allocator(), served.io, path) catch |err| {
+            served.log("{s}: {t}: nobody gets in until it can be read", .{ path, err });
+            return true;
+        };
+        for (revoked) |key| for (blobs) |blob| if (std.mem.eql(u8, key.blob, blob)) return true;
         return false;
     }
 
@@ -182,21 +192,22 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
 
     if (flags.anyone and flags.revoked_keys != null)
         return ctx.usageError("--revoked-keys: no key is asked for with --anyone", .{});
-    const revoked = if (flags.revoked_keys) |path| readRevoked(ctx, path) catch |err| switch (err) {
+    if (flags.revoked_keys) |path| _ = readRevoked(ctx.arena, ctx.io, path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.UnknownLine => return ctx.fail(
             "{s}: a line of it is no public key this server can check, which it would let in",
             .{path},
         ),
         else => return ctx.fail("{s}: {t}", .{ path, err }),
-    } else &.{};
+    };
 
+    var environ = try withoutSecrets(ctx);
     var served: Served = .{
         .gpa = ctx.gpa,
         .io = ctx.io,
         .argv = argv,
-        .environ = ctx.environ,
-        .revoked = revoked,
+        .environ = &environ,
+        .revoked_keys = flags.revoked_keys,
         .allowed = allowed,
         .ctx = ctx,
     };
@@ -276,11 +287,12 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
         return ctx.usageError("--listen {s}: give an address and port, as 127.0.0.1:7681", .{
             listen,
         });
+    var environ = try withoutSecrets(ctx);
     var served: Served = .{
         .gpa = ctx.gpa,
         .io = ctx.io,
         .argv = argv,
-        .environ = ctx.environ,
+        .environ = &environ,
         .allowed = &.{},
         .ctx = ctx,
     };
@@ -312,6 +324,35 @@ fn serveWeb(ctx: *cli.Context, flags: Flags, argv: []const []const u8) !void {
     try ctx.err.flush();
     web.Server.serve(ctx.gpa, ctx.io, &listener, &config) catch |err|
         return ctx.fail("{s}: {s}", .{ listen, @errorName(err) });
+}
+
+/// The environment for the command, less termancy's own secrets (its signing key, a passphrase,
+/// a token): the command does not need them, and whoever connects could print them.
+fn withoutSecrets(ctx: *cli.Context) !std.process.Environ.Map {
+    var environ = try ctx.environ.clone(ctx.arena);
+    _ = environ.swapRemove(@import("release.zig").key_variable);
+    removeSecrets(ctx.path[0], &environ);
+    return environ;
+}
+
+fn removeSecrets(cmd: *const cli.Command, environ: *std.process.Environ.Map) void {
+    for ([_][]const cli.Flag{ cmd.flags, cmd.persistent_flags }) |flags| for (flags) |flag|
+        if (flag.secret) if (flag.env) |name| {
+            _ = environ.swapRemove(name);
+        };
+    for (cmd.subcommands) |*sub| removeSecrets(sub, environ);
+}
+
+test removeSecrets {
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    const secret = [_][]const u8{
+        "TERMANCY_PASSPHRASE", "TERMANCY_MCP_TOKEN", "TERMANCY_FIDO_PIN",
+    };
+    for (secret ++ .{ "TERMANCY_CONFIG", "PATH" }) |name| try environ.put(name, "x");
+    removeSecrets(&@import("../main.zig").root, &environ);
+    for (secret) |name| try std.testing.expect(!environ.contains(name));
+    try std.testing.expectEqual(2, environ.count());
 }
 
 fn handleWeb(served: *Served, session: *web.Session) anyerror!void {
@@ -379,7 +420,7 @@ fn loadOrCreateKey(
     kind: ssh.keys.PublicKey.Kind,
 ) !ssh.keys.PrivateKey {
     const cwd = Io.Dir.cwd();
-    if (ssh.keys.readPrivateFile(ctx.arena, ctx.io, cwd, path)) |text| {
+    if (sys.files.readPrivate(ctx.arena, ctx.io, cwd, path)) |text| {
         defer std.crypto.secureZero(u8, text);
         return ssh.keys.PrivateKey.read(ctx.gpa, text, "", null, ctx.arena);
     } else |err| if (err != error.FileNotFound) return err;
@@ -387,7 +428,9 @@ fn loadOrCreateKey(
         .{ .mldsa44_ed25519 = .generate(ctx.io) }
     else
         .{ .ed25519 = .generate(ctx.io) };
-    var out: Io.Writer.Allocating = .init(ctx.arena);
+    // Room for the whole: growing would leave copies of the key behind.
+    var out: Io.Writer.Allocating = try .initCapacity(ctx.arena, 16 << 10);
+    defer std.crypto.secureZero(u8, out.written());
     try key.writePrivate(ctx.gpa, ctx.io, &out.writer, "termancy host key", "", 16);
     try sys.files.writeAtomic(ctx.io, cwd, path, out.written(), .{
         .permissions = sys.files.private_file,
@@ -408,15 +451,15 @@ fn readCas(ctx: *cli.Context, path: []const u8) ![]const ssh.keys.PublicKey {
 
 /// The keys of a file that names those no longer good. All of its lines must be understood: one
 /// passed over would be a key let in.
-fn readRevoked(ctx: *cli.Context, path: []const u8) ![]const ssh.keys.PublicKey {
-    const text = try Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20));
+fn readRevoked(arena: Allocator, io: Io, path: []const u8) ![]const ssh.keys.PublicKey {
+    const text = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
     var out: std.ArrayList(ssh.keys.PublicKey) = .empty;
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t");
         if (line.len == 0 or line[0] == '#') continue;
-        const entry = try ssh.keys.parseLine(ctx.arena, line) orelse return error.UnknownLine;
-        try out.append(ctx.arena, entry.key);
+        const entry = try ssh.keys.parseLine(arena, line) orelse return error.UnknownLine;
+        try out.append(arena, entry.key);
     }
     return out.items;
 }
@@ -434,8 +477,7 @@ fn withoutOptions(
 
 fn allow(context: ?*anyopaque, _: []const u8, key: ssh.keys.PublicKey) bool {
     const served: *Served = @ptrCast(@alignCast(context.?));
-    if (served.isRevoked(key.blob)) return false;
-    for (served.allowed) |a| if (a.key.eql(key)) return true;
+    for (served.allowed) |a| if (a.key.eql(key)) return !served.isRevoked(&.{key.blob});
     return false;
 }
 
@@ -445,7 +487,7 @@ fn notRevoked(
     cert: *const ssh.certificate.Certificate,
 ) bool {
     const served: *Served = @ptrCast(@alignCast(context.?));
-    return !served.isRevoked(cert.key().blob) and !served.isRevoked(cert.signature_key);
+    return !served.isRevoked(&.{ cert.key().blob, cert.signature_key });
 }
 
 fn handle(context: ?*anyopaque, session: *ssh.Session) anyerror!void {
@@ -728,20 +770,17 @@ test readRevoked {
     defer tmp.cleanup();
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
     const path = try std.fs.path.join(arena.allocator(), &.{ dir, "revoked" });
-    var ctx: cli.Context = undefined;
-    ctx.arena = arena.allocator();
-    ctx.io = testing.io;
     const blob = ssh.keys.KeyPair.fromSeed(@splat(1)).publicBlob();
     var text: Io.Writer.Allocating = .init(arena.allocator());
     try text.writer.writeAll("# gone\r\n\n");
     try (try ssh.keys.PublicKey.parse(&blob)).writeLine(&text.writer, "ann");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "revoked", .data = text.written() });
-    const read = try readRevoked(&ctx, path);
+    const read = try readRevoked(arena.allocator(), testing.io, path);
     try testing.expectEqual(1, read.len);
     try testing.expectEqualSlices(u8, &blob, read[0].blob);
     try text.writer.writeAll("\nssh-ed25519 AAAA cut\n");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "revoked", .data = text.written() });
-    try testing.expectError(error.UnknownLine, readRevoked(&ctx, path));
+    try testing.expectError(error.UnknownLine, readRevoked(arena.allocator(), testing.io, path));
 }
 
 test withoutOptions {

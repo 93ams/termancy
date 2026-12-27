@@ -37,6 +37,66 @@ pub const private_file: Permissions = if (has_modes) .fromMode(0o600) else .defa
 /// `0700` on POSIX: the owner only. The default elsewhere.
 pub const private_dir: Permissions = if (has_modes) .fromMode(0o700) else .default_dir;
 
+/// The most bytes `readPrivate` takes.
+pub const max_private = 64 << 10;
+
+/// The bytes of `path`, a private key or another secret; wipe them once used. As OpenSSH does, a file of this user's that others may read is refused: they may have the key already.
+/// (Someone else's, such as a secret mounted for a service, is not for this user to protect.)
+pub fn readPrivate(
+    gpa: Allocator,
+    io: Io,
+    dir: Io.Dir,
+    path: []const u8,
+) (error{ReadableByOthers} || Io.Dir.ReadFileAllocError)![]u8 {
+    const file = try dir.openFile(io, path, .{});
+    defer file.close(io);
+    if (comptime has_modes) {
+        const mode = (file.stat(io) catch return error.Unexpected).permissions.toMode();
+        if (mode & 0o077 != 0 and isOurs(file)) return error.ReadableByOthers;
+    }
+    // Whole at once: a list that grew would leave copies behind.
+    const room = try gpa.alloc(u8, max_private + 1);
+    defer gpa.free(room);
+    var reader = file.readerStreaming(io, &.{});
+    const len = reader.interface.readSliceShort(room) catch return reader.err.?;
+    defer std.crypto.secureZero(u8, room[0..len]);
+    if (len > max_private) return error.StreamTooLong;
+    return gpa.dupe(u8, room[0..len]);
+}
+
+/// Whether the file is this user's; true if that cannot be told.
+fn isOurs(file: Io.File) bool {
+    if (comptime builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const mask: linux.STATX = .{ .UID = true };
+        const rc = linux.statx(file.handle, "", linux.AT.EMPTY_PATH, mask, &st);
+        return linux.errno(rc) != .SUCCESS or st.uid == linux.geteuid();
+    }
+    if (comptime builtin.os.tag.isDarwin()) {
+        var st: std.c.Stat = undefined;
+        return std.c.fstat(file.handle, &st) != 0 or st.uid == std.c.geteuid();
+    }
+    return true;
+}
+
+test readPrivate {
+    if (!has_modes) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "k", .data = "key" });
+    try tmp.dir.setFilePermissions(testing.io, "k", .fromMode(0o640), .{});
+    // Some file systems keep no modes (drvfs), and take every file for readable by all.
+    const mode = (try tmp.dir.statFile(testing.io, "k", .{})).permissions.toMode() & 0o777;
+    if (mode != 0o640) return error.SkipZigTest;
+    const refused = readPrivate(testing.allocator, testing.io, tmp.dir, "k");
+    try testing.expectError(error.ReadableByOthers, refused);
+    try tmp.dir.setFilePermissions(testing.io, "k", .fromMode(0o400), .{});
+    const text = try readPrivate(testing.allocator, testing.io, tmp.dir, "k");
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("key", text);
+}
+
 /// Options for `writeAtomic`.
 pub const WriteOptions = struct {
     /// Permissions of the new file (subject to the umask on POSIX).
