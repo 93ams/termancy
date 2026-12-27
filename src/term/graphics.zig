@@ -85,7 +85,8 @@ pub fn fromReplies(replies: []const u8) ?Protocol {
 
 /// Asks the terminal what it draws images with (`query`), in raw mode, and waits at most
 /// `timeout` for the answer: for when `detect` finds nothing in the environment. Null when
-/// no answer came in time, or the terminal could not be asked.
+/// no answer came in time, or the terminal could not be asked. Keys typed meanwhile are kept
+/// for the next reader (`Terminal.unread`).
 pub fn detectByQuery(terminal: *Terminal, timeout: Io.Duration) ?Protocol {
     const io = terminal.io;
     const was_raw = terminal.saved != null;
@@ -95,9 +96,9 @@ pub fn detectByQuery(terminal: *Terminal, timeout: Io.Duration) ?Protocol {
     w.writeAll(query) catch return null;
     w.flush() catch return null;
     const deadline = Io.Timestamp.now(io, .awake).addDuration(timeout);
-    // shortcut: keys typed while waiting are dropped, not `unread`; fine for a one-shot.
     var replies: [512]u8 = undefined;
     var len: usize = 0;
+    defer unreadKeys(terminal, replies[0..len]);
     var data: [1][]u8 = undefined;
     var storage: [1]Io.Operation.Storage = undefined;
     var batch: Io.Batch = .init(&storage);
@@ -121,6 +122,23 @@ pub fn detectByQuery(terminal: *Terminal, timeout: Io.Duration) ?Protocol {
         if (fromReplies(replies[0..len])) |protocol| return protocol;
     }
     return null;
+}
+
+/// Gives back what is not a reply to `query`, or the start of one.
+fn unreadKeys(terminal: *Terminal, input: []const u8) void {
+    var rest = input;
+    while (rest.len > 0) {
+        const at = if (std.mem.startsWith(u8, rest, "\x1b_G"))
+            (std.mem.indexOf(u8, rest, "\x1b\\") orelse return) + 2
+        else if (std.mem.startsWith(u8, rest, "\x1b[?"))
+            3 + (std.mem.indexOfNone(u8, rest[3..], "0123456789;") orelse return) + 1
+        else {
+            terminal.unread(rest[0..1]);
+            rest = rest[1..];
+            continue;
+        };
+        rest = rest[at..];
+    }
 }
 
 /// The `Protocol` named `name` (`kitty`, `iterm`, `sixel`, `mosaic`), or null.
@@ -579,6 +597,13 @@ test fromReplies {
         .mosaic,
         fromReplies("\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[A\x1b[?62;44c"),
     );
+}
+
+test "keys typed while the terminal answers are the next reader's" {
+    var terminal: Terminal = undefined;
+    terminal.pending_len = 0;
+    unreadKeys(&terminal, "l\x1b_Gi=31;OK\x1b\\s\x1b[A\x1b[?62;22c\r\x1b[?6");
+    try testing.expectEqualStrings("ls\x1b[A\r", terminal.takePending());
 }
 
 test "the query, answered by a terminal without images" {
