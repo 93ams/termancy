@@ -159,7 +159,9 @@ pub fn addCases(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.St
         tests.addPrefixedFileArg("-Mroot=", dir.path(b, file));
         tests.addArgs(&.{ "--dep", "term" });
         tests.addPrefixedFileArg("-Mtui=", b.path("src/tui/root.zig"));
+        tests.addArgs(&.{ "--dep", "plain" });
         tests.addPrefixedFileArg("-Mterm=", b.path("src/term/root.zig"));
+        tests.addPrefixedFileArg("-Mplain=", b.path("src/plain/root.zig"));
         tests.expectExitCode(0);
         // The test runner reports on standard error; only the status matters.
         _ = tests.captureStdErr(.{});
