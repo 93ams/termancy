@@ -51,17 +51,9 @@ pub fn pathOf(ctx: *const Context) dirs.Error![]const u8 {
 /// Replaces the file with `bytes`, or leaves it as it was.
 pub fn write(io: Io, path: []const u8, bytes: []const u8) !void {
     const Permissions = Io.File.Permissions;
-    var atomic = try Io.Dir.cwd().createFileAtomic(io, path, .{
-        .permissions = if (@hasDecl(Permissions, "fromMode"))
-            .fromMode(0o600)
-        else
-            .default_file,
-        .make_path = true,
-        .replace = true,
-    });
-    defer atomic.deinit(io);
-    try atomic.file.writeStreamingAll(io, bytes);
-    try atomic.replace(io);
+    const private: Permissions =
+        if (@hasDecl(Permissions, "fromMode")) .fromMode(0o600) else .default_file;
+    return @import("replace").file(io, .cwd(), path, bytes, private);
 }
 
 pub fn read(io: Io, arena: Allocator, path: []const u8) !Saved {
