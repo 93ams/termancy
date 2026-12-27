@@ -40,6 +40,32 @@ pub fn listen(io: Io, address: IpAddress) IpAddress.ListenError!Io.net.Server {
     return address.listen(io, .{ .reuse_address = true });
 }
 
+/// Who a client counts as where each may have so much: an IPv4 address, or the first half of an
+/// IPv6 one, since the rest is for its owner to choose.
+pub const Origin = union(enum) {
+    ip4: [4]u8,
+    ip6: [8]u8,
+
+    pub fn of(address: IpAddress) Origin {
+        return switch (unmapped(address)) {
+            .ip4 => |a| .{ .ip4 = a.bytes },
+            .ip6 => |a| .{ .ip6 = a.bytes[0..8].* },
+        };
+    }
+};
+
+/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as the IPv4 address.
+pub fn unmapped(address: IpAddress) IpAddress {
+    switch (address) {
+        .ip4 => return address,
+        .ip6 => |a| {
+            const prefix = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff };
+            if (!std.mem.eql(u8, a.bytes[0..12], &prefix)) return address;
+            return .{ .ip4 = .{ .bytes = a.bytes[12..16].*, .port = a.port } };
+        },
+    }
+}
+
 const windows = struct {
     const Socket = usize;
     const invalid = std.math.maxInt(Socket);

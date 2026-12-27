@@ -382,6 +382,15 @@ left out is not sent, and clients then assume the worst.
   ..., .instructions = "..." })` changes the last two and tells the model what the tools are for.
   There is no time limit unless you set `.timeout` there; clients cancel. A command is stopped
   with what it started: SIGTERM, and SIGKILL two seconds later; at once on Windows.
+- **Fewer tools for one run:** `.filter = onlyReads` asks a function of yours, once per tool when
+  the server starts, whether to offer it: by the server's flags, environment, or data. One left out
+  is neither listed nor callable.
+
+  ```zig
+  fn onlyReads(ctx: *cli.Context, _: []const u8, command: *const cli.Command) bool {
+      return !ctx.environ.contains("APP_READ_ONLY") or command.mcp.?.read_only == true;
+  }
+  ```
 - **Progress:** `ctx.progress(done, total, "Uploading")` (`total` may be null) tells a client that
   sent a `progressToken` with the call how far it is, ten times a second at most. In any other
   run it does nothing. It travels on standard error behind a random key made for the call, and

@@ -17,15 +17,18 @@
 //! 1. A free connection of `max_connections`, and the head within `request_timeout`.
 //! 2. `Host` is an address, `localhost`, or one of `hosts`, and `Origin`, which browsers send,
 //!    is the same host: neither another site's page nor a name rebound to this address gets in.
-//! 3. The bearer token, compared in constant time, or `Auth.custom`. Only the header counts:
+//! 3. No more than `rate` from its address.
+//! 4. The bearer token, compared in constant time, or `Auth.custom`. Only the header counts:
 //!    a token in the URL would end up in logs.
-//! 4. The path, POST, JSON in, both forms of answer accepted, and at most `max_body` bytes.
-//! 5. The headers that repeat what the message says say the same (`Mcp-Method` and the rest),
+//! 5. The path, POST, JSON in, both forms of answer accepted, and at most `max_body` bytes.
+//! 6. The headers that repeat what the message says say the same (`Mcp-Method` and the rest),
 //!    since a proxy may have decided by them.
+//!
+//! `Options.audit` is told of each request, refused or not.
 //!
 //! A client that hangs up cancels its call. For revisions before 2026-07-28, whose streams
 //! could be resumed, that is stricter than their text; `notifications/cancelled` works too.
-//! Off the loopback, set `Options.tls`, or put a proxy that adds TLS in front, and its name in
+//! Off the loopback (`Options.loopback_only`), set `Options.tls`, or put a proxy that adds TLS in front, and its name in
 //! `hosts`. There is no CORS: pages of other origins are refused, not invited.
 
 const std = @import("std");
@@ -50,6 +53,8 @@ pub const Options = struct {
     /// The loopback with a free port. On any other address, whoever reaches it and has the
     /// token, which crosses the network as it is without `tls`, can call the tools.
     address: Io.net.IpAddress = .{ .ip4 = .loopback(0) },
+    /// `listen` refuses any other `address`, such as one that a flag or a variable gave.
+    loopback_only: bool = true,
     path: []const u8 = "/mcp",
     auth: Auth = .new_token,
     /// Serve HTTPS: `sys.tls.https(&identity)`. The certificate's names may be in `Host`.
@@ -67,6 +72,48 @@ pub const Options = struct {
     write_timeout: Io.Duration = .fromSeconds(30),
     /// A stream with nothing to say says so this often, for proxies that drop idle ones.
     keep_alive: Io.Duration = .fromSeconds(15),
+    /// The most requests from one address (of IPv6, one /64); past that, 429 and when to come
+    /// back. Behind a proxy all come from the proxy's. Null for no limit.
+    rate: ?Rate = .{},
+    /// Told of each request that was read, once it is over.
+    audit: ?Audit = null,
+};
+
+/// `requests` at once, and as many again over each `per`, evenly.
+pub const Rate = struct {
+    /// At least 1.
+    requests: u32 = 600,
+    per: Io.Duration = .fromSeconds(60),
+};
+
+pub const Audit = struct {
+    context: ?*anyopaque = null,
+    /// Called from several tasks at once; the connection counts as open until it returns.
+    /// `entry` is valid until then.
+    record: *const fn (context: ?*anyopaque, io: Io, entry: *const Entry) void,
+
+    /// What was asked for is the client's text: escape it (`std.json`, `std.zig.fmtString`)
+    /// before a log or a terminal. The arguments of a call are left out, for the secrets that
+    /// may be in them.
+    pub const Entry = struct {
+        /// The proxy's, behind one.
+        remote: Io.net.IpAddress,
+        /// What `Auth.custom` called them (`Verdict.allow_as`).
+        caller: ?[]const u8,
+        /// The JSON-RPC method; null for a request refused before its message was read.
+        method: ?[]const u8,
+        /// The tool, prompt, or resource.
+        name: ?[]const u8,
+        /// The answer's; null when the client was gone or too slow for one. A tool that ran and
+        /// failed is `.ok`, as the protocol has it.
+        status: ?http.Status,
+        /// The JSON-RPC error answered with.
+        code: ?i32,
+        /// Stopped before it was done: canceled, hung up on, or the server ended.
+        canceled: bool,
+        /// From the connection to the end of the answer.
+        duration: Io.Duration,
+    };
 };
 
 /// Who may call.
@@ -89,6 +136,8 @@ pub const Custom = struct {
 
 pub const Verdict = union(enum) {
     allow,
+    /// `allow`, and who it is, for `Audit.Entry.caller`; copied.
+    allow_as: []const u8,
     /// 401, with this as `WWW-Authenticate`: `Bearer resource_metadata="https://..."`.
     unauthorized: []const u8,
     /// 403: known, and not allowed.
@@ -99,7 +148,9 @@ pub const Verdict = union(enum) {
 pub fn listen(
     io: Io,
     options: Options,
-) (error{InvalidToken} || Io.net.IpAddress.ListenError)!Server {
+) (error{ InvalidToken, NotLoopback } || Io.net.IpAddress.ListenError)!Server {
+    if (options.rate) |rate| assert(rate.requests > 0);
+    if (options.loopback_only and !web.isLoopback(options.address)) return error.NotLoopback;
     if (options.auth == .token) {
         if (options.auth.token.len == 0) return error.InvalidToken;
         for (options.auth.token) |c| if (c <= ' ' or c > '~') return error.InvalidToken;
@@ -206,6 +257,7 @@ const Shared = struct {
     token: []const u8,
     handler: Handler,
     connections: std.atomic.Value(u32) = .init(0),
+    limiter: Limiter = .{},
     /// Over `running`.
     mutex: Io.Mutex = .init,
     /// Requests that `notifications/cancelled` may name: those of clients with a session.
@@ -224,6 +276,41 @@ const Shared = struct {
     }
 };
 
+/// Who has asked for how much lately.
+const Limiter = struct {
+    mutex: Io.Mutex = .init,
+    /// The one with the least to answer for makes room for another.
+    clients: [256]Client = @splat(.{}),
+
+    const Client = struct {
+        origin: ?alone.Origin = null,
+        /// When all of `Rate.requests` are there again, in nanoseconds of the awake clock.
+        full_at: i96 = std.math.minInt(i96),
+    };
+
+    /// Counts a request, or says how long until there is room for it.
+    fn take(l: *Limiter, io: Io, rate: Rate, address: Io.net.IpAddress) ?Io.Duration {
+        const origin: alone.Origin = .of(address);
+        l.mutex.lockUncancelable(io);
+        defer l.mutex.unlock(io);
+        const now = Io.Clock.awake.now(io).nanoseconds;
+        var client = &l.clients[0];
+        for (&l.clients) |*c| {
+            if (c.origin != null and std.meta.eql(c.origin.?, origin)) {
+                client = c;
+                break;
+            }
+            if (c.full_at < client.full_at) client = c;
+        } else client.* = .{ .origin = origin };
+        const full_at = @max(client.full_at, now) +
+            @divTrunc(rate.per.nanoseconds, rate.requests);
+        const over = full_at - now - rate.per.nanoseconds;
+        if (over > 0) return .fromNanoseconds(over);
+        client.full_at = full_at;
+        return null;
+    }
+};
+
 const revision_field = "io.modelcontextprotocol/protocolVersion";
 const capabilities_field = "io.modelcontextprotocol/clientCapabilities";
 
@@ -236,6 +323,7 @@ const max_head = 16 << 10;
 const Exchange = struct {
     shared: *Shared,
     server: http.Server,
+    remote: Io.net.IpAddress,
     request: http.Server.Request = undefined,
     arena: Allocator,
 
@@ -249,6 +337,11 @@ const Exchange = struct {
     complete: bool = false,
     node: std.DoublyLinkedList.Node = .{},
 
+    /// For `Options.audit`.
+    caller: ?[]const u8 = null,
+    status: ?http.Status = null,
+    code: ?i32 = null,
+
     stream: http.BodyWriter = undefined,
 
     /// Over the rest.
@@ -257,6 +350,8 @@ const Exchange = struct {
     /// Notifications, a line each; those up to `whole` are.
     queue: std.ArrayList(u8) = .empty,
     whole: usize = 0,
+    /// The line being written would be too much: the rest of it is dropped too.
+    dropping: bool = false,
     notices: Io.Writer = .{ .buffer = &.{}, .vtable = &.{
         .drain = drain,
         .flush = flush,
@@ -279,8 +374,14 @@ const Exchange = struct {
         defer x.mutex.unlock(x.shared.io);
         var n: usize = 0;
         for (data, 0..) |bytes, i| for (0..if (i + 1 == data.len) splat else 1) |_| {
-            x.queue.appendSlice(x.shared.gpa, bytes) catch return error.WriteFailed;
             n += bytes.len;
+            if (x.dropping) continue;
+            if (bytes.len > max_waiting - x.queue.items.len) {
+                x.queue.shrinkRetainingCapacity(x.whole);
+                x.dropping = true;
+                continue;
+            }
+            x.queue.appendSlice(x.shared.gpa, bytes) catch return error.WriteFailed;
         };
         return n;
     }
@@ -289,7 +390,7 @@ const Exchange = struct {
         const x: *Exchange = @alignCast(@fieldParentPtr("notices", w));
         x.mutex.lockUncancelable(x.shared.io);
         defer x.mutex.unlock(x.shared.io);
-        if (x.queue.items.len > max_waiting) x.queue.shrinkRetainingCapacity(x.whole);
+        x.dropping = false;
         x.whole = x.queue.items.len;
         x.changed.broadcast(x.shared.io);
     }
@@ -312,11 +413,20 @@ const Exchange = struct {
         if (origin != null and !web.sameOrigin(request))
             return x.refuse(.forbidden, "not for pages of other origins");
 
+        if (options.rate) |rate| if (x.shared.limiter.take(x.shared.io, rate, x.remote)) |wait| {
+            const seconds = @divTrunc(wait.nanoseconds, std.time.ns_per_s) + 1;
+            return x.refuseWith(.too_many_requests, "too many requests", &.{.{
+                .name = "retry-after",
+                .value = try std.fmt.allocPrint(x.arena, "{d}", .{seconds}),
+            }});
+        };
+
         switch (options.auth) {
             .new_token, .token => if (!web.tokenMatches(x.shared.token, x.bearer()))
                 return x.unauthorized("Bearer"),
             .custom => |custom| switch (custom.check(custom.context, x.shared.io, request)) {
                 .allow => {},
+                .allow_as => |caller| x.caller = try x.arena.dupe(u8, caller),
                 .unauthorized => |challenge| return x.unauthorized(challenge),
                 .forbidden => return x.refuse(.forbidden, "not allowed"),
             },
@@ -502,6 +612,7 @@ const Exchange = struct {
             var lines = std.mem.splitScalar(u8, taken.items, '\n');
             while (lines.next()) |line| if (line.len > 0) try x.timed(writeEvent, .{ x, line });
             const answer = final orelse continue;
+            x.code = answer.code;
             if (answer.message) |line|
                 try x.timed(writeEvent, .{ x, std.mem.trimEnd(u8, line, "\n") });
             return x.timed(endStream, .{x});
@@ -521,6 +632,7 @@ const Exchange = struct {
 
     /// The answer at once, with the status its error has over HTTP.
     fn respondWhole(x: *Exchange, answer: Answer) !void {
+        x.code = answer.code;
         const message = answer.message orelse return x.timed(plain, .{ x, .accepted, "", &.{} });
         const status: http.Status = if (answer.code) |code| switch (code) {
             -32700, -32600, -32020, -32021, -32022 => .bad_request,
@@ -556,6 +668,7 @@ const Exchange = struct {
     fn startStream(x: *Exchange) anyerror!void {
         // Proxies may talk HTTP/1.0 to what is behind them, which has no chunks.
         const old = x.request.head.version == .@"HTTP/1.0";
+        x.status = .ok;
         x.stream = try x.request.respondStreaming(&.{}, .{ .respond_options = .{
             .keep_alive = false,
             .transfer_encoding = if (old) .none else .chunked,
@@ -587,6 +700,7 @@ const Exchange = struct {
     ) anyerror!void {
         // A client that waits to be told to send the body is told this instead.
         x.request.head.expect = null;
+        x.status = status;
         var all: [common.len + 3]http.Header = undefined;
         @memcpy(all[0..common.len], &common);
         @memcpy(all[common.len..][0..headers.len], headers);
@@ -623,16 +737,36 @@ const Exchange = struct {
     }
 
     fn fail(x: *Exchange, id: Value, code: i32, text: []const u8) !void {
+        x.code = code;
         return x.plain(.bad_request, try errorText(x.arena, id, code, text), &.{json_type});
     }
 
     /// To a request too broken to answer in full.
     fn bare(x: *Exchange, status: http.Status) !void {
+        x.status = status;
         try x.server.out.print(
             "HTTP/1.1 {d} {s}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
             .{ @backingInt(status), status.phrase().? },
         );
         try x.server.out.flush();
+    }
+
+    /// Tells `Options.audit`, when all is over.
+    fn record(x: *Exchange, start: Io.Timestamp) void {
+        const audit = x.shared.options.audit orelse return;
+        const message: std.json.ObjectMap = object(x.message) orelse .empty;
+        const params: std.json.ObjectMap = object(message.get("params")) orelse .empty;
+        audit.record(audit.context, x.shared.io, &.{
+            .remote = x.remote,
+            .caller = x.caller,
+            .method = string(message.get("method")),
+            .name = string(params.get("name")) orelse string(params.get("uri")),
+            .status = x.status,
+            .code = x.code,
+            .canceled = x.message != null and (!x.done or
+                if (x.answer) |_| false else |err| err == error.Canceled),
+            .duration = start.durationTo(Io.Clock.awake.now(x.shared.io)),
+        });
     }
 
     /// A header's value; one that is there twice has none that the next server would agree on.
@@ -691,6 +825,7 @@ fn noDiscard(_: void, _: void) void {}
 
 fn serveConnection(shared: *Shared, stream: Io.net.Stream) void {
     const io = shared.io;
+    const start = Io.Clock.awake.now(io);
     defer stream.close(io);
     // Before the client learns that it is over, so that its next one finds it free.
     defer _ = shared.connections.fetchSub(1, .release);
@@ -712,9 +847,11 @@ fn serveConnection(shared: *Shared, stream: Io.net.Stream) void {
             .init(&c.server.reader, &c.server.writer)
         else
             .init(&reader.interface, &writer.interface),
+        .remote = stream.socket.address,
         .arena = arena_state.allocator(),
     };
     defer x.queue.deinit(shared.gpa);
+    defer x.record(start);
     download.withTimeout(io, timeout, Exchange.receive, .{&x}, {}, noDiscard) catch return;
     const message = x.message orelse {
         // Closing with something unread would take the refusal back before it is read.
@@ -768,8 +905,9 @@ fn essence(value: []const u8) []const u8 {
 }
 
 fn listed(hosts: []const []const u8, host: []const u8) bool {
-    const end = std.mem.indexOfScalar(u8, host, ':') orelse host.len;
-    for (hosts) |name| if (std.ascii.eqlIgnoreCase(name, host[0..end])) return true;
+    const asked = web.withoutPort(host) orelse return false;
+    for (hosts) |name|
+        if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, name, "[]"), asked)) return true;
     return false;
 }
 
@@ -818,7 +956,12 @@ pub fn receiveFrom(
     const buffer = try arena.alloc(u8, max_head);
     var limited: Io.Reader = .fixed(bytes);
     var in = limited.limited(.unlimited, buffer);
-    var x: Exchange = .{ .shared = &shared, .server = .init(&in.interface, out), .arena = arena };
+    var x: Exchange = .{
+        .shared = &shared,
+        .server = .init(&in.interface, out),
+        .remote = .{ .ip4 = .loopback(0) },
+        .arena = arena,
+    };
     try x.receive();
     return x.message != null;
 }
@@ -1110,6 +1253,168 @@ test "no more connections than there may be, and stopping ends their calls" {
     running = false;
     f.stop();
     try testing.expectEqual(1, f.fake.canceled.load(.acquire));
+}
+
+test "one address asks only so often" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var f: Fixture = undefined;
+    try f.start(.{
+        .auth = .{ .token = "s3cret" },
+        .rate = .{ .requests = 2, .per = .fromSeconds(3600) },
+    });
+    defer f.stop();
+    const good = comptime testRequest("", testMessage("ping"));
+    // One without the token counts, and one for another host does not.
+    try testing.expectStringStartsWith(try f.say(arena, good), "HTTP/1.1 200 ");
+    try testing.expectStringStartsWith(
+        try f.say(arena, "POST /mcp HTTP/1.1\r\nHost: evil.test\r\n\r\n"),
+        "HTTP/1.1 421 ",
+    );
+    try testing.expectStringStartsWith(
+        try f.say(arena, "POST /mcp HTTP/1.1\r\nHost: @\r\n\r\n"),
+        "HTTP/1.1 401 ",
+    );
+    const refused = try f.say(arena, good);
+    try testing.expectStringStartsWith(refused, "HTTP/1.1 429 ");
+    const at = std.mem.indexOf(u8, refused, "retry-after: ").? + "retry-after: ".len;
+    const end = std.mem.indexOfScalarPos(u8, refused, at, '\r').?;
+    const seconds = try std.fmt.parseInt(u32, refused[at..end], 10);
+    try testing.expect(seconds > 1700 and seconds <= 1801);
+}
+
+test "Limiter: by address, refilled with time, the busiest remembered" {
+    const io = testing.io;
+    var l: Limiter = .{};
+    const rate: Rate = .{ .requests = 1, .per = .fromMilliseconds(30) };
+    const a: Io.net.IpAddress = try .parse("2001:db8::1", 1);
+    const same: Io.net.IpAddress = try .parse("2001:db8::2", 2);
+    const other: Io.net.IpAddress = try .parse("2001:db8:0:1::1", 1);
+    try testing.expectEqual(null, l.take(io, .{ .requests = 1, .per = .fromSeconds(60) }, a));
+    try testing.expect(l.take(io, rate, same) != null);
+    try testing.expectEqual(null, l.take(io, rate, other));
+    try testing.expect(l.take(io, rate, other) != null);
+    try io.sleep(.fromMilliseconds(35), .awake);
+    try testing.expectEqual(null, l.take(io, rate, other));
+    for (0..1000) |i| _ = l.take(io, rate, .{
+        .ip4 = .{ .bytes = .{ 10, 0, @intCast(i / 256), @truncate(i) }, .port = 1 },
+    });
+    try testing.expect(l.take(io, rate, a) != null);
+}
+
+test "only the loopback, unless told otherwise" {
+    const io = testing.io;
+    const all: Io.net.IpAddress = .{ .ip4 = .unspecified(0) };
+    try testing.expectError(error.NotLoopback, listen(io, .{ .address = all }));
+    const public: Io.net.IpAddress = try .parse("192.0.2.1", 0);
+    try testing.expectError(error.NotLoopback, listen(io, .{ .address = public }));
+    var server: Server = try .listen(io, .{ .address = all, .loopback_only = false });
+    server.deinit(io);
+}
+
+test listed {
+    const hosts = [_][]const u8{ "tools.test", "2001:db8::1", "[2001:db8::2]" };
+    for ([_][]const u8{
+        "tools.test",         "Tools.test:1",       "[2001:db8::1]",
+        "[2001:DB8::1]:8443", "[2001:db8::2]:8443",
+    }) |host| try testing.expect(listed(&hosts, host));
+    for ([_][]const u8{
+        "",                     "[", "[]", "2001", "[2001:db8::3]", "[2001:db8::1", "[2001:db8::1]evil.test",
+        "tools.test.evil.test",
+    }) |host| try testing.expect(!listed(&hosts, host));
+}
+
+test "notices: never more than may wait, and only whole lines" {
+    const gpa = testing.allocator;
+    var shared: Shared = .{
+        .gpa = gpa,
+        .io = testing.io,
+        .options = &.{},
+        .token = "",
+        .handler = undefined,
+    };
+    var x: Exchange = .{
+        .shared = &shared,
+        .server = undefined,
+        .remote = undefined,
+        .arena = undefined,
+    };
+    defer x.queue.deinit(gpa);
+    const w = &x.notices;
+    try w.writeAll("one\n");
+    try w.flush();
+    // One that never ends takes no memory, and spoils none of the others.
+    for (0..40) |_| try w.splatByteAll('a', max_waiting / 16);
+    try testing.expect(x.queue.capacity <= 2 * max_waiting);
+    try w.writeAll("\n");
+    try w.flush();
+    try w.writeAll("two\n");
+    try w.flush();
+    try testing.expectEqualStrings("one\ntwo\n", x.queue.items[0..x.whole]);
+}
+
+test "audit: each request once, whatever became of it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = testing.io;
+    const Log = struct {
+        mutex: Io.Mutex = .init,
+        lines: Io.Writer.Allocating,
+        count: std.atomic.Value(u32) = .init(0),
+
+        fn record(context: ?*anyopaque, on: Io, e: *const Audit.Entry) void {
+            const log: *@This() = @ptrCast(@alignCast(context.?));
+            log.mutex.lockUncancelable(on);
+            defer log.mutex.unlock(on);
+            log.lines.writer.print("{s} {s} {s} {d} {d} {}\n", .{
+                e.caller orelse "-", e.method orelse "-",
+                e.name orelse "-",   if (e.status) |s| @backingInt(s) else 0,
+                e.code orelse 0,     e.canceled,
+            }) catch unreachable;
+            _ = log.count.fetchAdd(1, .release);
+        }
+
+        fn check(_: ?*anyopaque, _: Io, request: *const http.Server.Request) Verdict {
+            var it = request.iterateHeaders();
+            while (it.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "authorization"))
+                return .{ .allow_as = "ann" };
+            return .forbidden;
+        }
+    };
+    var log: Log = .{ .lines = .init(arena) };
+    var f: Fixture = undefined;
+    try f.start(.{
+        .auth = .{ .custom = .{ .check = Log.check } },
+        .audit = .{ .context = &log, .record = Log.record },
+    });
+    defer f.stop();
+    const call = "{\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"app_set\"," ++
+        "\"arguments\":{\"key\":\"hunter2\"}}}";
+    _ = try f.say(arena, comptime testRequest("", call));
+    try f.fake.until(&log.count, 1);
+    _ = try f.say(arena, comptime testRequest("", testMessage("nope")));
+    try f.fake.until(&log.count, 2);
+    _ = try f.say(arena, "POST /mcp HTTP/1.1\r\nHost: @\r\n\r\n");
+    try f.fake.until(&log.count, 3);
+    _ = try f.say(arena, comptime testRequest("", "{\"id\":"));
+    try f.fake.until(&log.count, 4);
+    {
+        const stream = try f.connect();
+        defer stream.close(io);
+        try f.send(arena, stream, comptime testRequest("", testMessage("wait")));
+        try f.fake.until(&f.fake.waiting, 1);
+    }
+    try f.fake.until(&log.count, 5);
+    try testing.expectEqualStrings(
+        \\ann tools/call app_set 200 0 false
+        \\ann nope - 404 -32601 false
+        \\- - - 403 0 false
+        \\ann - - 400 -32700 false
+        \\ann wait - 0 0 true
+        \\
+    , log.lines.written());
 }
 
 test "who may call: a token made and shown, or your own check" {

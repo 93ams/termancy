@@ -254,13 +254,22 @@ What it serves starts processes. What each part of a request lets a caller do:
 | the connection | nothing before its head is complete, within 30 seconds; the 65th at once gets 503. One request per connection |
 | `Host` | must be an IP address, `localhost`, or one of `.hosts`, or 421: a name that a web page had point at this machine does not get in |
 | `Origin` | absent, or the same host and port as `Host`, or 403. There is no CORS: no other site's page can call |
-| `Authorization` | `Bearer` and the token, compared in constant time, or 401. It is in no URL and no log. `.auth = .{ .custom = ... }` asks your own function, which sees the whole head, instead: to check an authorization server's tokens, say, their audience included; it answers `.allow`, `.unauthorized` with a challenge, or `.forbidden`. It says who may call, not what: every caller has every tool |
+| the address | 600 requests at once and 600 more a minute from each (of IPv6, each /64), refused or not from here on, or 429 with `Retry-After`: `.rate`. Behind a proxy all count as one, so have the proxy limit its clients |
+| `Authorization` | `Bearer` and the token, compared in constant time, or 401. It is in no URL and no log. `.auth = .{ .custom = ... }` asks your own function, which sees the whole head, instead: to check an authorization server's tokens, say, their audience included; it answers `.allow`, `.allow_as` with who it is, for `.audit`, `.unauthorized` with a challenge, or `.forbidden`. It says who may call, not what: every caller has every tool |
 | the path, method, `Content-Type`, `Accept`, `Content-Length` | `.path`, POST, JSON, both forms of answer, and at most 4 MiB, or 404, 405, 415, 406, 413. A length beside `Transfer-Encoding`, or two lengths, is refused, as a proxy may read it another way |
 | `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` | since 2026-07-28 they repeat what the message says, and must say the same: a proxy may have decided by them |
 | `Mcp-Session-Id` | for clients of older revisions: a random name, and only that; it is no credential. It keeps one client's `notifications/cancelled` from another's calls |
 | the message | what [`cli.mcp`](cli.md#mcp) takes: the arguments of the commands with `.mcp`, checked by the command's own parser, each passed as one argument of a process, never through a shell |
 | hanging up | cancels the call, for every revision |
 | anything else | nothing: `Mcp-Param-*` (no command's schema asks for one), `Last-Event-ID`, cookies, and what proxies say of the client (`X-Forwarded-For`) are not read |
+
+`listen` takes no address but a loopback one (`error.NotLoopback`) unless `.loopback_only` is
+`false`, so that a flag or a variable does not open the tools to a network by itself.
+
+`.audit` gives your own function a record of each request when it is over, the refused ones
+included: from where, who (as `.allow_as` said), the method, the tool, the status, whether it was
+canceled, and how long it took. Not the arguments, which may be secrets, nor the connections turned
+away before a request was read. Names in it are the client's text: escape them before you log them.
 
 Anywhere but on the loopback, the token crosses the network as it is, unless you set `.tls`
 ([TLS](#tls)); the names of the certificate are then good in `Host` too. Or put a reverse proxy

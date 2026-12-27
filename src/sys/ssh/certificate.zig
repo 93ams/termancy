@@ -19,6 +19,7 @@
 //! for a host (`@cert-authority` lines), and `Certificate.checkHost` checks the rest.
 
 const std = @import("std");
+const listening = @import("../system/listen.zig");
 const Io = std.Io;
 const wire = @import("wire.zig");
 const keys = @import("keys.zig");
@@ -266,7 +267,7 @@ fn int64(r: *wire.Reader) wire.Error!u64 {
 /// Whether `from` is in `list`: addresses and CIDR blocks, comma-separated, as
 /// `source-address` writes them.
 pub fn addressListed(list: []const u8, from: Io.net.IpAddress) bool {
-    const ip = unmapped(from);
+    const ip = listening.unmapped(from);
     var it = std.mem.tokenizeScalar(u8, list, ',');
     while (it.next()) |raw| {
         const entry = std.mem.trim(u8, raw, " ");
@@ -301,18 +302,6 @@ fn prefixEql(a: []const u8, b: []const u8, bits: usize) bool {
     if (rest == 0) return true;
     const mask = @as(u8, 0xff) << @intCast(8 - @as(u4, rest));
     return a[whole] & mask == b[whole] & mask;
-}
-
-/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as the IPv4 address. Internal.
-pub fn unmapped(address: Io.net.IpAddress) Io.net.IpAddress {
-    switch (address) {
-        .ip4 => return address,
-        .ip6 => |a| {
-            const prefix = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff };
-            if (!std.mem.eql(u8, a.bytes[0..12], &prefix)) return address;
-            return .{ .ip4 = .{ .bytes = a.bytes[12..16].*, .port = a.port } };
-        },
-    }
 }
 
 const testing = std.testing;

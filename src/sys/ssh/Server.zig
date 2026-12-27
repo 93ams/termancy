@@ -1142,8 +1142,7 @@ const Waiting = struct {
     each: usize,
     places: []?Origin,
 
-    /// An IPv4 address, or the first half of an IPv6 one: the rest is for its owner to choose.
-    const Origin = union(enum) { ip4: [4]u8, ip6: [8]u8 };
+    const Origin = @import("../system/listen.zig").Origin;
 
     const Place = struct {
         waiting: *Waiting,
@@ -1158,10 +1157,7 @@ const Waiting = struct {
 
     /// Null when there are too many, in all or from there.
     fn enter(w: *Waiting, address: Io.net.IpAddress) ?Place {
-        const origin: Origin = switch (certificate.unmapped(address)) {
-            .ip4 => |a| .{ .ip4 = a.bytes },
-            .ip6 => |a| .{ .ip6 = a.bytes[0..8].* },
-        };
+        const origin: Origin = .of(address);
         w.lock.lockUncancelable(w.io);
         defer w.lock.unlock(w.io);
         var same: usize = 0;

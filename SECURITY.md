@@ -45,10 +45,11 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   proxy that adds TLS. The token is in the link either way.
 - **An MCP server runs commands for whoever calls.** With `sys.mcp.Server` that is whoever has
   the token, and they have every command with `.mcp`, as the user the server runs as, with its
-  environment and files. It listens on the loopback unless you say otherwise, and refuses
+  environment and files. It listens on the loopback unless you say otherwise twice (`.address`
+  and `.loopback_only = false`), and refuses
   requests whose `Host` or `Origin` is not its own, before it looks at the token. On a machine
-  you share, the loopback is everyone's: the token is what keeps them out. It has no
-  rate limit beyond its number of connections and calls. Off the loopback, set `.tls`, or put a
+  you share, the loopback is everyone's: the token is what keeps them out. It takes
+  600 requests a minute from one address (`.rate`), and tells `.audit` of each. Off the loopback, set `.tls`, or put a
   reverse proxy in front and name its host in `.hosts`. [What each part of a request can
   do](docs/sys.md#serving-over-http).
 - **An MCP server you call is somebody else's program or site.** `sys.mcp.Client` and

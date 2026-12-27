@@ -801,8 +801,16 @@ fn hostOf(request: *const http.Server.Request) ?[]const u8 {
     const value = while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "host")) break h.value;
     } else return null;
-    if (std.mem.startsWith(u8, value, "["))
-        return value[1 .. std.mem.indexOfScalar(u8, value, ']') orelse return null];
+    return withoutPort(value);
+}
+
+/// The name or address of a `Host`, without the port and an IPv6 address's brackets.
+pub fn withoutPort(value: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, value, "[")) {
+        const end = std.mem.indexOfScalar(u8, value, ']') orelse return null;
+        if (end + 1 < value.len and value[end + 1] != ':') return null;
+        return value[1..end];
+    }
     return value[0 .. std.mem.indexOfScalar(u8, value, ':') orelse value.len];
 }
 

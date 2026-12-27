@@ -93,6 +93,16 @@ pub const Options = struct {
     /// What the client can read besides calling tools. Without any, the server says it has
     /// none, and none of the code for them is in the program.
     resources: []const Resource = &.{},
+    /// Asked once per tool when the server starts, with the flags, environment, and data it was
+    /// started with: whether to offer it. A tool left out is as unknown to the client as one that
+    /// never was. Does not ask about `resources`.
+    ///
+    /// ```zig
+    /// fn onlyReads(ctx: *cli.Context, _: []const u8, command: *const cli.Command) bool {
+    ///     return !ctx.environ.contains("APP_READ_ONLY") or command.mcp.?.read_only == true;
+    /// }
+    /// ```
+    filter: ?*const fn (ctx: *Context, tool: []const u8, command: *const Command) bool = null,
 };
 
 /// Something to read, for the client to put before the model: what one of the app's own
@@ -255,6 +265,12 @@ fn prepare(
             error.BadTool => return ctx.fail("{s}", .{problem}),
             error.OutOfMemory => |e| return e,
         };
+    // After the checks, which are of the app and not of this run.
+    const chosen = if (options.filter) |filter| chosen: {
+        var list: std.ArrayList(Tool) = try .initCapacity(ctx.arena, tools.len);
+        for (tools) |tool| if (filter(ctx, tool.name, tool.leaf())) list.appendAssumeCapacity(tool);
+        break :chosen list.items;
+    } else tools;
     const reads: []const Read = if (support) |s|
         s.resolve(ctx.arena, ctx.path[0], ctx.occurrences, options.resources, &problem) catch |err|
             switch (err) {
@@ -273,7 +289,7 @@ fn prepare(
         .name = ctx.app_name,
         .version = ctx.version orelse "0.0.0",
         .options = options,
-        .tools = tools,
+        .tools = chosen,
         .support = support,
         .reads = reads,
         .environ = environ,
@@ -2140,6 +2156,15 @@ const test_support = struct {
         \\ "io.modelcontextprotocol/clientInfo": {"name": "ExampleClient", "version": "1.0.0"},
         \\ "io.modelcontextprotocol/clientCapabilities": {}}
     ;
+    /// `meta` on one line, for a message that is read from a stream.
+    const meta_line = line: {
+        var text = meta.*;
+        for (&text) |*c| if (c.* == '\n') {
+            c.* = ' ';
+        };
+        const one = text;
+        break :line &one;
+    };
     const server_meta =
         \\"_meta": {"io.modelcontextprotocol/serverInfo": {"name": "app", "version": "1.2.3"}}
     ;
@@ -2523,6 +2548,33 @@ test "resources: the server's flags reach their commands; one that would ask is 
         const refused = [_]Resource{.{ .uri = "app://x", .name = "x", .args = &.{ "db", name } }};
         try testing.expectError(error.BadTool, readsOf(arena, root, &.{}, &refused, &problem));
         try testing.expect(std.mem.indexOf(u8, problem, "app://x") != null);
+    }
+}
+
+test "Options.filter: a tool left out is neither listed nor called" {
+    const reads = struct {
+        fn reads(ctx: *Context, tool: []const u8, cmd: *const Command) bool {
+            testing.expect(std.mem.startsWith(u8, tool, "app_")) catch unreachable;
+            return !ctx.environ.contains("APP_READ_ONLY") or cmd.mcp.?.read_only == true;
+        }
+    }.reads;
+    const app: App = .{ .root = &comptime spec.command(.{
+        .name = "app",
+        .subcommands = .{ test_support.root, commandWith(.{ .filter = reads }) },
+    }) };
+    const head = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"";
+    const input = head ++ "tools/list\",\"params\":{" ++ test_support.meta_line ++ "}}\n" ++
+        head ++ "tools/call\",\"params\":{\"name\":\"app_app_set\"," ++
+        test_support.meta_line ++ "}}\n";
+    for ([_][]const [2][]const u8{ &.{}, &.{.{ "APP_READ_ONLY", "1" }} }) |env| {
+        const r = try cli_testing.run(app, &.{"mcp"}, .{ .stdin = input, .env = env });
+        defer r.deinit();
+        try testing.expectEqual(0, r.status);
+        const has = std.mem.indexOf(u8, r.out, "\"name\":\"app_app_set\"") != null;
+        try testing.expectEqual(env.len == 0, has);
+        try testing.expect(std.mem.indexOf(u8, r.out, "\"name\":\"app_app_db_list\"") != null);
+        const unknown = std.mem.indexOf(u8, r.out, "\"error\":{\"code\":-32602") != null;
+        try testing.expectEqual(env.len > 0, unknown);
     }
 }
 
