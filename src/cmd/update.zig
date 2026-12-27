@@ -57,8 +57,8 @@ pub const command = cli.command(.{
     \\honored, as curl does.
     \\
     \\At a terminal, termancy says after any command when a newer release is out, from a
-    \\lookup made at most once a day while a command runs (never waited for, so a quick
-    \\command may cancel it). update.notice = false in config.toml, or
+    \\lookup made at most once a day while a command runs (a quick command waits for
+    \\it at most half a second). update.notice = false in config.toml, or
     \\TERMANCY_NO_UPDATE_NOTICE=1 or NO_UPDATE_NOTIFIER=1, turns that off; CI never sees it.
     ,
     .flags = update_flags,
