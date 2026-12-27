@@ -236,9 +236,10 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   unambiguous modifiers.
 
 `tui.plain` asks questions as plain lines instead, for screen readers: numbered choices, y or
-n, typed answers, nothing redrawn or colored. `tui.plain.wanted` reads `ACCESSIBLE`, the
-variable `termancy ui` and the `prompts` component follow. `tui.run` follows it too
-(`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
+n, typed answers, nothing redrawn or colored, and escape sequences and control characters
+in what it says left out (`Lines.say` for a line of your own). `tui.plain.wanted` reads
+`ACCESSIBLE`, the variable `termancy ui` and the `prompts` component follow. `tui.run`
+follows it too (`RunOptions.accessible` overrides it): a model with `pub fn askPlainly(*Model,
 *tui.plain.Lines) !bool` is asked that way instead of drawn. `select`, `multiselect`,
 `filter`, `combobox`, `confirm`, `input`, `textarea` (and `editor`), `table` (a row by number, then a
 cell of it to change),
@@ -314,7 +315,9 @@ in a model, less what the rest of the view takes of it. A `width` you set is bou
 Text wraps or is cut with `…`, text inputs scroll sideways to the cursor, bars shrink, and a
 table leaves out the columns farthest from the focused one (left and right reach them; h and
 l in a `treetable`). `zig build monkey` checks this down to 6 columns by 8 rows, but for
-`calendar` and `datepicker` (20 columns) and `colorpicker` (8 columns by 16 rows). A `form`
+`calendar` and `datepicker` (20 columns) and `colorpicker` (8 columns by 16 rows); below
+that a frame may wrap or lose its last rows, and nothing crashes, at no size at all either.
+A tab is four columns (`term.width.tab_width`), in a frame as where it is measured. A `form`
 with more rows than there are scrolls to the focused field. `term.layout` has the parts to do the same: `narrower`, `beside` (a label
 next to something that needs room), and `Flow` (items in rows, like words), with
 `Style.paintWrapped`, `Style.paintCut`, and `Style.within`.

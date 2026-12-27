@@ -56,7 +56,8 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
   - hidden files, kinds, depth, `skip`, and following symbolic links without going round are
     options
   - a directory that cannot be read is an entry with a `problem`. No threads. The index is not
-    read, so a tracked file that is ignored is left out
+    read, so a tracked file that is ignored is left out. With `gitignore` its own module
+    (`src/walk`), which `.watch` of `cli` uses too
 - **`gitignore`**: the patterns alone: `Rules.parse`, `Rules.ignores(path, kind, .{})`,
   `wildmatch`; checked against git itself, no exponential backtracking
 - **`watch`**: wait until one of a set of files changes, or a timeout passes: inotify, kqueue, or

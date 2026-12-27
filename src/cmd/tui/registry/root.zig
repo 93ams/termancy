@@ -421,12 +421,283 @@ test "hints click tabs' titles and list rows, which need nothing of their own" {
     try testing.expectEqual(2, d.model().model.list.cursor);
 }
 
-/// Drives every component that runs on its own through `tui.testing.monkey`, `steps`
-/// events each, with `seed`. Left out: `terminal` (random keys would run commands in a
-/// real shell), `filepicker` and `prompts` (the file system, the process), `settings`
-/// (a `form`, which is here), and the parts that are not programs (`chart`, `help`,
-/// `menu`, `palette`, `split`, `tooltip`, whose views take more).
+/// Drives every component (`everyComponent`) through `tui.testing.monkey`, `steps` events
+/// each, with `seed`: odd ones full screen, selecting text with the mouse.
 pub fn monkeyComponents(steps: usize, seed: u64) !void {
+    const Monkey = struct {
+        steps: usize,
+        seed: u64,
+
+        pub fn run(drive: @This(), comptime Model: type, init: anytype, base: anytype) !void {
+            var options = base;
+            options.steps = drive.steps;
+            options.seed = drive.seed;
+            options.program.alt_screen = drive.seed % 2 == 1;
+            options.program.selection = if (drive.seed % 2 == 1) .{} else null;
+            try @import("tui").testing.monkey(Model, init, options);
+        }
+    };
+    try everyComponent(.usual, Monkey{ .steps = steps, .seed = seed });
+}
+
+/// Drives every component at sizes a layout or a user can leave it (none of the width or
+/// height included), `steps` events at each with `seed`, showing text that is hard to
+/// place: without colors, in a light theme, and by its plain questions too.
+pub fn oddComponents(steps: usize, seed: u64) !void {
+    const tui = @import("tui");
+    const Odd = struct {
+        steps: usize,
+        seed: u64,
+
+        const Size = tui.Size;
+        const sizes = [_]Size{
+            .{ .width = 1, .height = 1 },  .{ .width = 2, .height = 2 },
+            .{ .width = 3, .height = 1 },  .{ .width = 5, .height = 2 },
+            .{ .width = 1, .height = 16 }, .{ .width = 2, .height = 16 },
+            .{ .width = 3, .height = 16 }, .{ .width = 5, .height = 16 },
+            .{ .width = 60, .height = 1 }, .{ .width = 60, .height = 2 },
+            .{ .width = 6, .height = 8 },  .{ .width = 20, .height = 8 },
+        };
+
+        pub fn run(drive: @This(), comptime Model: type, init: anytype, base: anytype) !void {
+            var options = base;
+            options.steps = drive.steps;
+            for (sizes, 0..) |size, i| {
+                options.seed = drive.seed *% sizes.len +% i;
+                options.size = size;
+                options.min_size = size;
+                options.program.alt_screen = true;
+                options.program.theme = .of(.charm_light);
+                options.program.capability.color = if (i % 3 == 0) .none else .truecolor;
+                try tui.testing.monkey(Model, init, options);
+            }
+            try withoutColor(Model, init, base.program);
+            try withoutRoom(Model, init);
+            if (@hasDecl(Model, "askPlainly")) try plainly(Model, init);
+        }
+
+        fn make(comptime Model: type, init: anytype) !Model {
+            return switch (@typeInfo(@TypeOf(init))) {
+                .@"fn", .pointer => init(testing.allocator),
+                else => init,
+            };
+        }
+
+        fn free(model: anytype) void {
+            if (@hasDecl(@TypeOf(model.*), "deinit")) model.deinit();
+        }
+
+        /// Without color a terminal gets no SGR color, and never a control sequence of the
+        /// text shown.
+        fn withoutColor(comptime Model: type, init: anytype, base: anytype) !void {
+            var options = base;
+            options.capability.color = .none;
+            const model = try make(Model, init);
+            var d: tui.testing.Driver(Model) = try .init(testing.allocator, model, .{
+                .program = options,
+            });
+            defer d.deinit();
+            for ([_][]const u8{ "down", "right", "down" }) |key| {
+                if (!d.done()) try d.pressKey(try .parse(key));
+            }
+            const out = d.output.written();
+            try testing.expectEqual(null, std.mem.find(u8, out, "\x1b]0;no title"));
+            try testing.expectEqual(null, std.mem.findAny(u8, out, "\x07\x08\xff"));
+            var it: tui.width.Iterator = .init(out);
+            while (it.next()) |cluster| {
+                if (!cluster.escape or !std.mem.endsWith(u8, cluster.bytes, "m")) continue;
+                if (cluster.bytes[1] != '[') continue;
+                const params = cluster.bytes[2 .. cluster.bytes.len - 1];
+                var codes = std.mem.tokenizeAny(u8, params, ";:");
+                while (codes.next()) |code| {
+                    // Bold and the like are below 30, colors from there on.
+                    try testing.expect((std.fmt.parseInt(u8, code, 10) catch continue) < 30);
+                }
+            }
+        }
+
+        /// What a program never gets, as no terminal has no columns, but a model that
+        /// takes its own part off the size can pass on.
+        fn withoutRoom(comptime Model: type, init: anytype) !void {
+            var model = try make(Model, init);
+            defer free(&model);
+            var discarding: std.Io.Writer.Discarding = .init(&.{});
+            for ([_]Size{
+                .{ .width = 0, .height = 0 },
+                .{ .width = 0, .height = 9 },
+                .{ .width = 9, .height = 0 },
+            }) |size| {
+                _ = model.update(.{ .resize = size });
+                try model.view(&discarding.writer);
+                for ([_][]const u8{
+                    "a", "down", "right", "end", "pgdown", "up", "space", "/",
+                }) |key| {
+                    _ = model.update(.{ .key = try .parse(key) });
+                    try model.view(&discarding.writer);
+                }
+            }
+        }
+
+        /// The questions for a screen reader end with the input, and say nothing a terminal
+        /// would act on.
+        fn plainly(comptime Model: type, init: anytype) !void {
+            for ([_][]const u8{ "", "\n", "2\ny\n1\nn\n\n", "9\nx\x1b[A\n1\n1\n1\n" }) |typed| {
+                var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+                defer arena.deinit();
+                var model = try make(Model, init);
+                defer free(&model);
+                var in: std.Io.Reader = .fixed(typed);
+                var out: std.Io.Writer.Allocating = .init(arena.allocator());
+                var lines: tui.plain.Lines = .{
+                    .arena = arena.allocator(),
+                    .in = &in,
+                    .out = &out.writer,
+                };
+                _ = try model.askPlainly(&lines);
+                const shown = try tui.term.plain.alloc(arena.allocator(), out.written(), .{});
+                try testing.expectEqualStrings(shown, out.written());
+            }
+        }
+    };
+    try everyComponent(.odd, Odd{ .steps = steps, .seed = seed });
+}
+
+/// What `everyComponent` shows.
+const Words = struct {
+    items: [5][]const u8,
+    text: []const u8,
+
+    const usual: Words = .{
+        .items = .{ "apple", "banana", "cherry", "durian", "elderberry" },
+        .text = "# Title\n\nSome *words* and `code`, enough to wrap at a narrow width.\n" ++
+            "\n- one\n- two\n\n```zig\nconst x = 1;\n```\n",
+    };
+    /// Right to left, wide, joined, and combining text, a tab, and what must not reach the
+    /// terminal: control characters, a title, a cleared screen, and bytes that are not UTF-8.
+    const odd: Words = .{
+        .items = .{
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+            "\u{645}\u{631}\u{62d}\u{628}\u{627} (abc)",
+            "日本語のテキスト",
+            "👨\u{200d}👩\u{200d}👧\te\u{301}clair\t👍🏽\tx",
+            "\x1b[31mred\x1b[0m\x1b[2J\x1b]0;no title\x07\r\x08\x07\xff",
+        },
+        .text = "# \u{5e9}\u{5dc}\u{5d5}\u{5dd} 日本語\n\nSome *日本語のテキスト* and " ++
+            "`\u{645}\u{631}\u{62d}`, " ++ &@as([80]u8, @splat('w')) ++ "\n\n" ++
+            "- 👨\u{200d}👩\u{200d}👧\n- a\tb\r\x08\x1b]0;no title\x07\xff\n\n```zig\nconst x = \"日本\";\n```\n",
+    };
+};
+
+const Part = enum { menu, tooltip, toast, split, chart };
+
+/// The components that are drawn over or into a view of the host's, each in the smallest
+/// one: a list, with a menu, a tooltip, or toasts over it, or beside a chart in a split.
+fn Hosted(comptime part: Part, comptime words: Words) type {
+    return struct {
+        list: List = .{ .items = &words.items },
+        size: tui.Size = .{ .width = 80, .height = 24 },
+        menu: Menu = .{ .items = &.{
+            .{ .label = words.items[0], .shortcut = "ctrl+c" },
+            .{ .label = words.items[3], .disabled = true },
+            .separator,
+            .{ .label = words.items[4] },
+        } },
+        tip: Tooltip = .{ .zone = tui.zone.id("list") },
+        toasts: Toast = .{ .gpa = testing.allocator, .max = 3 },
+        split: Split = .{ .panes = &.{ .{ .title = words.items[3] }, .{ .title = "B" } } },
+
+        const Self = @This();
+        const tui = @import("tui");
+
+        pub fn deinit(m: *Self) void {
+            m.toasts.deinit();
+        }
+
+        pub fn useTheme(m: *Self, theme: tui.Theme) void {
+            inline for (.{ "list", "menu", "tip", "toasts", "split" }) |name| {
+                @field(m, name).useTheme(theme);
+            }
+        }
+
+        pub fn update(m: *Self, msg: tui.Msg) tui.Cmd {
+            if (msg == .resize) {
+                m.size = msg.resize;
+                m.list.height = @max(m.size.height, 1);
+            }
+            switch (part) {
+                .menu => if (m.menu.handle(msg) != .ignored) return .none,
+                .tooltip => return .batch(&.{ m.tip.update(msg), m.list.update(msg) }),
+                .toast => if (msg == .key) {
+                    const text = words.items[m.toasts.pushed % words.items.len];
+                    return m.toasts.push(.info, text) catch .none;
+                } else return .batch(&.{ m.toasts.update(msg), m.list.update(msg) }),
+                .split => return m.split.update(msg),
+                .chart => {},
+            }
+            return m.list.update(msg);
+        }
+
+        pub fn view(
+            m: *const Self,
+            w: *std.Io.Writer,
+        ) (std.Io.Writer.Error || std.mem.Allocator.Error)!void {
+            const gpa = testing.allocator;
+            var under: std.Io.Writer.Allocating = .init(gpa);
+            defer under.deinit();
+            try m.list.view(&under.writer);
+            const screen = under.written();
+            const size: tui.layout.Size = .{ .width = m.size.width, .height = m.size.height };
+            switch (part) {
+                .menu => try m.menu.over(w, screen, size),
+                .tooltip => try m.tip.over(w, screen, words.items[m.tip.index() orelse 0], size),
+                .toast => try m.toasts.over(w, screen, size),
+                .split => try m.split.view(w, &.{ screen, words.text }),
+                .chart => try chart.plot(w, gpa, &.{
+                    .{ .name = words.items[0], .ys = &.{ 1, 40, 20, 8 } },
+                    .{ .name = words.items[4], .ys = &.{ 3, 0, 12 } },
+                }, .{ .width = size.width, .height = size.height -| 4 }),
+            }
+        }
+    };
+}
+
+/// A file picker that stays in its directory, whatever the monkey presses.
+const Files = struct {
+    picker: @import("filepicker.zig"),
+
+    const tui = @import("tui");
+
+    pub fn deinit(m: *Files) void {
+        m.picker.deinit();
+    }
+
+    pub fn useTheme(m: *Files, theme: tui.Theme) void {
+        m.picker.useTheme(theme);
+    }
+
+    pub fn update(m: *Files, msg: tui.Msg) tui.Cmd {
+        const keep = switch (msg) {
+            .key => |key| key.matches("down") or key.matches("up") or key.matches("end"),
+            .mouse => false,
+            else => true,
+        };
+        return if (keep) m.picker.update(msg) else .none;
+    }
+
+    pub fn view(m: *const Files, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try m.picker.view(w);
+    }
+
+    pub fn askPlainly(m: *Files, lines: *tui.plain.Lines) !bool {
+        return m.picker.askPlainly(lines);
+    }
+};
+
+/// Runs each component that runs on its own with `drive.run(Model, init, options)`, which
+/// takes `tui.testing.monkey`'s arguments. Left out: `terminal` (random keys would run
+/// commands in a real shell) and `prompts` (it asks the process's terminal, with the
+/// components here).
+fn everyComponent(comptime words: Words, drive: anytype) !void {
     const tui = @import("tui");
     const Textarea = @import("textarea.zig");
     const Select = @import("select.zig");
@@ -436,18 +707,15 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
     const Viewport = @import("viewport.zig");
     const gpa = testing.allocator;
     const S = struct {
-        const fruits = [_][]const u8{ "apple", "banana", "cherry", "durian", "elderberry" };
-        const text = "# Title\n\nSome *words* and `code`, enough to wrap at a narrow width.\n" ++
-            "\n- one\n- two\n\n```zig\nconst x = 1;\n```\n";
+        const fruits = words.items;
+        const text = words.text;
         const columns = [_]Table.Column{ .{ .title = "Name" }, .{ .title = "Size", .width = 6 } };
         const rows = [_][]const []const u8{
-            &.{ "apple", "12" }, &.{ "banana", "7" }, &.{ "cherry", "130" },
+            &.{ fruits[0], "12" }, &.{ fruits[3], "7" }, &.{ fruits[4], "130" },
         };
 
-        fn options(comptime M: type, s: usize, n: u64) tui.testing.MonkeyOptions(M) {
+        fn options(comptime M: type) tui.testing.MonkeyOptions(M) {
             return .{
-                .steps = s,
-                .seed = n,
                 .size = .{ .width = 60, .height = 16 },
                 .fit = true,
                 .fit_size = switch (M) {
@@ -465,12 +733,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
                     Chat => &chatCursor,
                     else => null,
                 },
-                // Odd seeds full screen, selecting text with the mouse.
-                .program = .{
-                    .mouse = true,
-                    .alt_screen = n % 2 == 1,
-                    .selection = if (n % 2 == 1) .{} else null,
-                },
+                .program = .{ .mouse = true },
             };
         }
         /// The smallest terminal the components draw whole on, and keep the cursor in view.
@@ -508,12 +771,12 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         fn jsonview(a: std.mem.Allocator) !JsonView {
             const Json = std.json.Value;
             const Doc = struct {
-                var inner = [_]Json{ .null, .{ .string = "one\ttwo" } };
+                var inner = [_]Json{ .null, .{ .string = fruits[3] } };
                 var values = [_]Json{
                     .{ .integer = 12 },
                     .{ .array = .fromOwnedSlice(undefined, &inner) },
                     .{ .bool = true },
-                    .{ .string = "words, more than fit the terminal, 日本語" },
+                    .{ .string = text },
                 };
                 const document: Json = .{ .array = .fromOwnedSlice(undefined, &values) };
             };
@@ -522,7 +785,7 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
         fn chat(a: std.mem.Allocator) !Chat {
             var c: Chat = .init(a);
             errdefer c.deinit();
-            try c.add(.user, .plain, "a question\tthat\nis longer than the terminal is wide");
+            try c.add(.user, .plain, fruits[0] ++ "\tthat\nis longer than the terminal is wide");
             try c.add(.assistant, .markdown, text ++ text);
             const open = try c.begin(.assistant, .markdown);
             try c.append(open, text[0 .. text.len - 20]);
@@ -537,13 +800,24 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             return box;
         }
         fn multiselect(a: std.mem.Allocator) !MultiSelect {
-            return .init(a, .{ .items = &fruits });
+            var select: MultiSelect = try .init(a, .{ .items = &fruits });
+            select.header = fruits[2];
+            return select;
         }
         fn pager(a: std.mem.Allocator) !Pager {
             return .init(a, text ++ text ++ text);
         }
         fn logview(a: std.mem.Allocator) !LogView {
-            return .init(a);
+            var log: LogView = .init(a);
+            errdefer log.deinit();
+            for (fruits) |fruit| try log.appendCopy(fruit);
+            return log;
+        }
+        fn toast(a: std.mem.Allocator) !Toast {
+            var toasts: Toast = .{ .gpa = a };
+            errdefer toasts.deinit();
+            for (fruits[3..4]) |fruit| _ = try toasts.push(.warning, fruit);
+            return toasts;
         }
         const editable = [_]Table.Column{
             .{ .title = "Name", .editable = .{} },
@@ -557,8 +831,8 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             var tt: TreeTable = try .init(a, .{ .columns = &columns, .sortable = true });
             errdefer tt.deinit();
             const src = try tt.add(null, &.{ "src", "30" }, .{});
-            _ = try tt.add(src, &.{ "main.zig", "10" }, .{});
-            _ = try tt.add(null, &.{ "build.zig", "2" }, .{});
+            _ = try tt.add(src, &.{ fruits[2], "10" }, .{});
+            _ = try tt.add(null, &.{ fruits[4], "2" }, .{});
             tt.sync();
             return tt;
         }
@@ -566,88 +840,135 @@ pub fn monkeyComponents(steps: usize, seed: u64) !void {
             var ed: Editor = .init(a);
             errdefer ed.deinit();
             ed.setSyntax(.{ .language = tui.term.highlight.language("zig").? });
-            try ed.setValue("const x = 1;\nfn main() void {\n    x += 1;\n}\n");
+            try ed.setValue("const x = 1;\nfn main() void {\n    x += 1;\n}\n// " ++ text);
             return ed;
         }
+        const Action = enum { save, open };
+        const Palette = palette.Palette(Action);
+        const keymap: Palette.Keymap = .{ .bindings = &.{
+            .{ .keys = &.{"ctrl+s"}, .action = .save, .help = fruits[0] },
+            .{ .keys = &.{"ctrl+o"}, .action = .open, .help = fruits[3], .column = 1 },
+        } };
+        fn actions(a: std.mem.Allocator) !Palette {
+            return .init(a, keymap);
+        }
+        var directory: [:0]const u8 = "";
+        fn files(a: std.mem.Allocator) !Files {
+            return .{ .picker = try .init(a, testing.io, directory, .{ .show_size = true }) };
+        }
+        fn refuse(_: ?*anyopaque, changes: []const Settings.Change) ?Settings.Failure {
+            return if (changes.len == 0) null else .{ .key = "a", .message = fruits[4] };
+        }
+        fn settings(a: std.mem.Allocator) !Settings {
+            return .init(a, &.{
+                .{ .key = "a", .label = fruits[0], .kind = .text, .help = fruits[1] },
+                .{ .key = "b", .kind = .toggle, .group = fruits[2] },
+                .{ .key = "c", .kind = .{ .choice = &fruits }, .group = fruits[2] },
+            }, &.{ fruits[2], "true", null }, .{ .save = refuse });
+        }
         fn diffview(a: std.mem.Allocator) !DiffView {
-            return .init(a, "one\ntwo\nthree\nfour\n", "one\n2\nthree\nfour\nfive\n");
+            return .init(a, "one\ntwo\nthree\n" ++ text, "one\n2\nthree\n" ++ fruits[3] ++ "\n");
         }
     };
     // What the components change in place, made again for each call, so a seed replays.
-    var lib = [_]Tree.Node{ .{ .label = "a.zig" }, .{ .label = "b.zig" } };
-    var roots = [_]Tree.Node{ .{ .label = "lib", .children = &lib }, .{ .label = "main.zig" } };
+    var lib = [_]Tree.Node{ .{ .label = S.fruits[0] }, .{ .label = S.fruits[3] } };
+    var roots = [_]Tree.Node{ .{ .label = "lib", .children = &lib }, .{ .label = S.fruits[4] } };
     var bars = [_]MultiProgress.Task{
-        .{ .label = "fetch", .bar = .{ .total = 3 } },
-        .{ .label = "unpack", .bar = .{ .total = 1 } },
+        .{ .label = S.fruits[2], .bar = .{ .total = 3 } },
+        .{ .label = S.fruits[4], .bar = .{ .total = 1 } },
     };
     const date: Calendar.Date = .{ .year = 2025, .month = 3, .day = 14 };
-    const m = tui.testing.monkey;
-    try m(Confirm, Confirm{}, S.options(Confirm, steps, seed));
-    try m(Input, Input{ .gpa = gpa, .suggestions = &S.fruits }, S.options(Input, steps, seed));
-    try m(Textarea, Textarea{ .gpa = gpa, .width = 20 }, S.options(Textarea, steps, seed));
+    try drive.run(Confirm, Confirm{ .prompt = S.fruits[3] }, S.options(Confirm));
+    try drive.run(Input, Input{ .gpa = gpa, .suggestions = &S.fruits }, S.options(Input));
+    try drive.run(Textarea, Textarea{ .gpa = gpa, .width = 20 }, S.options(Textarea));
     const searchable: Textarea = .{ .gpa = gpa, .searchable = true, .height = 4 };
-    try m(Textarea, searchable, S.options(Textarea, steps, seed));
-    try m(Editor, S.editor, S.options(Editor, steps, seed));
-    try m(List, List{ .items = &S.fruits, .height = 3 }, S.options(List, steps, seed));
-    try m(Select, Select{ .list = .{ .items = &S.fruits } }, S.options(Select, steps, seed));
-    try m(MultiSelect, S.multiselect, S.options(MultiSelect, steps, seed));
-    try m(Filter, S.filter, S.options(Filter, steps, seed));
-    try m(Combobox, S.combobox, S.options(Combobox, steps, seed));
-    try m(Spinner, Spinner{ .title = "Fetching" }, S.options(Spinner, steps, seed));
-    try m(Stopwatch, Stopwatch{}, S.options(Stopwatch, steps, seed));
-    try m(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer, steps, seed));
-    try m(Paginator, Paginator{ .pages = 12 }, S.options(Paginator, steps, seed));
-    try m(Progress, Progress{ .total = 10 }, S.options(Progress, steps, seed));
-    try m(MultiProgress, MultiProgress{ .tasks = &bars }, S.options(MultiProgress, steps, seed));
-    try m(Tabs, Tabs{
-        .titles = &.{ "One", "Two", "Three" },
+    try drive.run(Textarea, searchable, S.options(Textarea));
+    try drive.run(Editor, S.editor, S.options(Editor));
+    try drive.run(List, List{ .items = &S.fruits, .height = 3 }, S.options(List));
+    const select: Select = .{ .list = .{ .items = &S.fruits }, .header = S.fruits[0] };
+    try drive.run(Select, select, S.options(Select));
+    try drive.run(MultiSelect, S.multiselect, S.options(MultiSelect));
+    try drive.run(Filter, S.filter, S.options(Filter));
+    try drive.run(Combobox, S.combobox, S.options(Combobox));
+    try drive.run(Spinner, Spinner{ .title = S.fruits[1] }, S.options(Spinner));
+    try drive.run(Stopwatch, Stopwatch{}, S.options(Stopwatch));
+    try drive.run(Timer, Timer{ .timeout = .fromSeconds(3) }, S.options(Timer));
+    try drive.run(Paginator, Paginator{ .pages = 12 }, S.options(Paginator));
+    try drive.run(Progress, Progress{ .total = 10 }, S.options(Progress));
+    try drive.run(MultiProgress, MultiProgress{ .tasks = &bars }, S.options(MultiProgress));
+    try drive.run(Tabs, Tabs{
+        .titles = S.fruits[1..4],
         .contents = &.{ "first", "second", "third" },
-    }, S.options(Tabs, steps, seed));
-    try m(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table, steps, seed));
+    }, S.options(Tabs));
+    try drive.run(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table));
     const editing: Table = .{
         .columns = &S.editable,
         .rows = &S.rows,
         .gpa = gpa,
         .apply = .{ .apply = S.edit },
     };
-    try m(Table, editing, S.options(Table, steps, seed));
-    try m(TreeTable, S.treetable, S.options(TreeTable, steps, seed));
-    try m(Tree, Tree{ .roots = &roots }, S.options(Tree, steps, seed));
+    try drive.run(Table, editing, S.options(Table));
+    try drive.run(TreeTable, S.treetable, S.options(TreeTable));
+    try drive.run(Tree, Tree{ .roots = &roots }, S.options(Tree));
     const viewport: Viewport = .{ .content = S.text ++ S.text, .height = 4 };
-    try m(Viewport, viewport, S.options(Viewport, steps, seed));
-    try m(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown, steps, seed));
-    try m(Pager, S.pager, S.options(Pager, steps, seed));
-    try m(JsonView, S.jsonview, S.options(JsonView, steps, seed));
-    try m(Chat, S.chat, S.options(Chat, steps, seed));
-    try m(LogView, S.logview, S.options(LogView, steps, seed));
-    try m(DiffView, S.diffview, S.options(DiffView, steps, seed));
-    try m(Calendar, Calendar.init(date), S.options(Calendar, steps, seed));
-    try m(DatePicker, DatePicker.init(date), S.options(DatePicker, steps, seed));
-    try m(ColorPicker, ColorPicker{}, S.options(ColorPicker, steps, seed));
-    try m(Toast, Toast{ .gpa = gpa }, S.options(Toast, steps, seed));
-    try m(Image, Image{ .gpa = gpa }, S.options(Image, steps, seed));
-    try m(Shell, Shell{ .input = .{ .gpa = gpa } }, S.options(Shell, steps, seed));
+    try drive.run(Viewport, viewport, S.options(Viewport));
+    try drive.run(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown));
+    try drive.run(Pager, S.pager, S.options(Pager));
+    try drive.run(JsonView, S.jsonview, S.options(JsonView));
+    try drive.run(Chat, S.chat, S.options(Chat));
+    try drive.run(LogView, S.logview, S.options(LogView));
+    try drive.run(DiffView, S.diffview, S.options(DiffView));
+    try drive.run(Calendar, Calendar.init(date), S.options(Calendar));
+    try drive.run(DatePicker, DatePicker.init(date), S.options(DatePicker));
+    try drive.run(ColorPicker, ColorPicker{}, S.options(ColorPicker));
+    try drive.run(Toast, S.toast, S.options(Toast));
+    try drive.run(Image, Image{ .gpa = gpa, .alt = S.fruits[2] }, S.options(Image));
+    try drive.run(Shell, Shell{ .input = .{ .gpa = gpa }, .choices = &S.fruits }, S.options(Shell));
     var fields = [_]Form.Field{
-        .{ .label = "Name", .kind = .{ .input = .{ .gpa = gpa } }, .required = true },
+        .{ .label = S.fruits[1], .kind = .{ .input = .{ .gpa = gpa } }, .required = true },
         .{ .label = "About", .kind = .{ .text = .{ .gpa = gpa } } },
-        .{ .label = "Sure", .kind = .{ .confirm = .{} } },
+        .{ .label = S.fruits[2], .kind = .{ .confirm = .{} } },
     };
     defer for (&fields) |*field| field.deinit();
-    try m(Form, Form{ .fields = &fields }, S.options(Form, steps, seed));
+    try drive.run(Form, Form{ .fields = &fields }, S.options(Form));
+    inline for (comptime std.enums.values(Part)) |part| {
+        const Host = Hosted(part, words);
+        var options = S.options(Host);
+        // A chart is as wide as its labels and its legend at least.
+        options.fit = part != .chart;
+        try drive.run(Host, Host{}, options);
+    }
+    try drive.run(Settings, S.settings, S.options(Settings));
+    try drive.run(S.Palette, S.actions, S.options(S.Palette));
+    const Help = help.Help(S.Action);
+    try drive.run(Help, Help{ .keymap = S.keymap, .full = true }, S.options(Help));
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for (S.fruits) |name| {
+        // Not every system takes every name.
+        tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "" }) catch {};
+    }
+    S.directory = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(S.directory);
+    try drive.run(Files, S.files, S.options(Files));
     const Hinted = Hints.Wrap(List);
-    try m(Hinted, Hinted{
+    try drive.run(Hinted, Hinted{
         .model = .{ .items = &S.fruits },
         .hints = .{ .gpa = gpa },
-    }, S.options(Hinted, steps, seed));
+    }, S.options(Hinted));
     const Inspected = DevTools.Wrap(List);
-    try m(Inspected, Inspected{
+    try drive.run(Inspected, Inspected{
         .model = .{ .items = &S.fruits },
         .tools = .{ .gpa = gpa },
-    }, S.options(Inspected, steps, seed));
+    }, S.options(Inspected));
 }
 
 test "the components survive a monkey at the keyboard and the mouse" {
     try monkeyComponents(150, 1);
+}
+
+test "no component breaks at an odd size" {
+    try oddComponents(20, 1);
 }
 
 /// Presses ctrl+v and answers the terminal's clipboard query with "a\nb".
