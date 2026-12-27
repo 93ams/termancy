@@ -9,7 +9,7 @@
 //!
 //! And `Client`, for gRPC: std's, but it agrees on HTTP/2 (ALPN, RFC 7301), lasts through
 //! changes of keys, follows messages cut into any records, and shows a certificate to a server that asks for one. Only what names
-//! `https` or `sys.grpc.tls` has any of it in its program.
+//! `https` or `sys.grpc.tls` has the protocol in its program.
 
 const std = @import("std");
 const builtin = @import("builtin");

@@ -1,5 +1,5 @@
 //! How the HTTP servers of `sys` speak TLS: made by `sys.tls.https`. Behind a table, so that a
-//! program whose servers do not speak it has none of it.
+//! program whose servers do not speak it does not have the protocol in it.
 
 const std = @import("std");
 const Identity = @import("Identity.zig");

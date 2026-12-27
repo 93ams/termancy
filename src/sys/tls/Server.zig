@@ -90,22 +90,7 @@ pub const InitError = Error || error{ ReadFailed, WriteFailed, InvalidKey };
 /// Shakes hands. What `input` and `output` are must be given up on by the caller, if it takes
 /// too long.
 pub fn init(input: *Reader, output: *Writer, options: Options) InitError!Server {
-    std.debug.assert(input.buffer.len >= min_input and output.buffer.len >= min_output);
-    var s: Server = .{
-        .input = input,
-        .output = output,
-        .reader = .{
-            .buffer = options.read_buffer,
-            .vtable = &.{ .stream = stream },
-            .seek = 0,
-            .end = 0,
-        },
-        .writer = .{
-            .buffer = options.write_buffer,
-            .vtable = &.{ .drain = drain, .flush = flush },
-        },
-        .read_keys = undefined,
-    };
+    var s: Server = .over(input, output, options.read_buffer, options.write_buffer);
     s.shake(options) catch |err| {
         const what: tls.Alert.Description = switch (err) {
             error.NotTls, error.TlsAlert, error.TlsConnectionTruncated => return err,
@@ -126,6 +111,26 @@ pub fn init(input: *Reader, output: *Writer, options: Options) InitError!Server 
         return err;
     };
     return s;
+}
+
+/// Before the handshake, without keys: for `init`, and for tests.
+pub fn over(input: *Reader, output: *Writer, read_buffer: []u8, write_buffer: []u8) Server {
+    std.debug.assert(input.buffer.len >= min_input and output.buffer.len >= min_output);
+    return .{
+        .input = input,
+        .output = output,
+        .reader = .{
+            .buffer = read_buffer,
+            .vtable = &.{ .stream = stream },
+            .seek = 0,
+            .end = 0,
+        },
+        .writer = .{
+            .buffer = write_buffer,
+            .vtable = &.{ .drain = drain, .flush = flush },
+        },
+        .read_keys = undefined,
+    };
 }
 
 /// Says that nothing more comes, which tells the client that nothing is missing.
@@ -515,6 +520,8 @@ fn stream(r: *Reader, w: *Writer, limit: Io.Limit) Reader.StreamError!usize {
     const s: *Server = @alignCast(@fieldParentPtr("reader", r));
     while (s.pending.len == 0) {
         if (s.is_closed) return error.EndOfStream;
+        // What was wrong stays wrong.
+        if (s.read_err != null) return error.ReadFailed;
         s.advance() catch |err| switch (err) {
             error.ReadFailed => |e| return e,
             else => |e| {

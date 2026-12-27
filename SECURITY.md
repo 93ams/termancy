@@ -31,7 +31,8 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
 - **Cryptography.** Every primitive (SHA-2, HMAC, HKDF, Ed25519, ECDSA, RSA verification,
   X25519, ML-KEM, AES, ChaCha20, Poly1305, bcrypt-pbkdf) is Zig's standard library's. This
   repository only composes them, as the protocols specify: SSH's packet protection
-  (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files, and TLS 1.3's server side: its handshake and records.
+  (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files, and TLS 1.3's server side: its handshake and records. RSA
+  signatures, for SSH and TLS, are padded here and computed with std's constant-time arithmetic.
 - **`serve` runs a command for whoever connects.** Over SSH, only keys in
   `--authorized-keys` get in; with `--web`, only holders of the printed token. `--anyone`
   turns both off: it is for demos on trusted networks. With `--web --anyone` off the

@@ -167,6 +167,29 @@ test "a client that trusts neither the name nor the authority" {
     try testing.expect(std.meta.isError(serving.await(io)));
 }
 
+test "after a record that was changed on the way, nothing more is read" {
+    var in_buffer: [Server.min_input]u8 = undefined;
+    var keys: record.Keys = .init(.aes_128_gcm_sha256, @splat(7));
+    var bytes: [200]u8 = undefined;
+    @memcpy(bytes[5..][0..3], "bad");
+    const first = keys.seal(&bytes, 3, .application_data);
+    bytes[6] ^= 1;
+    keys.seq = 0;
+    @memcpy(bytes[first + 5 ..][0..4], "good");
+    const second = keys.seal(bytes[first..], 4, .application_data);
+    var fixed: Io.Reader = .fixed(bytes[0 .. first + second]);
+    var limited = fixed.limited(.unlimited, &in_buffer);
+    var out: [Server.min_output]u8 = undefined;
+    var writer: Io.Writer = .fixed(&out);
+    var read_buffer: [16]u8 = undefined;
+    var server = Server.over(&limited.interface, &writer, &read_buffer, &.{});
+    server.read_keys = .init(.aes_128_gcm_sha256, @splat(7));
+    for (0..2) |_| {
+        try testing.expectError(error.ReadFailed, server.reader.takeByte());
+        try testing.expectEqual(error.TlsBadRecordMac, server.read_err.?);
+    }
+}
+
 test "records of every suite, and what was changed on the way" {
     inline for (comptime std.enums.values(record.Suite)) |suite| {
         var sender: record.Keys = .init(suite, @splat(7));
@@ -366,6 +389,13 @@ test "the client's certificate, for OpenSSL" {
         break :port listener.socket.address.getPort();
     };
     var text: [8]u8 = undefined;
+    // LibreSSL, as macOS has it, does not take all of what follows.
+    const version = std.process.run(testing.allocator, io, .{
+        .argv = &.{ "openssl", "version" },
+    }) catch return error.SkipZigTest;
+    defer testing.allocator.free(version.stdout);
+    defer testing.allocator.free(version.stderr);
+    if (!std.mem.startsWith(u8, version.stdout, "OpenSSL 3")) return error.SkipZigTest;
     // -Verify: no client gets in without one from `ca`.
     var child = std.process.spawn(io, .{
         .argv = &.{

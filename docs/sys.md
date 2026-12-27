@@ -152,7 +152,9 @@ For a machine of your own, [mkcert](https://github.com/FiloSottile/mkcert) makes
 that its browsers trust. A renewed one is served after a restart. Every client of the last years
 speaks TLS 1.3; older ones are refused. Not there: TLS 1.2, resuming sessions, HTTP/2, asking a
 client for a certificate, and getting certificates (ACME): for those, a reverse proxy is the
-place. A program that does not name `tls.https` has no byte of it.
+place. It adds about 150 KB to a program that names `tls.https` (`ReleaseSmall`, x86-64 Linux),
+and 1 KB to a server that does not. An RSA key takes some 30 ms of a processor for each
+connection, and one of P-256 less than 1.
 
 ## Web APIs
 
@@ -230,7 +232,7 @@ const answer = client.unary(ctx.arena, .{ .path = "/shop.v1.Shop/GetItem" }, mes
 
 Not there: server reflection, load balancing and service configuration, and gRPC-Web. An app
 that names none of these has no byte of them; one that calls a method has about 100 KB of
-gRPC, 85 KB of `protobuf`, and 270 KB of TLS (`ReleaseSmall`, x86-64 Linux).
+gRPC, 85 KB of `protobuf`, and 300 KB of TLS (`ReleaseSmall`, x86-64 Linux).
 
 ## MCP
 
