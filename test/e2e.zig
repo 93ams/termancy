@@ -3027,8 +3027,8 @@ fn addProjectChain(
 }
 
 /// A chain's directory, emptied by `test/fresh_dir.zig` before the chain runs in it: the
-/// output directory of that run, whose input is termancy (add more to `run`), so the chain runs
-/// again, in a new directory, only when one of them changes.
+/// output directory of that run, whose inputs are termancy and where the checkout is (add more
+/// to `run`), so the chain runs again, in a new directory, only when one of them changes.
 pub fn chainDir(
     b: *std.Build,
     exe: *std.Build.Step.Compile,
@@ -3043,6 +3043,10 @@ pub fn chainDir(
     run.setName(name);
     run.addFileInput(exe.getEmittedBin());
     const dir = run.addOutputFileArg(basename).dirname();
+    // Another checkout with the same cache gets another directory: from elsewhere, the path to
+    // each is its own.
+    run.setCwd(exe.getEmittedBin().dirname());
+    run.addDirectoryArg(b.path("."));
     return .{ .step = &run.step, .dir = dir, .run = run };
 }
 
