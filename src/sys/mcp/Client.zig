@@ -71,6 +71,10 @@ state: std.heap.ArenaAllocator,
 last_id: std.atomic.Value(u64) = .init(0),
 /// Held while a session is opened in place of one that was lost.
 renewing: Io.Mutex = .init,
+/// `listen`, with what holds `renewing`.
+listening: ?Io.Future(void) = null,
+/// It can be told something now, or never.
+is_heard: Io.Event = .unset,
 /// Guards what follows, and `link.http.last_used`.
 mutex: Io.Mutex = .init,
 session: Session = .{},
@@ -347,6 +351,7 @@ pub fn close(c: *Client) void {
     const io = c.io;
     var canceled = false;
     defer if (canceled) io.recancel();
+    if (c.listening) |*future| future.cancel(io);
     switch (c.link) {
         .child => |child| {
             if (child.tree.child.stdin) |in| in.close(c.io);
@@ -917,6 +922,13 @@ fn initialize(c: *Client, late: ?u64, failure: *?Failure) anyerror!void {
     failure.* = null;
     try c.notify("notifications/initialized", struct {}{}, w.session, w.token);
     c.use(w.session);
+    if (c.link != .http or c.options.handler == null) return;
+    if (c.listening) |*future| future.cancel(c.io);
+    c.is_heard = .unset;
+    c.listening = try c.io.concurrent(listen, .{ c, w.session });
+    // What a server asks before that is lost. One may not answer until it has something to ask.
+    const limit: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } };
+    c.is_heard.waitTimeout(c.io, limit) catch |err| if (err == error.Canceled) return err;
 }
 
 /// The result of `method`.
@@ -1652,6 +1664,55 @@ fn overHttp(
 }
 
 const max_resumes = 5;
+
+/// Before 2026-07-28, a server may ask by a stream of its own, and not that of the call which
+/// makes it ask. Answers what comes there, until the server ends it for good.
+fn listen(c: *Client, session: Session) void {
+    defer c.is_heard.set(c.io);
+    var parser: sse.Parser = .init(c.gpa, .{ .max_size = c.options.max_message });
+    defer parser.deinit();
+    var in_vain: u8 = 0;
+    while (in_vain <= max_resumes) : (in_vain += 1) {
+        const began: Io.Timestamp = .now(c.io, .awake);
+        c.listenOnce(session, &parser) catch |err| switch (err) {
+            error.Closed, error.RequestFailed => {},
+            // It has none, or not for this client.
+            else => return,
+        };
+        // Whoever is between may well end a stream on which nothing comes.
+        if (began.durationTo(.now(c.io, .awake)).toSeconds() >= 10) in_vain = 0;
+        const wait = parser.retry orelse Io.Duration.fromSeconds(1);
+        c.io.sleep(.{
+            .nanoseconds = @max(wait.nanoseconds, 100 * std.time.ns_per_ms),
+        }, .awake) catch return;
+        parser.reconnected();
+    }
+}
+
+fn listenOnce(c: *Client, session: Session, parser: *sse.Parser) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var apart: std.heap.ArenaAllocator = .init(c.gpa);
+    defer apart.deinit();
+    var failure: ?Failure = null;
+    var w: Waiting = .{ .session = session, .timeout = null, .failure = &failure };
+    if (c.options.auth) |auth| w.token = try auth.token(auth.context, arena);
+    const common = try commonHeaders(arena, session);
+    const last: Header = .{ .name = "last-event-id", .value = parser.lastId() };
+    const stream = try c.openHttp(arena, .{
+        .method = .GET,
+        .headers = if (last.value.len == 0) common else try std.mem.concat(arena, Header, &.{
+            common, &.{last},
+        }),
+        .token = w.token,
+    }, null);
+    defer stream.close();
+    if (!isEvents(stream)) return error.InvalidResponse;
+    c.is_heard.set(c.io);
+    // No answer is one to it: there is no request with the ID 0.
+    _ = try c.readEvents(arena, &apart, stream, parser, &w);
+}
 
 fn isEvents(stream: *const HttpClient.Stream) bool {
     const kind = stream.head.header("content-type") orelse return false;
@@ -2547,7 +2608,39 @@ test "what a server asks on the way is answered by the app" {
         try testing.expectError(error.InputRequired, c.call(arena, "t", .{}, .{}));
         try f.expectSeen(5, "clientCapabilities\":{\"elicitation\":{},\"roots\":{}}");
     }
-    // Before 2026-07-28, as requests of the server's.
+    // Before 2026-07-28, as requests of the server's; over HTTP by a stream of its own.
+    {
+        const accepted: TestServer.Scripted = .{ .status = 202, .headers = "" };
+        var g: HttpFixture = undefined;
+        const other = try g.start(&.{
+            .{ .status = 400, .headers = "" },
+            .{
+                .headers = "content-type: application/json\r\nmcp-session-id: one\r\n",
+                .body = "{\"id\":2,\"result\":{\"protocolVersion\":\"2025-11-25\"}}",
+            },
+            accepted,
+            .{ .headers = test_events, .body = "id: x\nretry: 1\ndata: {\"id\":\"q\"," ++
+                "\"method\":\"elicitation/create\",\"params\":{\"message\":\"Which?\"}}\n\n" },
+            accepted,
+            // It broke off, and goes on.
+            .{ .headers = test_events, .apart = true },
+            .{ .body = "{\"id\":3,\"result\":{}}" },
+            accepted,
+        });
+        defer g.stop();
+        g.server.stays = true;
+        {
+            const c = try connect(testing.allocator, other, .{ .handler = blue });
+            defer c.close();
+            while (@atomicLoad(usize, &g.server.n, .acquire) < 6)
+                try testing.io.sleep(.fromMilliseconds(5), .awake);
+            _ = try c.call(arena, "t", .{}, .{});
+        }
+        try g.expectSeen(1, "{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"result\":{\"action\":\"accept\"");
+        try g.expectSeen(2, "GET /mcp?a=b HTTP/1.1\r\n");
+        try g.expectSeen(1, "last-event-id: x\r\n");
+        try g.expectSeen(1, "DELETE ");
+    }
     const c = try startScript(
         \\say() { printf '%s\n' "$1"; }
         \\read -r line; say '{"id":1,"error":{}}'

@@ -337,7 +337,10 @@ pub fn Login(comptime Store: type, comptime Ui: type) type {
                 l.failure = base.failure;
                 return err;
             };
-            const old = l.load(arena) catch null;
+            // One that logs in again to the same place has written over its tokens.
+            const before_it = l.load(arena) catch null;
+            const old = if (before_it) |o| if (std.mem.eql(u8, o.issuer, kept.issuer) and
+                std.mem.eql(u8, o.id, kept.id)) null else o else null;
             l.save(arena, kept) catch |err| {
                 _ = base.logout() catch {};
                 return err;
@@ -1282,6 +1285,9 @@ test "login, logout, and the ways to be known" {
     try l.login();
     try w.expectForm("client_id=https%3A%2F%2Fapp.example%2Fclient.json");
     try w.expectLog(&.{ .{ 0, "POST /register" }, .{ 1, "POST /revoke" } });
+    // Once more to the same place: the new tokens are not taken for the old.
+    try l.login();
+    try w.expectLog(&.{.{ 0, "POST /revoke" }});
     l.client.id = "mine";
     l.client.secret = "s";
     try testing.expectError(error.NoIssuer, l.login());
@@ -1319,7 +1325,7 @@ test "login, logout, and the ways to be known" {
     defer other.deinit();
     w.brings = "";
     try other.login();
-    try f.expectSaid(6, w.origin[w.origin.len - 5 ..]);
+    try f.expectSaid(7, w.origin[w.origin.len - 5 ..]);
     other.url = "http://mcp.example/";
     try testing.expectError(error.InsecureUrl, other.login());
 }

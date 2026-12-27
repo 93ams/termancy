@@ -1,5 +1,5 @@
-//! The Model Context Protocol: a client of its servers and logins to them, and the transport over HTTP for the
-//! tools an app serves (`cli.mcp` has those).
+//! The Model Context Protocol: a client of its servers, logins to them, and the transport over
+//! HTTP for the tools an app serves (`cli.mcp` has those).
 
 const std = @import("std");
 
