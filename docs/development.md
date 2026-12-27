@@ -214,9 +214,11 @@ macOS, say too which version it is and whether it asked for a permission.
 
 ## Code in the documents
 
-Every Zig block of `README.md` and `docs/` (but `zig-issues.md`) is also in `test/docs/` or an example,
-where `zig build examples` compiles it; `test/docs/check.zig` fails when a document has a line that is
-not there. After changing a block, change both. An empty line and `...` stand for any lines.
+Every Zig block of `README.md` and `docs/` is also in `test/docs/` or an example, where `zig build
+examples` compiles it; `test/docs/check.zig` fails when a document has a line that is not there.
+After changing a block, change both. An empty line and `...` stand for any lines. Not compiled: the
+README's lines of a `build.zig` (only compared), the block in `termancy.md`, which goes into a
+generated project, and `zig-issues.md`.
 
 ## Continuous integration
 
