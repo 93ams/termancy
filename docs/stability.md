@@ -5,8 +5,9 @@ termancy follows [Semantic Versioning](https://semver.org). The version is the o
 
 ## What is covered
 
-**`cli`, `cfg`, and `field` are stable from 1.0.** Within a major version, a minor release only
-adds, and a patch release only fixes. These are the stable declarations:
+**`cli`, `cfg`, and `field` are stable from 1.0, and so is the settled part of `term`, `tui`, and
+`sys`.** Within a major version, a minor release only adds, and a patch release only fixes. These are
+the stable declarations:
 
 | `cli` | |
 |---|---|
@@ -31,16 +32,35 @@ adds, and a patch release only fixes. These are the stable declarations:
 | Types and paths | `Unwrap`, `isList`, `isGroup`, `isChoice`, `hasParse`, `fieldNames`, `fieldTypes`, `initDefaults`, `initVariant`, `isRequired`, `PathType`, `ptrAt`, `getAt` |
 | Names | `kebab`, `sameName`, `editDistance`, `suggest`, `join`, `max_name_len` |
 
+| `tui` | |
+|---|---|
+| A program | `run`, `runSession`, `RunOptions` and `Options` (their fields), `Program` (`init`, `deinit`, `run`), `Outcome`, `interrupted_status`, `Msg`, `Message`, `Cmd`, `Sink`, `Stack`, `Terminal`, `Size`, and what a model may declare, as [tui.md](tui.md) has it |
+| Looks and keys | `Style`, `Color`, `Theme`, `Messages`, `messages`, `Keymap`, `keymap`, `input` |
+| Tests | `testing.Driver` |
+
+| `term` | |
+|---|---|
+| Text | `Style`, `Color`, `width`, `layout` (but what is named below), `ansi.strip` |
+| Output | `live` (`Live`, `Bar`, `Steps`, `Item`), `markdown.render`, `highlight.write`, `Terminal`, `Size` |
+
+| `sys` | |
+|---|---|
+| System | `dirs`, `exe`, `env`, `signal`, `process.capture`, `files.join` and `Store`, `timezone` |
+| Security | `secure` (but `scrubbed`), `sandbox`, `oauth` |
+| Observability | `log` |
+| Distribution | `Version`, `update` |
+
 **Machine output is stable too:** what `termancy` prints with `-o json` and the other formats
 in [machine-output.md](machine-output.md), its exit statuses, and the completion protocol
 (`__complete2`). A change to any of them is a breaking change.
 
 ## What is not covered
 
-- **`term`, `tui`, and `sys`** carry the same version number, but its promise does not cover
-  them yet, not even after 1.0: they still change shape as the components and the
-  operating-system support grow. A minor release may break them, and lists how in the
-  CHANGELOG under **Breaking**; a patch release does not. New there, and so the likeliest to
+- **The rest of `term`, `tui`, and `sys`** carries the same version number, but its promise does not
+  cover it yet, not even after 1.0: it still changes shape as the components, the protocols, and the
+  operating-system support grow. That is all of SSH, HTTP, gRPC, TLS, MCP, and security keys. A minor
+  release may break it, and lists how in the CHANGELOG under **Breaking**; a patch release does not.
+  A type that a stable declaration takes or returns is stable with it. New there, and so the likeliest to
   change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
   `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`, `sys.listen`,
   `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
