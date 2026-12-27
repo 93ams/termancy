@@ -1,8 +1,8 @@
 # Zig issues found while building termancy
 
-Eleven problems in Zig 0.17.0's standard library: six met while making termancy run on
-Windows, one (issue 7) found by fuzzing, and four (issues 8 to 11) in `std.http.Client`, on
-every platform. They are kept to say why termancy works around them, and when a workaround can go.
+Thirteen problems in Zig 0.17.0's standard library: seven met while making termancy run on
+Windows (issues 1 to 6, and 13), two found by fuzzing (7 and 12), and four (8 to 11) in
+`std.http.Client`, on every platform. They are kept to say why termancy works around them, and when a workaround can go.
 
 **Do not file these with Zig, as they are or reworded.** They were found and written with an AI
 assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither on its
@@ -10,7 +10,7 @@ assistant, and Zig's [rules](https://ziglang.org/code-of-conduct/) allow neither
 part of issue 8.
 
 All of them were reproduced on 2026-10-17 (issue 6 on 2026-10-18, issues 7 to
-10 on 2026-12-25 and issue 11 on 2026-12-26, on Linux) with:
+10 on 2026-12-25 and issues 11 and 12 on 2026-12-26, on Linux, and issue 13 on 2026-12-27) with:
 
 - Zig 0.17.0 (release), `x86_64-windows`, Debug
 - Windows 11 Pro 25H2 (build 26200)
@@ -32,6 +32,8 @@ to `lib/std/Io/Threaded.zig` in the 0.17.0 release.
 | 9 | `std.http.Client` panics when redirected from http to https | not reported | panic in safe modes; illegal behaviour in `ReleaseFast` |
 | 10 | `std.http.Client` never sends `privileged_headers` | already open: [#37024](https://codeberg.org/ziglang/zig/issues/37024) | requests without their credentials |
 | 11 | `std.http.Client` waits for the body of a 204 or 304, which has none | not searched for | hang until the server closes the connection |
+| 12 | `std.http` panics on a head that ends in `\r\n\n\r\n` | not searched for | panic in safe modes; illegal behaviour in `ReleaseFast` |
+| 13 | `process.spawn` with `.stdout = .{ .file = f }` fails on Windows unless `f` is on a disk | not searched for | wrong error; nothing starts |
 
 Searched for duplicates on 2026-10-17 (issues 8 to 10 on 2026-12-25). Related but different:
 [#36190](https://codeberg.org/ziglang/zig/issues/36190) (another `awaitConcurrent`
@@ -704,3 +706,24 @@ Found by `zig build fuzz` (`requests to an MCP server`). To reproduce, send
 termancy refuses a head that does not end in `\r\n\r\n` before it iterates (`receiveHead` in
 `src/sys/web/Server.zig`; `src/sys/http/Client.zig`, `src/sys/distribution/download.zig`,
 `src/sys/observability/otlp.zig`, `src/cfg/http.zig`).
+
+## 13. `process.spawn` with `.stdout = .{ .file = f }` fails on Windows unless `f` is on a disk
+
+**Labels:** bug, lib/std, os-windows
+
+`processSpawnWindows` opens the file again, by an empty name relative to its handle
+(`OpenFile(&.{}, .{ .dir = file.handle, ... })`), to get a handle that the child inherits. A
+pipe or a console cannot be opened that way: spawning fails with `error.NoDevice` for a pipe.
+The same goes for `.stdin` and `.stderr`. `NtDuplicateObject` with `OBJ_INHERIT` would do for
+all of them.
+
+To reproduce, run a program that does this with its standard error a pipe:
+
+```zig
+var child = try std.process.spawn(io, .{
+    .argv = &.{ "cmd.exe", "/c", "echo hi" },
+    .stdout = .{ .file = .stderr() },
+});
+```
+
+termancy sets the standard output that `.inherit` passes on instead (`src/cmd/trace.zig`).

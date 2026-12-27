@@ -2,6 +2,7 @@
 //! come from a file, or from a program run with a receiver on the loopback beside it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const cli = @import("cli");
 const sys = @import("sys");
 const Store = @import("trace/Store.zig");
@@ -92,6 +93,28 @@ fn read(ctx: *cli.Context, path: []const u8) ![]u8 {
     };
 }
 
+/// Starts the command, its standard output going to standard error if `apart`.
+fn spawn(
+    io: Io,
+    argv: []const []const u8,
+    environ: *const std.process.Environ.Map,
+    apart: bool,
+) std.process.SpawnError!std.process.Child {
+    var options: std.process.SpawnOptions = .{ .argv = argv, .environ_map = environ };
+    if (!apart) return std.process.spawn(io, options);
+    if (builtin.os.tag != .windows) {
+        options.stdout = .{ .file = .stderr() };
+        return std.process.spawn(io, options);
+    }
+    // There `.file` takes files on a disk only (Zig 0.17.0, docs/zig-issues.md), and `.inherit`
+    // what this process has for standard output, which nothing else writes to meanwhile.
+    const own = std.os.windows.peb().ProcessParameters;
+    const stdout = own.hStdOutput;
+    own.hStdOutput = own.hStdError;
+    defer own.hStdOutput = stdout;
+    return std.process.spawn(io, options);
+}
+
 /// Runs the command with a receiver beside it that fills `store`; its exit status.
 fn record(ctx: *cli.Context, store: *Store) !u8 {
     const io = ctx.io;
@@ -106,12 +129,9 @@ fn record(ctx: *cli.Context, store: *Store) !u8 {
     // command, and what came until then is shown. A second one ends termancy.
     sys.signal.installWith(.{ .terminate = false });
     defer sys.signal.uninstall();
-    var child = std.process.spawn(io, .{
-        .argv = ctx.passthrough,
-        .environ_map = &environ,
-        // So that standard output has the spans alone.
-        .stdout = if (try Io.File.stdout().isTty(io)) .inherit else .{ .file = .stderr() },
-    }) catch |err| return spin.spawnFailed(ctx, ctx.passthrough[0], err);
+    // Unless a terminal shows both, standard output has the spans alone.
+    const apart = !try Io.File.stdout().isTty(io);
+    var child = spawn(io, ctx.passthrough, &environ, apart) catch |err| return spin.spawnFailed(ctx, ctx.passthrough[0], err);
     defer child.kill(io);
     const status = sys.process.exitStatus(try sys.process.waitFor(&child, io));
     try receiver.settle(io);
