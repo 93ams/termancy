@@ -121,7 +121,8 @@ const remote_spec: RemoteSpec = .{ .fields = .{
         "(default: ~/.ssh/id_rsa, id_ecdsa, id_ed25519, id_mldsa44_ed25519, id_ecdsa_sk, and " ++
         "id_ed25519_sk, after them)" },
     .port = .{ .help = "The server's port" },
-    .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts)" },
+    .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts, and the " ++
+        "machine's /etc/ssh/ssh_known_hosts or %ProgramData%\\ssh\\ssh_known_hosts)" },
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
         "changed key is still refused" },
     .config = .{ .help = "Read what this OpenSSH configuration (~/.ssh/config) says of the " ++
@@ -919,11 +920,21 @@ const Remote = struct {
     ) !*sys.ssh.Client {
         const agent = if (hop.identities_only) null else remote.agent;
         const host = hop.hostname;
-        const known_paths = if (flags.known_hosts) |path|
+        const own_paths: []const []const u8 = if (flags.known_hosts) |path|
             &.{path}
         else
             hop.known_hosts_files orelse
                 &.{try std.fs.path.join(ctx.arena, &.{ home, ".ssh", "known_hosts" })};
+        const global_paths: []const []const u8 = if (flags.known_hosts != null)
+            &.{}
+        else
+            hop.global_known_hosts_files orelse globals: {
+                const find = sys.ssh.known_hosts.globalPath;
+                const path = try find(ctx.arena, ctx.environ, builtin.os.tag);
+                break :globals if (path) |p| &.{p} else &.{};
+            };
+        const both = [_][]const []const u8{ own_paths, global_paths };
+        const known_paths = try std.mem.concat(ctx.arena, []const u8, &both);
         if (known_paths.len == 0)
             return ctx.fail("{s}: no known_hosts file to check its key with", .{host});
         const known_names = try std.mem.join(ctx.arena, " or ", known_paths);
@@ -980,8 +991,8 @@ const Remote = struct {
         var verifier: sys.ssh.known_hosts.Verifier = .{
             .gpa = ctx.gpa,
             .io = ctx.io,
-            .path = known_paths[0],
-            .more_paths = known_paths[1..],
+            .path = if (own_paths.len > 0) own_paths[0] else null,
+            .more_paths = known_paths[@min(own_paths.len, 1)..],
             .host = host,
             .port = hop.port,
             .hash = hop.hash_known_hosts,
@@ -1053,10 +1064,13 @@ const Remote = struct {
                     "{s}: the host's certificate is not accepted ({t}), and its key {s} is " ++
                         "not in {s}",
                     .{ host, problem, verifier.fingerprint, known_names },
+                ) else if (own_paths.len == 0) ctx.fail(
+                    "{s}: unknown host key {s}: not in {s}",
+                    .{ host, verifier.fingerprint, known_names },
                 ) else ctx.fail(
                     "{s}: unknown host key {s}; check it, then run again with --accept-new " ++
                         "to record it in {s}",
-                    .{ host, verifier.fingerprint, known_paths[0] },
+                    .{ host, verifier.fingerprint, own_paths[0] },
                 ),
                 .changed => ctx.fail(
                     "{s}: the host key changed (now {s}): someone may be in between. If the " ++
@@ -1086,7 +1100,7 @@ const Remote = struct {
         if (verifier.added) ctx.warn("added {s} ({s}) to {s}", .{
             host,
             verifier.fingerprint,
-            known_paths[0],
+            own_paths[0],
         });
         return new;
     }

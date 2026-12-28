@@ -14,6 +14,20 @@ const known_hosts = @This();
 const base64 = std.base64.standard;
 const HmacSha1 = std.crypto.auth.hmac.HmacSha1;
 
+/// The file for all of the machine's users, which `ssh` reads after the user's own:
+/// `/etc/ssh/ssh_known_hosts`, on Windows `%ProgramData%\ssh\ssh_known_hosts` (null without the
+/// variable). In `gpa`, for the caller to free.
+pub fn globalPath(
+    gpa: Allocator,
+    environ: *const std.process.Environ.Map,
+    os: std.Target.Os.Tag,
+) Allocator.Error!?[]u8 {
+    if (os != .windows) return try gpa.dupe(u8, "/etc/ssh/ssh_known_hosts");
+    const data = environ.get("ProgramData") orelse return null;
+    if (!std.fs.path.isAbsoluteWindows(data)) return null;
+    return try std.mem.concat(gpa, u8, &.{ data, "\\ssh\\ssh_known_hosts" });
+}
+
 pub const Match = enum {
     /// A line gives this key for the host.
     known,
@@ -274,9 +288,11 @@ test glob {
 pub const Verifier = struct {
     gpa: Allocator,
     io: Io,
-    /// The file (relative to the working directory, or absolute).
-    path: []const u8,
-    /// Files read besides it, as if they were one with it; new keys go into `path`.
+    /// The file (relative to the working directory, or absolute); null for none, so that no new
+    /// host can be recorded.
+    path: ?[]const u8,
+    /// Files read besides it, as if they were one with it, such as the machine's (`globalPath`).
+    /// They are never written.
     more_paths: []const []const u8 = &.{},
     host: []const u8,
     port: u16 = 22,
@@ -350,7 +366,7 @@ pub const Verifier = struct {
     pub fn read(v: *const Verifier) ![]u8 {
         var text: std.ArrayList(u8) = .empty;
         errdefer text.deinit(v.gpa);
-        try v.addFile(&text, v.path);
+        if (v.path) |path| try v.addFile(&text, path);
         for (v.more_paths) |path| try v.addFile(&text, path);
         return text.toOwnedSlice(v.gpa);
     }
@@ -366,6 +382,7 @@ pub const Verifier = struct {
     }
 
     fn append(v: *const Verifier, key: keys.PublicKey) !void {
+        const path = v.path orelse return error.NoFile;
         var buffer: [2400]u8 = undefined;
         var w: Io.Writer = .fixed(&buffer);
         w.writeByte('\n') catch unreachable;
@@ -381,8 +398,8 @@ pub const Verifier = struct {
             try w.writeByte('\n');
         } else try writeLine(&w, v.host, v.port, key);
         const cwd = Io.Dir.cwd();
-        if (std.fs.path.dirname(v.path)) |dir| try cwd.createDirPath(v.io, dir);
-        const file = try cwd.createFile(v.io, v.path, .{
+        if (std.fs.path.dirname(path)) |dir| try cwd.createDirPath(v.io, dir);
+        const file = try cwd.createFile(v.io, path, .{
             .read = true,
             .truncate = false,
             .lock = .exclusive, // or another that adds one at once writes over it
@@ -491,6 +508,95 @@ test "a new host recorded by a hash of its name" {
         try testing.expect(std.mem.indexOf(u8, text, "one.lan") == null);
         try testing.expectEqual(!hash, std.mem.indexOf(u8, text, "two.lan") != null);
     }
+}
+
+test globalPath {
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    for ([_]struct { ?[]const u8, std.Target.Os.Tag, ?[]const u8 }{
+        .{ null, .linux, "/etc/ssh/ssh_known_hosts" },
+        .{ null, .macos, "/etc/ssh/ssh_known_hosts" },
+        .{ null, .windows, null },
+        .{ "data", .windows, null },
+        .{ "C:\\ProgramData", .windows, "C:\\ProgramData\\ssh\\ssh_known_hosts" },
+    }) |case| {
+        if (case[0]) |data| try environ.put("ProgramData", data);
+        const path = try globalPath(testing.allocator, &environ, case[1]);
+        defer if (path) |p| testing.allocator.free(p);
+        if (case[2]) |want|
+            try testing.expectEqualStrings(want, path.?)
+        else
+            try testing.expectEqual(null, path);
+    }
+}
+
+test "the machine's file: read after the user's, never written" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    const own = try std.fs.path.join(arena, &.{ dir, "own" });
+    const global = try std.fs.path.join(arena, &.{ dir, "global" });
+    const blobs = [_][51]u8{
+        keys.KeyPair.fromSeed(@splat(1)).publicBlob(),
+        keys.KeyPair.fromSeed(@splat(2)).publicBlob(),
+    };
+    const good: keys.PublicKey = try .parse(&blobs[0]);
+    const other: keys.PublicKey = try .parse(&blobs[1]);
+    var line: Io.Writer.Allocating = .init(arena);
+    try writeLine(&line.writer, "h.lan", 22, good);
+    const good_line = line.written();
+    const revoked = try std.mem.concat(arena, u8, &.{ "@revoked ", good_line });
+    for ([_]struct { ?[]const u8, ?[]const u8, []const u8, Match }{
+        // The user's, the machine's, the host asked for, and what they say of `good`.
+        .{ "", good_line, "h.lan", .known },
+        .{ null, good_line, "h.lan", .known },
+        .{ good_line, null, "h.lan", .known },
+        .{ good_line, revoked, "h.lan", .revoked },
+        .{ revoked, good_line, "h.lan", .revoked },
+        .{ null, good_line, "new.lan", .unknown },
+    }) |case| {
+        const mine, const machines, const host, const want = case;
+        const cwd = tmp.dir;
+        cwd.deleteFile(testing.io, "own") catch {};
+        cwd.deleteFile(testing.io, "global") catch {};
+        if (mine) |text| try cwd.writeFile(testing.io, .{ .sub_path = "own", .data = text });
+        if (machines) |text| try cwd.writeFile(testing.io, .{ .sub_path = "global", .data = text });
+        var v: Verifier = .{
+            .gpa = testing.allocator,
+            .io = testing.io,
+            .path = if (mine == null) null else own,
+            .more_paths = &.{global},
+            .host = host,
+            .policy = .accept_new,
+        };
+        try testing.expectEqual(want == .known, Verifier.check(&v, good));
+        try testing.expectEqual(want, v.found);
+        try testing.expect(!v.added);
+        // Another key for a host the machine's file has is a changed one, not a new one.
+        if (want == .known) {
+            try testing.expect(!Verifier.check(&v, other));
+            try testing.expectEqual(.changed, v.found);
+        }
+        const kept = tmp.dir.readFileAlloc(testing.io, "global", arena, .unlimited) catch null;
+        if (machines) |text| try testing.expectEqualStrings(text, kept.?);
+        try testing.expectEqual(machines == null, kept == null);
+    }
+    // A new host goes into the user's.
+    var v: Verifier = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .path = own,
+        .more_paths = &.{global},
+        .host = "new.lan",
+        .policy = .accept_new,
+    };
+    try testing.expect(Verifier.check(&v, other));
+    try testing.expect(v.added);
+    const kept = try tmp.dir.readFileAlloc(testing.io, "global", arena, .unlimited);
+    try testing.expectEqualStrings(good_line, kept);
 }
 
 test algorithms {

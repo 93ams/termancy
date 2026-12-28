@@ -14,9 +14,9 @@
 //! Followed: `Host` patterns with `!`, `Match` (`all`, `host`, `originalhost`, `user`,
 //! `localuser`, `canonical`, each with `!`), `Include`, `HostName`, `User`, `Port`,
 //! `IdentityFile`, `CertificateFile`, `IdentitiesOnly`, `UserKnownHostsFile`,
-//! `StrictHostKeyChecking`, `ProxyJump`, and `ProxyCommand`; the first value given wins,
-//! except that every `IdentityFile` and `CertificateFile` counts. The tokens `%h %n %p %r
-//! %u %d %%` are expanded, and a leading `~/`.
+//! `GlobalKnownHostsFile`, `StrictHostKeyChecking`, `ProxyJump`, and `ProxyCommand`; the first
+//! value given wins, except that every `IdentityFile` and `CertificateFile` counts. The tokens
+//! `%h %n %p %r %u %d %%` are expanded, and a leading `~/`.
 //!
 //! What would send the connection another way and cannot be followed is
 //! `error.Unsupported`, with `Query.problem` saying what and where: `CanonicalizeHostname`,
@@ -82,6 +82,8 @@ pub const Host = struct {
     identities_only: bool,
     /// The `known_hosts` files; null when the file does not say, empty for `none`.
     known_hosts_files: ?[]const []const u8,
+    /// The machine's `known_hosts` files, as `known_hosts_files`.
+    global_known_hosts_files: ?[]const []const u8 = null,
     strict_host_key_checking: StrictHostKeyChecking,
     /// The hosts to go through, the first to connect to first. See `route`.
     jumps: []const Jump,
@@ -214,6 +216,7 @@ const Parser = struct {
     identities_only: ?bool = null,
     known_hosts_files: ?[]const []const u8 = null,
     known_hosts_at: Problem = .{},
+    global_known_hosts_files: ?[]const []const u8 = null,
     strict: ?StrictHostKeyChecking = null,
     proxy: ?Proxy = null,
     connect_timeout: ?u32 = null,
@@ -323,6 +326,7 @@ const Parser = struct {
             certificatefile,
             identitiesonly,
             userknownhostsfile,
+            globalknownhostsfile,
             stricthostkeychecking,
             proxyjump,
             proxycommand,
@@ -366,6 +370,12 @@ const Parser = struct {
                 if (p.known_hosts_files != null) return;
                 p.known_hosts_files = list;
                 p.known_hosts_at = p.here(spelled);
+            },
+            // As it is: neither tokens nor `~` mean anything here.
+            .globalknownhostsfile => {
+                const list = try p.words(spelled, rest);
+                if (p.global_known_hosts_files == null)
+                    p.global_known_hosts_files = if (isNone(list)) &.{} else list;
             },
             .stricthostkeychecking => {
                 const v = try p.word(spelled, rest);
@@ -654,8 +664,7 @@ const Parser = struct {
             const at = p.known_hosts_at;
             p.path = at.path;
             p.line = at.line;
-            const none = list.len == 1 and std.ascii.eqlIgnoreCase(list[0], "none");
-            const out = try p.arena.alloc([]const u8, if (none) 0 else list.len);
+            const out = try p.arena.alloc([]const u8, if (isNone(list)) 0 else list.len);
             for (out, list[0..out.len]) |*to, from|
                 to.* = try p.expand(at.option, try p.tilde(at.option, from), tokens);
             known = out;
@@ -681,6 +690,7 @@ const Parser = struct {
             .certificate_files = certificates,
             .identities_only = p.identities_only orelse false,
             .known_hosts_files = known,
+            .global_known_hosts_files = p.global_known_hosts_files,
             .strict_host_key_checking = p.strict orelse .ask,
             .jumps = hops,
             .proxy_command = command,
@@ -692,6 +702,10 @@ const Parser = struct {
         };
     }
 };
+
+fn isNone(list: []const []const u8) bool {
+    return list.len == 1 and std.ascii.eqlIgnoreCase(list[0], "none");
+}
 
 /// Whether a shell takes `name` for a word, and a program for no option; see
 /// `error.UnsafeName`.
@@ -1195,6 +1209,8 @@ test "the same as ssh -G, where ssh is installed" {
         "ConnectTimeout none\nHashKnownHosts no\nConnectTimeout 5\n",
         "ConnectTimeout soon\n",
         "HashKnownHosts maybe\n",
+        "GlobalKnownHostsFile ~/a /b%h\nGlobalKnownHostsFile /c\nUserKnownHostsFile none\n",
+        "GlobalKnownHostsFile none\nGlobalKnownHostsFile /c\n",
     };
     for (configs, 0..) |template, i| {
         const text = try std.mem.replaceOwned(u8, arena, template, "@", dir);
@@ -1238,6 +1254,7 @@ test "the same as ssh -G, where ssh is installed" {
                     identitiesonly,
                     stricthostkeychecking,
                     userknownhostsfile,
+                    globalknownhostsfile,
                     proxyjump,
                     connecttimeout,
                     hashknownhosts,
@@ -1273,8 +1290,16 @@ test "the same as ssh -G, where ssh is installed" {
                         std.mem.eql(u8, value, "yes"),
                         h.hash_known_hosts,
                     ),
-                    .userknownhostsfile => if (h.known_hosts_files) |list|
-                        try testing.expectEqualStrings(value, try std.mem.join(arena, " ", list)),
+                    .userknownhostsfile, .globalknownhostsfile => |which| {
+                        const got = if (which == .userknownhostsfile)
+                            h.known_hosts_files
+                        else
+                            h.global_known_hosts_files;
+                        const list = got orelse continue;
+                        const joined = try std.mem.join(arena, " ", list);
+                        const want = if (list.len == 0) "none" else joined;
+                        try testing.expectEqualStrings(value, want);
+                    },
                     .proxyjump => {
                         saw_jump = true;
                         var n: usize = 0;

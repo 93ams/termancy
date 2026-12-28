@@ -61,7 +61,8 @@ const setup = setupServing(
 const stubborn = setupServing(
     \\ -v -- sh -c 'trap "" HUP TERM; exec sleep 30'
 ) ++
-    \\"$termancy" ssh run -i client --accept-new -p $port alice@127.0.0.1 -- x >/dev/null 2>&1 &
+    \\"$termancy" ssh run -i client --accept-new --known-hosts known -p $port \
+    \\    alice@127.0.0.1 -- x >/dev/null 2>&1 &
     \\client=$!
     \\i=0
     \\until grep -q "connected from" serve.log; do
@@ -82,7 +83,8 @@ const stubborn = setupServing(
 const stopped = setupServing(
     \\ -- sh -c 'sleep 300 & echo $! >child; echo $$ >parent; wait'
 ) ++
-    \\"$termancy" ssh run -i client --accept-new -p $port alice@127.0.0.1 -- x >/dev/null 2>&1 &
+    \\"$termancy" ssh run -i client --accept-new --known-hosts known -p $port \
+    \\    alice@127.0.0.1 -- x >/dev/null 2>&1 &
     \\client=$!
     \\i=0
     \\until [ -s parent ]; do
@@ -154,7 +156,9 @@ const rekeying = setupServing(" -- cat") ++
 ;
 
 const ours = setup ++
-    \\run() { "$termancy" ssh run -p $port "$@"; }
+    \\# Not the machine's own file.
+    \\echo 'GlobalKnownHostsFile global' >config
+    \\run() { "$termancy" ssh run -F config -p $port "$@"; }
     \\run -i client alice@127.0.0.1 -- hello 2>/dev/null
     \\echo "unknown $?"
     \\run -i client --accept-new alice@127.0.0.1 -- hello there 2>err.log
@@ -165,14 +169,25 @@ const ours = setup ++
     \\run -i host mallory@127.0.0.1 -- hello 2>/dev/null
     \\echo "stranger $?"
     \\"$termancy" ssh keygen -f other -C other >/dev/null 2>&1 || exit 94
+    \\mv .ssh/known_hosts kept
     \\printf '[127.0.0.1]:%s %s\n' $port "$(cut -d' ' -f1,2 other.pub)" >.ssh/known_hosts
     \\run -i client --accept-new alice@127.0.0.1 -- hello 2>/dev/null
     \\echo "changed $?"
+    \\mv kept global && rm .ssh/known_hosts
+    \\run -i client alice@127.0.0.1 -- global 2>/dev/null
+    \\echo "status $?"
+    \\# A new host, and nowhere to record it: neither trusted nor put into the machine's file.
+    \\echo 'UserKnownHostsFile none' >>config
+    \\: >global
+    \\run -i client --accept-new alice@127.0.0.1 -- nowhere 2>/dev/null
+    \\echo "nowhere $?"
+    \\[ -e .ssh/known_hosts ] || [ -s global ] || echo "nothing recorded"
 ;
 
 /// Files sent and fetched, the host as an OpenSSH configuration names it.
 const copies = setupServing(" --sftp .") ++
-    \\printf 'Host box\n HostName 127.0.0.1\n Port %s\n User alice\n' $port >config
+    \\echo 'GlobalKnownHostsFile none' >config
+    \\printf 'Host box\n HostName 127.0.0.1\n Port %s\n User alice\n' $port >>config
     \\printf ' IdentityFile ~/client\n UserKnownHostsFile %s/known\n' "$dir" >>config
     \\printf ' StrictHostKeyChecking accept-new\n Tunnel yes\n' >>config
     \\echo 'echo "$1" >ran; read x; exit 0' >proxy
@@ -182,7 +197,7 @@ const copies = setupServing(" --sftp .") ++
     \\mkdir there back
     \\"$termancy" ssh put -F config sent box:there/ 2>err.log
     \\echo "put $?"
-    \\grep -q "config:8: Tunnel: not followed" err.log && echo "warned"
+    \\grep -q "config:9: Tunnel: not followed" err.log && echo "warned"
     \\"$termancy" ssh get -q -F config box:there/sent back
     \\echo "get $?"
     \\cmp sent back/sent && cmp sent there/sent && ls there
@@ -333,12 +348,16 @@ pub fn addCases(
         \\status 7
         \\stranger 1
         \\changed 1
+        \\hi alice: global
+        \\status 7
+        \\nowhere 1
+        \\nothing recorded
         \\
     );
     step.dependOn(&client.step);
 
     const copying = shell(b, exe, sh, "e2e: termancy ssh put and get, with an ssh_config", copies);
-    const unsafe = "termancy: config:13: ProxyCommand: the host or user name has characters a " ++
+    const unsafe = "termancy: config:14: ProxyCommand: the host or user name has characters a " ++
         "shell could take for a command\n";
     copying.expectStdOutEqual("put 0\nwarned\nget 0\nsent\n" ++
         "known from the second file 0\n" ++
@@ -565,7 +584,8 @@ fn withCode(init: std.process.Init, out: *Io.Writer) !void {
     const private: sys.files.WriteOptions = .{ .permissions = sys.files.private_file };
     try sys.files.create(io, dir, "key", text.written(), private);
     const script = "#!/bin/sh\ncase $1 in\n" ++
-        "*First*) printf '%s\\n' 'one\\ \"$1\"' ;;\n*Second*) echo ;;\n*) echo \"$THIRD\" ;;\nesac\n";
+        "*First*) printf '%s\\n' 'one\\ \"$1\"' ;;\n*Second*) echo ;;\n" ++
+        "*) echo \"$THIRD\" ;;\nesac\n";
     const program: sys.files.WriteOptions = .{ .permissions = sys.files.private_dir };
     try sys.files.create(io, dir, "askpass", script, program);
 
