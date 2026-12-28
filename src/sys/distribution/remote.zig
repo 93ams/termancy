@@ -409,12 +409,15 @@ test "a 304 nobody asked for is a failure, and so is a server that says nothing"
     var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
     defer client.deinit();
     var buffer: [64]u8 = undefined;
+    var mute_buffer: [64]u8 = undefined;
     const url = try std.fmt.bufPrint(&buffer, "http://{f}/", .{listener.socket.address});
-    // Nobody accepts: the system does, and then nothing comes.
+    // Nobody accepts: the system does, and then nothing comes. A listener of its own, as on a
+    // busy machine the time may be up before there is a connection to take off it.
+    var mute = try address.listen(io, .{});
+    defer mute.deinit(io);
+    const mute_url = try std.fmt.bufPrint(&mute_buffer, "http://{f}/", .{mute.socket.address});
     var silent: HttpFetcher = .{ .client = &client, .timeout = .fromMilliseconds(50) };
-    try testing.expectError(error.FetchFailed, silent.fetch(testing.allocator, url, null, 100));
-    const left = try listener.accept(io);
-    left.close(io);
+    try testing.expectError(error.FetchFailed, silent.fetch(testing.allocator, mute_url, null, 100));
     var gave_up: std.atomic.Value(bool) = .init(false);
     var serving = try io.concurrent(answerNotModified, .{ io, &listener, &gave_up });
     defer serving.cancel(io) catch {};
