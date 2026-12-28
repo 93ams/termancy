@@ -33,7 +33,6 @@ Size: **S** is about a day, **M** a few days, **L** a week or more.
 | **An independent audit** | L | Of the SSH protocol, the TLS server, the browser terminal, and the update chain; [SECURITY.md](SECURITY.md) says nobody outside has done one. |
 | **CTAP2 on a real key** | S | The protocol layers, ClientPIN included, are tested against a simulated authenticator (and AES-CBC against NIST's vectors); no hardware key has been through `Hidraw` yet, and macOS's `IoHid` has never run but against fakes of the frameworks. What to try: [docs/development.md](docs/development.md#trying-a-security-key). |
 | **More of SSH** | S | A real security key has not been tried, on Windows (through `webauthn.dll`) least of all: only fakes. Of several plugged in, one for a `verify-required` key is not found, since such a key hides until the PIN is given: `ssh` has the user touch the right one. `termancy serve` has no `sk-` host key. P-521 waits for Zig's standard library, which has no such curve: we maintain no cryptography. |
-| **Rarer JPEGs** | S | `term.image` reads baseline, progressive, 12-bit, arithmetic-coded, and lossless JPEGs. Not read: hierarchical ones, a height left to a DNL marker, and lossless ones coded arithmetically or with subsampled colors, which libjpeg-turbo does not write, so there is nothing to check them against. |
 
 ## Left out
 
@@ -44,6 +43,8 @@ Not worth what they would cost here:
 - Exporting OpenAPI (the JSON command tree serves tools), sweeps over many runs, a policy engine,
   a registry of remote feature flags, and completion for elvish.
 - Applications rather than libraries, such as Charm's crush, mods, soft-serve, and pop.
+- Hierarchical JPEGs of other than 8 or 12 bits, or with colors in frames of their own: the ISO
+  reference software writes none that it reads back, so there is nothing to check them against.
 - HTTP/3, TLS 1.2 in the server, getting certificates from an authority (ACME), and load balancing
   for gRPC: a reverse proxy has them.
 
