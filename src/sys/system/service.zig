@@ -373,11 +373,12 @@ fn writeTask(service: Service, target: Target, w: *Io.Writer) Io.Writer.Error!vo
         \\  <Actions Context="Author">
         \\    <Exec>
         \\      <Command>cmd.exe</Command>
-        \\      <Arguments>/d /c "
+        \\      <Arguments>/d /s /c ""
     );
+    // Two pairs of quotes, of which `/s` takes the outer: with one, `&` in a path ends it.
     try writeXml(w, target.script);
     try w.writeAll(
-        \\"</Arguments>
+        \\""</Arguments>
         \\    </Exec>
         \\  </Actions>
         \\</Task>
@@ -391,7 +392,8 @@ fn writeTask(service: Service, target: Target, w: *Io.Writer) Io.Writer.Error!vo
 /// `validate` (which refuses `"`) first.
 pub fn writeScript(service: Service, w: *Io.Writer) Io.Writer.Error!void {
     // shortcut: the task runs cmd.exe with the user's token, so a console window shows at
-    // logon, or while a scheduled run lasts; hide it with a GUI-subsystem launcher if users mind.
+    // logon, or while a scheduled run lasts; hide it with a GUI-subsystem launcher if users mind
+    // (`conhost --headless` loses the exit status, and leaves the program when the task is ended).
     try w.writeAll("@echo off\r\n");
     for (service.environment) |variable| {
         try w.writeAll("set \"");
@@ -1114,7 +1116,7 @@ test "Windows task and its script" {
         \\  <Actions Context="Author">
         \\    <Exec>
         \\      <Command>cmd.exe</Command>
-        \\      <Arguments>/d /c "C:\Users\ann\AppData\Local\termancy\state\service.cmd"</Arguments>
+        \\      <Arguments>/d /s /c ""C:\Users\ann\AppData\Local\termancy\state\service.cmd""</Arguments>
         \\    </Exec>
         \\  </Actions>
         \\</Task>
