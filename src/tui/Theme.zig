@@ -166,11 +166,33 @@ pub const Pair = struct {
         return .{ .dark = theme, .light = theme };
     }
 
+    /// The themes named `name` (see `Theme.named`), or null; `charm` is `Pair.charm`, light
+    /// or dark as the background is.
+    pub fn named(name: []const u8) ?Pair {
+        if (std.ascii.eqlIgnoreCase(name, "charm")) return charm;
+        return .of(Theme.named(name) orelse return null);
+    }
+
     /// The one for a dark background, or a light one.
     pub fn pick(pair: Pair, dark_background: bool) Theme {
         return if (dark_background) pair.dark else pair.light;
     }
 };
+
+/// The theme named `name` (`charm` or `charm-dark`, `charm-light`, `dracula`, `catppuccin`,
+/// `base16`, `base`), or null: for a `--theme` flag or a setting. `Pair.named` also has
+/// `charm` follow the terminal's background.
+pub fn named(name: []const u8) ?Theme {
+    const themes = [_]struct { []const u8, Theme }{
+        .{ "charm", charm_dark },        .{ "charm-dark", charm_dark },
+        .{ "charm_dark", charm_dark },   .{ "charm-light", charm_light },
+        .{ "charm_light", charm_light }, .{ "dracula", dracula },
+        .{ "catppuccin", catppuccin },   .{ "base16", base16 },
+        .{ "base", base },
+    };
+    for (themes) |t| if (std.ascii.eqlIgnoreCase(t[0], name)) return t[1];
+    return null;
+}
 
 /// `style` with bold on.
 pub fn bolded(style: Style) Style {
@@ -190,4 +212,14 @@ const std = @import("std");
 test Pair {
     try std.testing.expectEqual(charm_light.title, Pair.charm.pick(false).title);
     try std.testing.expectEqual(dracula.text, Pair.of(dracula).pick(false).text);
+}
+
+test named {
+    try std.testing.expectEqual(dracula.text, named("Dracula").?.text);
+    try std.testing.expectEqual(charm_light.title, named("charm-light").?.title);
+    try std.testing.expectEqual(null, named("solarized"));
+    // `charm` follows the background; the others are what they are on either.
+    try std.testing.expectEqual(charm_light.title, Pair.named("charm").?.pick(false).title);
+    try std.testing.expectEqual(dracula.title, Pair.named("dracula").?.pick(false).title);
+    try std.testing.expectEqual(null, Pair.named(""));
 }
