@@ -97,15 +97,14 @@ pub fn diff(gpa: Allocator, old: []const u8, new: []const u8) Allocator.Error![]
 }
 
 fn writeOps(gpa: Allocator, w: *Io.Writer, old: []const u8, new: []const u8) Allocator.Error!void {
+    // Which block of `old` has a hash: its number, so that a file may be past 4 GiB.
     var index: std.AutoHashMapUnmanaged(u32, u32) = .empty;
     defer index.deinit(gpa);
-    // shortcut: offsets are u32, so an old file must be under 4 GiB; widen them for more.
-    std.debug.assert(old.len < std.math.maxInt(u32));
     try index.ensureTotalCapacity(gpa, @intCast(old.len / block_len + 1));
     var at: usize = 0;
     while (at + block_len <= old.len) : (at += block_len) {
         const entry = index.getOrPutAssumeCapacity(hashOf(old[at..][0..block_len]));
-        if (!entry.found_existing) entry.value_ptr.* = @intCast(at);
+        if (!entry.found_existing) entry.value_ptr.* = @intCast(at / block_len);
     }
 
     var e: Encoder = .{ .w = w };
@@ -114,7 +113,7 @@ fn writeOps(gpa: Allocator, w: *Io.Writer, old: []const u8, new: []const u8) All
     var hash: u32 = if (new.len >= block_len) hashOf(new[0..block_len]) else 0;
     while (i + block_len <= new.len) {
         const found: ?usize = if (index.get(hash)) |off| found: {
-            const o: usize = off;
+            const o = @as(usize, off) * block_len;
             break :found if (std.mem.eql(u8, old[o..][0..block_len], new[i..][0..block_len]))
                 o
             else
