@@ -45,7 +45,8 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   the choice of its tools at the start, and an MCP client with OAuth logins; secure memory,
   sandboxed paths, text from others made safe to show, WebAuthn, USB security keys, and OAuth logins; an SSH server and client (which
   needs no concurrency if asked) with SFTP and forwarding, safe from quantum computers in the key
-  exchange and, with `mldsa44-ed25519` keys, in the logins, a browser terminal, and signed
+  exchange and, with `mldsa44-ed25519` keys, in the logins, taking security keys and one-time
+  codes, a browser terminal, and signed
   self-updates with patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3, with
   X25519MLKEM768 where the client has it) with a certificate of yours, which may be renewed while
   they run; the SSH server and the browser terminal tell an audit hook who came.
