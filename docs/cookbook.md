@@ -690,7 +690,8 @@ const Files = struct {
 - A message is a `union(enum)`: `.key`, `.mouse`, `.paste`, `.focus`, `.resize`, `.report`, `.tick`
   (a timer), `.resumed`, and `.app` (your own, with `tui.Message(App)`).
 - A component that draws a cursor or runs on ticks also needs those: pass `.tick` on, and return
-  its `tui.Cmd` when it is not `.none`.
+  its `tui.Cmd` when it is not `.none`. One with a `start` (a `form`) needs it called from the
+  model's own `pub fn start(m: *Files) tui.Cmd`.
 - Run it full screen: `tui.run(gpa, io, &files, .{ .environ = environ, .program = .{ .alt_screen =
   true } })`.
 

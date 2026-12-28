@@ -370,6 +370,8 @@ pub fn useTheme(form: *Form, theme: tui.Theme) void {
     };
 }
 
+/// Focuses the first field that takes answers. `tui.run` calls it; a model with the form among its
+/// parts does so from its own `start`, or every text field shows a cursor.
 pub fn start(form: *Form) tui.Cmd {
     if (!form.askable(form.focus)) {
         form.focus = form.nextField(form.focus, true) orelse form.focus;
