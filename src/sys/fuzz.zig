@@ -214,8 +214,11 @@ const authorized_regressions = [_][]const u8{
 
 // Private keys and signatures.
 
-/// No passphrase is given, so an encrypted key stops before its key derivation (whose cost
-/// the file sets) and fuzzing stays fast.
+/// What the encrypted seeds are under. A file that asks for more than one round of bcrypt is
+/// refused, so that fuzzing stays fast.
+const seed_passphrase = "pw";
+const seed_rounds = 1;
+
 fn fuzzPrivateKey(_: void, smith: *testing.Smith) anyerror!void {
     const text = try take(smith);
     defer testing.allocator.free(text);
@@ -223,11 +226,25 @@ fn fuzzPrivateKey(_: void, smith: *testing.Smith) anyerror!void {
     defer arena_state.deinit();
     var comment: []const u8 = undefined;
     const arena = arena_state.allocator();
-    const read = keys.PrivateKey.read(testing.allocator, text, "", &comment, arena);
-    _ = read catch |err| switch (err) {
-        error.InvalidKey, error.UnsupportedKey, error.WrongPassphrase, error.PassphraseNeeded => {},
-        error.OutOfMemory => return err,
-    };
+    for ([_][]const u8{ "", seed_passphrase }) |passphrase| {
+        const read = keys.PrivateKey.readWithin(
+            testing.allocator,
+            text,
+            passphrase,
+            &comment,
+            arena,
+            seed_rounds,
+        );
+        const key = read catch |err| switch (err) {
+            error.InvalidKey, error.UnsupportedKey, error.WrongPassphrase => continue,
+            error.PassphraseNeeded => {
+                try testing.expectEqual(0, passphrase.len);
+                continue;
+            },
+            error.OutOfMemory => return err,
+        };
+        _ = try keys.PublicKey.parse(try key.publicBlob(arena));
+    }
 }
 
 test "fuzz: openssh private keys" {
@@ -241,15 +258,44 @@ test "fuzz: openssh private keys" {
     try strong.writePrivate(gpa, testing.io, &composite.writer, "ada@host", "", 0);
     var sealed: std.Io.Writer.Allocating = .init(gpa);
     defer sealed.deinit();
-    try hostKey().writePrivate(gpa, testing.io, &sealed.writer, "", "secret", 1);
+    try hostKey().writePrivate(gpa, testing.io, &sealed.writer, "", seed_passphrase, seed_rounds);
+    const encrypted = [_][]const u8{
+        sealed.written(),
+        keys.SecurityKey.test_keys[0].private,
+        keys.SecurityKey.test_keys[1].private,
+    } ++ sealed_seeds;
+    // Else the passphrase is for nothing.
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    for (encrypted) |text| {
+        const arena = arena_state.allocator();
+        _ = try keys.PrivateKey.readWithin(gpa, text, seed_passphrase, null, arena, seed_rounds);
+        const without = keys.PrivateKey.readWithin(gpa, text, "", null, arena, seed_rounds);
+        try testing.expectError(error.PassphraseNeeded, without);
+    }
+    const slow = keys.test_keys[0].private;
+    const refused =
+        keys.PrivateKey.readWithin(gpa, slow, "pw", null, arena_state.allocator(), seed_rounds);
+    try testing.expectError(error.UnsupportedKey, refused);
     try fuzzWith(fuzzPrivateKey, &[_][]const u8{
         plain.written(),
-        sealed.written(),
         keys.test_keys[1].private,
         keys.test_keys[2].private,
         composite.written(),
-    } ++ private_regressions);
+    } ++ encrypted ++ private_regressions);
 }
+
+/// One key under each other cipher `ssh-keygen -Z` has, by its name.
+const sealed_seeds = seeds: {
+    @setEvalBranchQuota(100_000);
+    const end = "-----END OPENSSH PRIVATE KEY-----\n";
+    var rest: []const u8 = @embedFile("ssh/testdata/ed25519ciphers");
+    var out: [5][]const u8 = undefined;
+    for (&out) |*seed| seed.*, rest = std.mem.cut(u8, rest, end).?;
+    for (&out) |*seed| seed.* = seed.* ++ end;
+    if (rest.len > 0) @compileError("more seeds");
+    break :seeds out;
+};
 
 /// Inputs that once broke the private key reader.
 const private_regressions = [_][]const u8{};

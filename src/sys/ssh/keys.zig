@@ -643,7 +643,20 @@ pub const PrivateKey = union(PublicKey.Kind) {
         comment: ?*[]const u8,
         arena: Allocator,
     ) ReadError!PrivateKey {
-        return secure.scrubbed(readNow, .{ gpa, text, passphrase, comment, arena });
+        return readWithin(gpa, text, passphrase, comment, arena, max_rounds);
+    }
+
+    /// `read`, for whom `max_rounds` of bcrypt take too long: a file that asks for more than
+    /// `rounds` is error.UnsupportedKey.
+    pub fn readWithin(
+        gpa: Allocator,
+        text: []const u8,
+        passphrase: []const u8,
+        comment: ?*[]const u8,
+        arena: Allocator,
+        rounds: u32,
+    ) ReadError!PrivateKey {
+        return secure.scrubbed(readNow, .{ gpa, text, passphrase, comment, arena, rounds });
     }
 
     fn readNow(
@@ -652,6 +665,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         passphrase: []const u8,
         comment: ?*[]const u8,
         arena: Allocator,
+        rounds: u32,
     ) ReadError!PrivateKey {
         const begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
         const end = "-----END OPENSSH PRIVATE KEY-----";
@@ -675,7 +689,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         const magic = "openssh-key-v1\x00";
         if (!std.mem.startsWith(u8, decoded, magic)) return error.InvalidKey;
         var r: wire.Reader = .init(decoded[magic.len..]);
-        return readSections(gpa, &r, passphrase, comment, arena) catch |err| switch (err) {
+        return readSections(gpa, &r, passphrase, comment, arena, rounds) catch |err| switch (err) {
             error.Malformed => error.InvalidKey,
             else => |e| e,
         };
@@ -687,6 +701,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         passphrase: []const u8,
         comment: ?*[]const u8,
         arena: Allocator,
+        most_rounds: u32,
     ) (ReadError || wire.Error)!PrivateKey {
         const cipher = try r.string();
         const kdf = try r.string();
@@ -702,7 +717,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
             var options: wire.Reader = .init(kdf_options);
             const salt = try options.string();
             const rounds = try options.int();
-            if (rounds > max_rounds) return error.UnsupportedKey;
+            if (rounds > most_rounds) return error.UnsupportedKey;
             const tag = try r.take(sealing.tagLength());
             // What is seen to be damaged is not taken for a wrong passphrase.
             if (!r.done() or private.len == 0 or private.len % sealing.blockLength() != 0)
