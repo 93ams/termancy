@@ -7,6 +7,7 @@ roles of Bubble Tea, Bubbles, huh, harmonica, and teatest.
 
 [shadcn/ui]: https://ui.shadcn.com
 
+- [I want to…](#i-want-to)
 - [A program](#a-program)
 - [Running](#running)
 - [Commands](#commands)
@@ -16,6 +17,26 @@ roles of Bubble Tea, Bubbles, huh, harmonica, and teatest.
 - [Serving over SSH or the browser](#serving-over-ssh-or-the-browser)
 - [Testing](#testing)
 - [Components](#components)
+
+## I want to…
+
+| | |
+|---|---|
+| redraw a few lines in place, without taking the screen | nothing to set: a program is inline by default ([Running](#running)) |
+| take one line of text, filter a list, or search what is shown | the `input`, `filter`, and `search` components ([Components](#components)) |
+| lay out panes, a list, a tree, a table | the `split`, `list`, `tree`, and `table` components; `tui.layout` for a layout of my own ([Drawing](#drawing)) |
+| show a scrollbar | `.scrollbar = true` on `list`, `table`, or `viewport`; `tui.layout.Scrollbar` in a view of my own |
+| ask over the screen: a modal, a confirmation | `tui.layout.overlayCenter` with a component, such as `confirm` ([the recipe](cookbook.md#a-question-over-the-screen)) |
+| go from one screen to another and back | `tui.Stack` ([Several screens](#several-screens)) |
+| follow the terminal's light or dark background | `.program = .{ .theme = .charm }` in what `tui.run` takes |
+| let the user choose a theme by name | `tui.Theme.Pair.named(name)`, for the same `theme` |
+| list the keys that work here | `Keymap.writeHelp`, or the `help` component; in a `tui.Stack`, `stack.writeHelp` lists the top screen's |
+| know what was clicked | `tui.zone` marks it, `mouse.inZone(id)` finds it ([Input and the terminal](#input-and-the-terminal)) |
+| copy and paste | `Cmd.clipboard` and `Cmd.paste` ([Commands](#commands)) |
+| show a command's output, a log, or a socket as it comes | `tui.sources` in the model's `stream`: `process`, `follow`, `socket`, `socketFrames` |
+| keep pane sizes, sorting, and such between runs | `tui.state` ([Drawing](#drawing)) |
+| test at a given size | `.program = .{ .size = .{ .width = 40, .height = 10 } }` in what `tui.testing.Driver` takes ([Testing](#testing)) |
+| compare what is shown, without escape codes | `driver.expectFrame`, `expectScreen`, and `expectScreenGolden`; `frameText` and `screenText` for the text itself |
 
 ## A program
 
@@ -89,6 +110,7 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 | `Cmd.after(id, delay)` | a timer that starts over each time it is asked for, to act once the user pauses |
 | `Cmd.cancelTimer(id)` | forgets the pending timers with that id; timers and jobs have separate ids |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
+| `Cmd.clipboard` | copies what the model's `clipboard` writes: through the terminal (OSC 52), which many ignore without a word, so also with the system's tools (`tui.clipboard.write`: pbcopy, wl-copy, xclip, xsel, PowerShell), which `tui.run` sets as `Options.write_clipboard`, in the background. Not over SSH, where the clipboard would be the other machine's, and not with `TERMANCY_NO_SYSTEM_CLIPBOARD=1`, as `tui.testing.Terminal` runs programs |
 | `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v while a text field is active in the registry's components |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
@@ -103,6 +125,11 @@ A search as the user types waits for a pause, then replaces the search under way
 .tick => |id| if (id == search) return .workLatest(search, m.query_id),
 .app => |found| m.show(found), // only ever the last search's
 ```
+
+What a `stream` reads is often one of `tui.sources`: a child process's lines (`process`), a file
+as it grows (`follow`), a socket's lines (`socket`), or the messages of a binary protocol, each
+after its length (`socketFrames`, and `frames` for any reader: `Framing` says how long the length
+is, its byte order, and the longest message taken).
 
 A message or a result the model never receives goes to its `dropped(gpa, message)`, to be
 freed. A job whose `arg` points at memory it owns frees that itself; if it is canceled, or the
@@ -151,6 +178,7 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   one if the terminal reports a light background (a full-screen program's first frame waits
   for the report, at most 100 ms, unless both themes are the same: `Theme.Pair.of`); a model
   of your own forwards `useTheme` to its components. Without `Options.theme`, styles stay as set.
+  `Theme.named("dracula")` and `Theme.Pair.named` find one by its name, for a flag or a setting.
 - `tui.Messages` holds every sentence the components and `tui.plain` show ("enter for
   none", Yes and No, the filter's placeholder, form's reasons and key hints, ...), English
   by default, as `cli.Messages` does for `cli`; `tui.messages.german` is another.
@@ -219,12 +247,13 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   after `Cmd.mouse(.motion)` (any-event tracking, mode 1003). `list` (and so `select`,
   `multiselect`, `filter`) and `table` draw the row under the pointer in `styles.hover`.
 - `tui.layout.overlay` writes a block over a screen at a column and row, the screen's zones
-  kept beside it: how `toast`, `tooltip`, and `menu` draw over a view.
+  kept beside it: how `toast`, `tooltip`, and `menu` draw over a view. `overlayCenter` puts it in
+  the middle.
 - `Options.selection` selects text on the screen of a full-screen program with the mouse,
   whose capture takes the terminal's own selection (most terminals give it back while
   shift is held): a left drag selects cells in reading order, or a rectangle with alt; a
   double click a word, a triple click a line. It shows in reverse video and is copied
-  through OSC 52 on release or on `y` (`Selection.Options` sets the modifiers a press
+  as `Cmd.clipboard` copies on release or on `y` (`Selection.Options` sets the modifiers a press
   needs, the copy key, and whether release copies). Escape, a click, a resize, or a change
   to the text under it clears it. Clicks and the press of a drag still reach the model.
   A line broken to fit is copied as the one line it was: those the frame itself wraps, and
@@ -341,7 +370,7 @@ next to something that needs room), and `Flow` (items in rows, like words), with
 | `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed to where it is as before, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent by spaces or tabs, and find and replace |
 | `search` | a search bar to embed: smart case, regular expressions (`term.Regex`) or the text as typed, found as typed, the count ("3/17"), round either end, history (its `State`), and replacing one or all after a y; a host gives it its items' text (`searchItems`) and shows the matches. `pager`, `textarea`, `logview` (ctrl+f, beside its filter), and `diffview` have it; `table` and `tree` have the `searchItems` for a program to add it |
 | `treetable` | a `table` whose rows have children: an outline in the first column that expands and collapses (keys, or a click on ▸ and ▾), children loaded when first opened (⋯ meanwhile), sorted among their siblings, filtered with their ancestors shown, and edited as a table's, by stable row ids |
-| `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
+| `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, glides with `smooth`, and has a `scrollbar` when asked, as `list` and `table` do; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
 | `paginator`, `tabs`, `help`, `split` | `split` lays out panes side by side or stacked, `tabs` switches views, `help` is the key bar |
 | `stopwatch`, `timer` | |
 | `filepicker` | permissions and sizes; files, directories, or both to choose |

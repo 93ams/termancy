@@ -751,6 +751,58 @@ const Files = struct {
 Drive it in a test with `tui.testing.Driver(Files)`: `driver.press("down")` takes a key's name,
 `driver.typeText("ada")` text.
 
+## A question over the screen
+
+A modal is a component drawn over the view, which has the keys while it is there:
+
+```zig
+const Trash = struct {
+    list: List = .{ .items = &.{ "old.txt", "draft.txt" } },
+    sure: ?Confirm = null,
+    deleted: ?usize = null,
+    size: tui.Size = .{ .width = 80, .height = 24 },
+
+    pub fn update(m: *Trash, msg: tui.Msg) tui.Cmd {
+        if (msg == .resize) m.size = msg.resize;
+        if (m.sure) |*sure| switch (msg) {
+            .key => {
+                _ = sure.update(msg); // its `.quit` ends the question, not the program
+                if (sure.status == .active) return .none;
+                if (sure.status == .submitted and sure.value) m.deleted = m.list.cursor;
+                m.sure = null;
+                return .none;
+            },
+            .mouse => return .none, // what is beside the question cannot be clicked
+            else => {},
+        };
+        if (msg == .key and msg.key.matches("q")) return .quit;
+        if (msg == .key and msg.key.matches("d")) {
+            m.sure = .{ .prompt = "Delete it?", .value = false };
+            return .none;
+        }
+        return m.list.update(msg);
+    }
+
+    pub fn view(m: *const Trash, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const sure = m.sure orelse return m.list.view(w);
+        var buffers: [3][16 << 10]u8 = undefined;
+        var under: std.Io.Writer = .fixed(&buffers[0]);
+        var question: std.Io.Writer = .fixed(&buffers[1]);
+        var box: std.Io.Writer = .fixed(&buffers[2]);
+        try m.list.view(&under);
+        try sure.view(&question);
+        const frame: tui.Style = .{ .border = .rounded, .padding = .symmetric(1, 2) };
+        try frame.paint(&box, question.buffered());
+        const room: tui.layout.Size = .{ .width = m.size.width, .height = m.size.height };
+        try tui.layout.overlayCenter(w, under.buffered(), box.buffered(), room);
+    }
+};
+```
+
+- `overlayCenter` centers the box on the screen, so the program is a full-screen one; `overlay`
+  puts it at a column and row instead.
+- A question on a screen of its own is less to write: see the next recipe.
+
 ## Several screens
 
 A menu that opens a form that asks to be sure is a `tui.Stack` of screens:

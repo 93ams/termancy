@@ -475,6 +475,68 @@ test "a list with a preview" {
     try driver.expectFrameContains("second");
 }
 
+const Confirm = components.Confirm;
+
+const Trash = struct {
+    list: List = .{ .items = &.{ "old.txt", "draft.txt" } },
+    sure: ?Confirm = null,
+    deleted: ?usize = null,
+    size: tui.Size = .{ .width = 80, .height = 24 },
+
+    pub fn update(m: *Trash, msg: tui.Msg) tui.Cmd {
+        if (msg == .resize) m.size = msg.resize;
+        if (m.sure) |*sure| switch (msg) {
+            .key => {
+                _ = sure.update(msg); // its `.quit` ends the question, not the program
+                if (sure.status == .active) return .none;
+                if (sure.status == .submitted and sure.value) m.deleted = m.list.cursor;
+                m.sure = null;
+                return .none;
+            },
+            .mouse => return .none, // what is beside the question cannot be clicked
+            else => {},
+        };
+        if (msg == .key and msg.key.matches("q")) return .quit;
+        if (msg == .key and msg.key.matches("d")) {
+            m.sure = .{ .prompt = "Delete it?", .value = false };
+            return .none;
+        }
+        return m.list.update(msg);
+    }
+
+    pub fn view(m: *const Trash, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const sure = m.sure orelse return m.list.view(w);
+        var buffers: [3][16 << 10]u8 = undefined;
+        var under: std.Io.Writer = .fixed(&buffers[0]);
+        var question: std.Io.Writer = .fixed(&buffers[1]);
+        var box: std.Io.Writer = .fixed(&buffers[2]);
+        try m.list.view(&under);
+        try sure.view(&question);
+        const frame: tui.Style = .{ .border = .rounded, .padding = .symmetric(1, 2) };
+        try frame.paint(&box, question.buffered());
+        const room: tui.layout.Size = .{ .width = m.size.width, .height = m.size.height };
+        try tui.layout.overlayCenter(w, under.buffered(), box.buffered(), room);
+    }
+};
+
+test "a question over the screen" {
+    var driver: tui.testing.Driver(Trash) = try .init(std.testing.allocator, .{}, .{
+        .program = .{ .alt_screen = true, .size = .{ .width = 40, .height = 12 } },
+    });
+    defer driver.deinit();
+    try driver.press("down");
+    try driver.press("d");
+    try driver.expectFrameContains("Delete it?");
+    try driver.expectFrameContains("old.txt"); // still there, under it
+    try driver.press("up"); // for the question, not the list
+    try driver.press("esc");
+    try std.testing.expectEqual(null, driver.model().deleted);
+    try driver.press("d");
+    try driver.press("y");
+    try std.testing.expectEqual(1, driver.model().deleted);
+    try std.testing.expect(!driver.done());
+}
+
 test "keeping data between runs" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
