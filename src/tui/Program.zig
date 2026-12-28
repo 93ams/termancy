@@ -219,7 +219,7 @@ pub const Cmd = struct {
         motion,
     };
 
-    /// Background work: `Model.work(io, gpa, id, arg)`, whose result arrives as an `.app`
+    /// Background work: `Model.work(gpa, io, id, arg)`, whose result arrives as an `.app`
     /// message.
     pub const Work = struct {
         id: u32,
@@ -262,7 +262,7 @@ pub const Cmd = struct {
         return one(.{ .handoff = id });
     }
 
-    /// Runs `Model.work(io, gpa, id, arg) Message` concurrently with the program, for
+    /// Runs `Model.work(gpa, io, id, arg) Message` concurrently with the program, for
     /// work that would freeze the interface: reading files, network requests, running a
     /// command. Its return value arrives as an `.app` message. `work` is a plain function,
     /// not a method: it cannot see the model, which keeps changing meanwhile, so `id` and
@@ -274,7 +274,7 @@ pub const Cmd = struct {
         return one(.{ .work = .{ .id = id, .arg = arg } });
     }
 
-    /// Runs `Model.stream(io, gpa, id, arg, sink: Sink(Message)) void` concurrently with
+    /// Runs `Model.stream(gpa, io, id, arg, sink: Sink(Message)) void` concurrently with
     /// the program, for a source of events that keeps going: a socket, a child process's
     /// output, a file being followed, a build's log. Each `sink.send(msg)` arrives as an
     /// `.app` message, in order; payloads that point at memory must outlive their
@@ -470,7 +470,7 @@ pub const Options = struct {
 
 /// Reads the system clipboard (`Options.read_clipboard`): its text, owned by the caller,
 /// or null when there is none to read.
-pub const ReadClipboard = *const fn (io: Io, gpa: Allocator) ?[]u8;
+pub const ReadClipboard = *const fn (gpa: Allocator, io: Io) ?[]u8;
 
 /// Puts `text` on the system clipboard (`Options.write_clipboard`); whether it could.
 /// Called in the background, and canceled when something else is copied.
@@ -1313,7 +1313,7 @@ pub fn Program(comptime Model: type) type {
             if (!p.paste_system) return;
             p.paste_system = false;
             const read = p.options.read_clipboard orelse return;
-            const text = read(io, p.gpa) orelse return;
+            const text = read(p.gpa, io) orelse return;
             defer p.gpa.free(text);
             // Read: a terminal's answer still coming is late.
             p.paste_deadline = null;
@@ -1334,10 +1334,10 @@ pub fn Program(comptime Model: type) type {
         pub fn copyToSystem(p: *Self, io: Io) void {
             const text = p.copy_system orelse return;
             p.copy_system = null;
-            copyAndFree(io, p.gpa, p.options.write_clipboard.?, text);
+            copyAndFree(p.gpa, io, p.options.write_clipboard.?, text);
         }
 
-        fn copyAndFree(io: Io, gpa: Allocator, write: WriteClipboard, text: []u8) void {
+        fn copyAndFree(gpa: Allocator, io: Io, write: WriteClipboard, text: []u8) void {
             defer gpa.free(text);
             _ = write(io, text);
         }
@@ -1348,7 +1348,7 @@ pub fn Program(comptime Model: type) type {
             const text = p.copy_system orelse return;
             if (copying.*) |*earlier| earlier.cancel(io);
             const write = p.options.write_clipboard.?;
-            copying.* = io.concurrent(copyAndFree, .{ io, p.gpa, write, text }) catch
+            copying.* = io.concurrent(copyAndFree, .{ p.gpa, io, write, text }) catch
                 return p.copyToSystem(io);
             p.copy_system = null;
         }
@@ -2031,14 +2031,14 @@ pub fn Program(comptime Model: type) type {
                 reaper: ?Io.Future(void) = null,
                 reaped: std.atomic.Value(bool) = .init(false),
 
-                fn run(r: *Running, io: Io, gpa: Allocator) void {
+                fn run(r: *Running, gpa: Allocator, io: Io) void {
                     const work = r.job.work;
                     if (work.stream) {
                         if (@hasDecl(Model, "stream")) {
-                            Model.stream(io, gpa, work.id, work.arg, r.job.sink());
+                            Model.stream(gpa, io, work.id, work.arg, r.job.sink());
                         }
                     } else if (@hasDecl(Model, "work")) {
-                        r.result = Model.work(io, gpa, work.id, work.arg);
+                        r.result = Model.work(gpa, io, work.id, work.arg);
                     }
                     r.done.store(true, .release);
                 }
@@ -2091,14 +2091,14 @@ pub fn Program(comptime Model: type) type {
                     r.* = .{ .job = job };
                     r.future = jobs.io.concurrent(
                         Running.run,
-                        .{ r, jobs.io, jobs.gpa },
+                        .{ r, jobs.gpa, jobs.io },
                     ) catch |err| {
                         defer jobs.gpa.destroy(r);
                         if (job.work.stream) {
                             unstarted(p.gpa, job.work);
                             return err;
                         }
-                        r.run(jobs.io, jobs.gpa);
+                        r.run(jobs.gpa, jobs.io);
                         try job.end(r.result);
                         continue;
                     };
@@ -2378,7 +2378,7 @@ const Owning = struct {
             else => return .none,
         }
     }
-    pub fn stream(_: Io, gpa: Allocator, _: u32, arg: u64, sink: Sink(Owning.Message)) void {
+    pub fn stream(gpa: Allocator, _: Io, _: u32, arg: u64, sink: Sink(Owning.Message)) void {
         for (0..arg) |_| {
             const bytes = gpa.dupe(u8, "payload") catch return;
             sink.send(bytes) catch gpa.free(bytes);
@@ -2609,7 +2609,7 @@ test "background work runs concurrently and its result arrives as a message" {
             }
             return .none;
         }
-        pub fn work(io: Io, _: Allocator, _: u32, arg: u64) u64 {
+        pub fn work(_: Allocator, io: Io, _: u32, arg: u64) u64 {
             io.sleep(.fromMilliseconds(5), .awake) catch {};
             return arg * 2;
         }
@@ -2656,7 +2656,7 @@ test "a stream's messages arrive in order while it runs, and quitting cancels it
             }
             return .none;
         }
-        pub fn stream(io: Io, _: Allocator, id: u32, arg: u64, sink: Sink(u64)) void {
+        pub fn stream(_: Allocator, io: Io, id: u32, arg: u64, sink: Sink(u64)) void {
             std.debug.assert(id == 7);
             for (1..arg + 1) |i| sink.send(i) catch return;
             // A source with nothing more to say yet: blocks until canceled.
@@ -2735,12 +2735,12 @@ const Stubborn = struct {
         while (!gate.load(.acquire)) io.sleep(.fromMilliseconds(1), .awake) catch {};
     }
 
-    pub fn work(io: Io, _: Allocator, _: u32, arg: u64) u64 {
+    pub fn work(_: Allocator, io: Io, _: u32, arg: u64) u64 {
         wait(io);
         return arg;
     }
 
-    pub fn stream(io: Io, _: Allocator, _: u32, arg: u64, sink: Sink(u64)) void {
+    pub fn stream(_: Allocator, io: Io, _: u32, arg: u64, sink: Sink(u64)) void {
         sink.send(arg) catch {};
         wait(io);
         sink.send(arg) catch {};

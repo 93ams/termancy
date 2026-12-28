@@ -108,7 +108,7 @@ const Loop = struct {
         const roots: []const []const u8 = if (paths.len == 0) &.{"."} else paths;
         if (loop.files) |*files| {
             try files.setRoots(io, roots);
-        } else loop.files = try .init(io, ctx.gpa, roots, .{ .ignore = .{
+        } else loop.files = try .init(ctx.gpa, io, roots, .{ .ignore = .{
             .global_excludes = try walking.globalExcludes(
                 loop.ctx.arena,
                 ctx.environ,

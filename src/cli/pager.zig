@@ -50,8 +50,8 @@ fn windowsWords(arena: Allocator, line: []const u8) Allocator.Error![]const []co
 /// or it could not be started, so the caller writes `text` itself. Flush what is buffered
 /// for standard output first: the pager writes to it directly.
 pub fn page(
-    io: Io,
     arena: Allocator,
+    io: Io,
     environ: *const std.process.Environ.Map,
     text: []const u8,
 ) Allocator.Error!bool {
@@ -130,10 +130,10 @@ test "page sends the text to the pager" {
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("PAGER", try testPager(a, &environ, tmp.dir, dir, out));
-    try testing.expect(try page(io, a, &environ, "line one\nline two\n"));
+    try testing.expect(try page(a, io, &environ, "line one\nline two\n"));
     const written = try tmp.dir.readFileAlloc(io, "paged", a, .unlimited);
     try testing.expectEqualStrings("line one\nline two\n", written);
     // A pager that is not there: the caller writes the text.
     try environ.put("PAGER", "/nonexistent/pager");
-    try testing.expect(!try page(io, a, &environ, "x"));
+    try testing.expect(!try page(a, io, &environ, "x"));
 }

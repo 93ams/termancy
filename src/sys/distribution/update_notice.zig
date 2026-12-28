@@ -10,7 +10,7 @@
 //! var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(10) };
 //! var notice: sys.update_notice.Notice = undefined;
 //! const interactive = std.Io.File.stderr().isTty(init.io) catch false;
-//! notice.start(init.io, init.gpa, init.environ_map, interactive, http.transport(), .{
+//! notice.start(init.gpa, init.io, init.environ_map, interactive, http.transport(), .{
 //!     .app = "brew",
 //!     .current = comptime sys.Version.parse(version) catch unreachable,
 //!     .source = .{ .owner = "acme", .repo = "brew" },
@@ -104,8 +104,8 @@ pub const Notice = struct {
     /// directory or concurrency there is simply no notice, or no fresh lookup.
     pub fn start(
         n: *Notice,
-        io: Io,
         gpa: Allocator,
+        io: Io,
         environ: *const Environ.Map,
         interactive: bool,
         transport: update.Transport,
@@ -119,7 +119,7 @@ pub const Notice = struct {
             .now = options.now orelse Io.Clock.real.now(io).toSeconds(),
         };
         if (!enabled(environ, options.app, interactive)) return;
-        const dir = options.state_dir orelse open(io, gpa, environ, options.app) orelse return;
+        const dir = options.state_dir orelse open(gpa, io, environ, options.app) orelse return;
         n.dir = dir;
         n.own_dir = options.state_dir == null;
         const cache = parse(dir.readFile(io, cache_name, &n.buffer) catch "");
@@ -184,7 +184,7 @@ pub const Notice = struct {
 };
 
 /// The program's state directory, made if missing.
-fn open(io: Io, gpa: Allocator, environ: *const Environ.Map, app: []const u8) ?Io.Dir {
+fn open(gpa: Allocator, io: Io, environ: *const Environ.Map, app: []const u8) ?Io.Dir {
     const path = dirs.nativePath(gpa, environ, .state, app) catch return null;
     defer gpa.free(path);
     return Io.Dir.cwd().createDirPathOpen(io, path, .{}) catch null;
@@ -272,7 +272,7 @@ const Test = struct {
         t.out.clearRetainingCapacity();
         var notice: Notice = undefined;
         const discovery = t.discovery.transport();
-        notice.start(testing.io, testing.allocator, &t.environ, interactive, discovery, .{
+        notice.start(testing.allocator, testing.io, &t.environ, interactive, discovery, .{
             .app = "brew-app",
             .current = try Version.parse("1.2.0"),
             .source = .{ .owner = "acme", .repo = "brew" },
@@ -345,7 +345,7 @@ test "a program Homebrew installed is updated with brew" {
     const path = buffer[0..try t.tmp.dir.realPathFile(testing.io, file, &buffer)];
     var notice: Notice = undefined;
     const discovery = t.discovery.transport();
-    notice.start(testing.io, testing.allocator, &t.environ, true, discovery, .{
+    notice.start(testing.allocator, testing.io, &t.environ, true, discovery, .{
         .app = "brew-app",
         .current = try Version.parse("1.2.0"),
         .source = .{ .owner = "acme", .repo = "brew" },
@@ -404,7 +404,7 @@ test "a real lookup stalled in its handshake is canceled promptly" {
     defer client.deinit();
     var http: update.HttpTransport = .{ .client = &client };
     var notice: Notice = undefined;
-    notice.start(io, testing.allocator, &t.environ, true, http.transport(), .{
+    notice.start(testing.allocator, io, &t.environ, true, http.transport(), .{
         .app = "brew",
         .current = try Version.parse("1.2.0"),
         .source = .{ .owner = "acme", .repo = "brew", .api_base = api },

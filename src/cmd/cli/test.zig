@@ -104,7 +104,7 @@ fn document(ctx: *cli.Context, path: []const u8, programs: []const Program, flag
     };
 
     const temp = try sys.dirs.tempDir(arena, ctx.environ, sys.dirs.native);
-    const private = sys.files.TempDir.make(io, arena, temp, "termancy-test-") catch |err|
+    const private = sys.files.TempDir.make(arena, io, temp, "termancy-test-") catch |err|
         return ctx.fail("{s}: {t}", .{ temp, err });
     const root = private.path;
     defer private.remove(io) catch |err| ctx.warn("{s}: left behind: {t}", .{ root, err });

@@ -4,7 +4,7 @@
 //! they draw for people, and end-to-end tests drive interactive programs.
 //!
 //! ```zig
-//! var pty: term.Pty = try .spawn(io, gpa, .{ .argv = &.{ "ls", "--color" }, .environ = env });
+//! var pty: term.Pty = try .spawn(gpa, io, .{ .argv = &.{ "ls", "--color" }, .environ = env });
 //! defer pty.deinit();
 //! var buffer: [4096]u8 = undefined;
 //! while (true) {
@@ -107,10 +107,10 @@ pub const SpawnError = error{
 } || Allocator.Error;
 
 /// Starts `options.argv` on a new pseudo-terminal of `options.size`.
-pub fn spawn(io: Io, gpa: Allocator, options: SpawnOptions) SpawnError!Pty {
+pub fn spawn(gpa: Allocator, io: Io, options: SpawnOptions) SpawnError!Pty {
     return switch (native_os) {
-        .windows => spawnWindows(io, gpa, options),
-        .linux, .macos, .freebsd, .netbsd, .openbsd => spawnPosix(io, gpa, options),
+        .windows => spawnWindows(gpa, io, options),
+        .linux, .macos, .freebsd, .netbsd, .openbsd => spawnPosix(gpa, io, options),
         else => error.PtyUnavailable,
     };
 }
@@ -316,7 +316,7 @@ fn escalate(p: *Pty) void {
 
 // POSIX: a new session on the pty's slave side, set up between fork and exec.
 
-fn spawnPosix(io: Io, gpa: Allocator, options: SpawnOptions) SpawnError!Pty {
+fn spawnPosix(gpa: Allocator, io: Io, options: SpawnOptions) SpawnError!Pty {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -754,7 +754,7 @@ const win = struct {
     extern "kernel32" fn CloseHandle(handle: HANDLE) callconv(.winapi) BOOL;
 };
 
-fn spawnWindows(io: Io, gpa: Allocator, options: SpawnOptions) SpawnError!Pty {
+fn spawnWindows(gpa: Allocator, io: Io, options: SpawnOptions) SpawnError!Pty {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -912,7 +912,7 @@ test "a program on a pty sees a terminal, its size, and its input" {
     defer environ.deinit();
     try environ.put("PATH", "/usr/bin:/bin");
     try environ.put("TERM", "xterm-256color");
-    var pty = spawn(testing.io, testing.allocator, .{
+    var pty = spawn(testing.allocator, testing.io, .{
         .argv = &.{ "sh", "-c", "stty size; [ -t 0 ] && echo tty; read line; echo got $line" },
         .environ = &environ,
         .size = .{ .width = 33, .height = 7 },
@@ -947,7 +947,7 @@ test "a program on a pseudo console sees its size and its input, on Windows" {
         defer testing.allocator.free(value);
         try environ.put(name, value);
     }
-    var pty = try spawn(testing.io, testing.allocator, .{
+    var pty = try spawn(testing.allocator, testing.io, .{
         .argv = &.{ "cmd.exe", "/v:on", "/c", "mode con & set /p line=& echo got !line!" },
         .environ = &environ,
         .size = .{ .width = 33, .height = 7 },
@@ -975,7 +975,7 @@ test "a Typist does not wait for a program that does not read" {
     const io = testing.io;
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
-    var pty: Pty = spawn(io, testing.allocator, .{
+    var pty: Pty = spawn(testing.allocator, io, .{
         // Raw, as a full-screen program has it: the system then keeps what is not read.
         .argv = &.{ "/bin/sh", "-c", "stty raw -echo; printf ready; sleep 1000" },
         .environ = &environ,
@@ -1001,7 +1001,7 @@ test "a program that does not exist fails to spawn" {
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("PATH", "/nonexistent");
-    try testing.expectError(error.SpawnFailed, spawn(testing.io, testing.allocator, .{
+    try testing.expectError(error.SpawnFailed, spawn(testing.allocator, testing.io, .{
         .argv = &.{"no-such-program"},
         .environ = &environ,
     }));
@@ -1012,7 +1012,7 @@ test "deinit kills a program that ignores SIGHUP, with its children" {
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("PATH", "/usr/bin:/bin");
-    var pty = spawn(testing.io, testing.allocator, .{
+    var pty = spawn(testing.allocator, testing.io, .{
         .argv = &.{ "sh", "-c", "trap '' HUP; echo ready; while :; do sleep 1; done" },
         .environ = &environ,
     }) catch |err| switch (err) {

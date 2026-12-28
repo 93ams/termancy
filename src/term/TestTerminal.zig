@@ -101,7 +101,7 @@ pub fn start(argv: []const []const u8, options: Options) !*Terminal {
         .screen = try .init(gpa, options.size),
     };
     errdefer t.screen.deinit();
-    t.pty = try .spawn(io, gpa, .{
+    t.pty = try .spawn(gpa, io, .{
         .argv = words,
         .environ = &environ,
         .cwd = if (options.cwd) |dir| try dir.realPathFileAlloc(io, ".", arena) else null,

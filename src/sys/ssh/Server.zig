@@ -1211,7 +1211,7 @@ const Connection = struct {
         if (comptime !Io.net.has_unix_sockets) return false;
         const io = conn.io;
         const a = conn.gpa.create(AgentSocket) catch return false;
-        a.dir = files.TempDir.make(io, conn.arena, conn.config.agent_dir, "termancy-agent-") catch {
+        a.dir = files.TempDir.make(conn.arena, io, conn.config.agent_dir, "termancy-agent-") catch {
             conn.gpa.destroy(a);
             return false;
         };

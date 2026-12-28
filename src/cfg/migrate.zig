@@ -15,9 +15,9 @@
 //! try config.loadFile(io, .cwd(), "app.toml", null, &diag);
 //!
 //! // Nothing is written until the application says so.
-//! for (try cfg.migrate.plan(Settings, &config, io, arena, .{}, &diag)) |file| {
+//! for (try cfg.migrate.plan(Settings, &config, arena, io, .{}, &diag)) |file| {
 //!     try file.print(&config, arena, writer);
-//!     if (file.text != null) _ = try file.write(io, arena); // the backup's name
+//!     if (file.text != null) _ = try file.write(arena, io); // the backup's name
 //! }
 //! ```
 //!
@@ -506,13 +506,13 @@ pub const File = struct {
     /// it to `<name>.bak` (or `<name>.bak.1`, ...: an existing one with other contents is
     /// left as it is). Returns the copy's name. A program that stops part way through
     /// several files left each either old or new, and planning again finishes the rest.
-    pub fn write(file: File, io: Io, arena: Allocator) WriteError![]const u8 {
+    pub fn write(file: File, arena: Allocator, io: Io) WriteError![]const u8 {
         const text = file.text orelse return error.Declined;
         const limit: Io.Limit = .limited(Config.max_file_size);
         // Keeps out `Config.setInFile`, and another migration.
         const held = try replace.hold(io, file.dir, file.name);
         defer if (held) |h| h.close(io);
-        try file.expectSame(io, arena);
+        try file.expectSame(arena, io);
         const permissions = (try file.dir.statFile(io, file.name, .{})).permissions;
         var copy = try std.mem.concat(arena, u8, &.{ file.name, ".bak" });
         var n: usize = 1;
@@ -546,13 +546,13 @@ pub const File = struct {
         // Again, as an editor asks for no lock and flushing the copy took a while.
         // shortcut: what one writes between this and the rename is lost; no file system has
         // a rename that asks first.
-        try file.expectSame(io, arena);
+        try file.expectSame(arena, io);
         try Config.replaceFile(io, file.dir, file.name, text);
         return copy;
     }
 
     /// Fails unless the file still holds what `plan` read.
-    fn expectSame(file: File, io: Io, arena: Allocator) WriteError!void {
+    fn expectSame(file: File, arena: Allocator, io: Io) WriteError!void {
         const limit: Io.Limit = .limited(Config.max_file_size);
         const now = try file.dir.readFileAlloc(io, file.name, arena, limit);
         if (!std.mem.eql(u8, now, file.source)) return error.FileChanged;
@@ -701,8 +701,8 @@ pub const PlanOptions = struct {
 pub fn plan(
     comptime X: type,
     config: *Config,
-    io: Io,
     arena: Allocator,
+    io: Io,
     options: PlanOptions,
     diag: ?*Diagnostic,
 ) (Config.LoadError || Error)![]const File {
@@ -985,12 +985,12 @@ test "what an editor saves while a migration is written stays" {
     defer config.deinit();
     config.useMigrations(&file_migrations, .{});
     try config.loadFile(io, t.tmp.dir, "app.toml", null, null);
-    const files = try plan(test_settings, &config, io, arena.allocator(), .{}, null);
+    const files = try plan(test_settings, &config, arena.allocator(), io, .{}, null);
     Editor.dir = t.tmp.dir;
     var vtable = io.vtable.*;
     vtable.fileSync = Editor.sync;
     const saving: Io = .{ .userdata = io.userdata, .vtable = &vtable };
-    try testing.expectError(error.FileChanged, files[0].write(saving, arena.allocator()));
+    try testing.expectError(error.FileChanged, files[0].write(arena.allocator(), saving));
     try t.expect("app.toml", "port = 7\n");
 }
 
@@ -1062,7 +1062,7 @@ test plan {
     try testing.expectEqual(2000, read.server.timeout_ms);
     try t.expect("app.toml", old);
 
-    const files = try plan(test_settings, &config, io, a, .{}, &diag);
+    const files = try plan(test_settings, &config, a, io, .{}, &diag);
     try testing.expectEqual(2, files.len);
     var out: Io.Writer.Allocating = .init(a);
     for (files) |file| try file.print(&config, a, &out.writer);
@@ -1083,18 +1083,18 @@ test plan {
     try t.expect("app.toml", old);
 
     // One file at a time: what is left is planned again.
-    try testing.expectEqualStrings("app.toml.bak", try files[1].write(io, a));
+    try testing.expectEqualStrings("app.toml.bak", try files[1].write(a, io));
     try t.expect("app.toml.bak", old);
     try t.expect("app.toml", "include = \"base.toml\"\nserver.port = 1 # p\ntoken = \"hush\"\n" ++
         "schema_version = 3\n");
     try t.expect("base.toml", base);
-    const left = try plan(test_settings, &config, io, a, .{}, &diag);
+    const left = try plan(test_settings, &config, a, io, .{}, &diag);
     try testing.expectEqual(1, left.len);
-    try testing.expectError(error.FileChanged, files[1].write(io, a));
+    try testing.expectError(error.FileChanged, files[1].write(a, io));
     try t.tmp.dir.writeFile(io, .{ .sub_path = "base.toml.bak", .data = "mine" });
-    try testing.expectEqualStrings("base.toml.bak.1", try left[0].write(io, a));
+    try testing.expectEqualStrings("base.toml.bak.1", try left[0].write(a, io));
     try t.expect("base.toml.bak", "mine");
-    try testing.expectEqual(0, (try plan(test_settings, &config, io, a, .{}, &diag)).len);
+    try testing.expectEqual(0, (try plan(test_settings, &config, a, io, .{}, &diag)).len);
 
     // The written files mean what the old ones were read as.
     var after: Config = try .initFor(test_settings, testing.allocator);
@@ -1179,7 +1179,7 @@ test "an encrypted file is left to its owner, its values secret under the new na
     defer arena.deinit();
     const a = arena.allocator();
     const weak: encrypted.Params = .{ .t = 1, .m = 64, .p = 1 };
-    const sealed = try encrypted.encrypt(io, a, "port = 7\n", "pw", .toml, weak);
+    const sealed = try encrypted.encrypt(a, io, "port = 7\n", "pw", .toml, weak);
     var t: TestDir = try .init(&.{.{ "s.toml.enc", sealed }});
     defer t.tmp.cleanup();
     var config: Config = try .initFor(test_settings, testing.allocator);
@@ -1190,8 +1190,8 @@ test "an encrypted file is left to its owner, its values secret under the new na
     try config.loadFile(io, t.tmp.dir, "s.toml.enc", null, &diag);
     try testing.expectEqual(7, (try config.getInt(u16, "server.port")).?);
     try testing.expect(config.isSecret("server.port"));
-    const files = try plan(test_settings, &config, io, a, .{ .rewrite = true }, &diag);
+    const files = try plan(test_settings, &config, a, io, .{ .rewrite = true }, &diag);
     try testing.expectEqual(1, files.len);
     try testing.expectEqual(null, files[0].text);
-    try testing.expectError(error.Declined, files[0].write(io, a));
+    try testing.expectError(error.Declined, files[0].write(a, io));
 }

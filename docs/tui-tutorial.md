@@ -132,9 +132,9 @@ const Files = struct {
     }
 
     /// Runs on another thread. It is not given the model, only `arg`: here, the path.
-    pub fn work(io: std.Io, gpa: std.mem.Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: std.mem.Allocator, io: std.Io, _: u32, arg: u64) Message {
         const path: [*:0]const u8 = @ptrFromInt(arg);
-        return readNames(io, gpa, std.mem.span(path));
+        return readNames(gpa, io, std.mem.span(path));
     }
 ```
 
@@ -220,7 +220,7 @@ the file is still being read, and its path is freed with it, so the job gets a c
         return .work(0, @intFromPtr(path.ptr));
     }
 
-    pub fn work(io: std.Io, gpa: std.mem.Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: std.mem.Allocator, io: std.Io, _: u32, arg: u64) Message {
         const path = std.mem.span(@as([*:0]const u8, @ptrFromInt(arg)));
         defer gpa.free(path);
         return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));

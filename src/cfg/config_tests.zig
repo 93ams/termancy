@@ -887,8 +887,8 @@ test "${secret:cmd:...} runs an allowed command, and is off until turned on" {
     const Answer = struct {
         fn run(
             _: ?*anyopaque,
-            _: Io,
             _: Allocator,
+            _: Io,
             argv: []const []const u8,
             _: *const SecretCommandOptions,
         ) anyerror!secret_command.Output {
@@ -1098,10 +1098,10 @@ test "reload re-reads files and reports what changed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try testing.expectEqual(0, (try config.reload(io, a, null)).len);
+    try testing.expectEqual(0, (try config.reload(a, io, null)).len);
 
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = 2\nadded = 3\n" });
-    const changes = try config.reload(io, a, null);
+    const changes = try config.reload(a, io, null);
     try testing.expectEqual(3, changes.len);
     try testing.expectEqualStrings("added", changes[0].key);
     try testing.expectEqualStrings("name", changes[1].key);
@@ -1114,7 +1114,7 @@ test "reload re-reads files and reports what changed" {
 
     // A broken file changes nothing.
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "port = \n" });
-    try testing.expectError(error.SyntaxError, config.reload(io, a, null));
+    try testing.expectError(error.SyntaxError, config.reload(a, io, null));
     try testing.expectEqual(2, (try config.get("port")).?.int);
 }
 
@@ -1312,7 +1312,7 @@ test "secret references resolve at load and are redacted" {
     try testing.expect(std.mem.startsWith(u8, diag.message, "no secret " ++ reference));
 }
 
-fn fakeVault(_: ?*anyopaque, _: Io, _: Allocator, name: []const u8) anyerror!?[]const u8 {
+fn fakeVault(_: ?*anyopaque, _: Allocator, _: Io, name: []const u8) anyerror!?[]const u8 {
     return if (std.mem.eql(u8, name, "db")) "s3cret" else null;
 }
 
@@ -1601,7 +1601,7 @@ test "changed sees a file or an included file change, and reload settles it" {
     try testing.expect(config.changed(io));
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try config.reload(io, arena.allocator(), null);
+    _ = try config.reload(arena.allocator(), io, null);
     try testing.expect(!config.changed(io));
     try testing.expectEqual(22, (try config.get("a")).?.int);
 
@@ -1639,7 +1639,7 @@ test "changed sees a write of the same size within one clock tick" {
     try testing.expect(config.changed(io));
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try config.reload(io, arena.allocator(), null);
+    _ = try config.reload(arena.allocator(), io, null);
     try testing.expect(!config.changed(io));
     try testing.expectEqual(2, (try config.get("level")).?.int);
 }
@@ -1668,7 +1668,7 @@ test "changed stops reading a file once its window has passed" {
     // Loaded long after its last write, a file is not racy at all.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    _ = try config.reload(io, arena.allocator(), null);
+    _ = try config.reload(arena.allocator(), io, null);
     try testing.expect(!config.files.items[0].stamp.?.racy);
 }
 
@@ -1692,7 +1692,7 @@ test "reload follows includes as they are now" {
     defer arena.deinit();
     // The included file changes: dropped, and another added.
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "include = [\"b.toml\"]\n" });
-    var changes = try config.reload(io, arena.allocator(), null);
+    var changes = try config.reload(arena.allocator(), io, null);
     try testing.expectEqual(3, changes.len);
     try testing.expectEqual(null, try config.get("from_a"));
     try testing.expectEqual(2, (try config.get("from_b")).?.int);
@@ -1701,14 +1701,14 @@ test "reload follows includes as they are now" {
 
     // No include at all any more.
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "own = 3\n" });
-    changes = try config.reload(io, arena.allocator(), null);
+    changes = try config.reload(arena.allocator(), io, null);
     try testing.expectEqual(null, try config.get("from_b"));
     try testing.expectEqual(3, (try config.get("own")).?.int);
 
     // A reload that fails changes nothing: here, an include cycle.
     try tmp.dir.writeFile(io, .{ .sub_path = "app.toml", .data = "include = \"c.toml\"\n" });
     var diag: Diagnostic = .{};
-    try testing.expectError(error.IncludeCycle, config.reload(io, arena.allocator(), &diag));
+    try testing.expectError(error.IncludeCycle, config.reload(arena.allocator(), io, &diag));
     try testing.expectEqual(3, (try config.get("own")).?.int);
     try testing.expectEqual(true, (try config.get("given")).?.bool);
 }
@@ -1716,7 +1716,7 @@ test "reload follows includes as they are now" {
 const CountingSource = struct {
     calls: u32 = 0,
 
-    fn load(context: ?*anyopaque, _: Io, arena: Allocator, diag: ?*Diagnostic) anyerror!Value {
+    fn load(context: ?*anyopaque, arena: Allocator, _: Io, diag: ?*Diagnostic) anyerror!Value {
         const self: *CountingSource = @ptrCast(@alignCast(context.?));
         self.calls += 1;
         if (self.calls == 3) {
@@ -1744,12 +1744,12 @@ test "a Source loads like a file, and reload calls it again" {
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const changes = try config.reload(testing.io, arena.allocator(), null);
+    const changes = try config.reload(arena.allocator(), testing.io, null);
     try testing.expectEqual(1, changes.len);
     try testing.expectEqual(2, (try config.get("remote.calls")).?.int);
 
     var diag: Diagnostic = .{};
-    const failed = config.reload(testing.io, arena.allocator(), &diag);
+    const failed = config.reload(arena.allocator(), testing.io, &diag);
     try testing.expectError(error.SourceFailed, failed);
     try testing.expectEqualStrings("store:app", diag.key);
     try testing.expectEqualStrings("ConnectionRefused: store unreachable", diag.message);
@@ -1763,8 +1763,8 @@ test "an encrypted file loads with the passphrase, and its keys are secret" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const envelope = try encrypted.encrypt(
-        io,
         arena.allocator(),
+        io,
         "[db]\npassword = \"hunter2\"\n[profiles.prod.db]\nuser = \"admin\"\n",
         "pass",
         .toml,
@@ -1847,7 +1847,7 @@ test "resolvers expand ${name:argument} without making the key secret" {
     var config: Config = .init(testing.allocator);
     defer config.deinit();
     try config.addResolver("upper", .{ .fetch = struct {
-        fn fetch(_: ?*anyopaque, _: Io, arena: Allocator, name: []const u8) anyerror!?[]const u8 {
+        fn fetch(_: ?*anyopaque, arena: Allocator, _: Io, name: []const u8) anyerror!?[]const u8 {
             const out = try arena.alloc(u8, name.len);
             return std.ascii.upperString(out, name);
         }
@@ -1856,7 +1856,7 @@ test "resolvers expand ${name:argument} without making the key secret" {
     try testing.expectEqualStrings("ABC${x}", (try config.getString("g")).?);
     try testing.expect(!config.isSecret("g"));
     try config.addResolver("missing", .{ .fetch = struct {
-        fn fetch(_: ?*anyopaque, _: Io, _: Allocator, _: []const u8) anyerror!?[]const u8 {
+        fn fetch(_: ?*anyopaque, _: Allocator, _: Io, _: []const u8) anyerror!?[]const u8 {
             return null;
         }
     }.fetch });
@@ -2139,7 +2139,7 @@ test "reload over and over holds steady memory, whatever fails" {
     const Flaky = struct {
         loads: usize = 0,
 
-        fn load(context: ?*anyopaque, _: Io, arena: Allocator, diag: ?*Diagnostic) anyerror!Value {
+        fn load(context: ?*anyopaque, arena: Allocator, _: Io, diag: ?*Diagnostic) anyerror!Value {
             const s: *@This() = @ptrCast(@alignCast(context.?));
             s.loads += 1;
             if (s.loads % 3 == 0) {
@@ -2175,7 +2175,7 @@ test "reload over and over holds steady memory, whatever fails" {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         var diag: Diagnostic = .{};
-        if (config.reload(io, arena.allocator(), &diag)) |_| {} else |err| {
+        if (config.reload(arena.allocator(), io, &diag)) |_| {} else |err| {
             failures += 1;
             try testing.expect(diag.message.len > 0 or err == error.FileNotFound);
         }

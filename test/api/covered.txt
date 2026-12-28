@@ -57,12 +57,12 @@ cfg.Config.ReferenceProblem.message: []const u8
 cfg.Config.ReferenceProblem: struct
 cfg.Config.ReplaceError: error set
 cfg.Config.SecretProvider.context: ?*anyopaque (has a default)
-cfg.Config.SecretProvider.fetch: *const fn (?*anyopaque, Io, mem.Allocator, []const u8) anyerror!?[]const u8
+cfg.Config.SecretProvider.fetch: *const fn (?*anyopaque, mem.Allocator, Io, []const u8) anyerror!?[]const u8
 cfg.Config.SecretProvider: struct
 cfg.Config.SetError: error set
 cfg.Config.Source.changed: ?*const fn (?*anyopaque, Io) bool (has a default)
 cfg.Config.Source.context: ?*anyopaque (has a default)
-cfg.Config.Source.load: *const fn (?*anyopaque, Io, mem.Allocator, ?*Diagnostic) anyerror!value.Value
+cfg.Config.Source.load: *const fn (?*anyopaque, mem.Allocator, Io, ?*Diagnostic) anyerror!value.Value
 cfg.Config.Source.name: []const u8
 cfg.Config.Source: struct
 cfg.Config.View.config: *Config
@@ -124,7 +124,7 @@ cfg.Config.racy_window_ns: i96 = 2000000000
 cfg.Config.redacted: *const [10:0]u8
 cfg.Config.register: fn (*Config, type) !void
 cfg.Config.registerKeys: fn (*Config, []const []const u8) !void
-cfg.Config.reload: fn (*Config, Io, mem.Allocator, ?*Diagnostic) ![]const diff.Change
+cfg.Config.reload: fn (*Config, mem.Allocator, Io, ?*Diagnostic) ![]const diff.Change
 cfg.Config.resolve: fn (*Config) !value.Value
 cfg.Config.set: fn (*Config, []const u8, anytype) !void
 cfg.Config.setDefault: fn (*Config, []const u8, anytype) !void
@@ -164,10 +164,7 @@ cfg.DateTime.unixSeconds: fn (scalar.DateTime) ?i64
 cfg.DateTime: struct
 cfg.DecodeError: error set
 cfg.DecodeOptions.errors: ?*array_list.Aligned(Diagnostic,null) (has a default)
-cfg.DecodeOptions.strict: bool (has a default)
 cfg.DecodeOptions.unknown: decode.Unknown (has a default)
-cfg.DecodeOptions.unknownKeys: fn (decode.Options) decode.Unknown
-cfg.DecodeOptions.warn_unknown: bool (has a default)
 cfg.DecodeOptions.warnings: ?*array_list.Aligned(Diagnostic,null) (has a default)
 cfg.DecodeOptions: struct
 cfg.Diagnostic.column: u32 (has a default)
@@ -277,8 +274,8 @@ cfg.encrypted.Params.m: u32 (has a default)
 cfg.encrypted.Params.p: u24 (has a default)
 cfg.encrypted.Params.t: u32 (has a default)
 cfg.encrypted.Params: struct
-cfg.encrypted.decrypt: fn (Io, mem.Allocator, []const u8, []const u8) !encrypted.Decrypted
-cfg.encrypted.encrypt: fn (Io, mem.Allocator, []const u8, []const u8, format.Format, encrypted.Params) ![]const u8
+cfg.encrypted.decrypt: fn (mem.Allocator, Io, []const u8, []const u8) !encrypted.Decrypted
+cfg.encrypted.encrypt: fn (mem.Allocator, Io, []const u8, []const u8, format.Format, encrypted.Params) ![]const u8
 cfg.encrypted.isEncrypted: fn ([]const u8) bool
 cfg.encrypted.magic: *const [18:0]u8
 cfg.encrypted.parseHeader: fn ([]const u8) !encrypted.Header
@@ -1047,11 +1044,11 @@ cli.json.valueType: fn (Flag.ValueType) []const u8
 cli.json.write: fn (*Io.Writer, *const Command) !void
 cli.json: struct
 cli.pager.command: fn (mem.Allocator, *const process.Environ.Map) !?[]const []const u8
-cli.pager.page: fn (Io, mem.Allocator, *const process.Environ.Map, []const u8) !bool
+cli.pager.page: fn (mem.Allocator, Io, *const process.Environ.Map, []const u8) !bool
 cli.pager: struct
 cli.plugins.find: fn (mem.Allocator, Io, *const process.Environ.Map, []const u8, []const u8) !?[]const u8
 cli.plugins.list: fn (mem.Allocator, Io, *const process.Environ.Map, []const u8) ![]const []const u8
-cli.plugins.run: fn (Io, []const u8, []const []const u8, *const process.Environ.Map, mem.Allocator) !u8
+cli.plugins.run: fn (mem.Allocator, Io, []const u8, []const []const u8, *const process.Environ.Map) !u8
 cli.plugins: struct
 cli.prompt.Prompter: *const fn (prompt.Request) anyerror![]const u8
 cli.prompt.Request.arena: mem.Allocator
@@ -1327,7 +1324,7 @@ sys.files.Store.delete: fn (system.files.Store, Io, []const u8) !void
 sys.files.Store.dir: Io.Dir
 sys.files.Store.isValidName: fn ([]const u8) bool
 sys.files.Store.open: fn (Io, Io.Dir, []const u8) !system.files.Store
-sys.files.Store.read: fn (system.files.Store, Io, mem.Allocator, []const u8, Io.Limit) !?[]u8
+sys.files.Store.read: fn (system.files.Store, mem.Allocator, Io, []const u8, Io.Limit) !?[]u8
 sys.files.Store.write: fn (system.files.Store, Io, []const u8, []const u8) !void
 sys.files.Store: struct
 sys.files.join: fn (mem.Allocator, []const u8, []const u8) ![]u8
@@ -1444,7 +1441,6 @@ sys.log.std_message_max: comptime_int = 1024
 sys.log.writeTimeAs: fn (*Io.Writer, Io.Timestamp, observability.log.TimeFormat, system.timezone.Offset) !void
 sys.log.writeTimestamp: fn (*Io.Writer, Io.Timestamp) !void
 sys.log: struct
-sys.oauth.AuthorizationRequest.allocUrl: fn (security.oauth.AuthorizationRequest, mem.Allocator) ![]u8
 sys.oauth.AuthorizationRequest.client_id: []const u8
 sys.oauth.AuthorizationRequest.code_challenge: []const u8
 sys.oauth.AuthorizationRequest.endpoint: []const u8
@@ -1452,6 +1448,7 @@ sys.oauth.AuthorizationRequest.extra: []const security.oauth.Param (has a defaul
 sys.oauth.AuthorizationRequest.redirect_uri: ?[]const u8 (has a default)
 sys.oauth.AuthorizationRequest.scopes: []const []const u8 (has a default)
 sys.oauth.AuthorizationRequest.state: []const u8
+sys.oauth.AuthorizationRequest.urlAlloc: fn (security.oauth.AuthorizationRequest, mem.Allocator) ![]u8
 sys.oauth.AuthorizationRequest.writeUrl: fn (security.oauth.AuthorizationRequest, *Io.Writer) !void
 sys.oauth.AuthorizationRequest: struct
 sys.oauth.DeviceAuthorization.device_code: []const u8
@@ -2635,7 +2632,7 @@ tui.Options.max_fps: u16 (has a default)
 tui.Options.messages: ?*const Messages (has a default)
 tui.Options.mouse: bool (has a default)
 tui.Options.queries: Program.Queries (has a default)
-tui.Options.read_clipboard: ?*const fn (Io, mem.Allocator) ?[]u8 (has a default)
+tui.Options.read_clipboard: ?*const fn (mem.Allocator, Io) ?[]u8 (has a default)
 tui.Options.selection: ?Selection.Options (has a default)
 tui.Options.size: Terminal.Size (has a default)
 tui.Options.suspend_on_ctrl_z: bool (has a default)

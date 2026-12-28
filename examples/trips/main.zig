@@ -74,7 +74,7 @@ const Search = struct {
     }
 
     /// Runs in the background, and is canceled when more is typed.
-    pub fn work(io: std.Io, gpa: std.mem.Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: std.mem.Allocator, io: std.Io, _: u32, arg: u64) Message {
         const text = Combobox.takeQuery(arg);
         defer gpa.free(text);
         io.sleep(.fromMilliseconds(300), .awake) catch return &.{};

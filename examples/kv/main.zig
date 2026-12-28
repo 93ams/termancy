@@ -63,7 +63,7 @@ fn entries(ctx: *cli.Context) ![]Entry {
     while (try it.next(ctx.io)) |entry| {
         if (entry.kind != .file or !Store.isValidName(entry.name)) continue;
         const limit: std.Io.Limit = .limited(1 << 20);
-        const value = try store.read(ctx.io, ctx.arena, entry.name, limit) orelse continue;
+        const value = try store.read(ctx.arena, ctx.io, entry.name, limit) orelse continue;
         try found.append(ctx.arena, .{ .key = try ctx.arena.dupe(u8, entry.name), .value = value });
     }
     std.mem.sortUnstable(Entry, found.items, {}, struct {
@@ -114,7 +114,7 @@ fn get(ctx: *cli.Context, args: GetArgs) !void {
     if (!Store.isValidName(args.key)) return ctx.usageError("\"{s}\" cannot be a key", .{args.key});
     const store = try openStore(ctx);
     defer store.close(ctx.io);
-    const value = try store.read(ctx.io, ctx.arena, args.key, .limited(1 << 20)) orelse
+    const value = try store.read(ctx.arena, ctx.io, args.key, .limited(1 << 20)) orelse
         return ctx.fail("no key \"{s}\"", .{args.key});
     try ctx.out.print("{s}\n", .{value});
 }

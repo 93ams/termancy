@@ -5,7 +5,7 @@
 //!
 //! ```zig
 //! const paths = [_]watch.Path{.{ .dir = .cwd(), .sub_path = "app.toml" }};
-//! var watcher: watch.Watcher = try .init(io, gpa, &paths, .{});
+//! var watcher: watch.Watcher = try .init(gpa, io, &paths, .{});
 //! defer watcher.deinit(io);
 //! while (true) {
 //!     reload();
@@ -102,8 +102,8 @@ pub const Watcher = struct {
     /// Starts watching `paths` (copied). Fails only for memory: whatever the kernel
     /// refuses is polled instead.
     pub fn init(
-        io: Io,
         gpa: Allocator,
+        io: Io,
         paths: []const Path,
         options: Options,
     ) Allocator.Error!Watcher {
@@ -119,7 +119,7 @@ pub const Watcher = struct {
         }
         var w: Watcher = .{ .gpa = gpa, .entries = entries, .options = options };
         if (options.native and Native != Unsupported) {
-            w.native = Native.init(io, gpa, entries) catch |err| switch (err) {
+            w.native = Native.init(gpa, io, entries) catch |err| switch (err) {
                 error.OutOfMemory => |e| return e,
                 else => null,
             };
@@ -129,7 +129,7 @@ pub const Watcher = struct {
     }
 
     pub fn deinit(w: *Watcher, io: Io) void {
-        if (w.native) |*n| n.deinit(io, w.gpa);
+        if (w.native) |*n| n.deinit(w.gpa, io);
         for (w.entries) |e| w.gpa.free(e.sub_path);
         w.gpa.free(w.entries);
         w.* = undefined;
@@ -150,7 +150,7 @@ pub const Watcher = struct {
                     error.Canceled => |e| return e,
                     // The kernel stopped reporting: poll from here on.
                     error.Unwatched => {
-                        n.deinit(io, w.gpa);
+                        n.deinit(w.gpa, io);
                         w.native = null;
                         _ = try w.restamp(io);
                         return true;
@@ -186,10 +186,10 @@ const InitError = error{ OutOfMemory, Unsupported };
 const WaitError = error{ Canceled, Unwatched };
 
 const Unsupported = struct {
-    fn init(_: Io, _: Allocator, _: []Entry) InitError!Unsupported {
+    fn init(_: Allocator, _: Io, _: []Entry) InitError!Unsupported {
         return error.Unsupported;
     }
-    fn deinit(_: *Unsupported, _: Io, _: Allocator) void {}
+    fn deinit(_: *Unsupported, _: Allocator, _: Io) void {}
     fn wait(_: *Unsupported, _: Io, _: []Entry, _: Io.Clock.Timestamp) WaitError!bool {
         return error.Unwatched;
     }
@@ -210,7 +210,7 @@ const Inotify = struct {
         linux.IN.MOVED_TO | linux.IN.CREATE | linux.IN.DELETE | linux.IN.DELETE_SELF |
         linux.IN.MOVE_SELF | linux.IN.ONLYDIR;
 
-    fn init(io: Io, gpa: Allocator, entries: []Entry) InitError!Inotify {
+    fn init(gpa: Allocator, io: Io, entries: []Entry) InitError!Inotify {
         const rc = linux.inotify_init1(linux.IN.CLOEXEC | linux.IN.NONBLOCK);
         if (linux.errno(rc) != .SUCCESS) return error.Unsupported;
         const fd: i32 = @intCast(rc);
@@ -231,7 +231,7 @@ const Inotify = struct {
         return .{ .file = .{ .handle = fd, .flags = .{ .nonblocking = true } }, .wds = wds };
     }
 
-    fn deinit(n: *Inotify, _: Io, gpa: Allocator) void {
+    fn deinit(n: *Inotify, gpa: Allocator, _: Io) void {
         _ = linux.close(n.file.handle);
         gpa.free(n.wds);
     }
@@ -351,7 +351,7 @@ const Kqueue = struct {
     const c = std.c;
     const fflags = c.NOTE.WRITE | c.NOTE.EXTEND | c.NOTE.ATTRIB | c.NOTE.DELETE | c.NOTE.RENAME;
 
-    fn init(io: Io, gpa: Allocator, entries: []Entry) InitError!Kqueue {
+    fn init(gpa: Allocator, io: Io, entries: []Entry) InitError!Kqueue {
         const kq = c.kqueue();
         if (kq < 0) return error.Unsupported;
         errdefer _ = c.close(kq);
@@ -375,7 +375,7 @@ const Kqueue = struct {
         return n;
     }
 
-    fn deinit(n: *Kqueue, io: Io, gpa: Allocator) void {
+    fn deinit(n: *Kqueue, gpa: Allocator, io: Io) void {
         for (n.files) |f| if (f) |file| file.close(io);
         for (n.dirs) |d| d.close(io);
         _ = c.close(n.kq);
@@ -450,7 +450,7 @@ const Windows = struct {
     extern "kernel32" fn FindCloseChangeNotification(handle: w.HANDLE) callconv(.winapi) w.BOOL;
     extern "kernel32" fn WaitForSingleObject(handle: w.HANDLE, ms: u32) callconv(.winapi) u32;
 
-    fn init(io: Io, gpa: Allocator, entries: []Entry) InitError!Windows {
+    fn init(gpa: Allocator, io: Io, entries: []Entry) InitError!Windows {
         const handles = try gpa.alloc(w.HANDLE, entries.len);
         errdefer gpa.free(handles);
         var opened: usize = 0;
@@ -475,7 +475,7 @@ const Windows = struct {
         return .{ .handles = handles };
     }
 
-    fn deinit(n: *Windows, _: Io, gpa: Allocator) void {
+    fn deinit(n: *Windows, gpa: Allocator, _: Io) void {
         for (n.handles) |h| _ = FindCloseChangeNotification(h);
         gpa.free(n.handles);
     }
@@ -508,7 +508,7 @@ const Fixture = struct {
         const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "f" }};
         return .{
             .tmp = tmp,
-            .watcher = try .init(testing.io, testing.allocator, &paths, options),
+            .watcher = try .init(testing.allocator, testing.io, &paths, options),
         };
     }
 
@@ -576,7 +576,7 @@ test "a directory's own path sees files made and removed in it" {
         defer tmp.cleanup();
         try tmp.dir.createDirPath(io, "d");
         const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "d/." }};
-        var watcher: Watcher = try .init(io, testing.allocator, &paths, options);
+        var watcher: Watcher = try .init(testing.allocator, io, &paths, options);
         defer watcher.deinit(io);
         try testing.expectEqual(options.native, watcher.isNative());
         try testing.expect(!try watcher.wait(io, .fromMilliseconds(20)));
@@ -634,7 +634,7 @@ test "a cancel that comes while a path is looked at is not lost" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "f" }};
-    var w: Watcher = try .init(io, testing.allocator, &paths, .{ .native = false });
+    var w: Watcher = try .init(testing.allocator, io, &paths, .{ .native = false });
     defer w.deinit(io);
     // `init` has no way to say so: the next call is canceled instead.
     try testing.expectEqual(1, Canceling.asked_again);
@@ -645,7 +645,7 @@ test "a path that does not exist yet is seen when it is made" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "later" }};
-    var w: Watcher = try .init(testing.io, testing.allocator, &paths, .{});
+    var w: Watcher = try .init(testing.allocator, testing.io, &paths, .{});
     defer w.deinit(testing.io);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "later", .data = "x" });
     try testing.expect(try w.wait(testing.io, .fromSeconds(5)));
@@ -658,7 +658,7 @@ test "a watched directory that goes away falls back to polling" {
     try tmp.dir.createDir(testing.io, "d", .default_dir);
     const paths = [_]Path{.{ .dir = tmp.dir, .sub_path = "d/f" }};
     const options: Options = .{ .poll = .fromMilliseconds(5) };
-    var w: Watcher = try .init(testing.io, testing.allocator, &paths, options);
+    var w: Watcher = try .init(testing.allocator, testing.io, &paths, options);
     defer w.deinit(testing.io);
     try testing.expect(w.isNative());
     try tmp.dir.deleteDir(testing.io, "d");

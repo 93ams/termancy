@@ -1994,7 +1994,7 @@ const envelope_passphrase = "correct horse";
 fn sealedEnvelope(arena: Allocator) ![]const u8 {
     const cheap: encrypted.Params = .{ .t = 1, .m = 64, .p = 1 };
     const plaintext = envelope_plaintext;
-    return encrypted.encrypt(testing.io, arena, plaintext, envelope_passphrase, .toml, cheap);
+    return encrypted.encrypt(arena, testing.io, plaintext, envelope_passphrase, .toml, cheap);
 }
 
 /// Fails unless `text` opens to what was sealed or fails with an error: a changed envelope
@@ -2009,7 +2009,7 @@ fn expectEnvelope(text: []const u8) !bool {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const opened = encrypted.decrypt(testing.io, a, text, envelope_passphrase) catch |err| {
+    const opened = encrypted.decrypt(a, testing.io, text, envelope_passphrase) catch |err| {
         return if (err == error.OutOfMemory) err else false;
     };
     try testing.expectEqualStrings(envelope_plaintext, opened.plaintext);

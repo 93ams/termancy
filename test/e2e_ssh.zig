@@ -572,7 +572,7 @@ fn withCode(init: std.process.Init, out: *Io.Writer) !void {
     const gpa = init.gpa;
     const arena = init.arena.allocator();
     const parent = try sys.dirs.tempDir(arena, init.environ_map, sys.dirs.native);
-    const temp: sys.files.TempDir = try .make(io, arena, parent, "e2e-ssh-");
+    const temp: sys.files.TempDir = try .make(arena, io, parent, "e2e-ssh-");
     defer temp.remove(io) catch {};
     var dir = try Io.Dir.cwd().openDir(io, temp.path, .{});
     defer dir.close(io);

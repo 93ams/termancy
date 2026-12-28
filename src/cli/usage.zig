@@ -44,8 +44,8 @@ pub fn line(arena: Allocator, result: parse.Result) Allocator.Error![]const u8 {
 /// Appends `result`'s line to the app's usage file, under an exclusive lock so that
 /// processes running at once do not interleave.
 pub fn record(
-    io: Io,
     arena: Allocator,
+    io: Io,
     environ: *const std.process.Environ.Map,
     app: []const u8,
     result: parse.Result,
@@ -65,8 +65,8 @@ pub fn record(
 /// Writes the counts in the usage file, most used first: each command, then each of its
 /// flags.
 pub fn report(
-    io: Io,
     arena: Allocator,
+    io: Io,
     environ: *const std.process.Environ.Map,
     app: []const u8,
     out: *Io.Writer,

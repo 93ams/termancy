@@ -330,7 +330,7 @@ pub const Job = struct {
 
     /// Starts a command on a pseudo-terminal, in a session (and process group) of its own.
     pub fn spawnPty(gpa: Allocator, io: Io, options: Pty.SpawnOptions) Pty.SpawnError!Job {
-        const pty: Pty = try .spawn(io, gpa, options);
+        const pty: Pty = try .spawn(gpa, io, options);
         return .{ .process = .{ .pty = pty }, .io = io, .gpa = gpa };
     }
 
@@ -467,7 +467,7 @@ pub const Spin = struct {
         return .batch(&.{ spin.spinner.start(), .work(0, @intFromPtr(spin.job)) });
     }
 
-    pub fn work(_: Io, _: Allocator, _: u32, arg: u64) Message {
+    pub fn work(_: Allocator, _: Io, _: u32, arg: u64) Message {
         const job: *Job = @ptrFromInt(@as(usize, @intCast(arg)));
         return job.finish();
     }

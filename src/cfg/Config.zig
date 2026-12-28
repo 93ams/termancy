@@ -250,8 +250,8 @@ pub const Source = struct {
     /// `diag` when there is more to say than the error's name.
     load: *const fn (
         context: ?*anyopaque,
-        io: Io,
         arena: Allocator,
+        io: Io,
         diag: ?*Diagnostic,
     ) anyerror!Value,
     /// Whether `load` would now return something else, cheaply if it can (a conditional
@@ -833,7 +833,7 @@ fn readFile(
     defer if (plaintext) |text| std.crypto.secureZero(u8, text);
     if (encrypted.isEncrypted(source)) {
         const passphrase = config.passphrase orelse return error.PassphraseRequired;
-        const opened = encrypted.decrypt(io, a, source, passphrase) catch |err| {
+        const opened = encrypted.decrypt(a, io, source, passphrase) catch |err| {
             return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Canceled => error.Canceled,
@@ -865,7 +865,7 @@ fn readFile(
         try tree.leafPaths(a, "", &leaves);
         for (leaves.items) |leaf| try config.markSecret(leaf);
     }
-    try config.expandSecrets(io, a, &tree, diag);
+    try config.expandSecrets(a, io, &tree, diag);
     const name = try a.dupe(u8, file_path);
     // `arena` is copied last: what was allocated through `a` is in it only from here on.
     return .{
@@ -1031,7 +1031,7 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
     errdefer arena.deinit();
     const a = arena.allocator();
     var local: Diagnostic = .{};
-    const loaded = source.load(source.context, io, a, &local) catch |err| {
+    const loaded = source.load(source.context, a, io, &local) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (diag) |d| d.* = .{
             .key = try config.messages().dupe(u8, source.name),
@@ -1051,7 +1051,7 @@ fn readSource(config: *Config, io: Io, source: Source, diag: ?*Diagnostic) LoadE
         return error.SourceFailed;
     }
     var tree = withoutReference(loaded);
-    try config.expandSecrets(io, a, &tree, diag);
+    try config.expandSecrets(a, io, &tree, diag);
     const name = try a.dupe(u8, source.name);
     return .{
         .arena = arena,
@@ -1184,8 +1184,8 @@ pub fn loadDir(
 /// flag, or a file-change notification.
 pub fn reload(
     config: *Config,
-    io: Io,
     arena: Allocator,
+    io: Io,
     diag: ?*Diagnostic,
 ) (LoadError || Allocator.Error)![]const differ.Change {
     _ = config.reload_messages.reset(.retain_capacity);
@@ -1518,7 +1518,7 @@ fn fileFromText(
     const source = try a.dupe(u8, text);
     var tree = try config.parseSource(a, source, format, diag);
     const behind = try config.bringUp(a, &tree, name, over, diag);
-    try config.expandSecrets(io, a, &tree, diag);
+    try config.expandSecrets(a, io, &tree, diag);
     // shortcut: the files it includes stay as loaded; `reload` follows a changed include.
     if (config.include_key) |key| _ = tree.table.orderedRemove(key);
     const owned_name = try a.dupe(u8, name);
@@ -2123,8 +2123,8 @@ pub const SecretProvider = struct {
     /// The secret called `name`, in `arena`; null when there is none.
     fetch: *const fn (
         context: ?*anyopaque,
-        io: Io,
         arena: Allocator,
+        io: Io,
         name: []const u8,
     ) anyerror!?[]const u8,
 };
@@ -2148,8 +2148,8 @@ pub fn addSecretProvider(
 /// secret.
 fn expandSecrets(
     config: *Config,
-    io: Io,
     a: Allocator,
+    io: Io,
     tree: *Value,
     diag: ?*Diagnostic,
 ) (error{SecretNotFound} || Allocator.Error)!void {
@@ -2198,7 +2198,7 @@ fn expandSecrets(
                     break :run null;
                 };
                 const fetch = config.fetch_command.?;
-                break :run fetch(io, a, options, line, &why) catch |err| switch (err) {
+                break :run fetch(a, io, options, line, &why) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.SecretNotFound => {
                         why = try std.fmt.allocPrint(a, ": {s}", .{why});
@@ -2208,8 +2208,8 @@ fn expandSecrets(
             } else if (is_secret) secret: {
                 const split = std.mem.indexOfScalar(u8, rest, ':') orelse rest.len;
                 const name = if (split < rest.len) rest[split + 1 ..] else "";
-                break :secret config.fetchSecret(io, a, rest[0..split], name);
-            } else resolver.?.fetch(resolver.?.context, io, a, rest)) catch |err| switch (err) {
+                break :secret config.fetchSecret(a, io, rest[0..split], name);
+            } else resolver.?.fetch(resolver.?.context, a, io, rest)) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => fail: {
                     failure = err;
@@ -2294,13 +2294,13 @@ pub fn addResolver(
 
 fn fetchSecret(
     config: *Config,
-    io: Io,
     a: Allocator,
+    io: Io,
     scheme: []const u8,
     name: []const u8,
 ) anyerror!?[]const u8 {
     if (config.secret_providers.get(scheme)) |provider| {
-        return provider.fetch(provider.context, io, a, name);
+        return provider.fetch(provider.context, a, io, name);
     }
     if (std.mem.eql(u8, scheme, "env")) {
         const environ = config.environ orelse return null;
@@ -2309,7 +2309,7 @@ fn fetchSecret(
     if (std.mem.eql(u8, scheme, "keychain")) {
         const names = keychain.splitName(name) orelse return null;
         const k: keychain.Keychain = .{};
-        return k.get(io, a, names[0], names[1]);
+        return k.get(a, io, names[0], names[1]);
     }
     if (std.mem.eql(u8, scheme, "file")) {
         const limit: Io.Limit = .limited(max_file_size);
@@ -3064,7 +3064,7 @@ pub fn decodeInto(
         var probe: Diagnostic = .{};
         var problems: std.ArrayList(Diagnostic) = .empty;
         const copy = try (try config.resolve()).clone(arena);
-        const tried: decoding.Options = .{ .unknown = options.unknownKeys(), .errors = &problems };
+        const tried: decoding.Options = .{ .unknown = options.unknown, .errors = &problems };
         if (decoding.decode(T, arena, copy, tried, &probe)) |_| break else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},

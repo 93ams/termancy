@@ -97,7 +97,7 @@ pub const Remote = struct {
         return .{ .context = h, .name = h.url, .load = load, .changed = changed };
     }
 
-    fn load(context: ?*anyopaque, io: Io, arena: Allocator, diag: ?*Diagnostic) anyerror!Value {
+    fn load(context: ?*anyopaque, arena: Allocator, io: Io, diag: ?*Diagnostic) anyerror!Value {
         const h: *Remote = @ptrCast(@alignCast(context.?));
         if (h.failure) |err| return h.reportFailure(err, arena, diag);
         if (!h.fresh) _ = h.refresh(io) catch |err| {

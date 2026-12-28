@@ -9,7 +9,7 @@
 //! const Saved = struct { split: Split.State = .{}, table: Table.State = .{} };
 //! // at start: `path` is the program's choice, such as `ui.zon` in its state directory
 //! // (`sys.system.dirs.nativePath(gpa, environ, .state, "app")`: `~/.local/state/app`)
-//! const saved = tui.state.load(Saved, io, arena, path) orelse .{};
+//! const saved = tui.state.load(Saved, arena, io, path) orelse .{};
 //! split.restoreState(saved.split);
 //! table.restoreState(saved.table);
 //! // on quit
@@ -51,7 +51,7 @@ pub fn read(comptime T: type, arena: Allocator, bytes: []const u8) ?T {
 }
 
 /// `T` from the file at `path`; null when it is missing, unreadable, or not a `T`.
-pub fn load(comptime T: type, io: Io, arena: Allocator, path: []const u8) ?T {
+pub fn load(comptime T: type, arena: Allocator, io: Io, path: []const u8) ?T {
     const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_bytes)) catch
         return null;
     return read(T, arena, bytes);
@@ -106,7 +106,7 @@ test "saved to a file and loaded from it" {
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena.allocator());
     const path = try std.fs.path.join(arena.allocator(), &.{ dir, "app", "ui.zon" });
     const Saved = struct { tab: usize = 0 };
-    try testing.expectEqual(null, load(Saved, testing.io, arena.allocator(), path));
+    try testing.expectEqual(null, load(Saved, arena.allocator(), testing.io, path));
     try save(testing.io, path, Saved{ .tab = 3 });
-    try testing.expectEqual(3, load(Saved, testing.io, arena.allocator(), path).?.tab);
+    try testing.expectEqual(3, load(Saved, arena.allocator(), testing.io, path).?.tab);
 }

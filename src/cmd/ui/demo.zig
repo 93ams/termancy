@@ -279,13 +279,13 @@ const ShellDemo = struct {
     }
 
     pub fn stream(
-        io: std.Io,
         gpa: std.mem.Allocator,
+        io: std.Io,
         id: u32,
         arg: u64,
         sink: tui.Sink(Message),
     ) void {
-        registry.Terminal.stream(io, gpa, id, arg, sink);
+        registry.Terminal.stream(gpa, io, id, arg, sink);
     }
 
     pub fn dropped(gpa: std.mem.Allocator, msg: Message) void {

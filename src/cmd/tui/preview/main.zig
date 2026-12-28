@@ -37,7 +37,7 @@ const Stage = struct {
         if (Kept != void) {
             const kept = keeper(model);
             const State = @TypeOf(kept.saveState());
-            if (tui.state.load(State, s.io, s.arena, s.state_path)) |state| {
+            if (tui.state.load(State, s.arena, s.io, s.state_path)) |state| {
                 const restored = kept.restoreState(state);
                 if (@typeInfo(@TypeOf(restored)) == .error_union) try restored;
             }

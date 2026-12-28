@@ -23,8 +23,8 @@ const Revalidation = @This();
 
 cache: Cache,
 /// Behind pointers, so that an app without a cache has none of this in it.
-load: *const fn (r: Revalidation, io: Io, arena: Allocator, key: *const Key) Error!?Response,
-store: *const fn (r: Revalidation, io: Io, arena: Allocator, key: *const Key, Response) Error!void,
+load: *const fn (r: Revalidation, arena: Allocator, io: Io, key: *const Key) Error!?Response,
+store: *const fn (r: Revalidation, arena: Allocator, io: Io, key: *const Key, Response) Error!void,
 
 pub const Error = Allocator.Error || Io.Cancelable;
 
@@ -46,15 +46,15 @@ pub fn keyOf(url: []const u8, lists: []const []const http.Header) Key {
     return std.fmt.bytesToHex(hash.finalResult(), .lower);
 }
 
-fn loadKept(r: Revalidation, io: Io, arena: Allocator, key: *const Key) Error!?Response {
-    const entry = try r.cache.get(io, arena, key, .{ .fresh_for = .max }) orelse return null;
+fn loadKept(r: Revalidation, arena: Allocator, io: Io, key: *const Key) Error!?Response {
+    const entry = try r.cache.get(arena, io, key, .{ .fresh_for = .max }) orelse return null;
     return decode(arena, entry.value);
 }
 
 fn storeKept(
     r: Revalidation,
-    io: Io,
     arena: Allocator,
+    io: Io,
     key: *const Key,
     answer: Response,
 ) Error!void {
@@ -62,7 +62,7 @@ fn storeKept(
     for (answer.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "cache-control") and
         std.ascii.findIgnoreCase(h.value, "no-store") != null) return;
     // A cache that cannot be written only makes the next request a whole one.
-    r.cache.put(io, arena, key, try encode(arena, answer)) catch |err| switch (err) {
+    r.cache.put(arena, io, key, try encode(arena, answer)) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         else => {},
     };

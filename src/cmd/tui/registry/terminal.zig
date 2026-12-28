@@ -89,7 +89,7 @@ pub fn init(gpa: Allocator, io: std.Io, options: Pty.SpawnOptions) !Terminal {
     errdefer screen.deinit();
     const typist = try gpa.create(Pty.Typist);
     errdefer gpa.destroy(typist);
-    pty.* = try .spawn(io, gpa, options);
+    pty.* = try .spawn(gpa, io, options);
     typist.* = .{ .gpa = gpa, .pty = pty };
     typist.start() catch {}; // it then writes as it is called
     return .{ .gpa = gpa, .pty = pty, .typist = typist, .screen = screen };
@@ -120,7 +120,7 @@ pub fn start(t: *Terminal) tui.Cmd {
 }
 
 /// For `Cmd.stream`: `arg` is the `*Pty` that `start` passes.
-pub fn stream(_: std.Io, gpa: Allocator, _: u32, arg: u64, sink: tui.Sink(Message)) void {
+pub fn stream(gpa: Allocator, _: std.Io, _: u32, arg: u64, sink: tui.Sink(Message)) void {
     pump(Message, gpa, @ptrFromInt(arg), sink, same);
 }
 
@@ -380,13 +380,13 @@ const Harness = struct {
     }
 
     pub fn stream(
-        io: std.Io,
         gpa: Allocator,
+        io: std.Io,
         id: u32,
         arg: u64,
         sink: tui.Sink(Terminal.Message),
     ) void {
-        Terminal.stream(io, gpa, id, arg, sink);
+        Terminal.stream(gpa, io, id, arg, sink);
     }
 
     pub fn dropped(gpa: Allocator, msg: Terminal.Message) void {
@@ -485,7 +485,7 @@ test "a program that closed its terminal and runs on does not hold the stream" {
         }
     }.send };
     const id = @intFromPtr(t.pty);
-    var pumping = try io.concurrent(stream, .{ io, testing.allocator, 0, id, nowhere });
+    var pumping = try io.concurrent(stream, .{ testing.allocator, io, 0, id, nowhere });
     try io.sleep(.fromMilliseconds(200), .awake);
     const before: std.Io.Timestamp = .now(io, .awake);
     pumping.cancel(io);

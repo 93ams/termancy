@@ -229,7 +229,7 @@ pub fn Login(comptime Store: type) type {
                 .state = state.slice(),
                 .code_challenge = &challenge,
                 .extra = try std.mem.concat(arena, oauth.Param, &.{ l.provider.extra, resource }),
-            }).allocUrl(arena);
+            }).urlAlloc(arena);
 
             const callback = try arena.create(Callback);
             callback.* = .{
@@ -449,12 +449,12 @@ pub fn Login(comptime Store: type) type {
         fn probe(l: *Self, arena: Allocator) !Place {
             if (!files.Store.isValidName(l.account)) return error.InvalidName;
             const works = works: {
-                const kept = l.store.get(l.io, arena, l.service, l.account) catch |err|
+                const kept = l.store.get(arena, l.io, l.service, l.account) catch |err|
                     break :works try passing(err);
                 if (kept) |bytes| if (try Record.decode(arena, bytes) != null) break :works true;
-                l.store.set(l.io, arena, l.service, l.account, Record.none) catch |err|
+                l.store.set(arena, l.io, l.service, l.account, Record.none) catch |err|
                     break :works try passing(err);
-                const back = l.store.get(l.io, arena, l.service, l.account) catch |err|
+                const back = l.store.get(arena, l.io, l.service, l.account) catch |err|
                     break :works try passing(err);
                 break :works std.mem.eql(u8, back orelse "", Record.none);
             };
@@ -474,8 +474,8 @@ pub fn Login(comptime Store: type) type {
         fn load(l: *Self, arena: Allocator) !?Found {
             if (!files.Store.isValidName(l.account)) return error.InvalidName;
             const kept: ?[]const u8 = l.store.get(
-                l.io,
                 arena,
+                l.io,
                 l.service,
                 l.account,
             ) catch |err| kept: {
@@ -488,7 +488,7 @@ pub fn Login(comptime Store: type) type {
             if (!l.allow_file) return null;
             const store: files.Store = try .open(l.io, l.dir, file_dir);
             defer store.close(l.io);
-            const bytes = try store.read(l.io, arena, l.account, .limited(max_response)) orelse
+            const bytes = try store.read(arena, l.io, l.account, .limited(max_response)) orelse
                 return null;
             const record = try Record.decode(arena, bytes) orelse return null;
             return .{ .record = record, .place = .file };
@@ -512,15 +512,15 @@ pub fn Login(comptime Store: type) type {
 
         /// Whether the store holds `bytes` now, whole.
         fn keep(l: *Self, arena: Allocator, bytes: []const u8) !bool {
-            l.store.set(l.io, arena, l.service, l.account, bytes) catch |err| return passing(err);
-            const back = l.store.get(l.io, arena, l.service, l.account) catch |err|
+            l.store.set(arena, l.io, l.service, l.account, bytes) catch |err| return passing(err);
+            const back = l.store.get(arena, l.io, l.service, l.account) catch |err|
                 return passing(err);
             return std.mem.eql(u8, back orelse "", bytes);
         }
 
         fn erase(l: *Self, arena: Allocator, place: Place) !void {
             if (place == .store) {
-                _ = try l.store.delete(l.io, arena, l.service, l.account);
+                _ = try l.store.delete(arena, l.io, l.service, l.account);
                 return;
             }
             // Not asked for, not looked at.
@@ -862,8 +862,8 @@ const TestStore = struct {
 
     pub fn get(
         s: TestStore,
-        io: Io,
         arena: Allocator,
+        io: Io,
         _: []const u8,
         _: []const u8,
     ) Error!?[]const u8 {
@@ -876,8 +876,8 @@ const TestStore = struct {
 
     pub fn set(
         s: TestStore,
-        io: Io,
         _: Allocator,
+        io: Io,
         _: []const u8,
         _: []const u8,
         secret: []const u8,
@@ -890,7 +890,7 @@ const TestStore = struct {
         s.kept.len = len;
     }
 
-    pub fn delete(s: TestStore, io: Io, _: Allocator, _: []const u8, _: []const u8) Error!bool {
+    pub fn delete(s: TestStore, _: Allocator, io: Io, _: []const u8, _: []const u8) Error!bool {
         try s.kept.lock.lock(io);
         defer s.kept.lock.unlock(io);
         if (!s.kept.works) return error.KeychainFailed;

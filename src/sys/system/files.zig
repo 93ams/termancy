@@ -186,7 +186,7 @@ pub fn writeAtomic(
 ///
 /// ```zig
 /// const parent = try sys.dirs.tempDir(arena, environ, sys.dirs.native);
-/// const temp: sys.files.TempDir = try .make(io, arena, parent, "app-");
+/// const temp: sys.files.TempDir = try .make(arena, io, parent, "app-");
 /// defer temp.remove(io) catch {};
 /// ```
 pub const TempDir = struct {
@@ -194,8 +194,8 @@ pub const TempDir = struct {
 
     /// `parent` is made too if it is missing. `path` is in `gpa`, for the caller to free.
     pub fn make(
-        io: Io,
         gpa: Allocator,
+        io: Io,
         parent: []const u8,
         prefix: []const u8,
     ) (Allocator.Error || Io.Dir.CreateDirPathError)!TempDir {
@@ -231,7 +231,7 @@ test TempDir {
     defer gpa.free(root);
     const parent = try std.fs.path.join(gpa, &.{ root, "new" });
     defer gpa.free(parent);
-    const temp: TempDir = try .make(testing.io, gpa, parent, "t-");
+    const temp: TempDir = try .make(gpa, testing.io, parent, "t-");
     defer gpa.free(temp.path);
     var dir = try Io.Dir.cwd().openDir(testing.io, temp.path, .{});
     defer dir.close(testing.io);
@@ -444,8 +444,8 @@ pub const Store = struct {
     /// result.
     pub fn read(
         store: Store,
-        io: Io,
         gpa: Allocator,
+        io: Io,
         name: []const u8,
         limit: Io.Limit,
     ) ReadError!?[]u8 {
@@ -691,27 +691,27 @@ test "store round trip" {
     const gpa = testing.allocator;
     const store = try Store.open(testing.io, tmp.dir, "state/app");
     defer store.close(testing.io);
-    try testing.expectEqual(null, try store.read(testing.io, gpa, "token", .unlimited));
+    try testing.expectEqual(null, try store.read(gpa, testing.io, "token", .unlimited));
     try store.write(testing.io, "token", "secret");
     try store.write(testing.io, "token", "secret-2");
-    const data = (try store.read(testing.io, testing.allocator, "token", .unlimited)).?;
+    const data = (try store.read(testing.allocator, testing.io, "token", .unlimited)).?;
     defer testing.allocator.free(data);
     try testing.expectEqualStrings("secret-2", data);
     try testing.expectError(
         error.StreamTooLong,
-        store.read(testing.io, testing.allocator, "token", .limited(3)),
+        store.read(testing.allocator, testing.io, "token", .limited(3)),
     );
     // The limit is inclusive: exactly `limit` bytes are read, one more is too long.
-    const exact = (try store.read(testing.io, gpa, "token", .limited(data.len))).?;
+    const exact = (try store.read(gpa, testing.io, "token", .limited(data.len))).?;
     defer gpa.free(exact);
     try testing.expectEqualStrings("secret-2", exact);
     try testing.expectError(
         error.StreamTooLong,
-        store.read(testing.io, gpa, "token", .limited(data.len - 1)),
+        store.read(gpa, testing.io, "token", .limited(data.len - 1)),
     );
     try store.delete(testing.io, "token");
     try store.delete(testing.io, "token");
-    try testing.expectEqual(null, try store.read(testing.io, gpa, "token", .unlimited));
+    try testing.expectEqual(null, try store.read(gpa, testing.io, "token", .unlimited));
 }
 
 test "store files are private on POSIX" {

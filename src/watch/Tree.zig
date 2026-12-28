@@ -2,7 +2,7 @@
 //! directory below them, the ones made later too, without what git ignores.
 //!
 //! ```zig
-//! var tree: watch.Tree = try .init(io, gpa, &.{ "src", "app.conf" }, .{});
+//! var tree: watch.Tree = try .init(gpa, io, &.{ "src", "app.conf" }, .{});
 //! defer tree.deinit(io);
 //! while (true) {
 //!     try build();
@@ -72,7 +72,7 @@ const slice: Io.Duration = .fromMilliseconds(5);
 
 /// Starts watching `roots` (copied): files, directories, or what is not there yet. The strings
 /// in `options` are not copied.
-pub fn init(io: Io, gpa: Allocator, roots: []const []const u8, options: Options) Error!Tree {
+pub fn init(gpa: Allocator, io: Io, roots: []const []const u8, options: Options) Error!Tree {
     const now: Io.Timestamp = .now(io, .awake);
     var tree: Tree = .{
         .gpa = gpa,
@@ -80,7 +80,7 @@ pub fn init(io: Io, gpa: Allocator, roots: []const []const u8, options: Options)
         .roots = &.{},
         .files = .{ .gpa = gpa, .ignore = options.ignore },
         .sum = 0,
-        .watcher = try .init(io, gpa, &.{}, .{}),
+        .watcher = try .init(gpa, io, &.{}, .{}),
         .shape = 0,
         .native = false,
         // kqueue says of a directory only which names are in it.
@@ -182,7 +182,7 @@ fn nextLook(tree: *const Tree) Io.Timestamp {
 
 /// Watches what `look` found.
 fn arm(tree: *Tree, io: Io, look: *const Look) Error!void {
-    const watcher: Watcher = try .init(io, tree.gpa, look.watched.items, .{});
+    const watcher: Watcher = try .init(tree.gpa, io, look.watched.items, .{});
     tree.watcher.deinit(io);
     tree.watcher = watcher;
     tree.shape = look.shape;
@@ -566,13 +566,13 @@ test "a tree: changes anywhere below, in directories made later, and nothing els
     try tmp.dir.writeFile(io, .{ .sub_path = ".gitignore", .data = "out/\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/deep/a", .data = "one" });
 
-    var tree: Tree = try .init(io, testing.allocator, &.{root}, .{
+    var tree: Tree = try .init(testing.allocator, io, &.{root}, .{
         .ignore = .{ .exclude = &.{"node_modules/"}, .hidden = false },
     });
     defer tree.deinit(io);
     {
         // `.zero` does not wait, not even for the files to be quiet.
-        var slow: Tree = try .init(io, testing.allocator, &.{root}, .{
+        var slow: Tree = try .init(testing.allocator, io, &.{root}, .{
             .quiet = .fromSeconds(600),
             .quiet_limit = .fromSeconds(600),
         });

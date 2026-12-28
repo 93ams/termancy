@@ -156,7 +156,7 @@ const Streamer = struct {
         return .none;
     }
 
-    pub fn stream(io: std.Io, _: std.mem.Allocator, _: u32, n: u64, sink: tui.Sink(Message)) void {
+    pub fn stream(_: std.mem.Allocator, io: std.Io, _: u32, n: u64, sink: tui.Sink(Message)) void {
         for (0..n) |_| {
             io.sleep(.fromMilliseconds(50), .awake) catch return;
             sink.send(.now(io, .awake)) catch return;
@@ -204,7 +204,7 @@ const KeyStreamer = struct {
         return .none;
     }
 
-    pub fn stream(io: std.Io, _: std.mem.Allocator, _: u32, arg: u64, sink: tui.Sink(u64)) void {
+    pub fn stream(_: std.mem.Allocator, io: std.Io, _: u32, arg: u64, sink: tui.Sink(u64)) void {
         for (1..arg + 1) |i| {
             io.sleep(.fromMilliseconds(20), .awake) catch return;
             sink.send(i) catch return;

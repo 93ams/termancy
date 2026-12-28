@@ -87,7 +87,7 @@ fn run(ctx: *cli.Context, flags: DevFlags) !void {
         return ctx.fail("{s}: cannot resolve: {s}", .{ ws.path, @errorName(err) });
 
     const parent = try std.fs.path.join(ctx.arena, &.{ root, ".zig-cache", "tmp" });
-    const temp = sys.files.TempDir.make(ctx.io, ctx.arena, parent, "termancy-dev-") catch |err|
+    const temp = sys.files.TempDir.make(ctx.arena, ctx.io, parent, "termancy-dev-") catch |err|
         return ctx.fail("{s}: {t}", .{ parent, err });
     defer temp.remove(ctx.io) catch {};
     const work = temp.path;
@@ -295,7 +295,7 @@ const Builder = struct {
         }
         const nothing = try Io.Dir.cwd().openFile(dev.io, "/dev/null", .{ .mode = .read_write });
         defer nothing.close(dev.io);
-        var pty: Pty = try .spawn(dev.io, dev.ctx.gpa, .{
+        var pty: Pty = try .spawn(dev.ctx.gpa, dev.io, .{
             .argv = dev.build_argv,
             .environ = environ,
             .cwd = dev.root,
@@ -587,7 +587,7 @@ const Dev = struct {
         try dev.relay.replace();
         const gpa = dev.ctx.gpa;
         const pty = try gpa.create(Pty);
-        pty.* = Pty.spawn(dev.io, gpa, .{
+        pty.* = Pty.spawn(gpa, dev.io, .{
             .argv = try std.mem.concat(arena, []const u8, &.{ &.{path}, dev.program_args }),
             .environ = dev.ctx.environ,
             .cwd = dev.root,

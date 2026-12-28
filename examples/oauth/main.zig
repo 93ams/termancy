@@ -140,7 +140,7 @@ const root = cli.command(.{
 
 fn runDemo(ctx: *cli.Context, flags: DemoFlags) !void {
     var demo: Demo = undefined;
-    try demo.start(ctx.io, ctx.gpa);
+    try demo.start(ctx.gpa, ctx.io);
     defer demo.stop();
     var service: Service = .{
         .provider = .{

@@ -57,10 +57,6 @@ pub const Unknown = enum {
 pub const Options = struct {
     /// What a table key no struct field claims does.
     unknown: Unknown = .ignore,
-    /// Deprecated: use `.unknown = .reject`. When true, it wins over `unknown`.
-    strict: bool = false,
-    /// Deprecated: use `.unknown = .warn`. Read when `unknown` is `.ignore`.
-    warn_unknown: bool = false,
     /// Collect every problem here, in the decode arena, instead of stopping at the first.
     /// Decoding still fails, with the first problem's error and in `diag`.
     errors: ?*std.ArrayList(Diagnostic) = null,
@@ -69,13 +65,6 @@ pub const Options = struct {
     /// marks `.deprecated` that are set: `message` is "deprecated: " and the reason. Also
     /// keys no field claims, with `.unknown = .warn`.
     warnings: ?*std.ArrayList(Diagnostic) = null,
-
-    /// What `unknown` comes to with the deprecated `strict` and `warn_unknown`.
-    pub fn unknownKeys(options: Options) Unknown {
-        if (options.strict) return .reject;
-        if (options.unknown == .ignore and options.warn_unknown) return .warn;
-        return options.unknown;
-    }
 };
 
 /// Decodes `value` as `X`: a settings type (`cfg.settings`) or a plain type. Slices and
@@ -357,7 +346,7 @@ const Decoder = struct {
                 @field(result, name) = undefined;
             }
         }
-        const unknown = d.options.unknownKeys();
+        const unknown = d.options.unknown;
         const warn = unknown == .warn and d.options.warnings != null;
         if (unknown == .reject or warn) d.unknownKeys(T, place, value.table, key) catch |err| {
             if (!d.recover(err)) return err;
@@ -575,7 +564,7 @@ const Decoder = struct {
                 try std.fmt.allocPrint(d.arena, "unknown key; did you mean '{s}'?", .{near})
             else
                 "unknown key";
-            if (d.options.unknownKeys() != .reject) {
+            if (d.options.unknown != .reject) {
                 const warning: Diagnostic = .{ .key = unknown_key, .message = message };
                 try d.options.warnings.?.append(d.arena, warning);
                 continue;
@@ -959,9 +948,6 @@ test "decoding rejects unknown keys under .reject" {
     try testing.expectEqualStrings("prot", diag.key);
     try testing.expectEqualStrings("unknown key; did you mean 'port'?", diag.message);
     _ = try decode(Server, a, tree, .{}, null);
-    // The deprecated booleans still work.
-    try testing.expectError(error.UnknownField, decode(Server, a, tree, .{ .strict = true }, null));
-    try testing.expectEqual(Unknown.warn, (Options{ .warn_unknown = true }).unknownKeys());
     // With `.warn`: a warning per unknown key, and none for a `Value` field's contents.
     const T = struct { server: Server, extra: Value = .null };
     const nested = try json.parse(a,

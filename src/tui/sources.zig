@@ -6,9 +6,9 @@
 //! ```zig
 //! pub const Message = union(enum) { output: tui.sources.Output, failed: anyerror };
 //!
-//! pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) void {
+//! pub fn stream(gpa: Allocator, io: Io, _: u32, _: u64, sink: tui.Sink(Message)) void {
 //!     const options: std.process.SpawnOptions = .{ .argv = argv, .stdin = .ignore };
-//!     tui.sources.process(Message, io, gpa, options, sink, wrap) catch |err|
+//!     tui.sources.process(Message, gpa, io, options, sink, wrap) catch |err|
 //!         if (err != error.Canceled) sink.send(.{ .failed = err }) catch {};
 //! }
 //! fn wrap(output: tui.sources.Output) Message {
@@ -55,8 +55,8 @@ pub const Output = union(enum) {
 /// `.stdin = .inherit` the child shares the program's group and is stopped alone.
 pub fn process(
     comptime App: type,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     options: std.process.SpawnOptions,
     sink: Sink(App),
     comptime wrap: fn (Output) App,
@@ -68,9 +68,9 @@ pub fn process(
     var tree: proctree.Tree = try .spawn(io, spawn, if (shares) .child else .tree);
     errdefer tree.stop(io);
     const Errors = Pump(App, wrap, .stderr);
-    var errors = try io.concurrent(Errors.run, .{ io, gpa, tree.child.stderr.?, sink });
+    var errors = try io.concurrent(Errors.run, .{ gpa, io, tree.child.stderr.?, sink });
     defer _ = errors.cancel(io) catch {};
-    try Pump(App, wrap, .stdout).run(io, gpa, tree.child.stdout.?, sink);
+    try Pump(App, wrap, .stdout).run(gpa, io, tree.child.stdout.?, sink);
     try errors.await(io);
     try sink.send(wrap(.{ .exit = try tree.wait(io) }));
 }
@@ -83,7 +83,7 @@ fn Pump(
 ) type {
     return struct {
         const Error = Io.File.Reader.Error || Allocator.Error;
-        fn run(io: Io, gpa: Allocator, file: Io.File, sink: Sink(App)) Error!void {
+        fn run(gpa: Allocator, io: Io, file: Io.File, sink: Sink(App)) Error!void {
             var buffer: [max_line]u8 = undefined;
             var reader = file.readerStreaming(io, &buffer);
             lines(App, gpa, &reader.interface, sink, wrapLine) catch |err| switch (err) {
@@ -101,8 +101,8 @@ fn Pump(
 /// line may lack its newline). The stream stays the caller's to close.
 pub fn socket(
     comptime App: type,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     stream: Io.net.Stream,
     sink: Sink(App),
     comptime wrap: fn ([]u8) App,
@@ -135,12 +135,12 @@ pub const FramesError = error{
 /// until the other end closes it. The stream stays the caller's to close.
 ///
 /// ```zig
-/// try tui.sources.socketFrames(Message, io, gpa, stream, .{ .Length = u16 }, sink, wrap);
+/// try tui.sources.socketFrames(Message, gpa, io, stream, .{ .Length = u16 }, sink, wrap);
 /// ```
 pub fn socketFrames(
     comptime App: type,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     stream: Io.net.Stream,
     comptime framing: Framing,
     sink: Sink(App),
@@ -232,8 +232,8 @@ pub const backstop: Io.Duration = .fromSeconds(5);
 /// `error.FileNotFound`; after a rotation, the follower waits for the new one.
 pub fn follow(
     comptime App: type,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     dir: Io.Dir,
     path: []const u8,
     options: Follow,
@@ -247,7 +247,7 @@ pub fn follow(
     const self = try dir.statFile(io, path, .{ .follow_symlinks = false });
     const native = self.kind != .sym_link;
     const how: watch.Options = .{ .poll = options.poll, .native = native };
-    var watcher: watch.Watcher = try .init(io, gpa, &watched, how);
+    var watcher: watch.Watcher = try .init(gpa, io, &watched, how);
     defer watcher.deinit(io);
     var inode = (try file.stat(io)).inode;
     var offset: u64 = if (options.existing) 0 else try file.length(io);
@@ -450,7 +450,7 @@ test "a process's lines from both pipes, then its exit status" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var c: Collector(Output) = .{};
     defer c.deinit();
-    try process(Output, testing.io, testing.allocator, .{
+    try process(Output, testing.allocator, testing.io, .{
         .argv = &.{ "/bin/sh", "-c", "echo one; echo two >&2; printf 'three\\r\\n'; exit 3" },
         .stdin = .ignore,
     }, c.sink(), same(Output));
@@ -478,7 +478,7 @@ test "canceling a process stream kills the child" {
     defer c.deinit();
     const Run = struct {
         fn run(sink: Sink(Output)) !void {
-            return process(Output, testing.io, testing.allocator, .{
+            return process(Output, testing.allocator, testing.io, .{
                 .argv = &.{ "/bin/sh", "-c", "echo $$; exec sleep 60" },
                 .stdin = .ignore,
             }, sink, same(Output));
@@ -497,7 +497,7 @@ test "canceling a process stream stops what the child started, unless it has the
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const Run = struct {
         fn run(stdin: std.process.SpawnOptions.StdIo, sink: Sink(Output)) !void {
-            return process(Output, testing.io, testing.allocator, .{
+            return process(Output, testing.allocator, testing.io, .{
                 .argv = &.{ "/bin/sh", "-c", "sleep 60 & echo $!; wait" },
                 .stdin = stdin,
             }, sink, same(Output));
@@ -543,7 +543,7 @@ test "canceling a process that closed its output while it runs kills it" {
     defer c.deinit();
     const Run = struct {
         fn run(sink: Sink(Output)) !void {
-            return process(Output, testing.io, testing.allocator, .{
+            return process(Output, testing.allocator, testing.io, .{
                 .argv = &.{ "/bin/sh", "-c", "echo $$; exec 1>&- 2>&-; exec sleep 60" },
                 .stdin = .ignore,
             }, sink, same(Output));
@@ -580,7 +580,7 @@ test "a socket's lines until the other end closes it" {
     defer stream.close(testing.io);
     var c: Collector([]u8) = .{};
     defer c.deinit();
-    try socket([]u8, testing.io, testing.allocator, stream, c.sink(), same([]u8));
+    try socket([]u8, testing.allocator, testing.io, stream, c.sink(), same([]u8));
     try served.await(testing.io);
     try testing.expectEqual(3, c.items.items.len);
     try expectLine("one", c.items.items[0]);
@@ -642,7 +642,7 @@ test "a socket's frames until the other end closes it" {
     defer stream.close(testing.io);
     var c: Collector([]u8) = .{};
     defer c.deinit();
-    try socketFrames([]u8, testing.io, testing.allocator, stream, .{}, c.sink(), same([]u8));
+    try socketFrames([]u8, testing.allocator, testing.io, stream, .{}, c.sink(), same([]u8));
     try served.await(testing.io);
     try testing.expectEqual(2, c.items.items.len);
     try expectLine("one", c.items.items[0]);
@@ -655,7 +655,7 @@ test "canceling a process whose output is closed, while its errors stay open, ki
     defer c.deinit();
     const Run = struct {
         fn run(sink: Sink(Output)) !void {
-            return process(Output, testing.io, testing.allocator, .{
+            return process(Output, testing.allocator, testing.io, .{
                 .argv = &.{ "/bin/sh", "-c", "exec 1>&-; echo $$ >&2; exec sleep 60" },
                 .stdin = .ignore,
             }, sink, same(Output));
@@ -682,7 +682,7 @@ test "canceling a socket stream blocked on a quiet connection" {
     defer c.deinit();
     const Run = struct {
         fn run(s: Io.net.Stream, sink: Sink([]u8)) !void {
-            return socket([]u8, testing.io, testing.allocator, s, sink, same([]u8));
+            return socket([]u8, testing.allocator, testing.io, s, sink, same([]u8));
         }
     };
     var future = try testing.io.concurrent(Run.run, .{ stream, c.sink() });
@@ -699,7 +699,7 @@ test "a line longer than `max_line` arrives in pieces" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var c: Collector(Output) = .{};
     defer c.deinit();
-    try process(Output, testing.io, testing.allocator, .{
+    try process(Output, testing.allocator, testing.io, .{
         .argv = &.{ "/bin/sh", "-c", "head -c 5000 /dev/zero | tr '\\0' x" },
         .stdin = .ignore,
     }, c.sink(), same(Output));
@@ -719,7 +719,7 @@ test "following a file: appends, a held partial line, truncation, and rotation" 
         fn run(dir: Io.Dir, sink: Sink([]u8)) !void {
             const options: Follow = .{ .existing = true, .poll = .fromMilliseconds(2) };
             const gpa = testing.allocator;
-            return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
+            return follow([]u8, gpa, testing.io, dir, "log", options, sink, same([]u8));
         }
     };
     var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });
@@ -762,7 +762,7 @@ test "on Linux a follower reads a new line without waiting out its poll" {
         fn run(dir: Io.Dir, sink: Sink([]u8)) !void {
             const options: Follow = .{ .poll = .fromSeconds(60) };
             const gpa = testing.allocator;
-            return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
+            return follow([]u8, gpa, testing.io, dir, "log", options, sink, same([]u8));
         }
     };
     var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });
@@ -794,7 +794,7 @@ test "a followed symbolic link is polled, so its target's lines arrive" {
             // From the start: a line says when the follower is there, however slow the machine.
             const options: Follow = .{ .poll = .fromMilliseconds(2), .existing = true };
             const gpa = testing.allocator;
-            return follow([]u8, testing.io, gpa, dir, "log", options, sink, same([]u8));
+            return follow([]u8, gpa, testing.io, dir, "log", options, sink, same([]u8));
         }
     };
     var future = try io.concurrent(Run.run, .{ tmp.dir, c.sink() });

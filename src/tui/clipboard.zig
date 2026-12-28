@@ -111,12 +111,12 @@ fn copyWith(io: Io, text: []const u8, argv: []const []const u8) bool {
 }
 
 /// The clipboard's text, owned by the caller; null when no tool could read it.
-pub fn read(io: Io, gpa: Allocator) ?[]u8 {
-    return readFrom(io, gpa, commands);
+pub fn read(gpa: Allocator, io: Io) ?[]u8 {
+    return readFrom(gpa, io, commands);
 }
 
 /// The output of the first of `tools` that succeeds, owned by the caller.
-fn readFrom(io: Io, gpa: Allocator, tools: []const []const []const u8) ?[]u8 {
+fn readFrom(gpa: Allocator, io: Io, tools: []const []const []const u8) ?[]u8 {
     for (tools) |argv| {
         const result = std.process.run(gpa, io, .{
             .argv = argv,
@@ -135,14 +135,14 @@ test "the first tool that works gives the text" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     const io = std.testing.io;
-    const text = readFrom(io, gpa, &.{
+    const text = readFrom(gpa, io, &.{
         &.{"termancy-no-such-tool"},
         &.{ "sh", "-c", "exit 1" },
         &.{ "printf", "copied\\nlines" },
     }).?;
     defer gpa.free(text);
     try std.testing.expectEqualStrings("copied\nlines", text);
-    try std.testing.expectEqual(null, readFrom(io, gpa, &.{&.{ "sh", "-c", "exit 1" }}));
+    try std.testing.expectEqual(null, readFrom(gpa, io, &.{&.{ "sh", "-c", "exit 1" }}));
 }
 
 test "the first tool that works is given the text, more than a pipe holds too" {

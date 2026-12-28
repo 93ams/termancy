@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const Saved = struct { count: usize = 0 };
-    const saved = tui.state.load(Saved, init.io, arena, args[1]) orelse Saved{};
+    const saved = tui.state.load(Saved, arena, init.io, args[1]) orelse Saved{};
     var counter: Counter = .{ .io = init.io, .count = saved.count };
     _ = try tui.run(init.gpa, init.io, &counter, .{
         .environ = init.environ_map,

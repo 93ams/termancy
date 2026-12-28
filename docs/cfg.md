@@ -197,7 +197,7 @@ may use it meanwhile), and its sink sends the model settings the model owns:
 const Loaded = struct { settings: app.Type, arena: std.heap.ArenaAllocator };
 const Message = union(enum) { config: Loaded, ... }; // on .config: free the old arena, keep this
 
-pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) void {
+pub fn stream(gpa: Allocator, io: Io, _: u32, _: u64, sink: tui.Sink(Message)) void {
     var config: cfg.Config = cfg.Config.initFor(app, gpa) catch return;
     defer config.deinit();
     config.loadFile(io, .cwd(), "app.toml", null, null) catch {};
@@ -439,12 +439,12 @@ An old file is now read as a current one, and nothing is written. To offer writi
 command with a dry run or as a question:
 
 ```zig
-const files = try cfg.migrate.plan(Settings, &config, ctx.io, ctx.arena, .{}, &diag);
+const files = try cfg.migrate.plan(Settings, &config, ctx.arena, ctx.io, .{}, &diag);
 for (files) |file| try file.print(&config, ctx.arena, ctx.out); // - port = 80, + server.port = 80
 if (ctx.dry_run or files.len == 0) return;
 try ctx.confirm("Bring the settings up to date?", .{});
 for (files) |file| if (file.text != null) {
-    _ = try file.write(ctx.io, ctx.arena); // the old one is app.toml.bak now
+    _ = try file.write(ctx.arena, ctx.io); // the old one is app.toml.bak now
 };
 ```
 

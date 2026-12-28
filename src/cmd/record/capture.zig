@@ -25,7 +25,7 @@ pub fn capture(
     const size = terminal.size() catch term.Size{ .width = 80, .height = 24 };
     var env = try environ.clone(arena);
     try env.put("TERMANCY_RECORDING", "1");
-    var pty = try term.Pty.spawn(io, gpa, .{ .argv = &.{shell}, .environ = &env, .size = size });
+    var pty = try term.Pty.spawn(gpa, io, .{ .argv = &.{shell}, .environ = &env, .size = size });
     defer pty.deinit();
     try terminal.enterRaw();
     defer terminal.restore();

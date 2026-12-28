@@ -249,8 +249,8 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
                 const store: sys.files.Store = try .open(ctx.io, s.login.dir, folder);
                 defer store.close(ctx.io);
                 const bytes = try store.read(
-                    ctx.io,
                     ctx.arena,
+                    ctx.io,
                     s.login.account,
                     .limited(64 * 1024),
                 ) orelse return false;
@@ -395,7 +395,7 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
                 };
                 const text = try std.json.Stringify.valueAlloc(arena, own, .{});
                 // Without a keychain, each run gets one.
-                s.login.store.set(ctx.io, arena, api.name, name, text) catch |err| switch (err) {
+                s.login.store.set(arena, ctx.io, api.name, name, text) catch |err| switch (err) {
                     error.OutOfMemory, error.Canceled => |e| return e,
                     else => {},
                 };
@@ -404,7 +404,7 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
         }
 
         fn keptToken(l: *Login, arena: Allocator, name: []const u8) !?Own {
-            const kept = l.store.get(l.io, arena, api.name, name) catch |err| switch (err) {
+            const kept = l.store.get(arena, l.io, api.name, name) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => |e| return e,
                 else => return null,
             };

@@ -50,7 +50,7 @@ const set = cli.command(.{
 
 fn runSet(ctx: *cli.Context, flags: SetFlags) !void {
     const k: cfg.keychain.Keychain = .{};
-    k.set(ctx.io, ctx.arena, ctx.args[0], ctx.args[1], flags.value) catch |err| {
+    k.set(ctx.arena, ctx.io, ctx.args[0], ctx.args[1], flags.value) catch |err| {
         return failed(ctx, err);
     };
 }
@@ -64,7 +64,7 @@ const get = cli.command(.{
 
 fn runGet(ctx: *cli.Context) !void {
     const k: cfg.keychain.Keychain = .{};
-    const secret = k.get(ctx.io, ctx.arena, ctx.args[0], ctx.args[1]) catch |err| {
+    const secret = k.get(ctx.arena, ctx.io, ctx.args[0], ctx.args[1]) catch |err| {
         return failed(ctx, err);
     } orelse return ctx.fail("no secret for {s}/{s}", .{ ctx.args[0], ctx.args[1] });
     try ctx.out.print("{s}\n", .{secret});
@@ -79,7 +79,7 @@ const delete = cli.command(.{
 
 fn runDelete(ctx: *cli.Context) !void {
     const k: cfg.keychain.Keychain = .{};
-    const removed = k.delete(ctx.io, ctx.arena, ctx.args[0], ctx.args[1]) catch |err| {
+    const removed = k.delete(ctx.arena, ctx.io, ctx.args[0], ctx.args[1]) catch |err| {
         return failed(ctx, err);
     };
     if (!removed) return ctx.fail("no secret for {s}/{s}", .{ ctx.args[0], ctx.args[1] });

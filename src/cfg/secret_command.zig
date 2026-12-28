@@ -44,8 +44,8 @@ pub const Runner = struct {
     context: ?*anyopaque = null,
     run: *const fn (
         context: ?*anyopaque,
-        io: Io,
         arena: Allocator,
+        io: Io,
         argv: []const []const u8,
         options: *const Options,
     ) anyerror!Output,
@@ -60,8 +60,8 @@ const max_shown_stderr = 200;
 /// The secret `line` prints, in `arena`, or `error.SecretNotFound` with `why.*` saying
 /// what went wrong (naming the command, never its output).
 pub fn fetch(
-    io: Io,
     arena: Allocator,
+    io: Io,
     options: *const Options,
     line: []const u8,
     why: *[]const u8,
@@ -81,7 +81,7 @@ pub fn fetch(
         return fail(why, arena, "\"{s}\" is in the current directory, which Windows would " ++
             "run instead of the one on PATH", .{argv[0]});
     }
-    const out = options.runner.run(options.runner.context, io, arena, argv, options) catch |err|
+    const out = options.runner.run(options.runner.context, arena, io, argv, options) catch |err|
         return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.FileNotFound => fail(why, arena, "\"{s}\" is not installed", .{argv[0]}),
@@ -155,8 +155,8 @@ pub fn end(text: []const u8, start: usize) ?usize {
 
 fn runSystem(
     _: ?*anyopaque,
-    io: Io,
     arena: Allocator,
+    io: Io,
     argv: []const []const u8,
     options: *const Options,
 ) anyerror!Output {
@@ -189,8 +189,8 @@ const Fake = struct {
 
     fn run(
         context: ?*anyopaque,
-        _: Io,
         _: Allocator,
+        _: Io,
         argv: []const []const u8,
         _: *const Options,
     ) anyerror!Output {
@@ -208,16 +208,16 @@ test "a command's output, split without a shell and allowed by its first word" {
     const options: Options = .{ .allow = &.{"op"}, .runner = fake.runner() };
     var why: []const u8 = "";
     const line = "op read 'op://Private/My Item/password' $HOME";
-    try testing.expectEqualStrings("s3cret", try fetch(testing.io, a, &options, line, &why));
+    try testing.expectEqualStrings("s3cret", try fetch(a, testing.io, &options, line, &why));
     try testing.expectEqual(4, fake.argv.len);
     try testing.expectEqualStrings("op://Private/My Item/password", fake.argv[2]);
     try testing.expectEqualStrings("$HOME", fake.argv[3]);
 
     for ([_][]const u8{ "./op read x", "/tmp/op read x", "sh -c 'op read x'" }) |other| {
-        try testing.expectError(error.SecretNotFound, fetch(testing.io, a, &options, other, &why));
+        try testing.expectError(error.SecretNotFound, fetch(a, testing.io, &options, other, &why));
         try testing.expect(std.mem.indexOf(u8, why, "is not allowed to run") != null);
     }
-    try testing.expectError(error.SecretNotFound, fetch(testing.io, a, &options, "'op", &why));
+    try testing.expectError(error.SecretNotFound, fetch(a, testing.io, &options, "'op", &why));
     try testing.expectEqualStrings("cannot split the command: UnterminatedQuote", why);
 }
 
@@ -232,16 +232,16 @@ test "a failing command names itself and its error, never its output" {
     } };
     const options: Options = .{ .allow = &.{"op"}, .runner = fake.runner() };
     var why: []const u8 = "";
-    try testing.expectError(error.SecretNotFound, fetch(testing.io, a, &options, "op x", &why));
+    try testing.expectError(error.SecretNotFound, fetch(a, testing.io, &options, "op x", &why));
     try testing.expectEqualStrings(
         "\"op x\" exited with status 1: [ERROR] not signed in",
         why,
     );
     fake.answer = error.Timeout;
-    try testing.expectError(error.SecretNotFound, fetch(testing.io, a, &options, "op x", &why));
+    try testing.expectError(error.SecretNotFound, fetch(a, testing.io, &options, "op x", &why));
     try testing.expectEqualStrings("\"op x\" took longer than 30000ms", why);
     fake.answer = error.FileNotFound;
-    try testing.expectError(error.SecretNotFound, fetch(testing.io, a, &options, "op x", &why));
+    try testing.expectError(error.SecretNotFound, fetch(a, testing.io, &options, "op x", &why));
     try testing.expectEqualStrings("\"op\" is not installed", why);
 }
 
@@ -275,18 +275,18 @@ test "a real command, its final newline dropped" {
     var why: []const u8 = "";
     try testing.expectEqualStrings(
         "a b\nc",
-        try fetch(testing.io, a, &options, "printf 'a b\\nc\\n'", &why),
+        try fetch(a, testing.io, &options, "printf 'a b\\nc\\n'", &why),
     );
     try testing.expectError(
         error.SecretNotFound,
-        fetch(testing.io, a, &options, "sh -c 'echo nope >&2; exit 3'", &why),
+        fetch(a, testing.io, &options, "sh -c 'echo nope >&2; exit 3'", &why),
     );
     const failed = "\"sh -c 'echo nope >&2; exit 3'\" exited with status 3: nope";
     try testing.expectEqualStrings(failed, why);
     const slow: Options = .{ .allow = &.{"sh"}, .timeout = .fromMilliseconds(200) };
     // The shell stays, its child holding standard output open: still killed in time.
     const start = Io.Clock.awake.now(testing.io);
-    const sleep = fetch(testing.io, a, &slow, "sh -c 'sleep 5; echo late'", &why);
+    const sleep = fetch(a, testing.io, &slow, "sh -c 'sleep 5; echo late'", &why);
     try testing.expectError(error.SecretNotFound, sleep);
     const elapsed = start.durationTo(Io.Clock.awake.now(testing.io));
     try testing.expect(elapsed.nanoseconds < 4 * std.time.ns_per_s);

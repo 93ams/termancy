@@ -26,10 +26,10 @@
 //!
 //! ```zig
 //! pub const Message = []const []const u8; // and `box.load = search_job`
-//! pub fn work(io: std.Io, gpa: Allocator, id: u32, arg: u64) Message {
+//! pub fn work(gpa: Allocator, io: std.Io, id: u32, arg: u64) Message {
 //!     const text = Combobox.takeQuery(arg); // the job owns it
 //!     defer gpa.free(text);
-//!     return search(io, gpa, text);
+//!     return search(gpa, io, text);
 //! }
 //! pub fn unstarted(gpa: Allocator, _: u32, arg: u64) void {
 //!     gpa.free(Combobox.takeQuery(arg)); // canceled before it began
@@ -545,7 +545,7 @@ const Loader = struct {
         return l.box.update(base);
     }
 
-    pub fn work(_: std.Io, gpa: Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: Allocator, _: std.Io, _: u32, arg: u64) Message {
         const text = takeQuery(arg);
         defer gpa.free(text);
         if (std.mem.eql(u8, text, "none")) return &.{};

@@ -82,11 +82,11 @@ pub fn list(
 /// Runs the plugin at `path` with `args` and the parent's standard streams, and returns the
 /// status a shell would report: its exit code, or 128 + the signal that ended it.
 pub fn run(
+    arena: Allocator,
     io: Io,
     path: []const u8,
     args: []const []const u8,
     environ: *const std.process.Environ.Map,
-    arena: Allocator,
 ) (std.process.SpawnError || std.process.Child.WaitError || Allocator.Error)!u8 {
     const argv = try arena.alloc([]const u8, args.len + 1);
     argv[0] = path;
@@ -172,7 +172,7 @@ test "canceling a plugin stops it" {
     const args = [_][]const u8{ "-c", script, "sh", pid_path };
     var environ: std.process.Environ.Map = .init(a);
     try environ.put("PATH", "/usr/bin:/bin");
-    var running = try io.concurrent(run, .{ io, "/bin/sh", &args, &environ, a });
+    var running = try io.concurrent(run, .{ a, io, "/bin/sh", &args, &environ });
     defer _ = running.cancel(io) catch {};
     var buffer: [32]u8 = undefined;
     const text = for (0..1000) |_| {

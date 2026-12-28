@@ -145,10 +145,10 @@ pub const Build = struct {
         if (b.errors > 0) try paintf(w, red, "  {d} errors", .{b.errors});
     }
 
-    pub fn stream(io: Io, gpa: Allocator, id: u32, _: u64, sink: tui.Sink(Message)) void {
+    pub fn stream(gpa: Allocator, io: Io, id: u32, _: u64, sink: tui.Sink(Message)) void {
         switch (@as(source, @fromBackingInt(@intCast(id)))) {
-            .demo => demo(io, gpa, sink),
-            .command => runCommand(io, gpa, sink) catch |err| switch (err) {
+            .demo => demo(gpa, io, sink),
+            .command => runCommand(gpa, io, sink) catch |err| switch (err) {
                 error.Canceled => {},
                 else => sink.send(.{ .failed = @errorName(err) }) catch {},
             },
@@ -171,7 +171,7 @@ const demo_lines = [_][]const u8{
     "                       ~~~~~~~^~~~~~~",
 };
 
-fn demo(io: Io, gpa: Allocator, sink: tui.Sink(Build.Message)) void {
+fn demo(gpa: Allocator, io: Io, sink: tui.Sink(Build.Message)) void {
     for (demo_lines) |line| {
         sink.send(.{ .line = gpa.dupe(u8, line) catch return }) catch return;
         io.sleep(.fromMilliseconds(150), .awake) catch return;
@@ -179,9 +179,9 @@ fn demo(io: Io, gpa: Allocator, sink: tui.Sink(Build.Message)) void {
     sink.send(.{ .exit = 1 }) catch {};
 }
 
-fn runCommand(io: Io, gpa: Allocator, sink: tui.Sink(Build.Message)) !void {
+fn runCommand(gpa: Allocator, io: Io, sink: tui.Sink(Build.Message)) !void {
     const options: std.process.SpawnOptions = .{ .argv = command_argv, .stdin = .ignore };
-    try tui.sources.process(Build.Message, io, gpa, options, sink, fromOutput);
+    try tui.sources.process(Build.Message, gpa, io, options, sink, fromOutput);
 }
 
 /// Both pipes' lines as lines, and the exit as its status (128 for a signal).

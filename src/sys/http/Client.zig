@@ -667,7 +667,7 @@ fn answer(c: *Client, call: *Call) anyerror!Response {
     }
     const plain = call.headers;
     const key = try cacheKey(call, plain);
-    const kept = try cache.load(cache, io, call.arena, &key);
+    const kept = try cache.load(cache, call.arena, io, &key);
     if (kept) |old| {
         const condition: Header = if (old.header("etag")) |etag|
             .{ .name = "if-none-match", .value = etag }
@@ -679,14 +679,14 @@ fn answer(c: *Client, call: *Call) anyerror!Response {
     var response = (try c.perform(call)).head;
     const new_key = try cacheKey(call, plain); // the token may have been renewed
     if (response.status == .not_modified) if (kept) |old| {
-        if (!std.mem.eql(u8, &key, &new_key)) try cache.store(cache, io, call.arena, &new_key, old);
+        if (!std.mem.eql(u8, &key, &new_key)) try cache.store(cache, call.arena, io, &new_key, old);
         // What the server says now goes first (RFC 9111, section 3.2).
         const now = response.headers;
         response = old;
         response.headers = try std.mem.concat(call.arena, Header, &.{ now, old.headers });
         return response;
     };
-    if (response.status == .ok) try cache.store(cache, io, call.arena, &new_key, response);
+    if (response.status == .ok) try cache.store(cache, call.arena, io, &new_key, response);
     return response;
 }
 

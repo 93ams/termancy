@@ -457,7 +457,7 @@ fn executeIn(
             return exit_success;
         }
         if (app.usage_stats and std.mem.eql(u8, args[0], stats.command)) {
-            try stats.report(env.io, arena, env.environ, app.displayName(), env.out);
+            try stats.report(arena, env.io, env.environ, app.displayName(), env.out);
             return exit_success;
         }
         const is_help = app.help_command and std.mem.eql(u8, args[0], "help");
@@ -623,13 +623,13 @@ fn executeIn(
         const text = page.written();
         if (std.mem.count(u8, text, "\n") >= rows) {
             try env.out.flush();
-            if (try paging.page(env.io, arena, env.environ, text)) return exit_success;
+            if (try paging.page(arena, env.io, env.environ, text)) return exit_success;
         }
         try env.out.writeAll(text);
         return exit_success;
     }
 
-    if (app.usage_stats) stats.record(env.io, arena, env.environ, app.displayName(), result);
+    if (app.usage_stats) stats.record(arena, env.io, env.environ, app.displayName(), result);
     var ctx: Context = .{
         .io = env.io,
         .gpa = env.gpa,
@@ -818,7 +818,7 @@ fn runPlugin(
     // The plugin writes to the same streams; what this process buffered goes first.
     try env.out.flush();
     try env.err.flush();
-    return plugin.run(env.io, path, args[1..], env.environ, arena) catch |err| {
+    return plugin.run(arena, env.io, path, args[1..], env.environ) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         try app.theme.writePrefix(env.err, env.err_color, app.displayName(), .@"error");
         try env.err.print("{s}: {s}\n", .{ path, @errorName(err) });

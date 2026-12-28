@@ -176,8 +176,8 @@ fn loadUrl(ctx: *cli.Context, config: *cfg.Config, url: []const u8) !void {
     errdefer proxies.explain(ctx, &proxy);
     var http: sys.remote.HttpFetcher = .{ .client = &client };
     const file = sys.remote.get(
-        ctx.io,
         ctx.gpa,
+        ctx.io,
         http.fetcher(),
         cache,
         url,

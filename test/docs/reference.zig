@@ -28,7 +28,7 @@ pub const cfg_watch = struct {
 
     fn apply(_: Settings) void {}
 
-    pub fn loop(io: Io, gpa: Allocator, config_: *cfg.Config) !void {
+    pub fn loop(gpa: Allocator, io: Io, config_: *cfg.Config) !void {
         var config = config_.*;
         var watch: cfg.Watch(app) = .init(gpa, &config, .{});
         defer watch.deinit();
@@ -45,7 +45,7 @@ pub const cfg_watch = struct {
     const Loaded = struct { settings: app.Type, arena: std.heap.ArenaAllocator };
     const Message = union(enum) { config: Loaded, other }; // on .config: free the old arena, keep this
 
-    pub fn stream(io: Io, gpa: Allocator, _: u32, _: u64, sink: tui.Sink(Message)) void {
+    pub fn stream(gpa: Allocator, io: Io, _: u32, _: u64, sink: tui.Sink(Message)) void {
         var config: cfg.Config = cfg.Config.initFor(app, gpa) catch return;
         defer config.deinit();
         config.loadFile(io, .cwd(), "app.toml", null, null) catch {};
@@ -66,7 +66,7 @@ pub const cfg_watch = struct {
         watch.run(io, .fromSeconds(1), Forward{ .gpa = gpa, .config = &config, .sink = sink }) catch {};
     }
 
-    pub fn remote_(io: Io, gpa: Allocator, config: *cfg.Config, token: []const u8) !void {
+    pub fn remote_(gpa: Allocator, io: Io, config: *cfg.Config, token: []const u8) !void {
         var diag: cfg.Diagnostic = .{};
         var client: std.http.Client = .{ .allocator = gpa, .io = io };
         defer client.deinit();
@@ -159,12 +159,12 @@ pub const cfg_migrate = struct {
         config.useMigrations(&migrations, .{}); // before loading
         try config.loadFile(io, .cwd(), "app.toml", null, &diag);
 
-        const files = try cfg.migrate.plan(Settings, &config, ctx.io, ctx.arena, .{}, &diag);
+        const files = try cfg.migrate.plan(Settings, &config, ctx.arena, ctx.io, .{}, &diag);
         for (files) |file| try file.print(&config, ctx.arena, ctx.out); // - port = 80, + server.port = 80
         if (ctx.dry_run or files.len == 0) return;
         try ctx.confirm("Bring the settings up to date?", .{});
         for (files) |file| if (file.text != null) {
-            _ = try file.write(ctx.io, ctx.arena); // the old one is app.toml.bak now
+            _ = try file.write(ctx.arena, ctx.io); // the old one is app.toml.bak now
         };
     }
 };
@@ -277,8 +277,8 @@ pub const cfg_app_file = struct {
 pub const sys_watch_tree = struct {
     fn rebuild() !void {}
 
-    pub fn run(io: std.Io, gpa: std.mem.Allocator) !void {
-        var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{
+    pub fn run(gpa: std.mem.Allocator, io: std.Io) !void {
+        var tree: sys.watch.Tree = try .init(gpa, io, &.{ "src", "build.zig" }, .{
             .ignore = .{ .exclude = &.{ "node_modules/", "/dist/" }, .hidden = false },
         });
         defer tree.deinit(io);
@@ -414,7 +414,7 @@ pub fn testing(app: cli.App, args: []const []const u8, status: u8, out: []const 
     try result.expect(status, out, err);
 }
 
-pub fn when(io: Io, arena: Allocator, environ: *const std.process.Environ.Map) !i64 {
+pub fn when(arena: Allocator, io: Io, environ: *const std.process.Environ.Map) !i64 {
     const since: field.When = try .parse("monday 14:30");
     const now = std.Io.Clock.real.now(io).toSeconds();
     const zone = sys.timezone.local(arena, io, environ.get("TZ"));
@@ -439,7 +439,7 @@ pub fn service(manager: *sys.service.Manager) !void {
 pub const sys_web = struct {
     fn handle(_: *u32, _: *sys.web.Session) anyerror!void {}
 
-    pub fn https(io: Io, gpa: Allocator, context: *u32) !sys.web.Server.Config {
+    pub fn https(gpa: Allocator, io: Io, context: *u32) !sys.web.Server.Config {
         var identity: sys.tls.Identity = try .load(gpa, io, .cwd(), "fullchain.pem", "privkey.pem");
         defer identity.deinit();
         const config: sys.web.Server.Config = .{ .tls = sys.tls.https(&identity), .handler = sys.web.Server.handlerFor(u32, handle), .context = context, .token = "" };
@@ -450,7 +450,7 @@ pub const sys_web = struct {
 pub const sys_http = struct {
     fn report(_: ?*anyopaque, _: u64, _: ?u64) void {}
 
-    pub fn upload(io: Io, arena: Allocator, dir: Io.Dir, api: *sys.http.Client, reader_: *Io.Reader) !void {
+    pub fn upload(arena: Allocator, io: Io, dir: Io.Dir, api: *sys.http.Client, reader_: *Io.Reader) !void {
         var reader = reader_.*;
         const file = try dir.openFile(io, "disk.img", .{});
         defer file.close(io);
@@ -487,7 +487,7 @@ pub fn grpc(ctx: *cli.Context, token: []const u8, message: []const u8) ![]const 
 pub const sys_mcp = struct {
     const Log = struct { commits: []const []const u8 };
 
-    pub fn local(init: std.process.Init, io: Io, gpa: Allocator, arena: Allocator) !Log {
+    pub fn local(init: std.process.Init, gpa: Allocator, io: Io, arena: Allocator) !Log {
         var environ = try sys.mcp.Client.environment(gpa, init.environ_map);
         defer environ.deinit();
         const argv = &.{ "mcp-server-git", "-r", "." };
@@ -597,7 +597,7 @@ pub const tui_confirm = struct {
         }
     };
 
-    pub fn ask(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map) !u8 {
+    pub fn ask(gpa: Allocator, io: Io, environ: *const std.process.Environ.Map) !u8 {
         var confirm: Confirm = .{ .question = "Deploy?" };
         const status = try tui.run(gpa, io, &confirm, .{ .environ = environ });
         return status;
@@ -605,7 +605,7 @@ pub const tui_confirm = struct {
 
     const App = tui_search.Model;
 
-    pub fn inspected(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map) !void {
+    pub fn inspected(gpa: Allocator, io: Io, environ: *const std.process.Environ.Map) !void {
         var app: DevTools.Wrap(App) = .{ .model = .{}, .tools = .{ .gpa = gpa } };
         defer app.deinit();
         _ = try tui.run(gpa, io, &app, .{ .environ = environ });
@@ -635,7 +635,7 @@ pub const tui_search = struct {
 
         fn show(_: *Model, _: u32) void {}
 
-        pub fn work(_: Io, _: Allocator, _: u32, arg: u64) u32 {
+        pub fn work(_: Allocator, _: Io, _: u32, arg: u64) u32 {
             return @intCast(arg);
         }
 
@@ -656,7 +656,7 @@ pub const tui_screens = struct {
     const Screen = union(enum) { menu: Menu, name: Input, sure: Confirm };
     const App = tui.Stack(Screen);
 
-    pub fn run(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map) !u8 {
+    pub fn run(gpa: Allocator, io: Io, environ: *const std.process.Environ.Map) !u8 {
         var app: App = try .init(gpa, .{ .menu = .{} });
         defer app.deinit();
         const status = try tui.run(gpa, io, &app, .{ .environ = environ });
@@ -675,7 +675,7 @@ pub const tui_state = struct {
     };
 
     pub fn run(init: std.process.Init, arena: Allocator, path: []const u8, options: tui.RunOptions) !u8 {
-        const saved = tui.state.load(Saved, init.io, arena, path) orelse Saved{};
+        const saved = tui.state.load(Saved, arena, init.io, path) orelse Saved{};
         var model: Model = .{ .tab = saved.tab };
         const status = try tui.run(init.gpa, init.io, &model, options);
         try tui.state.save(init.io, path, Saved{ .tab = model.tab }); // before acting on `status`
@@ -725,7 +725,7 @@ pub fn ssh(
     try std.testing.expect(result.status == 0);
 }
 
-pub fn web_api(io: Io, gpa: Allocator, arena: Allocator, id: []const u8) ![]const u8 {
+pub fn web_api(gpa: Allocator, io: Io, arena: Allocator, id: []const u8) ![]const u8 {
     var http: std.http.Client = .{ .allocator = gpa, .io = io };
     defer http.deinit();
     var api: sys.http.Client = .{ .client = &http, .base_url = "https://api.example.com/v1" };

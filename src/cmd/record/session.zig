@@ -133,8 +133,8 @@ pub fn run(
     var argv_buffer: [8][]const u8 = undefined;
     const argv = shellArgv(config.shell, &argv_buffer);
     var pty = term.Pty.spawn(
-        io,
         gpa,
+        io,
         .{ .argv = argv, .environ = &env, .size = size },
     ) catch |err| {
         const message = switch (err) {
@@ -153,7 +153,7 @@ pub fn run(
     var shared: Shared = .{ .screen = try .initOptions(gpa, size, .{}) };
     defer shared.screen.deinit();
     config.theme.apply(&shared.screen);
-    var reader = io.concurrent(readLoop, .{ io, gpa, &pty, &shared }) catch {
+    var reader = io.concurrent(readLoop, .{ gpa, io, &pty, &shared }) catch {
         report.fail(report.context, 0, "cannot read the terminal concurrently on this system");
         return error.RecordFailed;
     };
@@ -412,7 +412,7 @@ fn windowBar(name: []const u8) ?term.raster.WindowBar {
 }
 
 /// Reads the pty into the screen until it closes, and answers the program's queries.
-fn readLoop(io: Io, gpa: Allocator, pty: *term.Pty, shared: *Shared) void {
+fn readLoop(gpa: Allocator, io: Io, pty: *term.Pty, shared: *Shared) void {
     _ = gpa;
     var buffer: [8192]u8 = undefined;
     while (!shared.done.load(.acquire)) {

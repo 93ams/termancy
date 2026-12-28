@@ -487,7 +487,7 @@ pub const Notice = struct {
         if (!sys.update_notice.enabled(init.environ_map, "termancy", interactive)) return;
         const args = init.minimal.args.toSlice(init.arena.allocator()) catch return;
         if (args.len > 1 and std.mem.eql(u8, args[1], "update")) return;
-        const channel = noticeChannel(io, init.gpa, init.environ_map) orelse return;
+        const channel = noticeChannel(init.gpa, io, init.environ_map) orelse return;
         // A proxy that cannot be used is reported by the commands that need the network.
         n.proxy.init(init.gpa, io, init.environ_map) catch return;
         n.client = .{ .allocator = init.gpa, .io = n.proxy.io() };
@@ -496,7 +496,7 @@ pub const Notice = struct {
             .timeout = timeout,
             .user_agent = "termancy/" ++ version,
         };
-        n.inner.start(io, init.gpa, init.environ_map, interactive, n.http.transport(), .{
+        n.inner.start(init.gpa, io, init.environ_map, interactive, n.http.transport(), .{
             .app = "termancy",
             .current = comptime sys.Version.parse(version) catch unreachable,
             .source = source,
@@ -521,8 +521,8 @@ pub const Notice = struct {
 /// cannot be read leaves the notice on, on the stable channel: the command itself reports
 /// the config's errors.
 fn noticeChannel(
-    io: std.Io,
     gpa: std.mem.Allocator,
+    io: std.Io,
     environ: *const std.process.Environ.Map,
 ) ?Channel {
     var config: cfg.Config = .init(gpa);

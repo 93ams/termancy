@@ -18,7 +18,7 @@ given: u32 = 0,
 secret_buffer: [1024]u8 = undefined,
 secret: ?[]const u8 = null,
 
-pub fn start(d: *Demo, io: Io, gpa: std.mem.Allocator) !void {
+pub fn start(d: *Demo, gpa: std.mem.Allocator, io: Io) !void {
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
     d.* = .{
         .io = io,
@@ -136,8 +136,8 @@ pub fn keychain(d: *Demo) cfg.keychain.Runner {
 
 fn runKeychain(
     context: ?*anyopaque,
-    _: Io,
     arena: std.mem.Allocator,
+    _: Io,
     argv: []const []const u8,
     input: []const u8,
 ) anyerror!cfg.keychain.Output {

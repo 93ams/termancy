@@ -101,7 +101,7 @@ pub fn Watch(comptime X: type) type {
             var changes: []const Change = &.{};
             if (w.decoded) {
                 if (!w.config.changed(io)) return null;
-                changes = w.config.reload(io, a, &diag) catch |err| switch (err) {
+                changes = w.config.reload(a, io, &diag) catch |err| switch (err) {
                     error.OutOfMemory, error.Canceled => |e| return e,
                     else => {
                         // A source fails with its own error when canceled.
@@ -175,7 +175,7 @@ pub fn Watch(comptime X: type) type {
                 .file => |dir| try paths.append(gpa, .{ .dir = dir, .sub_path = file.name }),
                 .text, .source => {},
             };
-            return .init(io, gpa, paths.items, .{ .poll = interval });
+            return .init(gpa, io, paths.items, .{ .poll = interval });
         }
     };
 }
@@ -244,8 +244,8 @@ test "a watch holds steady memory, and each value as long as it says" {
 
         fn load(
             context: ?*anyopaque,
-            _: Io,
             arena: Allocator,
+            _: Io,
             diag: ?*Diagnostic,
         ) anyerror!@import("value.zig").Value {
             const s: *@This() = @ptrCast(@alignCast(context.?));

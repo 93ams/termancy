@@ -80,7 +80,7 @@ pub fn main(init: std.process.Init) !void {
     var forms: std.AutoArrayHashMapUnmanaged(u21, Forms) = .empty;
     const Ligature = struct { first: u21, second: u21, isolated: u21 = 0, final: u21 = 0 };
     var ligatures: std.ArrayList(Ligature) = .empty;
-    var lines = try fileLines(io, arena, dir, "UnicodeData.txt");
+    var lines = try fileLines(arena, io, dir, "UnicodeData.txt");
     var range_start: ?u21 = null;
     while (lines.next()) |line| {
         if (line.len == 0) continue;
@@ -146,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
     // Joining types: transparent for unlisted marks and format characters, else listed.
     const joining = try arena.alloc(u8, count);
     for (joining, transparent) |*j, t| j.* = if (t) 1 else 0;
-    lines = try fileLines(io, arena, dir, "ArabicShaping.txt");
+    lines = try fileLines(arena, io, dir, "ArabicShaping.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         if (entry.fields.len < 2) return error.MissingValue;
@@ -180,7 +180,7 @@ pub fn main(init: std.process.Init) !void {
     try writeRuns(w, joining, 3);
     try w.writeAll("};\n\n/// Bidi_Mirroring_Glyph: a codepoint and its mirror, sorted.\n");
     try w.writeAll("pub const mirrors = [_][2]u21{\n");
-    lines = try fileLines(io, arena, dir, "BidiMirroring.txt");
+    lines = try fileLines(arena, io, dir, "BidiMirroring.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const to = try std.fmt.parseInt(u21, entry.fields[0], 16);
@@ -193,7 +193,7 @@ pub fn main(init: std.process.Init) !void {
         \\pub const brackets = [_]struct { u21, u21, bool }{
         \\
     );
-    lines = try fileLines(io, arena, dir, "BidiBrackets.txt");
+    lines = try fileLines(arena, io, dir, "BidiBrackets.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const pair = try std.fmt.parseInt(u21, entry.fields[0], 16);
@@ -243,8 +243,8 @@ fn writeRuns(w: *Io.Writer, values: []const u8, comptime shift: u5) !void {
 }
 
 fn fileLines(
-    io: Io,
     arena: std.mem.Allocator,
+    io: Io,
     dir: Io.Dir,
     path: []const u8,
 ) !std.mem.SplitIterator(u8, .scalar) {

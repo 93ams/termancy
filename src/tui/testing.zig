@@ -172,11 +172,11 @@ pub fn Driver(comptime Model: type) type {
                     const work = job.work;
                     if (work.stream) {
                         if (@hasDecl(Model, "stream")) {
-                            Model.stream(d.io, d.gpa, work.id, work.arg, job.sink());
+                            Model.stream(d.gpa, d.io, work.id, work.arg, job.sink());
                         }
                         try job.end(null);
                     } else if (@hasDecl(Model, "work")) {
-                        try job.end(Model.work(d.io, d.gpa, work.id, work.arg));
+                        try job.end(Model.work(d.gpa, d.io, work.id, work.arg));
                     }
                 }
             }
@@ -1561,7 +1561,7 @@ const Loader = struct {
         return .none;
     }
 
-    pub fn work(_: Io, _: Allocator, id: u32, arg: u64) Message {
+    pub fn work(_: Allocator, _: Io, id: u32, arg: u64) Message {
         return .{ .id = id, .value = arg * 2 };
     }
 
@@ -1844,7 +1844,7 @@ test "Driver: a stream's messages arrive when it runs" {
             }
             return .none;
         }
-        pub fn stream(_: Io, _: Allocator, _: u32, arg: u64, sink: program_zig.Sink(u32)) void {
+        pub fn stream(_: Allocator, _: Io, _: u32, arg: u64, sink: program_zig.Sink(u32)) void {
             for (0..arg) |_| sink.send(1) catch return;
         }
         pub fn view(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
@@ -1880,7 +1880,7 @@ const PasteBox = struct {
         try w.print("[{s}]", .{m.text[0..m.len]});
     }
 
-    fn fromSystem(_: Io, gpa: Allocator) ?[]u8 {
+    fn fromSystem(gpa: Allocator, _: Io) ?[]u8 {
         return gpa.dupe(u8, "system") catch null;
     }
 };

@@ -46,15 +46,15 @@ pub fn main(init: std.process.Init) !void {
             else => |e| return e,
         };
         const source = text.written();
-        const parse_ns = try best(io, gpa, ParseBench{ .format = format, .source = source });
+        const parse_ns = try best(gpa, io, ParseBench{ .format = format, .source = source });
         try report(out, "parse", format, parse_ns, source.len);
-        const write_ns = try best(io, gpa, WriteBench{ .format = format, .tree = tree });
+        const write_ns = try best(gpa, io, WriteBench{ .format = format, .tree = tree });
         try report(out, "write", format, write_ns, source.len);
     }
     var time_buffer: [32]u8 = undefined;
-    const merge_ns = try best(io, gpa, MergeBench{ .tree = tree });
+    const merge_ns = try best(gpa, io, MergeBench{ .tree = tree });
     try out.print("{s:<28} {s:>12}\n", .{ "merge (5 layers)", duration(&time_buffer, merge_ns) });
-    const decode_ns = try best(io, gpa, DecodeBench{ .tree = tree });
+    const decode_ns = try best(gpa, io, DecodeBench{ .tree = tree });
     try out.print("{s:<28} {s:>12}\n", .{ "decode (struct)", duration(&time_buffer, decode_ns) });
     try out.flush();
 }
@@ -82,7 +82,7 @@ fn duration(buffer: []u8, ns: u64) []const u8 {
 }
 
 /// The fastest of `runs` runs of `bench.run`, each with a fresh arena.
-fn best(io: Io, gpa: std.mem.Allocator, bench: anytype) !u64 {
+fn best(gpa: std.mem.Allocator, io: Io, bench: anytype) !u64 {
     var fastest: u64 = std.math.maxInt(u64);
     for (0..runs) |_| {
         var arena: std.heap.ArenaAllocator = .init(gpa);

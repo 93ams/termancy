@@ -56,7 +56,7 @@ pub fn write(io: Io, path: []const u8, bytes: []const u8) !void {
     return @import("replace").file(io, .cwd(), path, bytes, private);
 }
 
-pub fn read(io: Io, arena: Allocator, path: []const u8) !Saved {
+pub fn read(arena: Allocator, io: Io, path: []const u8) !Saved {
     const bytes = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_size));
     return parse(arena, bytes);
 }

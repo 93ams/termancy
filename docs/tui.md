@@ -337,7 +337,7 @@ A program is stopped as when its terminal closes, so `tui.run` returns, and has 
 save what the next one should start with. It is the state it keeps between runs anyway:
 
 ```zig
-const saved = tui.state.load(Saved, init.io, arena, path) orelse Saved{};
+const saved = tui.state.load(Saved, arena, init.io, path) orelse Saved{};
 var model: Model = .{ .tab = saved.tab };
 const status = try tui.run(init.gpa, init.io, &model, options);
 try tui.state.save(init.io, path, Saved{ .tab = model.tab }); // before acting on `status`

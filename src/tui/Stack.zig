@@ -532,7 +532,7 @@ pub fn Stack(comptime Screens: type) type {
             };
         }
 
-        pub fn work(io: Io, gpa: Allocator, id: u32, arg: u64) Message {
+        pub fn work(gpa: Allocator, io: Io, id: u32, arg: u64) Message {
             const job: JobId = @bitCast(id);
             switch (job.screen()) {
                 inline else => |tag| {
@@ -541,13 +541,13 @@ pub fn Stack(comptime Screens: type) type {
                         @panic(@typeName(S) ++ " returned Cmd.work but has no work");
                     } else return .{
                         .job = id,
-                        .body = @unionInit(Body, @tagName(tag), S.work(io, gpa, job.id, arg)),
+                        .body = @unionInit(Body, @tagName(tag), S.work(gpa, io, job.id, arg)),
                     };
                 },
             }
         }
 
-        pub fn stream(io: Io, gpa: Allocator, id: u32, arg: u64, sink: program.Sink(Message)) void {
+        pub fn stream(gpa: Allocator, io: Io, id: u32, arg: u64, sink: program.Sink(Message)) void {
             const job: JobId = @bitCast(id);
             switch (job.screen()) {
                 inline else => |tag| {
@@ -566,7 +566,7 @@ pub fn Stack(comptime Screens: type) type {
                             }
                         };
                         var relay: Relay = .{ .sink = sink, .id = id };
-                        S.stream(io, gpa, job.id, arg, .{
+                        S.stream(gpa, io, job.id, arg, .{
                             .context = &relay,
                             .sendFn = Relay.send,
                         });
@@ -758,13 +758,13 @@ const Fetch = struct {
         return .none;
     }
 
-    pub fn work(_: Io, gpa: Allocator, id: u32, arg: u64) []u8 {
+    pub fn work(gpa: Allocator, _: Io, id: u32, arg: u64) []u8 {
         return std.fmt.allocPrint(gpa, "{c}{d}", .{ @as(u8, @intCast(arg)), id }) catch &.{};
     }
 
-    pub fn stream(io: Io, gpa: Allocator, id: u32, arg: u64, sink: program.Sink([]u8)) void {
+    pub fn stream(gpa: Allocator, io: Io, id: u32, arg: u64, sink: program.Sink([]u8)) void {
         for (0..arg) |_| {
-            const bytes = work(io, gpa, id, 's');
+            const bytes = work(gpa, io, id, 's');
             sink.send(bytes) catch gpa.free(bytes);
         }
     }

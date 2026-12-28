@@ -125,7 +125,7 @@ pub const updating = struct {
         var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(10) };
         var notice: sys.update_notice.Notice = undefined;
         const interactive = std.Io.File.stderr().isTty(init.io) catch false;
-        notice.start(init.io, init.gpa, init.environ_map, interactive, http.transport(), .{
+        notice.start(init.gpa, init.io, init.environ_map, interactive, http.transport(), .{
             .app = "brew",
             .current = comptime sys.Version.parse(version) catch unreachable,
             .source = .{ .owner = "acme", .repo = "brew" },
@@ -152,7 +152,7 @@ pub const completing = struct {
     fn completeFormula(ctx: *cli.Context, _: []const u8) ![]const cli.Candidate {
         var cache = try openCache(ctx);
         defer cache.close(ctx.io);
-        const found = try cache.get(ctx.io, ctx.arena, "formulae", .{
+        const found = try cache.get(ctx.arena, ctx.io, "formulae", .{
             .fresh_for = .fromSeconds(60),
             .stale_for = .fromSeconds(24 * 60 * 60),
         });
@@ -171,7 +171,7 @@ pub const completing = struct {
     /// What the hidden command `refresh-cache` runs, too.
     fn refresh(ctx: *cli.Context, cache: sys.Cache) ![]const u8 {
         const names = try listFormulae(ctx); // slow
-        cache.put(ctx.io, ctx.gpa, "formulae", names) catch {}; // the next Tab asks again
+        cache.put(ctx.gpa, ctx.io, "formulae", names) catch {}; // the next Tab asks again
         return names;
     }
 
@@ -203,8 +203,8 @@ pub const telemetry = struct {
     }
 
     pub fn traces(
-        io: std.Io,
         gpa: Allocator,
+        io: std.Io,
         arena: Allocator,
         environ: *const Environ.Map,
         files: []const []const u8,
@@ -363,7 +363,7 @@ pub const keeping_data = struct {
         const store = try openNotes(ctx);
         defer store.close(ctx.io);
         try ctx.lock("notes", .{ .wait = true }); // two adds at once would lose one
-        const text = try store.read(ctx.io, ctx.arena, notes_file, .limited(16 << 20)) orelse "[]";
+        const text = try store.read(ctx.arena, ctx.io, notes_file, .limited(16 << 20)) orelse "[]";
         const old = try std.json.parseFromSliceLeaky([]const Note, ctx.arena, text, .{});
         const all = try std.mem.concat(ctx.arena, Note, &.{ old, &.{.{ .text = args.text }} });
         const json = try std.json.Stringify.valueAlloc(ctx.arena, all, .{ .whitespace = .indent_2 });

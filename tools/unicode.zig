@@ -61,14 +61,14 @@ pub fn main(init: std.process.Init) !void {
     @memset(zero, false);
 
     // Grapheme break property.
-    var lines = try fileLines(io, arena, dir, "auxiliary/GraphemeBreakProperty.txt");
+    var lines = try fileLines(arena, io, dir, "auxiliary/GraphemeBreakProperty.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const value = indexOf(&gcb_names, entry.fields[0]) orelse return error.UnknownValue;
         for (entry.first..entry.last + 1) |cp| props[cp].gcb = @intCast(value);
     }
     // Extended_Pictographic, and Emoji_Presentation, which makes a codepoint wide.
-    lines = try fileLines(io, arena, dir, "emoji/emoji-data.txt");
+    lines = try fileLines(arena, io, dir, "emoji/emoji-data.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const name = entry.fields[0];
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
     }
     for (wide, eaw) |*w, e| w.* = w.* or e;
     // Indic conjunct break, and default-ignorable codepoints.
-    lines = try fileLines(io, arena, dir, "DerivedCoreProperties.txt");
+    lines = try fileLines(arena, io, dir, "DerivedCoreProperties.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const name = entry.fields[0];
@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     // General categories with no width.
-    lines = try fileLines(io, arena, dir, "extracted/DerivedGeneralCategory.txt");
+    lines = try fileLines(arena, io, dir, "extracted/DerivedGeneralCategory.txt");
     while (lines.next()) |line| {
         const entry = parseLine(line) orelse continue;
         const gc = entry.fields[0];
@@ -198,8 +198,8 @@ fn writeBytes(w: *Io.Writer, bytes: []const u8) Io.Writer.Error!void {
 }
 
 fn fileLines(
-    io: Io,
     arena: std.mem.Allocator,
+    io: Io,
     dir: Io.Dir,
     path: []const u8,
 ) !std.mem.SplitIterator(u8, .scalar) {

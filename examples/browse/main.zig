@@ -39,9 +39,9 @@ const Files = struct {
     }
 
     /// Runs on another thread. It is not given the model, only `arg`: here, the path.
-    pub fn work(io: std.Io, gpa: std.mem.Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: std.mem.Allocator, io: std.Io, _: u32, arg: u64) Message {
         const path: [*:0]const u8 = @ptrFromInt(arg);
-        return readNames(io, gpa, std.mem.span(path));
+        return readNames(gpa, io, std.mem.span(path));
     }
 
     /// Frees a message that nobody will receive, as the program has ended.
@@ -100,7 +100,7 @@ const Files = struct {
 };
 
 /// The names of the files in the directory at `path`, in order; the caller owns them.
-fn readNames(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![][]const u8 {
+fn readNames(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![][]const u8 {
     var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
     var names: std.ArrayList([]const u8) = .empty;
@@ -139,7 +139,7 @@ const File = struct {
         return .work(0, @intFromPtr(path.ptr));
     }
 
-    pub fn work(io: std.Io, gpa: std.mem.Allocator, _: u32, arg: u64) Message {
+    pub fn work(gpa: std.mem.Allocator, io: std.Io, _: u32, arg: u64) Message {
         const path = std.mem.span(@as([*:0]const u8, @ptrFromInt(arg)));
         defer gpa.free(path);
         return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));

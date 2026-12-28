@@ -84,16 +84,16 @@ pub fn Forward(comptime Wrapper: type, comptime Model: type, comptime field: []c
             } else return inner(w).handoff(io, id);
         }
 
-        pub fn work(io: Io, gpa: Allocator, id: u32, arg: u64) Message {
+        pub fn work(gpa: Allocator, io: Io, id: u32, arg: u64) Message {
             if (comptime !@hasDecl(Model, "work")) {
                 @panic(name ++ " returned Cmd.work but has no work");
-            } else return Model.work(io, gpa, id, arg);
+            } else return Model.work(gpa, io, id, arg);
         }
 
-        pub fn stream(io: Io, gpa: Allocator, id: u32, arg: u64, sink: program.Sink(Message)) void {
+        pub fn stream(gpa: Allocator, io: Io, id: u32, arg: u64, sink: program.Sink(Message)) void {
             if (comptime !@hasDecl(Model, "stream")) {
                 @panic(name ++ " returned Cmd.stream but has no stream");
-            } else Model.stream(io, gpa, id, arg, sink);
+            } else Model.stream(gpa, io, id, arg, sink);
         }
 
         pub fn dropped(gpa: Allocator, msg: Message) void {
@@ -127,7 +127,7 @@ const Busy = struct {
         return .none;
     }
 
-    pub fn work(_: Io, _: Allocator, _: u32, arg: u64) u64 {
+    pub fn work(_: Allocator, _: Io, _: u32, arg: u64) u64 {
         return arg * 10;
     }
 

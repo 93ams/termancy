@@ -284,7 +284,7 @@ fn runInstall(ctx: *Context, f: Flags, comptime options: Options) !void {
         const rc = Io.Dir.cwd().readFileAlloc(ctx.io, how.file, ctx.arena, limit) catch "";
         if (std.mem.indexOf(u8, rc, how.line) != null) break :path; // Added before.
         if (!try ask(ctx, how.file)) break :path;
-        appendLine(ctx.io, ctx.arena, how.file, how.line) catch |err|
+        appendLine(ctx.arena, ctx.io, how.file, how.line) catch |err|
             return ctx.fail("{s}: {s}", .{ how.file, @errorName(err) });
         try entries.append(ctx.arena, .{ .line = .{ .file = how.file, .text = how.line } });
         try Messages.render(ctx.out, m.install_added_line, &.{how.file});
@@ -314,7 +314,7 @@ fn sameFile(io: Io, a: []const u8, b: []const u8) bool {
     return sa.inode == sb.inode and sa.size == sb.size;
 }
 
-fn appendLine(io: Io, arena: Allocator, path: []const u8, line: []const u8) !void {
+fn appendLine(arena: Allocator, io: Io, path: []const u8, line: []const u8) !void {
     const cwd = Io.Dir.cwd();
     const held = try replace.hold(io, cwd, path);
     defer if (held) |h| h.close(io);
@@ -540,7 +540,7 @@ test "a full disk leaves the shell's startup file as it was" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = ".bashrc", .data = "alias x=y\n" });
     var vtable: Io.VTable = undefined;
     const io = fullDisk(&vtable);
-    try testing.expectError(error.NoSpaceLeft, appendLine(io, a, rc, "PATH=x"));
+    try testing.expectError(error.NoSpaceLeft, appendLine(a, io, rc, "PATH=x"));
     const kept = try tmp.dir.readFileAlloc(testing.io, ".bashrc", a, .limited(256));
     try testing.expectEqualStrings("alias x=y\n", kept);
 }

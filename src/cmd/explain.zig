@@ -128,7 +128,7 @@ pub fn capture(ctx: *cli.Context, argv: []const []const u8, size: term.Size) ![]
     try environ.put("TERM", "xterm-256color");
     try environ.put("COLORTERM", "truecolor");
     if (!term.Pty.supported) return capturePiped(ctx, argv, &environ);
-    var pty = term.Pty.spawn(ctx.io, ctx.gpa, .{
+    var pty = term.Pty.spawn(ctx.gpa, ctx.io, .{
         .argv = argv,
         .environ = &environ,
         .size = size,

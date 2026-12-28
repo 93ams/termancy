@@ -73,8 +73,8 @@ const shapes = .{
     .above = "pub fn above(model: *Model, w: *std.Io.Writer) std.Io.Writer.Error!void",
     .clipboard = "pub fn clipboard(model: *const Model, w: *std.Io.Writer) std.Io.Writer.Error!void",
     .handoff = "pub fn handoff(model: *Model, io: std.Io, id: u32) tui.Cmd",
-    .work = "pub fn work(io: std.Io, gpa: std.mem.Allocator, id: u32, arg: u64) Message",
-    .stream = "pub fn stream(io: std.Io, gpa: std.mem.Allocator, id: u32, arg: u64, " ++
+    .work = "pub fn work(gpa: std.mem.Allocator, io: std.Io, id: u32, arg: u64) Message",
+    .stream = "pub fn stream(gpa: std.mem.Allocator, io: std.Io, id: u32, arg: u64, " ++
         "sink: tui.Sink(Message)) void",
     .dropped = "pub fn dropped(gpa: std.mem.Allocator, message: Message) void",
     .unstarted = "pub fn unstarted(gpa: std.mem.Allocator, id: u32, arg: u64) void",

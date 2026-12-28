@@ -7,7 +7,7 @@
 //! var client: std.http.Client = .{ .allocator = gpa, .io = io };
 //! defer client.deinit();
 //! var http: remote.HttpFetcher = .{ .client = &client };
-//! const file = try remote.get(io, gpa, http.fetcher(), cache_dir, url, 1 << 20);
+//! const file = try remote.get(gpa, io, http.fetcher(), cache_dir, url, 1 << 20);
 //! defer gpa.free(file.bytes);
 //! if (file.stale) log.warn("using the cached copy of {s}", .{url});
 //! try config.loadText(url, file.bytes, format, &diag); // `cfg`, in the program
@@ -71,8 +71,8 @@ pub const File = struct {
 /// nothing is cached. A failure to write the cache is not an error: the body is still
 /// returned.
 pub fn get(
-    io: Io,
     gpa: Allocator,
+    io: Io,
     fetcher: Fetcher,
     cache: Io.Dir,
     url: []const u8,
@@ -303,13 +303,13 @@ test "fetched once, then revalidated with the ETag, then read from the cache off
     var server: Fake = .{};
     const url = "https://example.com/app.toml";
 
-    const first = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    const first = try get(gpa, io, server.fetcher(), tmp.dir, url, 1024);
     defer gpa.free(first.bytes);
     try testing.expectEqualStrings("a = 1\n", first.bytes);
     try testing.expect(!first.from_cache);
     try testing.expectEqual(null, server.asked_with);
 
-    const second = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    const second = try get(gpa, io, server.fetcher(), tmp.dir, url, 1024);
     defer gpa.free(second.bytes);
     try testing.expectEqualStrings("\"v1\"", server.asked_with.?);
     try testing.expect(second.from_cache and !second.stale);
@@ -318,20 +318,20 @@ test "fetched once, then revalidated with the ETag, then read from the cache off
     // A body that is not the one the ETag came with, as a full disk leaves it.
     var names: Names = .of(url);
     try tmp.dir.writeFile(io, .{ .sub_path = names.body(), .data = "a" });
-    const whole = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    const whole = try get(gpa, io, server.fetcher(), tmp.dir, url, 1024);
     defer gpa.free(whole.bytes);
     try testing.expectEqual(null, server.asked_with);
     try testing.expectEqualStrings("a = 1\n", whole.bytes);
 
     server.body = "a = 2\n";
     server.etag = "\"v2\"";
-    const changed = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    const changed = try get(gpa, io, server.fetcher(), tmp.dir, url, 1024);
     defer gpa.free(changed.bytes);
     try testing.expectEqualStrings("a = 2\n", changed.bytes);
     try testing.expect(!changed.from_cache);
 
     server.down = true;
-    const offline = try get(io, gpa, server.fetcher(), tmp.dir, url, 1024);
+    const offline = try get(gpa, io, server.fetcher(), tmp.dir, url, 1024);
     defer gpa.free(offline.bytes);
     try testing.expectEqualStrings("a = 2\n", offline.bytes);
     try testing.expect(offline.stale);
@@ -339,7 +339,7 @@ test "fetched once, then revalidated with the ETag, then read from the cache off
     // Never cached and unreachable: the error.
     try testing.expectError(
         error.FetchFailed,
-        get(io, gpa, server.fetcher(), tmp.dir, "https://x.y/other", 1024),
+        get(gpa, io, server.fetcher(), tmp.dir, "https://x.y/other", 1024),
     );
 }
 
@@ -349,9 +349,9 @@ test "a body without an ETag is cached and fetched again in full" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var server: Fake = .{ .etag = null };
-    const a = try get(io, gpa, server.fetcher(), tmp.dir, "https://example.com/x", 1024);
+    const a = try get(gpa, io, server.fetcher(), tmp.dir, "https://example.com/x", 1024);
     gpa.free(a.bytes);
-    const b = try get(io, gpa, server.fetcher(), tmp.dir, "https://example.com/x", 1024);
+    const b = try get(gpa, io, server.fetcher(), tmp.dir, "https://example.com/x", 1024);
     gpa.free(b.bytes);
     try testing.expectEqual(null, server.asked_with);
     try testing.expectEqual(2, server.calls);

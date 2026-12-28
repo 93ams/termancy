@@ -650,7 +650,7 @@ fn runOnPty(
     size: ssh.Server.Size,
 ) !u32 {
     const io = served.io;
-    var child = term.Pty.spawn(io, served.gpa, .{
+    var child = term.Pty.spawn(served.gpa, io, .{
         .argv = served.argv,
         .environ = env,
         .size = .{ .width = size.width, .height = size.height },

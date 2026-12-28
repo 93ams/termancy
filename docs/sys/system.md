@@ -72,7 +72,7 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
   you name:
 
   ```zig
-  var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{
+  var tree: sys.watch.Tree = try .init(gpa, io, &.{ "src", "build.zig" }, .{
       .ignore = .{ .exclude = &.{ "node_modules/", "/dist/" }, .hidden = false },
   });
   defer tree.deinit(io);

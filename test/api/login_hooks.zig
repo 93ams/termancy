@@ -49,8 +49,8 @@ pub fn param(name: []const u8) ?[]const u8 {
 /// In place of `secret-tool`.
 fn keychain(
     _: ?*anyopaque,
-    _: Io,
     out: std.mem.Allocator,
+    _: Io,
     argv: []const []const u8,
     input: []const u8,
 ) anyerror!cfg.keychain.Output {

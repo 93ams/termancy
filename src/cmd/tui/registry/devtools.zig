@@ -439,7 +439,7 @@ test "a wrapped model keeps its background work and its filter" {
             }
             return .none;
         }
-        pub fn work(_: std.Io, _: Allocator, _: u32, arg: u64) u64 {
+        pub fn work(_: Allocator, _: std.Io, _: u32, arg: u64) u64 {
             return arg * 10;
         }
         pub fn filter(_: *@This(), msg: tui.Message(u64)) ?tui.Message(u64) {

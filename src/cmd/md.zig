@@ -109,7 +109,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         try markdown.render(ctx.arena, &out.writer, document.text, options);
         if (flags.pager and at_terminal) {
             try ctx.out.flush();
-            if (try cli.pager.page(ctx.io, ctx.arena, ctx.environ, out.written())) return;
+            if (try cli.pager.page(ctx.arena, ctx.io, ctx.environ, out.written())) return;
         }
         return term.writeStyled(ctx.out, out.written(), color);
     }

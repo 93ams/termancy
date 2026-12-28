@@ -17,7 +17,7 @@
 //!     .scopes = &.{ "openid", "offline_access" },
 //!     .state = state.slice(),
 //!     .code_challenge = &challenge,
-//! }).allocUrl(gpa);
+//! }).urlAlloc(gpa);
 //! // ... the browser comes back with `code` and `state` ...
 //! try oauth.checkState(state.slice(), returned_state);
 //! ```
@@ -165,7 +165,7 @@ pub const AuthorizationRequest = struct {
     }
 
     /// `writeUrl` into memory from `gpa`; the caller frees it.
-    pub fn allocUrl(request: AuthorizationRequest, gpa: Allocator) Allocator.Error![]u8 {
+    pub fn urlAlloc(request: AuthorizationRequest, gpa: Allocator) Allocator.Error![]u8 {
         var out: Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         request.writeUrl(&out.writer) catch return error.OutOfMemory;
@@ -518,7 +518,7 @@ test "authorization URL" {
         .code_challenge = &challenge,
         .extra = &.{.{ .name = "prompt", .value = "consent" }},
     };
-    const url = try request.allocUrl(std.testing.allocator);
+    const url = try request.urlAlloc(std.testing.allocator);
     defer std.testing.allocator.free(url);
     try std.testing.expectEqualStrings("https://auth.example.com/authorize?response_type=code" ++
         "&client_id=my%20cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A8123%2Fcb" ++
@@ -532,7 +532,7 @@ test "authorization URL" {
         .state = "s",
         .code_challenge = "x",
     };
-    const url2 = try with_query.allocUrl(std.testing.allocator);
+    const url2 = try with_query.urlAlloc(std.testing.allocator);
     defer std.testing.allocator.free(url2);
     try std.testing.expectEqualStrings("https://h/a?tenant=1&response_type=code&client_id=c" ++
         "&state=s&code_challenge=x&code_challenge_method=S256", url2);

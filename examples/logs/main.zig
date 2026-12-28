@@ -79,10 +79,10 @@ pub const Logs = struct {
         try m.log.view(w);
     }
 
-    pub fn stream(io: Io, gpa: Allocator, id: u32, _: u64, sink: tui.Sink(Message)) void {
+    pub fn stream(gpa: Allocator, io: Io, id: u32, _: u64, sink: tui.Sink(Message)) void {
         switch (@as(source, @fromBackingInt(@intCast(id)))) {
-            .demo => demo(io, gpa, sink),
-            .file => tui.sources.follow(Message, io, gpa, .cwd(), followed, .{
+            .demo => demo(gpa, io, sink),
+            .file => tui.sources.follow(Message, gpa, io, .cwd(), followed, .{
                 .existing = true,
             }, sink, wrap) catch |err| switch (err) {
                 error.Canceled => {},
@@ -105,7 +105,7 @@ const demo_lines = [_][]const u8{
     "ts=09:00:09 level=info msg=\"reconnected\"",
 };
 
-fn demo(io: Io, gpa: Allocator, sink: tui.Sink(Logs.Message)) void {
+fn demo(gpa: Allocator, io: Io, sink: tui.Sink(Logs.Message)) void {
     for (demo_lines) |text| {
         const line = gpa.dupe(u8, text) catch return;
         sink.send(.{ .line = line }) catch return gpa.free(line);

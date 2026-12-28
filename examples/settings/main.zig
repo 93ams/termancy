@@ -319,7 +319,7 @@ fn load(ctx: *cli.Context) !cfg.Config {
 
 /// Prints what bringing the files up to date changes. Returns them.
 fn printPlan(ctx: *cli.Context, config: *cfg.Config) ![]const cfg.migrate.File {
-    const files = try cfg.migrate.plan(shop, config, ctx.io, ctx.arena, .{}, null);
+    const files = try cfg.migrate.plan(shop, config, ctx.arena, ctx.io, .{}, null);
     for (files) |file| try file.print(config, ctx.arena, ctx.out);
     return files;
 }
@@ -327,7 +327,7 @@ fn printPlan(ctx: *cli.Context, config: *cfg.Config) ![]const cfg.migrate.File {
 fn writePlan(ctx: *cli.Context, files: []const cfg.migrate.File) !void {
     for (files) |file| {
         if (file.text == null) continue; // `print` said why.
-        const backup = try file.write(ctx.io, ctx.arena);
+        const backup = try file.write(ctx.arena, ctx.io);
         try ctx.out.print("{s} updated; the old one is {s}\n", .{ file.name, backup });
     }
 }
@@ -429,7 +429,7 @@ const Store = struct {
         const gpa = store.config.gpa;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-        _ = try store.config.reload(store.io, arena.allocator(), null);
+        _ = try store.config.reload(arena.allocator(), store.io, null);
     }
 
     fn apply(store: *Store, change: SettingsForm.Change) !void {
@@ -522,7 +522,7 @@ fn seal(ctx: *cli.Context, flags: SealFlags, args: SealArgs) !void {
     const plain = try readFile(ctx, args.plain);
     const params: cfg.encrypted.Params = .{ .m = flags.memory };
     const envelope =
-        try cfg.encrypted.encrypt(ctx.io, ctx.arena, plain, flags.passphrase, format, params);
+        try cfg.encrypted.encrypt(ctx.arena, ctx.io, plain, flags.passphrase, format, params);
     try ctx.out.writeAll(envelope);
 }
 
@@ -703,8 +703,8 @@ test "seal makes an envelope show can open" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const envelope = try cfg.encrypted.encrypt(testing.io, a, "x = 1\n", "pw", .toml, .{ .m = 8 });
-    const opened = try cfg.encrypted.decrypt(testing.io, a, envelope, "pw");
+    const envelope = try cfg.encrypted.encrypt(a, testing.io, "x = 1\n", "pw", .toml, .{ .m = 8 });
+    const opened = try cfg.encrypted.decrypt(a, testing.io, envelope, "pw");
     try testing.expectEqualStrings("x = 1\n", opened.plaintext);
 }
 

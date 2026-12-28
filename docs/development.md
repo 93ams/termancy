@@ -288,6 +288,9 @@ Package managers, once a release exists:
 - **No hidden work.** No threads, watchers, or global state, and no network access except
   through functions that say so. Every allocation uses an allocator the caller passed; every
   I/O call uses the caller's `std.Io`.
+- Where a function takes both next to each other, the allocator comes before the `Io`, as in
+  std's `std.process.run(gpa, io, ...)`. `sys.exe.pathAlloc` and `dirAlloc` take the `Io` first,
+  as the functions of std they stand for do.
 - **The libraries meet through conventions, not imports.** A type with
   `pub fn parse([]const u8) !T` (signature checked, not just the name) is both a flag type
   and a config field; `ctx.changedFlags()` returns records `config.bindFlags` accepts.

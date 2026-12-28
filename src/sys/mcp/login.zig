@@ -185,7 +185,7 @@ pub fn Login(comptime Store: type, comptime Ui: type) type {
             defer l.mutex.unlock(l.io);
             const kept = try l.load(arena) orelse return .not_logged_in;
             const done = try l.end(arena, kept);
-            _ = try l.store.delete(l.io, arena, l.service, try l.account(arena));
+            _ = try l.store.delete(arena, l.io, l.service, try l.account(arena));
             l.hold(null) catch unreachable;
             return done;
         }
@@ -493,7 +493,7 @@ pub fn Login(comptime Store: type, comptime Ui: type) type {
 
         fn load(l: *Self, arena: Allocator) anyerror!?Kept {
             const name = try l.account(arena);
-            const text: []const u8 = try l.store.get(l.io, arena, l.service, name) orelse
+            const text: []const u8 = try l.store.get(arena, l.io, l.service, name) orelse
                 return null;
             return Kept.decode(arena, text);
         }
@@ -501,8 +501,8 @@ pub fn Login(comptime Store: type, comptime Ui: type) type {
         fn save(l: *Self, arena: Allocator, kept: Kept) !void {
             const name = try l.account(arena);
             const text = try kept.encode(arena);
-            try l.store.set(l.io, arena, l.service, name, text);
-            const back: []const u8 = try l.store.get(l.io, arena, l.service, name) orelse "";
+            try l.store.set(arena, l.io, l.service, name, text);
+            const back: []const u8 = try l.store.get(arena, l.io, l.service, name) orelse "";
             if (!std.mem.eql(u8, text, back)) return error.KeychainFailed;
         }
     };
@@ -1069,8 +1069,8 @@ const TestStore = struct {
 
     pub fn get(
         s: TestStore,
-        _: Io,
         arena: Allocator,
+        _: Io,
         _: []const u8,
         name: []const u8,
     ) !?[]const u8 {
@@ -1079,18 +1079,18 @@ const TestStore = struct {
 
     pub fn set(
         s: TestStore,
-        io: Io,
         arena: Allocator,
+        io: Io,
         service: []const u8,
         name: []const u8,
         secret: []const u8,
     ) !void {
-        _ = try s.delete(io, arena, service, name);
+        _ = try s.delete(arena, io, service, name);
         const gpa = testing.allocator;
         try s.kept.put(gpa, try gpa.dupe(u8, name), try gpa.dupe(u8, secret));
     }
 
-    pub fn delete(s: TestStore, _: Io, _: Allocator, _: []const u8, name: []const u8) !bool {
+    pub fn delete(s: TestStore, _: Allocator, _: Io, _: []const u8, name: []const u8) !bool {
         const old = s.kept.fetchSwapRemove(name) orelse return false;
         testing.allocator.free(old.key);
         testing.allocator.free(old.value);

@@ -71,7 +71,7 @@ pub fn main(init: std.process.Init) u8 {
     // A panic in a full-screen command leaves raw mode and the alternate screen first.
     sys.crash.addHook(term.Terminal.restoreOnPanic) catch {};
     setCrashReportDir(init.arena.allocator(), init.environ_map);
-    if (builtin.os.tag == .windows) removeUpdateLeftovers(init.io, init.arena.allocator());
+    if (builtin.os.tag == .windows) removeUpdateLeftovers(init.arena.allocator(), init.io);
     const app: cli.App = .{
         .root = &root,
         .version = full_version,
@@ -92,7 +92,7 @@ const update_command = @import("cmd/update.zig");
 
 /// Deletes the `termancy.exe.old` that `termancy update` leaves on Windows, which cannot
 /// delete a running executable: the update's own process still runs the old one.
-fn removeUpdateLeftovers(io: std.Io, arena: std.mem.Allocator) void {
+fn removeUpdateLeftovers(arena: std.mem.Allocator, io: std.Io) void {
     const path = sys.exe.pathAlloc(io, arena) catch return;
     sys.update.removeLeftovers(io, .cwd(), path) catch {};
 }

@@ -4,10 +4,10 @@
 //! ```zig
 //! var cache = try sys.Cache.open(io, .cwd(), cache_path, .{}); // `sys.dirs` knows the place
 //! defer cache.close(io);
-//! if (try cache.get(io, arena, "branches", .{ .fresh_for = .fromSeconds(60) })) |entry|
+//! if (try cache.get(arena, io, "branches", .{ .fresh_for = .fromSeconds(60) })) |entry|
 //!     return entry.value;
 //! const value = try slow();
-//! cache.put(io, gpa, "branches", value) catch {}; // a cache that cannot be written is no failure
+//! cache.put(gpa, io, "branches", value) catch {}; // a cache that cannot be written is no failure
 //! ```
 //!
 //! - An entry is one file, named by a hash of its key and written atomically
@@ -80,17 +80,17 @@ pub const Entry = struct {
 pub const claim_time: Io.Duration = .fromSeconds(30);
 
 /// The entry for `key`, or null when there is none, or none that is young enough and whole.
-pub fn get(cache: Cache, io: Io, gpa: Allocator, key: []const u8, age: Age) error{
+pub fn get(cache: Cache, gpa: Allocator, io: Io, key: []const u8, age: Age) error{
     OutOfMemory,
     Canceled,
 }!?Entry {
-    return cache.getAt(io, gpa, key, age, Io.Clock.real.now(io));
+    return cache.getAt(gpa, io, key, age, Io.Clock.real.now(io));
 }
 
 fn getAt(
     cache: Cache,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     key: []const u8,
     age: Age,
     now: Io.Timestamp,
@@ -148,14 +148,14 @@ pub const PutError = files.AtomicWriteError || error{TooLarge} || Allocator.Erro
 
 /// Keeps `value` under `key`, in place of what was there. Any error can be ignored: the cache
 /// is then as it was (or too large until the next `put`).
-pub fn put(cache: Cache, io: Io, gpa: Allocator, key: []const u8, value: []const u8) PutError!void {
-    return cache.putAt(io, gpa, key, value, Io.Clock.real.now(io));
+pub fn put(cache: Cache, gpa: Allocator, io: Io, key: []const u8, value: []const u8) PutError!void {
+    return cache.putAt(gpa, io, key, value, Io.Clock.real.now(io));
 }
 
 fn putAt(
     cache: Cache,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     key: []const u8,
     value: []const u8,
     now: Io.Timestamp,
@@ -171,7 +171,7 @@ fn putAt(
         .sync = false,
     });
     try deleteIfThere(cache.dir, io, &names.claim);
-    try cache.evict(io, gpa, &names.entry);
+    try cache.evict(gpa, io, &names.entry);
 }
 
 /// Forgets `key`.
@@ -198,8 +198,8 @@ fn deleteIfThere(dir: Io.Dir, io: Io, name: []const u8) Io.Cancelable!void {
 /// other processes delete meanwhile are passed over.
 fn evict(
     cache: Cache,
-    io: Io,
     gpa: Allocator,
+    io: Io,
     keep: []const u8,
 ) (Allocator.Error || Io.Cancelable)!void {
     const File = struct {
@@ -328,12 +328,12 @@ const Fixture = struct {
 
     /// Puts `value` as of `at(when)`.
     fn put(f: *Fixture, key: []const u8, value: []const u8, when: i64) !void {
-        try f.cache.putAt(testing.io, testing.allocator, key, value, at(when));
+        try f.cache.putAt(testing.allocator, testing.io, key, value, at(when));
     }
 
     fn expect(f: *Fixture, key: []const u8, wanted: ?[]const u8, when: i64) !void {
         const age: Age = .{ .fresh_for = minute };
-        const entry = try f.cache.getAt(testing.io, testing.allocator, key, age, at(when)) orelse
+        const entry = try f.cache.getAt(testing.allocator, testing.io, key, age, at(when)) orelse
             return testing.expectEqual(null, wanted);
         defer testing.allocator.free(entry.value);
         try testing.expectEqualStrings(wanted.?, entry.value);
@@ -371,9 +371,9 @@ test "one caller is asked to refresh a stale value" {
     const age: Age = .{ .fresh_for = minute, .stale_for = .fromSeconds(600) };
     // The claim's file has the time of the system's clock, so these are relative to that.
     const now = Io.Clock.real.now(io);
-    try f.cache.putAt(io, gpa, "k", "old", now.subDuration(.fromSeconds(120)));
+    try f.cache.putAt(gpa, io, "k", "old", now.subDuration(.fromSeconds(120)));
     for ([_]bool{ true, false, false }) |refresh| {
-        const entry = (try f.cache.get(io, gpa, "k", age)).?;
+        const entry = (try f.cache.get(gpa, io, "k", age)).?;
         defer gpa.free(entry.value);
         try testing.expectEqualStrings("old", entry.value);
         try testing.expectEqual(refresh, entry.refresh);
@@ -381,16 +381,16 @@ test "one caller is asked to refresh a stale value" {
     }
     // Whoever was asked did not do it: the next is, half a minute later.
     const later = now.addDuration(.fromSeconds(40));
-    const again = (try f.cache.getAt(io, gpa, "k", age, later)).?;
+    const again = (try f.cache.getAt(gpa, io, "k", age, later)).?;
     defer gpa.free(again.value);
     try testing.expect(again.refresh);
     // A new value ends the claim, and is fresh.
-    try f.cache.putAt(io, gpa, "k", "new", now.subDuration(.fromSeconds(61)));
-    const new = (try f.cache.get(io, gpa, "k", age)).?;
+    try f.cache.putAt(gpa, io, "k", "new", now.subDuration(.fromSeconds(61)));
+    const new = (try f.cache.get(gpa, io, "k", age)).?;
     defer gpa.free(new.value);
     try testing.expect(new.refresh);
     const too_late = now.addDuration(.fromSeconds(600));
-    try testing.expectEqual(null, try f.cache.getAt(io, gpa, "k", age, too_late));
+    try testing.expectEqual(null, try f.cache.getAt(gpa, io, "k", age, too_late));
 }
 
 test "a damaged entry is not found" {
@@ -438,9 +438,9 @@ test "tasks that read and write one key see whole values" {
             var value: [4096]u8 = @splat(letter);
             for (0..50) |_| {
                 // On Windows, a file being replaced or read can refuse for a moment.
-                cache.put(testing.io, testing.allocator, "k", &value) catch |err|
+                cache.put(testing.allocator, testing.io, "k", &value) catch |err|
                     if (err == error.Canceled) return err;
-                const entry = try cache.get(testing.io, testing.allocator, "k", .{
+                const entry = try cache.get(testing.allocator, testing.io, "k", .{
                     .fresh_for = minute,
                 }) orelse continue;
                 defer testing.allocator.free(entry.value);

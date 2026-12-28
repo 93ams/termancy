@@ -14,8 +14,8 @@
 //!
 //! ```zig
 //! const keychain: cfg.keychain.Keychain = .{};
-//! try keychain.set(io, arena, "app", "alice", token);
-//! const back = try keychain.get(io, arena, "app", "alice"); // null when there is none
+//! try keychain.set(arena, io, "app", "alice", token);
+//! const back = try keychain.get(arena, io, "app", "alice"); // null when there is none
 //! ```
 
 const std = @import("std");
@@ -40,8 +40,8 @@ pub const Runner = struct {
     /// `error.FileNotFound` when the program is not installed.
     run: *const fn (
         context: ?*anyopaque,
-        io: Io,
         arena: Allocator,
+        io: Io,
         argv: []const []const u8,
         input: []const u8,
     ) anyerror!Output,
@@ -61,8 +61,8 @@ pub const Keychain = struct {
     /// The secret kept for `service` and `account`, in `arena`; null when there is none.
     pub fn get(
         k: Keychain,
-        io: Io,
         arena: Allocator,
+        io: Io,
         service: []const u8,
         account: []const u8,
     ) Error!?[]const u8 {
@@ -71,7 +71,7 @@ pub const Keychain = struct {
                 const argv = &.{
                     "security", "find-generic-password", "-s", service, "-a", account, "-w",
                 };
-                const out = try k.call(io, arena, argv, "");
+                const out = try k.call(arena, io, argv, "");
                 // 44 is errSecItemNotFound.
                 if (out.status == 44) return null;
                 if (out.status != 0) return error.KeychainFailed;
@@ -82,7 +82,7 @@ pub const Keychain = struct {
                 const argv = &.{
                     "secret-tool", "lookup", "service", service, "account", account,
                 };
-                const out = try k.call(io, arena, argv, "");
+                const out = try k.call(arena, io, argv, "");
                 // `lookup` exits with 1, printing nothing, when there is no such secret.
                 if (out.status == 1 and out.stdout.len == 0) return null;
                 if (out.status != 0) return error.KeychainFailed;
@@ -94,8 +94,8 @@ pub const Keychain = struct {
     /// Keeps `secret` for `service` and `account`, replacing what was kept.
     pub fn set(
         k: Keychain,
-        io: Io,
         arena: Allocator,
+        io: Io,
         service: []const u8,
         account: []const u8,
         secret: []const u8,
@@ -106,7 +106,7 @@ pub const Keychain = struct {
                 // any user may read with `ps`.
                 const line = try securityLine(arena, service, account, secret);
                 defer std.crypto.secureZero(u8, line);
-                const out = try k.call(io, arena, &.{ "security", "-i" }, line);
+                const out = try k.call(arena, io, &.{ "security", "-i" }, line);
                 if (out.status != 0) return error.KeychainFailed;
             },
             .windows => return windowsSet(arena, service, account, secret),
@@ -116,7 +116,7 @@ pub const Keychain = struct {
                     "secret-tool", "store", "--label", label,
                     "service",     service, "account", account,
                 };
-                const out = try k.call(io, arena, argv, secret);
+                const out = try k.call(arena, io, argv, secret);
                 if (out.status != 0) return error.KeychainFailed;
             } else return error.KeychainUnavailable,
         }
@@ -125,8 +125,8 @@ pub const Keychain = struct {
     /// Removes what is kept for `service` and `account`; false when there was nothing.
     pub fn delete(
         k: Keychain,
-        io: Io,
         arena: Allocator,
+        io: Io,
         service: []const u8,
         account: []const u8,
     ) Error!bool {
@@ -135,7 +135,7 @@ pub const Keychain = struct {
                 const argv = &.{
                     "security", "delete-generic-password", "-s", service, "-a", account,
                 };
-                const out = try k.call(io, arena, argv, "");
+                const out = try k.call(arena, io, argv, "");
                 if (out.status == 44) return false;
                 if (out.status != 0) return error.KeychainFailed;
                 return true;
@@ -143,11 +143,11 @@ pub const Keychain = struct {
             .windows => return windowsDelete(arena, service, account),
             else => if (k.isSecretService()) {
                 // `clear` succeeds whether or not anything matched.
-                if (try k.get(io, arena, service, account) == null) return false;
+                if (try k.get(arena, io, service, account) == null) return false;
                 const argv = &.{
                     "secret-tool", "clear", "service", service, "account", account,
                 };
-                const out = try k.call(io, arena, argv, "");
+                const out = try k.call(arena, io, argv, "");
                 if (out.status != 0) return error.KeychainFailed;
                 return true;
             } else return error.KeychainUnavailable,
@@ -163,12 +163,12 @@ pub const Keychain = struct {
 
     fn call(
         k: Keychain,
-        io: Io,
         arena: Allocator,
+        io: Io,
         argv: []const []const u8,
         input: []const u8,
     ) Error!Output {
-        return k.runner.run(k.runner.context, io, arena, argv, input) catch |err| switch (err) {
+        return k.runner.run(k.runner.context, arena, io, argv, input) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.Canceled => error.Canceled,
             error.FileNotFound => error.KeychainUnavailable,
@@ -226,8 +226,8 @@ const can_spawn = switch (builtin.os.tag) {
 
 fn runSystem(
     _: ?*anyopaque,
-    io: Io,
     arena: Allocator,
+    io: Io,
     argv: []const []const u8,
     input: []const u8,
 ) anyerror!Output {
@@ -358,8 +358,8 @@ const Fake = struct {
 
     fn run(
         context: ?*anyopaque,
-        _: Io,
         arena: Allocator,
+        _: Io,
         argv: []const []const u8,
         input: []const u8,
     ) anyerror!Output {
@@ -390,11 +390,11 @@ test "Secret Service: lookup, store from standard input, clear" {
         .{ .status = 1, .stdout = "" },
     } };
     const k: Keychain = .{ .os = .linux, .runner = fake.runner() };
-    try testing.expectEqualStrings("s3cret", (try k.get(testing.io, a, "app", "alice")).?);
-    try testing.expectEqual(null, try k.get(testing.io, a, "app", "bob"));
-    try k.set(testing.io, a, "app", "alice", "new");
-    try testing.expect(try k.delete(testing.io, a, "app", "alice"));
-    try testing.expect(!try k.delete(testing.io, a, "app", "alice"));
+    try testing.expectEqualStrings("s3cret", (try k.get(a, testing.io, "app", "alice")).?);
+    try testing.expectEqual(null, try k.get(a, testing.io, "app", "bob"));
+    try k.set(a, testing.io, "app", "alice", "new");
+    try testing.expect(try k.delete(a, testing.io, "app", "alice"));
+    try testing.expect(!try k.delete(a, testing.io, "app", "alice"));
     const lookup = "secret-tool lookup service app account alice";
     try testing.expectEqualStrings(lookup, fake.calls.items[0]);
     try testing.expectEqualStrings(
@@ -417,15 +417,15 @@ test "macOS: security, with the new secret on standard input" {
         .{ .status = 44, .stdout = "" },
     } };
     const k: Keychain = .{ .os = .macos, .runner = fake.runner() };
-    try testing.expectEqualStrings("tok", (try k.get(testing.io, a, "app", "alice")).?);
-    try testing.expectEqual(null, try k.get(testing.io, a, "app", "bob"));
-    try k.set(testing.io, a, "app", "alice", "p w");
+    try testing.expectEqualStrings("tok", (try k.get(a, testing.io, "app", "alice")).?);
+    try testing.expectEqual(null, try k.get(a, testing.io, "app", "bob"));
+    try k.set(a, testing.io, "app", "alice", "p w");
     try testing.expectEqualStrings("security -i", fake.calls.items[2]);
     try testing.expectEqualStrings(
         "add-generic-password -U -s \"app\" -a \"alice\" -w \"p w\"\n",
         fake.inputs.items[2],
     );
-    try testing.expect(!try k.delete(testing.io, a, "app", "alice"));
+    try testing.expect(!try k.delete(a, testing.io, "app", "alice"));
 }
 
 test "macOS: what security reads otherwise than it is written is escaped, or refused" {
@@ -447,9 +447,9 @@ test "a keychain whose command is missing is unavailable" {
     var fake: Fake = .{ .answers = &.{}, .missing = true };
     const k: Keychain = .{ .os = .linux, .runner = fake.runner() };
     const a = arena.allocator();
-    try testing.expectError(error.KeychainUnavailable, k.get(testing.io, a, "a", "b"));
+    try testing.expectError(error.KeychainUnavailable, k.get(a, testing.io, "a", "b"));
     const none: Keychain = .{ .os = .wasi, .runner = fake.runner() };
-    try testing.expectError(error.KeychainUnavailable, none.get(testing.io, a, "a", "b"));
+    try testing.expectError(error.KeychainUnavailable, none.get(a, testing.io, "a", "b"));
 }
 
 test splitName {
@@ -469,9 +469,9 @@ test "the real keychain keeps and forgets a secret, where there is one" {
     const a = arena.allocator();
     const k: Keychain = .{};
     const service = "termancy-test";
-    k.set(testing.io, a, service, "unit", "kept") catch return error.SkipZigTest;
-    defer _ = k.delete(testing.io, a, service, "unit") catch {};
-    try testing.expectEqualStrings("kept", (try k.get(testing.io, a, service, "unit")).?);
-    try testing.expect(try k.delete(testing.io, a, service, "unit"));
-    try testing.expectEqual(null, try k.get(testing.io, a, service, "unit"));
+    k.set(a, testing.io, service, "unit", "kept") catch return error.SkipZigTest;
+    defer _ = k.delete(a, testing.io, service, "unit") catch {};
+    try testing.expectEqualStrings("kept", (try k.get(a, testing.io, service, "unit")).?);
+    try testing.expect(try k.delete(a, testing.io, service, "unit"));
+    try testing.expectEqual(null, try k.get(a, testing.io, service, "unit"));
 }

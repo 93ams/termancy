@@ -45,7 +45,7 @@ pub fn main(init: std.process.Init) !void {
     defer out.close(io);
     const src = args[2];
     const registry = args[3];
-    const json = try read(io, arena, args[4]);
+    const json = try read(arena, io, args[4]);
     const listing = try std.json.parseFromSliceLeaky(Listing, arena, json, .{
         .ignore_unknown_fields = true,
     });
@@ -87,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
         \\
     );
     for (libraries) |name| {
-        const docs = moduleDocs(arena, try read(io, arena, try path(arena, src, name)));
+        const docs = moduleDocs(arena, try read(arena, io, try path(arena, src, name)));
         try w.print("<tr><td><a href=\"lib/{s}.html\"><code>{s}</code></a></td><td>", .{
             name, name,
         });
@@ -100,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (guides) |guide| {
         try header(w, guide.title, "");
-        var text = try read(io, arena, try std.fs.path.join(arena, &.{ args[6], try std.fmt.allocPrint(arena, "{s}.md", .{guide.name}) }));
+        var text = try read(arena, io, try std.fs.path.join(arena, &.{ args[6], try std.fmt.allocPrint(arena, "{s}.md", .{guide.name}) }));
         for (guides) |other| text = try std.mem.replaceOwned(
             u8,
             arena,
@@ -125,7 +125,7 @@ pub fn main(init: std.process.Init) !void {
 
     // A page per library.
     for (libraries) |name| {
-        const source = try read(io, arena, try path(arena, src, name));
+        const source = try read(arena, io, try path(arena, src, name));
         try header(w, name, "../");
         try w.print("<h1><code>{s}</code></h1>\n", .{name});
         try markdown(w, moduleDocs(arena, source));
@@ -172,7 +172,7 @@ pub fn main(init: std.process.Init) !void {
         }
         try recording(w, c.name, gifs.items, "../");
         for (c.files, 0..) |file, i| {
-            const text = try read(io, arena, try std.fs.path.join(arena, &.{ registry, file }));
+            const text = try read(arena, io, try std.fs.path.join(arena, &.{ registry, file }));
             if (i == 0) try markdown(w, moduleDocs(arena, text));
             try w.writeAll("<h2>");
             try escape(w, file);
@@ -186,11 +186,11 @@ pub fn main(init: std.process.Init) !void {
     }
     for (gifs.items) |gif| {
         const sub_path = try std.fmt.allocPrint(arena, "gifs/{s}.gif", .{gif.name});
-        try out.writeFile(io, .{ .sub_path = sub_path, .data = try read(io, arena, gif.path) });
+        try out.writeFile(io, .{ .sub_path = sub_path, .data = try read(arena, io, gif.path) });
     }
 
     // The command reference, framed like the other pages.
-    const commands = try read(io, arena, args[5]);
+    const commands = try read(arena, io, args[5]);
     const body = "<body>\n";
     const at = (std.mem.indexOf(u8, commands, body) orelse return error.NoBody) + body.len;
     try w.writeAll(commands[0..at]);
@@ -199,7 +199,7 @@ pub fn main(init: std.process.Init) !void {
     try flush(io, out, "commands.html", &page);
 }
 
-fn read(io: Io, arena: Allocator, file: []const u8) ![]u8 {
+fn read(arena: Allocator, io: Io, file: []const u8) ![]u8 {
     return Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(16 << 20));
 }
 

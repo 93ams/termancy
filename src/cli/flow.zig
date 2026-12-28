@@ -384,7 +384,7 @@ pub fn Flow(comptime State: type, comptime Step: type) type {
                     const ctx = saver.ctx;
                     const path = saver.path orelse
                         return saver.refuse(ctx.messages.flow_nothing_saved);
-                    const file = flow_state.read(ctx.io, ctx.arena, path);
+                    const file = flow_state.read(ctx.arena, ctx.io, path);
                     const saved = file catch |err| switch (err) {
                         error.OutOfMemory, error.Canceled => |e| return e,
                         error.FileNotFound => return saver.refuse(ctx.messages.flow_nothing_saved),

@@ -336,7 +336,7 @@ fn runEdit(ctx: *cli.Context) !void {
             if (std.mem.eql(u8, edited, original)) return;
             // Until it is in the file, the copy is all there is of it.
             keep = true;
-            putBack(ctx.io, ctx.arena, cwd, file, original, edited) catch |err| switch (err) {
+            putBack(ctx.arena, ctx.io, cwd, file, original, edited) catch |err| switch (err) {
                 error.FileChanged => return ctx.fail("{s} was changed while you edited it, and " ++
                     "is left as it is now; your edit is in {s}", .{ file, copy }),
                 else => return ctx.fail("{s}: cannot write: {s}; your edit is in {s}", .{
@@ -362,8 +362,8 @@ fn runEdit(ctx: *cli.Context) !void {
 
 /// Replaces what `file` holds, still `original`, with `edited`.
 fn putBack(
-    io: std.Io,
     arena: std.mem.Allocator,
+    io: std.Io,
     dir: std.Io.Dir,
     file: []const u8,
     original: []const u8,
@@ -393,7 +393,7 @@ test "an edit does not undo what was written to the file meanwhile" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.toml", .data = "a = 1\nc = 3\n" });
-    const put = putBack(testing.io, arena.allocator(), tmp.dir, "a.toml", "a = 1\n", "a = 2\n");
+    const put = putBack(arena.allocator(), testing.io, tmp.dir, "a.toml", "a = 1\n", "a = 2\n");
     try testing.expectError(error.FileChanged, put);
 }
 
