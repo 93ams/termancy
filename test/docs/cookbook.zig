@@ -519,6 +519,61 @@ const Trash = struct {
     }
 };
 
+const keys_by_tab = struct {
+    const Tabs = @import("components").Tabs;
+
+    const Action = enum { quit, refresh, remove };
+    const Keys = tui.Keymap(Action);
+
+    const everywhere = [_]Keys.Binding{
+        .{ .keys = &.{ "q", "ctrl+c" }, .action = .quit, .help = "quit", .label = "q" },
+    };
+    /// The keys of each tab, before those that work on all of them.
+    const keys_of = [_]Keys{
+        .{ .bindings = &([_]Keys.Binding{
+            .{ .keys = &.{"r"}, .action = .refresh, .help = "refresh" },
+        } ++ everywhere) },
+        .{ .bindings = &([_]Keys.Binding{
+            .{ .keys = &.{"d"}, .action = .remove, .help = "delete" },
+        } ++ everywhere) },
+    };
+
+    const App = struct {
+        tabs: Tabs = .{ .titles = &.{ "Status", "Files" } },
+        removed: u32 = 0,
+        width: u16 = 80,
+
+        pub fn update(m: *App, msg: tui.Msg) tui.Cmd {
+            if (msg == .resize) m.width = msg.resize.width;
+            if (msg == .key) if (keys_of[m.tabs.active].match(msg.key)) |action| switch (action) {
+                .quit => return .quit,
+                .refresh => return .none, // ask for it again
+                .remove => m.removed += 1,
+            };
+            return m.tabs.update(msg);
+        }
+
+        pub fn view(m: *const App, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try m.tabs.view(w);
+            try w.writeByte('\n');
+            try keys_of[m.tabs.active].writeHelp(w, .{ .width = m.width });
+        }
+    };
+};
+
+test "keys that differ from tab to tab" {
+    var d: tui.testing.Driver(keys_by_tab.App) = try .init(std.testing.allocator, .{}, .{});
+    defer d.deinit();
+    try d.expectFrameContains("r refresh • q quit");
+    try d.press("d"); // not a key of this tab
+    try d.press("tab");
+    try d.expectFrameContains("d delete • q quit");
+    try d.press("d");
+    try std.testing.expectEqual(1, d.model().removed);
+    try d.press("q");
+    try std.testing.expect(d.done());
+}
+
 test "a question over the screen" {
     var driver: tui.testing.Driver(Trash) = try .init(std.testing.allocator, .{}, .{
         .program = .{ .alt_screen = true, .size = .{ .width = 40, .height = 12 } },

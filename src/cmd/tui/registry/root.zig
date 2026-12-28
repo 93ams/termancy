@@ -16,8 +16,8 @@
 
 const std = @import("std");
 
-/// The components' declarations, for the apps in `examples/`, which import the registry as
-/// a module where a project would have copied the files in.
+/// The components' declarations: for a project that imports the module `components` to use
+/// them as they are, and for the apps in `examples/`.
 pub const Prompts = @import("prompts.zig");
 pub const Form = @import("form.zig");
 pub const Tabs = @import("tabs.zig");
@@ -58,6 +58,12 @@ pub const Tree = @import("tree.zig");
 pub const Hints = @import("hints.zig");
 pub const DevTools = @import("devtools.zig");
 pub const Viewport = @import("viewport.zig");
+pub const FilePicker = @import("filepicker.zig");
+pub const MultiProgress = @import("multiprogress.zig");
+pub const MultiSelect = @import("multiselect.zig");
+pub const Pager = @import("pager.zig");
+pub const Select = @import("select.zig");
+pub const Textarea = @import("textarea.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -700,11 +706,6 @@ const Files = struct {
 /// components here).
 fn everyComponent(comptime words: Words, drive: anytype) !void {
     const tui = @import("tui");
-    const Textarea = @import("textarea.zig");
-    const Select = @import("select.zig");
-    const MultiSelect = @import("multiselect.zig");
-    const MultiProgress = @import("multiprogress.zig");
-    const Pager = @import("pager.zig");
     const gpa = testing.allocator;
     const S = struct {
         const fruits = words.items;
@@ -1158,8 +1159,6 @@ fn expectSelectedWhole(comptime Model: type, model: Model, text: []const u8) !vo
 }
 
 test "a line a component wraps is copied as one line" {
-    const Pager = @import("pager.zig");
-    const Textarea = @import("textarea.zig");
     const gpa = testing.allocator;
     const text = "some words of a line,  then more\nand another";
     try expectSelectedWhole(Viewport, .{ .content = text, .height = 8 }, text);

@@ -173,6 +173,9 @@ pub const Cmd = struct {
         every: Tick,
         /// Copy `Model.clipboard`'s text to the system clipboard (see `clipboard`).
         clipboard,
+        /// Copy this text to the system clipboard (see `copy`).
+        /// Experimental: see docs/stability.md.
+        copy: []const u8,
         /// Ring the terminal's bell.
         bell,
         /// Show `Model.notification` on the desktop, when the window is not focused (see
@@ -347,6 +350,14 @@ pub const Cmd = struct {
     /// through the terminal (OSC 52; many terminals ask first or refuse), and with
     /// `Options.write_clipboard` (the system's tools, `tui.clipboard.write`).
     pub const clipboard: Cmd = one(.clipboard);
+
+    /// Copies `text` as `clipboard` does, for a model that has it at hand and so needs no
+    /// `clipboard`. It is read once `update` has returned: it may be in what the model owns,
+    /// not in a buffer of `update`'s own.
+    /// Experimental: see docs/stability.md.
+    pub fn copy(text: []const u8) Cmd {
+        return one(.{ .copy = text });
+    }
     /// Rings the bell.
     pub const bell: Cmd = one(.bell);
     /// Shows `Model.notification(model)` as a desktop notification, for work that ended
@@ -653,6 +664,8 @@ pub fn Program(comptime Model: type) type {
         mouse_changed: bool = false,
         size_requested: bool = false,
         copy_pending: bool = false,
+        /// The text of a `Cmd.copy` still to be written; owned.
+        copy_text: ?[]u8 = null,
         /// Text selected on screen (`Options.selection`), and a copy of it asked for.
         selection: Selection = .{},
         selection_copy: bool = false,
@@ -758,6 +771,7 @@ pub fn Program(comptime Model: type) type {
             p.title_shown.deinit(p.gpa);
             p.selection.deinit(p.gpa);
             if (p.copy_system) |text| p.gpa.free(text);
+            if (p.copy_text) |text| p.gpa.free(text);
             for (p.inbox.items) |posted| p.drop(posted.msg);
             p.inbox.deinit(p.gpa);
             p.* = undefined;
@@ -1239,7 +1253,15 @@ pub fn Program(comptime Model: type) type {
                     if (!@hasDecl(Model, "clipboard")) {
                         @panic(@typeName(Model) ++ " returned Cmd.clipboard but has no clipboard");
                     }
+                    p.dropCopy();
                     try p.pendingOutput(.clipboard);
+                },
+                .copy => |text| {
+                    // Kept now: what it points at may be gone by the next frame.
+                    const kept = try p.gpa.dupe(u8, text);
+                    p.dropCopy();
+                    p.copy_text = kept;
+                    p.dirty = true;
                 },
                 .bell => try p.pendingOutput(.bell),
                 .notify => {
@@ -1344,6 +1366,13 @@ pub fn Program(comptime Model: type) type {
                 i -= 1;
                 if (ids.has(p.timers.items[i].id)) _ = p.timers.orderedRemove(i);
             }
+        }
+
+        /// Forgets what was to be copied: only the last copy counts.
+        fn dropCopy(p: *Self) void {
+            p.copy_pending = false;
+            if (p.copy_text) |text| p.gpa.free(text);
+            p.copy_text = null;
         }
 
         /// Output a command asks for, written with the next frame.
@@ -1551,6 +1580,10 @@ pub fn Program(comptime Model: type) type {
                     p.model.clipboard(&text.writer) catch {};
                     try p.copyOut(w, text.written());
                 }
+            }
+            if (p.copy_text) |text| {
+                defer p.dropCopy();
+                try p.copyOut(w, text);
             }
             if (p.selection_copy) {
                 p.selection_copy = false;

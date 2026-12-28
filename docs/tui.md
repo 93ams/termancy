@@ -30,13 +30,14 @@ roles of Bubble Tea, Bubbles, huh, harmonica, and teatest.
 | go from one screen to another and back | `tui.Stack` ([Several screens](#several-screens)) |
 | follow the terminal's light or dark background | `.program = .{ .theme = .charm }` in what `tui.run` takes |
 | let the user choose a theme by name | `tui.Theme.Pair.named(name)`, for the same `theme` |
-| list the keys that work here | `Keymap.writeHelp`, or the `help` component; in a `tui.Stack`, `stack.writeHelp` lists the top screen's |
+| list the keys that work here | `Keymap.writeHelp`, or the `help` component; in a `tui.Stack`, `stack.writeHelp` lists the top screen's, and with tabs each has a keymap ([the recipe](cookbook.md#keys-that-differ-from-tab-to-tab)) |
 | know what was clicked | `tui.zone` marks it, `mouse.inZone(id)` finds it ([Input and the terminal](#input-and-the-terminal)) |
-| copy and paste | `Cmd.clipboard` and `Cmd.paste` ([Commands](#commands)) |
-| show a command's output, a log, or a socket as it comes | `tui.sources` in the model's `stream`: `process`, `follow`, `socket`, `socketFrames` |
+| copy and paste | `Cmd.copy(text)`, or `Cmd.clipboard` for what the model writes, and `Cmd.paste` ([Commands](#commands)) |
+| show a command's output, a log, or a socket as it comes | `tui.sources` in the model's `stream`: `process`, `follow`, `socket` for lines, `socketFrames` for binary frames that start with their length |
+| write a size or a time for people | `w.print("{Bi:.1}", .{bytes})` (`1.5MiB`; `{B:.1}` for `1.6MB`); `tui.term.live.writeElapsed` (`2m05s`) and `writeEta` for a time left |
 | keep pane sizes, sorting, and such between runs | `tui.state` ([Drawing](#drawing)) |
 | test at a given size | `.program = .{ .size = .{ .width = 40, .height = 10 } }` in what `tui.testing.Driver` takes ([Testing](#testing)) |
-| compare what is shown, without escape codes | `driver.expectFrame`, `expectScreen`, and `expectScreenGolden`; `frameText` and `screenText` for the text itself |
+| compare what is shown, without escape codes | `driver.expectFrameContains`, `expectFrame`, `expectScreen`, and `expectScreenGolden`; `frameText` and `screenText` for the text itself |
 
 ## A program
 
@@ -111,6 +112,7 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 | `Cmd.cancelTimer(id)` | forgets the pending timers with that id; timers and jobs have separate ids |
 | `Cmd.handoff(id)` | lends the terminal to the model's `handoff`, to run an editor or a pager, and takes it back |
 | `Cmd.clipboard` | copies what the model's `clipboard` writes: through the terminal (OSC 52), which many ignore without a word, so also with the system's tools (`tui.clipboard.write`: pbcopy, wl-copy, xclip, xsel, PowerShell), which `tui.run` sets as `Options.write_clipboard`, in the background. Not over SSH, where the clipboard would be the other machine's, and not with `TERMANCY_NO_SYSTEM_CLIPBOARD=1`, as `tui.testing.Terminal` runs programs |
+| `Cmd.copy(text)` | copies `text` in the same way, for a model that has it at hand; it may point at what the model owns |
 | `Cmd.paste` | reads the clipboard into a `.paste` message: from the terminal (OSC 52) where it answers, else with the system's tools (`tui.clipboard.read`: pbpaste, wl-paste, xclip, xsel, PowerShell), which `tui.run` sets as `Options.read_clipboard`; only for a user's action, as ctrl+v while a text field is active in the registry's components |
 | `Cmd.suspend_process` | job control, as Ctrl-Z in a shell |
 | `Cmd.quit` | ends the program |
@@ -314,11 +316,16 @@ model, or of the model and an allocator. One of any other shape does not compile
 
 ## Components
 
-Components are not part of the module. `termancy tui add select` copies `select.zig` (and
+Components are not part of `tui`. `termancy tui add select` copies `select.zig` (and
 `list.zig`, which it needs) into your project. From then on the file is yours to change;
 `termancy tui diff` and `termancy tui add` (which refuses to overwrite your edits) keep you in
 touch with upstream. The comment each file starts with shows how to use it. `termancy ui demo <component>` runs one on sample data, and `--svg` draws
 it.
+
+To use one as it is, without a copy to look after, import them all as a module: in `build.zig`,
+`.{ .name = "components", .module = termancy.module("components") }`, then
+`const Input = @import("components").Input;` (or `Confirm`, `List`, ...). They change with
+termancy's version then, and what they offer is not promised ([stability](stability.md#experimental)).
 
 `termancy tui dev` runs your program while you edit it. Saving a source file builds it (with
 `zig build --watch`: about a second) and puts the new program in the old one's place, on the

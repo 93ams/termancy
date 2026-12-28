@@ -1965,6 +1965,38 @@ test "what is copied goes to Options.write_clipboard too" {
     try testing.expectEqual(2, Copier.copies);
 }
 
+test "Cmd.copy copies a text that changes right after, and the last copy counts" {
+    const Copier = struct {
+        text: [3]u8 = "one".*,
+        pub fn update(m: *@This(), msg: Msg) Cmd {
+            switch (msg) {
+                .key => |key| {
+                    if (key.matches("b")) return .batch(&.{ .clipboard, .copy(&m.text) });
+                    if (key.matches("B")) return .batch(&.{ .copy(&m.text), .clipboard });
+                    // The size asked for arrives, and changes the text, before the frame.
+                    return .batch(&.{ .copy(&m.text), .window_size });
+                },
+                .resize => m.text = "two".*,
+                else => {},
+            }
+            return .none;
+        }
+        pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+        pub fn clipboard(_: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll("model's");
+        }
+    };
+    var d: Driver(Copier) = try .init(testing.allocator, .{}, .{});
+    defer d.deinit();
+    d.model().text = "one".*;
+    try d.press("c");
+    try testing.expectEqualStrings("one", d.screen.clipboard.items);
+    try d.press("b");
+    try testing.expectEqualStrings("two", d.screen.clipboard.items);
+    try d.press("B");
+    try testing.expectEqualStrings("model's", d.screen.clipboard.items);
+}
+
 test "monkey: a model survives random events, and a broken invariant is found" {
     try monkey(Menu, Menu{}, .{
         .seed = 1,

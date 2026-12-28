@@ -464,7 +464,8 @@ const Modules = struct {
     }
 };
 
-/// The registry's components, which a project would copy in with `termancy tui add`.
+/// The registry's components, which a project copies in with `termancy tui add`, or imports as
+/// they are: the module `components` of this package (see `build`).
 fn componentsModule(
     b: *std.Build,
     m: Modules,
@@ -825,6 +826,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag != .windows)
         examples_step.dependOn(terminalTests(b, host, target, optimize));
     const components = componentsModule(b, host, target, optimize);
+    b.modules.put(b.graph.arena, "components", components) catch @panic("OOM");
     for (examples) |example| {
         const module = exampleModule(b, example, host, components, target, optimize);
         const example_exe = b.addExecutable(.{ .name = example.name, .root_module = module });

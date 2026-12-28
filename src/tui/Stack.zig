@@ -373,6 +373,12 @@ pub fn Stack(comptime Screens: type) type {
                     stack.copyFrom(entry);
                     append(out, item);
                 },
+                .copy => |text| {
+                    // As above: the screen that owns it may end with this very command.
+                    stack.copied.clearRetainingCapacity();
+                    stack.copied.appendSlice(stack.gpa, text) catch {};
+                    append(out, .clipboard);
+                },
                 else => append(out, item),
             };
             if (ends) stack.end(entry, out);
@@ -731,6 +737,10 @@ const Fetch = struct {
                 if (key.matches("d")) return .after(7, .fromMilliseconds(100));
                 if (key.matches("D")) return .cancelTimer(7);
                 if (key.matches("a")) stack.push(.{ .ask = .{} }) catch {};
+                if (key.matches("c")) {
+                    f.got.appendSlice(f.gpa, "own") catch {};
+                    return .batch(&.{ .copy(f.got.items), .quit });
+                }
                 // Replaced: a new one in its place, whose job is none of the old one's.
                 if (key.matches("r")) {
                     stack.push(.{ .fetch = .{ .gpa = f.gpa } }) catch {};
@@ -817,6 +827,16 @@ test "a pushed screen takes the keys and the view, and hands itself back when it
     try testing.expect(!d.done());
     try d.press("q");
     try testing.expect(d.done());
+}
+
+test "a screen that copies its own text and ends has copied it" {
+    var d = try driver(.{});
+    defer d.deinit();
+    try d.press("f");
+    const freed = Fetch.freed;
+    try d.press("c");
+    try testing.expectEqual(freed + 1, Fetch.freed);
+    try testing.expectEqualStrings("own", d.screen.clipboard.items);
 }
 
 test "jobs and timers reach the screen that asked, and none after it" {

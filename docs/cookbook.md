@@ -681,6 +681,54 @@ frees what it keeps. The tests at the end of `src/cmd/tui/registry/table.zig` us
 Example: [`monitor`](../examples/monitor/main.zig) (tabs, a table, a keymap listed in the
 view); for a split, the tests at the end of `src/cmd/tui/registry/split.zig`.
 
+## Keys that differ from tab to tab
+
+One keymap for each tab, made of its own bindings and the shared ones. `match` and `writeHelp`
+then agree: a key that does nothing here is not listed, and does nothing.
+
+```zig
+const Action = enum { quit, refresh, remove };
+const Keys = tui.Keymap(Action);
+
+const everywhere = [_]Keys.Binding{
+    .{ .keys = &.{ "q", "ctrl+c" }, .action = .quit, .help = "quit", .label = "q" },
+};
+/// The keys of each tab, before those that work on all of them.
+const keys_of = [_]Keys{
+    .{ .bindings = &([_]Keys.Binding{
+        .{ .keys = &.{"r"}, .action = .refresh, .help = "refresh" },
+    } ++ everywhere) },
+    .{ .bindings = &([_]Keys.Binding{
+        .{ .keys = &.{"d"}, .action = .remove, .help = "delete" },
+    } ++ everywhere) },
+};
+
+const App = struct {
+    tabs: Tabs = .{ .titles = &.{ "Status", "Files" } },
+    removed: u32 = 0,
+    width: u16 = 80,
+
+    pub fn update(m: *App, msg: tui.Msg) tui.Cmd {
+        if (msg == .resize) m.width = msg.resize.width;
+        if (msg == .key) if (keys_of[m.tabs.active].match(msg.key)) |action| switch (action) {
+            .quit => return .quit,
+            .refresh => return .none, // ask for it again
+            .remove => m.removed += 1,
+        };
+        return m.tabs.update(msg);
+    }
+
+    pub fn view(m: *const App, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try m.tabs.view(w);
+        try w.writeByte('\n');
+        try keys_of[m.tabs.active].writeHelp(w, .{ .width = m.width });
+    }
+};
+```
+
+- For one binding that comes and goes, set its `enabled`, which `match` and the help both heed.
+- The screens of a `tui.Stack` have a keymap each: `stack.writeHelp` lists the top one's.
+
 ## A list with a preview
 
 A model made of components: it passes each message to the ones it is for, gives them the room they
