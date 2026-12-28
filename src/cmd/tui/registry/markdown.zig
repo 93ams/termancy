@@ -187,12 +187,37 @@ fn placeImage(
         rows = images.max_rows;
     }
     place.columns = columns;
-    place.rows = rows;
     var block: Writer.Allocating = .init(gpa);
     defer block.deinit();
-    try tui.term.graphics.place(gpa, &block.writer, picture, place);
-    // shortcut: a picture whose first row scrolls above the viewport is not drawn (its
-    // escape sequences are on that row); crop it when scrolling past pictures matters.
+    switch (images.protocol) {
+        // Each row a picture of its own: one placed whole goes when its first row, where its
+        // escape sequences are, scrolls out.
+        .kitty, .iterm => {
+            place.rows = 1;
+            var scaled: ?tui.term.image.Image = null;
+            defer if (scaled) |*s| s.deinit(gpa);
+            if (picture.height % rows != 0) {
+                const each = @max(picture.height / rows + 1, images.cell_pixels[1]);
+                scaled = try tui.term.image.resize(gpa, picture, picture.width, each * rows);
+            }
+            const whole = scaled orelse picture.*;
+            var strip = whole;
+            strip.height /= rows;
+            const size = strip.width * strip.height;
+            for (0..rows) |row| {
+                if (row > 0) try block.writer.writeByte('\n');
+                strip.pixels = whole.pixels[row * size ..][0..size];
+                try tui.term.graphics.place(gpa, &block.writer, &strip, place);
+            }
+        },
+        // shortcut: a sixel picture goes with its first row, as its size is in pixels: its
+        // rows would leave gaps where cells are not `cell_pixels`; ask the terminal the size
+        // of its cells to draw these by the row too. (A mosaic is text, cut as text is.)
+        .sixel, .mosaic => {
+            place.rows = rows;
+            try tui.term.graphics.place(gpa, &block.writer, picture, place);
+        },
+    }
     var block_rows = std.mem.splitScalar(u8, block.written(), '\n');
     while (block_rows.next()) |row| {
         try w.splatByteAll(' ', margin);
@@ -298,6 +323,80 @@ test "a picture on a paragraph of its own, from a local file" {
     // Through the viewport and the renderer, to the terminal, where its cell is.
     try d.advance(.fromMilliseconds(100));
     try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b7\x1b_Ga=t") != null);
+}
+
+test "a picture partly scrolled out is cut, at the top and at the bottom" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Three rows: red, green, blue, of 7 pixels each and one more.
+    const colors = [_]tui.term.image.Rgba{
+        .{ .r = 255, .g = 0, .b = 0 },
+        .{ .r = 0, .g = 255, .b = 0 },
+        .{ .r = 0, .g = 0, .b = 255 },
+    };
+    var picture: tui.term.image.Image = try .init(testing.allocator, 20, 22);
+    defer picture.deinit(testing.allocator);
+    for (picture.pixels, 0..) |*pixel, i| pixel.* = colors[@min(i / 20 / 7, 2)];
+    var png: Writer.Allocating = .init(testing.allocator);
+    defer png.deinit();
+    try tui.term.image.writePng(testing.allocator, &png.writer, &picture);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p.png", .data = png.written() });
+
+    for ([_]tui.term.graphics.Protocol{ .kitty, .iterm }) |protocol| {
+        var doc: Markdown = .{
+            .gpa = testing.allocator,
+            .source = "a\n\n![](p.png)\n\nb\n\nc\n\nd\n\ne",
+            .options = .{ .style = .ascii },
+            .images = .{
+                .io = testing.io,
+                .dir = tmp.dir,
+                .protocol = protocol,
+                .cell_pixels = .{ 10, 7 },
+            },
+            .status_line = false,
+        };
+        defer doc.deinit();
+        _ = doc.update(.{ .resize = .{ .width = 20, .height = 4 } });
+        const start = std.mem.count(u8, doc.rendered.items[0..std.mem.indexOf(
+            u8,
+            doc.rendered.items,
+            "\x1b]7701;",
+        ).?], "\n");
+        // From the picture just under the last row to just above the first: its rows shown.
+        const shown = [_]usize{ 3, 2, 1, 0 };
+        for (shown, 0..) |rows, by| {
+            doc.viewport.offset = start + by;
+            var frame: Writer.Allocating = .init(testing.allocator);
+            defer frame.deinit();
+            try doc.view(&frame.writer);
+            var buffer: tui.term.Buffer = .init(testing.allocator);
+            defer buffer.deinit();
+            try buffer.layout(frame.written(), .{ .width = 20 });
+            try testing.expectEqual(rows, buffer.graphics.items.len);
+            for (buffer.graphics.items, 0..) |g, i| {
+                try testing.expectEqual([4]usize{ i, 2, 2, 1 }, .{
+                    g.row, g.column, g.columns, g.rows,
+                });
+                // Its own third of the picture.
+                const bytes = std.mem.trimEnd(u8, buffer.graphicBytes(g), "\x1b\\\x07");
+                const data = bytes[std.mem.lastIndexOfAny(u8, bytes, ";:").? + 1 ..];
+                const decoder = std.base64.standard.Decoder;
+                const file = try testing.allocator.alloc(u8, try decoder.calcSizeForSlice(data));
+                defer testing.allocator.free(file);
+                try decoder.decode(file, data);
+                var strip = try tui.term.image.decode(testing.allocator, file);
+                defer strip.deinit(testing.allocator);
+                try testing.expectEqual(8, strip.height);
+                for (strip.pixels) |pixel| try testing.expectEqual(colors[by + i], pixel);
+            }
+        }
+        // Two rows above the last one shown.
+        doc.viewport.offset = start - 2;
+        var frame: Writer.Allocating = .init(testing.allocator);
+        defer frame.deinit();
+        try doc.view(&frame.writer);
+        try testing.expectEqual(2, std.mem.count(u8, frame.written(), "\x1b]7701;"));
+    }
 }
 
 test "a reference link is one whatever part between pictures defines it" {
