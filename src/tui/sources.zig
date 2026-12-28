@@ -19,6 +19,9 @@
 //! Lines are sent without their newline (or a "\r" before it), allocated with `gpa`: the
 //! model frees each one it receives, and `Model.dropped` those it never does. A line
 //! longer than 4 KiB arrives in pieces of 4 KiB.
+//!
+//! `frames` and `socketFrames` are for a binary protocol instead: messages of any bytes, each
+//! after its length.
 
 const std = @import("std");
 const Io = std.Io;
@@ -109,6 +112,77 @@ pub fn socket(
     lines(App, gpa, &reader.interface, sink, wrap) catch |err| switch (err) {
         error.ReadFailed => return reader.err.?,
         error.OutOfMemory => |e| return e,
+    };
+}
+
+/// How a stream of `frames` says how long each one is.
+pub const Framing = struct {
+    /// The unsigned integer before each frame: how many bytes follow it.
+    Length: type = u32,
+    endian: std.builtin.Endian = .big,
+    /// The longest frame taken, in bytes; nothing is allocated for a longer one.
+    max: usize = 1 << 20,
+};
+
+pub const FramesError = error{
+    /// The stream ended within a frame or its length.
+    TruncatedFrame,
+    /// A frame is longer than `Framing.max`.
+    FrameTooLong,
+} || Allocator.Error;
+
+/// Sends each length-prefixed frame of a TCP or Unix-domain stream, without its length,
+/// until the other end closes it. The stream stays the caller's to close.
+///
+/// ```zig
+/// try tui.sources.socketFrames(Message, io, gpa, stream, .{ .Length = u16 }, sink, wrap);
+/// ```
+pub fn socketFrames(
+    comptime App: type,
+    io: Io,
+    gpa: Allocator,
+    stream: Io.net.Stream,
+    comptime framing: Framing,
+    sink: Sink(App),
+    comptime wrap: fn ([]u8) App,
+) (Io.net.Stream.Reader.Error || FramesError)!void {
+    var buffer: [max_line]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    frames(App, gpa, &reader.interface, framing, sink, wrap) catch |err| switch (err) {
+        error.ReadFailed => return reader.err.?,
+        else => |e| return e,
+    };
+}
+
+/// Sends each length-prefixed frame `reader` gives until its end, one of no bytes too. Its
+/// buffer must hold a `framing.Length`. `error.ReadFailed` is as for `lines`.
+pub fn frames(
+    comptime App: type,
+    gpa: Allocator,
+    reader: *Io.Reader,
+    comptime framing: Framing,
+    sink: Sink(App),
+    comptime wrap: fn ([]u8) App,
+) (error{ReadFailed} || FramesError)!void {
+    while (true) {
+        _ = reader.peekByte() catch |err| switch (err) {
+            error.EndOfStream => return, // between frames
+            error.ReadFailed => |e| return e,
+        };
+        const length = reader.takeInt(framing.Length, framing.endian) catch |err|
+            return truncated(err);
+        if (length > framing.max) return error.FrameTooLong;
+        const frame = try gpa.alloc(u8, @intCast(length));
+        errdefer gpa.free(frame);
+        reader.readSliceAll(frame) catch |err| return truncated(err);
+        try sink.send(wrap(frame));
+    }
+}
+
+fn truncated(err: Io.Reader.Error) error{ ReadFailed, TruncatedFrame } {
+    return switch (err) {
+        error.EndOfStream => error.TruncatedFrame,
+        error.ReadFailed => |e| e,
     };
 }
 
@@ -512,6 +586,67 @@ test "a socket's lines until the other end closes it" {
     try expectLine("one", c.items.items[0]);
     try expectLine("two", c.items.items[1]);
     try expectLine("three", c.items.items[2]);
+}
+
+test "frames: any bytes after their length, and an end within one is an error" {
+    const run = struct {
+        fn run(bytes: []const u8, comptime framing: Framing, c: *Collector([]u8)) !void {
+            var reader: Io.Reader = .fixed(bytes);
+            return frames([]u8, testing.allocator, &reader, framing, c.sink(), same([]u8));
+        }
+    }.run;
+    var c: Collector([]u8) = .{};
+    defer c.deinit();
+    try run("\x00\x00\x00\x03a\nb" ++ "\x00\x00\x00\x00" ++ "\x00\x00\x00\x01\xff", .{}, &c);
+    try testing.expectEqual(3, c.items.items.len);
+    try expectLine("a\nb", c.items.items[0]);
+    try expectLine("", c.items.items[1]);
+    try expectLine("\xff", c.items.items[2]);
+
+    const small: Framing = .{ .Length = u16, .endian = .little, .max = 2 };
+    var d: Collector([]u8) = .{};
+    defer d.deinit();
+    try testing.expectError(error.FrameTooLong, run("\x02\x00ok\x03\x00abc", small, &d));
+    try testing.expectError(error.TruncatedFrame, run("\x02\x00a", small, &d));
+    try testing.expectError(error.TruncatedFrame, run("\x02", small, &d));
+    try testing.expectEqual(1, d.items.items.len);
+    try expectLine("ok", d.items.items[0]);
+    // A length no memory could hold is refused before anything is allocated.
+    const wide: Framing = .{ .Length = u64 };
+    try testing.expectError(error.FrameTooLong, run("\xff\xff\xff\xff\xff\xff\xff\xff", wide, &d));
+}
+
+test "a socket's frames until the other end closes it" {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try address.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    // Longer than the reader's buffer.
+    const long: [max_line * 2]u8 = @splat('x');
+    const Serve = struct {
+        fn run(server: *Io.net.Server, body: []const u8) !void {
+            const peer = try server.accept(testing.io);
+            defer peer.close(testing.io);
+            var buffer: [64]u8 = undefined;
+            var w = peer.writer(testing.io, &buffer);
+            for ([_][]const u8{ "one", body }) |frame| {
+                try w.interface.writeInt(u32, @intCast(frame.len), .big);
+                try w.interface.writeAll(frame);
+            }
+            try w.interface.flush();
+        }
+    };
+    var served = try testing.io.concurrent(Serve.run, .{ &listener, &long });
+    defer served.cancel(testing.io) catch {};
+    const to = try Io.net.IpAddress.parse("127.0.0.1", listener.socket.address.getPort());
+    const stream = try to.connect(testing.io, .{ .mode = .stream });
+    defer stream.close(testing.io);
+    var c: Collector([]u8) = .{};
+    defer c.deinit();
+    try socketFrames([]u8, testing.io, testing.allocator, stream, .{}, c.sink(), same([]u8));
+    try served.await(testing.io);
+    try testing.expectEqual(2, c.items.items.len);
+    try expectLine("one", c.items.items[0]);
+    try expectLine(&long, c.items.items[1]);
 }
 
 test "canceling a process whose output is closed, while its errors stay open, kills it" {
