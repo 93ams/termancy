@@ -1811,7 +1811,6 @@ const cases = [_]Case{
     .{
         .name = "passkey get needs the origin",
         .args = &.{ "passkey", "get" },
-        .stdin = "{}",
         .stderr = "termancy: required flag --origin is not set\n" ++
             "Run 'termancy passkey get --help' for usage.\n",
         .status = 2,

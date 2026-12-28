@@ -578,9 +578,7 @@ test "a SOCKS proxy (ssh -D): by address and by name, versions 5 and 4a, data se
     }
 
     // A port nothing listens on: said to the program and to who started the proxy.
-    const gone = try Proxy.any_port.bind(testing.io, .{ .mode = .stream });
-    defer gone.close(testing.io);
-    const gone_port = gone.address.getPort();
+    const gone_port = 1; // given to nobody
     std.mem.writeInt(u16, &port, gone_port, .big);
     const failed = try p.ask("\x05\x01\x00\x05\x01\x00\x03\x09localhost" ++ port, "\x05\x00" ++
         "\x05\x01\x00\x01" ++ none);
@@ -889,10 +887,9 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     echoing.await(testing.io);
 
     // Nothing listens where this one goes: its connections end, and the rest goes on.
-    // The port is held all the same, or another program could get it meanwhile.
-    const gone = try loopback.bind(testing.io, .{ .mode = .stream });
-    defer gone.close(testing.io);
-    const gone_port = gone.address.getPort();
+    // Port 1 is given to nobody. One held but not listened on would not do: macOS lets a
+    // connection to it time out.
+    const gone_port = 1;
     const nowhere = try client.forwardRemote("localhost", 0, "127.0.0.1", gone_port);
     try testing.expect(nowhere.port != forwarded.port);
     try expectClosed(nowhere.port);

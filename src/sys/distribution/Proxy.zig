@@ -1134,14 +1134,10 @@ test "a refused or broken tunnel is an error, and nothing is sent another way" {
 }
 
 test "a proxy that is not there is an error" {
-    const any: net.IpAddress = .{ .ip4 = .loopback(0) };
-    // Held, or another program could get the port meanwhile.
-    const gone = try any.bind(testing.io, .{ .mode = .stream });
-    defer gone.close(testing.io);
-    const port = gone.address.getPort();
-    var buffer: [64]u8 = undefined;
+    // Port 1 is given to nobody. One held but not listened on would not do: macOS lets a
+    // connection to it time out.
     var c: TestClient = undefined;
-    try c.start(&.{.{ "ALL_PROXY", try std.fmt.bufPrint(&buffer, "127.0.0.1:{d}", .{port}) }});
+    try c.start(&.{.{ "ALL_PROXY", "127.0.0.1:1" }});
     defer c.stop();
     try testing.expectError(error.ConnectionRefused, c.get("https://a.test/"));
     const start = "cannot connect to the proxy 127.0.0.1:";
