@@ -26,8 +26,9 @@
 //! click chooses a message or goes to the box.
 //!
 //! Only the messages on the screen are laid out, when they first come into view, so a long
-//! history costs no more to draw than a short one. A message is laid out as it grows without
-//! doing again what is finished (`tui.term.markdown.Stream`).
+//! history costs no more to draw than a short one. Of those further than `near` messages from
+//! the screen only the height is kept, so its memory is the text's. A message is laid out as
+//! it grows without doing again what is finished (`tui.term.markdown.Stream`).
 
 const std = @import("std");
 const tui = @import("tui");
@@ -60,6 +61,10 @@ sent: ?usize = null,
 markdown: tui.term.markdown.Options = .{},
 /// Columns text is wrapped to at most, however wide the terminal (readable lines).
 max_width: usize = 120,
+/// Messages before and after those on the screen that stay laid out.
+near: usize = 16,
+/// The messages laid out.
+laid: std.ArrayList(usize) = .empty,
 screen: tui.Size = .{ .width = 80, .height = 24 },
 /// The messages' zone, part `i` being message `i`, and the box's; give two chats in one
 /// view two.
@@ -85,24 +90,39 @@ pub const Entry = struct {
     width: usize = 0,
     /// It changed since.
     stale: bool = true,
-    /// The rows of its text then.
+    /// The rows of its text then, known also once the layout is dropped.
     rows: usize = 0,
+    /// It is laid out: `body` is its rows.
+    laid: bool = false,
     /// The bytes of `text` the layout has taken in: all of it into `stream`, or, for plain
     /// text, whole lines, which are the first `kept` bytes of `wrapped`.
     read: usize = 0,
     kept: usize = 0,
     wrapped: std.ArrayList(u8) = .empty,
-    stream: ?tui.term.markdown.Stream = null,
+    /// On its own: its options alone take 16 KiB.
+    stream: ?*tui.term.markdown.Stream = null,
 
     fn deinit(m: *Entry, gpa: Allocator) void {
         m.text.deinit(gpa);
-        m.wrapped.deinit(gpa);
-        if (m.stream) |*stream| stream.deinit();
+        m.drop(gpa);
+    }
+
+    /// Frees the layout.
+    fn drop(m: *Entry, gpa: Allocator) void {
+        m.wrapped.clearAndFree(gpa);
+        if (m.stream) |stream| {
+            stream.deinit();
+            gpa.destroy(stream);
+        }
+        m.stream = null;
+        m.read = 0;
+        m.kept = 0;
+        m.laid = false;
     }
 
     /// The rows laid out; "…" while there is nothing of it yet.
     fn body(m: *const Entry) []const u8 {
-        const laid = if (m.stream) |*stream| stream.out.items else m.wrapped.items;
+        const laid = if (m.stream) |stream| stream.out.items else m.wrapped.items;
         const text = std.mem.trim(u8, laid, "\n");
         return if (text.len == 0 and !m.finished) "…" else text;
     }
@@ -172,6 +192,7 @@ pub fn init(gpa: Allocator) Chat {
 pub fn deinit(chat: *Chat) void {
     for (chat.messages.items) |*m| m.deinit(chat.gpa);
     chat.messages.deinit(chat.gpa);
+    chat.laid.deinit(chat.gpa);
     chat.input.deinit();
     chat.* = undefined;
 }
@@ -190,8 +211,8 @@ pub fn useMessages(chat: *Chat, messages: *const tui.Messages) void {
 }
 
 /// Adds a whole message.
-// shortcut: every message is kept, and its layout once it was shown; drop the layouts of
-// those out of view when chats grow to many megabytes.
+// shortcut: the text of every message is kept; let the program take back the oldest when
+// chats outgrow the memory.
 pub fn add(chat: *Chat, role: Role, format: Format, text: []const u8) Allocator.Error!void {
     var m: Entry = .{ .role = role, .format = format, .finished = true };
     errdefer m.deinit(chat.gpa);
@@ -407,6 +428,26 @@ fn sync(chat: *Chat) void {
     }
     if (chat.follow or chat.rowsUntil(chat.top, count) < shown) chat.top = chat.end();
     chat.below = chat.rowsUntil(chat.top, count) > shown;
+
+    var left = shown + chat.top.row;
+    var past = chat.top.message;
+    while (past < count and left > 0) : (past += 1) {
+        left -|= chat.rowsOf(past);
+        if (!chat.messages.items[past].laid) chat.layout(past) catch {};
+    }
+    const first = chat.top.message -| chat.near;
+    past +|= chat.near;
+    var i = chat.laid.items.len;
+    while (i > 0) {
+        i -= 1;
+        const index = chat.laid.items[i];
+        const m = &chat.messages.items[index];
+        // One still being written stays: laying it out anew for each piece would take longer
+        // and longer.
+        if (!m.finished or (first <= index and index < past)) continue;
+        m.drop(chat.gpa);
+        _ = chat.laid.swapRemove(i);
+    }
 }
 
 /// The place whose rows down to the last fill the view.
@@ -433,18 +474,26 @@ fn rowsUntil(chat: *Chat, from: Place, until: usize) usize {
     return rows;
 }
 
-/// The rows of message `i`, laid out when it has to be: its name, its text, and a blank one
-/// before the next message.
+/// The rows of message `i`, laid out when they are not known: its name, its text, and a
+/// blank one before the next message.
 fn rowsOf(chat: *Chat, i: usize) usize {
     const m = &chat.messages.items[i];
     // Without memory for it, what was laid out before is shown.
-    chat.layout(m) catch {};
+    if (m.stale or m.width != chat.columns()) chat.layout(i) catch {};
     return 1 + m.rows + @intFromBool(i + 1 < chat.messages.items.len);
 }
 
-fn layout(chat: *Chat, m: *Entry) Allocator.Error!void {
-    const width = @max(1, @min(chat.screen.width, chat.max_width));
-    if (!m.stale and m.width == width) return;
+/// The columns messages are wrapped to.
+fn columns(chat: *const Chat) usize {
+    return @max(1, @min(chat.screen.width, chat.max_width));
+}
+
+fn layout(chat: *Chat, i: usize) Allocator.Error!void {
+    const m = &chat.messages.items[i];
+    const width = chat.columns();
+    if (!m.laid) try chat.laid.append(chat.gpa, i);
+    m.laid = true;
+    m.stale = true; // until it is done
     defer m.rows = rows: {
         const body = m.body();
         break :rows if (body.len == 0) 0 else std.mem.countScalar(u8, body, '\n') + 1;
@@ -455,11 +504,12 @@ fn layout(chat: *Chat, m: *Entry) Allocator.Error!void {
             options.width = width;
             options.style.margin = 0;
             options.mark_wraps = true;
-            if (m.stream) |*stream| {
-                if (m.width != width) stream.setOptions(options);
-            } else m.stream = .init(chat.gpa, options);
+            const stream = m.stream orelse try chat.gpa.create(tui.term.markdown.Stream);
+            if (m.stream == null) {
+                stream.* = .init(chat.gpa, options);
+                m.stream = stream;
+            } else if (m.width != width) stream.setOptions(options);
             m.width = width;
-            const stream = &m.stream.?;
             if (m.read < m.text.items.len) {
                 try stream.append(m.text.items[m.read..]);
                 m.read = m.text.items.len;
@@ -606,6 +656,8 @@ pub fn view(chat: *const Chat, w: *Writer) Writer.Error!void {
 }
 
 const testing = std.testing;
+/// The rounds of the test with random events.
+const rounds = 20;
 const Driver = tui.testing.Driver(Chat);
 
 /// A chat on a screen of `width` by `height`, its box empty.
@@ -703,6 +755,57 @@ test "of a long history, only what is shown is laid out" {
     try testing.expect(laid < 12);
     try d.press("g");
     try testing.expectEqual(Place{}, chat.top);
+    // Scrolled through, the layouts of those passed are dropped.
+    for (0..200) |_| try d.press("pgdown");
+    laid = 0;
+    for (chat.messages.items) |*m| laid += @intFromBool(m.stream != null);
+    try testing.expectEqual(chat.laid.items.len, laid);
+    try testing.expect(laid <= 2 * chat.near + 4 and chat.messages.items[0].rows == 3);
+}
+
+test "a chat that drops layouts shows what one that keeps them all does" {
+    const gpa = testing.allocator;
+    const text = "# One\n\nsome *words* to\twrap 日本語 \x1b[31mred\n\n- a\n- b\n\n```\ncode\n```\nend";
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    const keys = [_][]const u8{
+        "up", "down", "pgup", "pgdown", "g", "G", "p", "n", "esc", "a", "alt+enter", "enter",
+    };
+    for (0..rounds) |_| {
+        var chats: [2]Chat = .{ .init(gpa), .init(gpa) };
+        defer for (&chats) |*chat| chat.deinit();
+        chats[0].near = random.uintLessThan(usize, 4);
+        chats[1].near = std.math.maxInt(usize);
+        for (0..400) |_| {
+            const op = random.uintLessThan(u8, 40);
+            const n = random.int(u32);
+            for (&chats) |*chat| {
+                const count = chat.messages.items.len;
+                const format: Format = if (n % 2 == 0) .markdown else .plain;
+                const some = text[0 .. n % text.len];
+                switch (op) {
+                    0...7 => try chat.add(.system, format, some),
+                    8 => _ = try chat.begin(.assistant, format),
+                    9 => _ = chat.update(.{ .resize = .{
+                        .width = @intCast(n % 40),
+                        .height = @intCast(n / 40 % 20),
+                    } }),
+                    10...15 => if (count > 0 and !chat.messages.items[n % count].finished) {
+                        try chat.append(n % count, some);
+                        if (n / count % 4 == 0) chat.finish(n % count);
+                    },
+                    16...20 => chat.scrollBy(@as(isize, n % 60) - 30),
+                    else => _ = chat.update(.{ .key = try .parse(keys[n % keys.len]) }),
+                }
+                _ = chat.takeSent();
+            }
+            var frames: [2]Writer.Allocating = .{ .init(gpa), .init(gpa) };
+            defer for (&frames) |*frame| frame.deinit();
+            for (&chats, &frames) |*chat, *frame| try chat.view(&frame.writer);
+            try testing.expectEqualStrings(frames[1].written(), frames[0].written());
+            try testing.expectEqual(chats[1].top, chats[0].top);
+        }
+    }
 }
 
 test "enter sends what is typed, which is taken once" {
