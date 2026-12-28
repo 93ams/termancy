@@ -282,6 +282,14 @@ fn runManifest(ctx: *cli.Context, flags: ManifestFlags) !void {
     if (flags.url.len == 0 or flags.version.len == 0) {
         return ctx.usageError("--url and --version are required", .{});
     }
+    // The defaults are termancy's own.
+    if (!std.mem.eql(u8, flags.name, "termancy")) for ([_][]const u8{
+        "description", "homepage", "license", "publisher",
+    }) |flag| {
+        if (!ctx.isSet(flag)) return ctx.usageError("--{s} is required for {s}", .{
+            flag, flags.name,
+        });
+    };
     const sums = try readFile(ctx, flags.sums, .limited(1 << 20));
     const assets = try assetsFrom(ctx.arena, sums, flags.url, flags.name);
     const package: manifests.Package = .{
@@ -877,6 +885,31 @@ test "package: a .deb and an .rpm from files, the CPU from the executable" {
     const text = try termancy(&common ++ .{try path(arena, dir, "text")}, &.{});
     defer text.deinit();
     try testing.expectEqual(1, text.status);
+}
+
+test "manifest: another app says who and what it is; termancy's own words are not used" {
+    const app: cli.App = .{ .root = &command };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "sums",
+        .data = "abababababababababababababababababababababababababababababababab  brew-linux-x86_64.tar.gz\n",
+    });
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const sums = buffer[0..try tmp.dir.realPathFile(testing.io, "sums", &buffer)];
+    const args = [_][]const u8{
+        "manifest",      "--name",     "brew",          "--version",     "1.0.0", "--url",
+        "https://x.dev", "--sums",     sums,            "--description", "Brews", "--license",
+        "MIT",           "--homepage", "https://x.dev", "--publisher",   "acme",
+    };
+    const whole = try cli.testing.run(app, &args, .{});
+    defer whole.deinit();
+    try testing.expectEqual(0, whole.status);
+    try testing.expect(std.mem.indexOf(u8, whole.out, "93ams") == null);
+    const lacking = try cli.testing.run(app, args[0 .. args.len - 2], .{});
+    defer lacking.deinit();
+    try testing.expectEqual(2, lacking.status);
+    try testing.expect(std.mem.indexOf(u8, lacking.err, "--publisher is required for brew") != null);
 }
 
 test "sbom: what build.zig.zon and SHA256SUMS say" {
