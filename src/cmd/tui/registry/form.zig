@@ -707,14 +707,10 @@ fn askField(form: *Form, lines: *tui.plain.Lines, i: usize) !bool {
             },
             .confirm => |*c| c.value = try lines.confirm(label, c.value) orelse return false,
             .file => |picker| {
-                const answer = try lines.ask(label, problem, false) orelse return false;
-                if (answer.len > 0) {
-                    // shortcut: the path is not checked against the picker's kinds or
-                    // extensions, nor for existence; check them if a caller relies on it.
-                    const parts: []const []const u8 = &.{ picker.dir.items, answer };
-                    const path = try std.fs.path.resolve(picker.gpa, parts);
-                    if (picker.chosen) |old| picker.gpa.free(old);
-                    picker.chosen = path;
+                var again = problem;
+                while (true) : (again = form.messages.path_again) {
+                    const answer = try lines.ask(label, again, false) orelse return false;
+                    if (answer.len == 0 or try picker.chooseTyped(answer)) break;
                 }
             },
             .note => unreachable,
@@ -1306,6 +1302,36 @@ test "asked plainly: numbered choices, y or n, typed lines, and re-asking" {
     try testing.expect(!fields[4].kind.multi_select.isChosen(1));
     try testing.expect(fields[4].kind.multi_select.isChosen(2));
     try testing.expect(fields[5].kind.confirm.value);
+}
+
+test "asked plainly: a typed path must be one the picker would let choose" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "src.zig");
+    for ([_][]const u8{ "a.zig", "a.txt" }) |name| {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "" });
+    }
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var picker: FilePicker = try .init(testing.allocator, testing.io, root, .{
+        .extensions = &.{".zig"},
+    });
+    defer picker.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var fields = [_]Field{.{ .label = "File", .kind = .{ .file = &picker }, .required = true }};
+    var form: Form = .{ .fields = &fields };
+    // Another extension, a directory, and nothing there.
+    const shown = try askTyped(&arena, &form, "\na.txt\nsrc.zig\ngone.zig\na.zig\n");
+    try testing.expectEqual(Status.submitted, form.status);
+    try testing.expectEqualStrings("a.zig", std.fs.path.basename(picker.chosen.?));
+    const again = "Type the path of something to choose.\nFile (required): ";
+    const expected = "File (required): This field is required\nFile (required): " ++ again ++
+        again ++ again;
+    try testing.expectEqualStrings(expected, shown);
+    // Enter keeps what was chosen.
+    _ = try askTyped(&arena, &form, "\n");
+    try testing.expectEqualStrings("a.zig", std.fs.path.basename(picker.chosen.?));
 }
 
 test "asked plainly: a follow-up shows for its answer; the end of input cancels" {

@@ -213,23 +213,28 @@ pub fn askPlainly(picker: *FilePicker, lines: *tui.plain.Lines) !bool {
         const answer = try lines.ask(picker.messages.path_label, problem, false) orelse
             return false;
         problem = picker.messages.path_again;
-        if (answer.len == 0) continue;
-        const parts: []const []const u8 = &.{ picker.dir.items, answer };
-        const path = try std.fs.path.resolve(picker.gpa, parts);
-        const stat = Io.Dir.cwd().statFile(picker.io, path, .{}) catch null;
-        const allowed = if (stat) |found| if (found.kind == .directory)
-            picker.allow_directories
-        else
-            picker.allow_files and picker.wanted(std.fs.path.basename(path)) else false;
-        if (!allowed) {
-            picker.gpa.free(path);
-            continue;
-        }
-        if (picker.chosen) |old| picker.gpa.free(old);
-        picker.chosen = path;
+        if (answer.len == 0 or !try picker.chooseTyped(answer)) continue;
         picker.status = .submitted;
         return true;
     }
+}
+
+/// Sets `chosen` to the path `typed`, relative to the directory or absolute; false, changing
+/// nothing, when it does not name something that may be chosen.
+pub fn chooseTyped(picker: *FilePicker, typed: []const u8) !bool {
+    const path = try std.fs.path.resolve(picker.gpa, &.{ picker.dir.items, typed });
+    const stat = Io.Dir.cwd().statFile(picker.io, path, .{}) catch null;
+    const allowed = if (stat) |found| if (found.kind == .directory)
+        picker.allow_directories
+    else
+        picker.allow_files and picker.wanted(std.fs.path.basename(path)) else false;
+    if (!allowed) {
+        picker.gpa.free(path);
+        return false;
+    }
+    if (picker.chosen) |old| picker.gpa.free(old);
+    picker.chosen = path;
+    return true;
 }
 
 /// Chooses the highlighted entry if its kind may be chosen, or else opens it.
