@@ -1044,16 +1044,9 @@ const Remote = struct {
         if (limit) |l| config.login_timeout = l;
         const connected = if (remote.hops.items.len > 0)
             remote.last().connectThrough(host, hop.port, config)
-        else if (hop.proxy_command) |proxy| connected: {
-            // shortcut: no shell to give it to on Windows; run it with cmd.exe, quoted for it,
-            // if it is wanted there.
-            if (builtin.os.tag == .windows)
-                return ctx.fail("{s}: ProxyCommand is not supported on Windows", .{host});
-            const shell = ctx.environ.get("SHELL") orelse "";
-            const exec = try std.mem.concat(ctx.arena, u8, &.{ "exec ", proxy });
-            const argv = [_][]const u8{ if (shell.len > 0) shell else "/bin/sh", "-c", exec };
-            break :connected sys.ssh.Client.connectCommand(ctx.gpa, ctx.io, &argv, config);
-        } else connected: {
+        else if (hop.proxy_command) |proxy|
+            sys.ssh.Client.connectProxyCommand(ctx.gpa, ctx.io, proxy, ctx.environ, config)
+        else connected: {
             const stream = sys.ssh.connection.dialWithin(ctx.io, host, hop.port, limit) catch |err|
                 return ctx.fail("{s}:{d}: {s}", .{ host, hop.port, @errorName(err) });
             break :connected sys.ssh.Client.connect(ctx.gpa, ctx.io, stream, config);

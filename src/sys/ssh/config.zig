@@ -8,7 +8,7 @@
 //! });
 //! // The jump hosts in order, then the host itself: dial the first, and reach each next one
 //! // with `Client.connectThrough`. The first may have a `proxy_command`, for
-//! // `Client.connectCommand`.
+//! // `Client.connectProxyCommand`.
 //! ```
 //!
 //! Followed: `Host` patterns with `!`, `Match` (`all`, `host`, `originalhost`, `user`,
@@ -88,7 +88,7 @@ pub const Host = struct {
     /// The hosts to go through, the first to connect to first. See `route`.
     jumps: []const Jump,
     /// The `ProxyCommand`, its tokens expanded: what carries the connection instead of TCP.
-    /// OpenSSH has `$SHELL -c "exec COMMAND"` run it (`Client.connectCommand` can).
+    /// `Client.connectProxyCommand` runs it.
     proxy_command: ?[]const u8 = null,
     /// Seconds for connecting, and for the server to exchange keys (`ConnectTimeout`).
     connect_timeout: ?u32 = null,
@@ -127,8 +127,9 @@ pub const Error = error{
     /// See the top of the file.
     Unsupported,
     /// A host or user name in the `ProxyCommand` holds what a shell could take for more than a
-    /// name (anything but letters, digits, `._:@+/=,%-`, and bytes past ASCII; a leading `-`
-    /// too): names come from links and other files, and must not run anything.
+    /// name (anything but letters, digits, `._:@+-`, and other than on Windows `/=,%` and bytes
+    /// past ASCII; a leading `-` too): names come from links and other files, and must not run
+    /// anything.
     UnsafeName,
     /// Files include each other, or too many.
     TooManyIncludes,
@@ -608,7 +609,7 @@ const Parser = struct {
                 'r' => tokens.r.?,
                 else => continue,
             };
-            if (!isPlainName(name)) return p.fail(error.UnsafeName, option);
+            if (!isPlainName(name, builtin.os.tag)) return p.fail(error.UnsafeName, option);
         }
         return p.expandTokens(option, text, .{
             .h = tokens.h,
@@ -709,11 +710,14 @@ fn isNone(list: []const []const u8) bool {
 
 /// Whether a shell takes `name` for a word, and a program for no option; see
 /// `error.UnsafeName`.
-fn isPlainName(name: []const u8) bool {
+fn isPlainName(name: []const u8, os: std.Target.Os.Tag) bool {
     if (name.len == 0 or name[0] == '-') return false;
     for (name) |c| switch (c) {
-        'a'...'z', 'A'...'Z', '0'...'9', 0x80...0xff => {},
-        '.', '_', ':', '@', '+', '/', '=', ',', '%', '-' => {},
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '_', ':', '@', '+', '-' => {},
+        // On Windows a batch file expands `%` again and splits its arguments at `,` and `=`, `/`
+        // starts an option, and other characters may turn into quotes, on their way to a program
+        // that does not know Unicode.
+        '/', '=', ',', '%', 0x80...0xff => if (os == .windows) return false,
         else => return false,
     };
     return true;
@@ -1082,7 +1086,15 @@ test "ProxyCommand: tokens put in, the rest left to the shell, names a shell cou
         // Not put in, it does nothing.
         _ = try resolveText(arena, "ProxyCommand nc 1 %%n", testQuery(name));
     }
-    _ = try resolveText(arena, "ProxyCommand nc %n", testQuery("fe80::1%eth0"));
+    for ([_]std.Target.Os.Tag{ .linux, .windows }) |os| {
+        for (unsafe) |name| try testing.expect(!isPlainName(name, os));
+        for ([_][]const u8{ "db-1.lan", "fe80::1", "a_b@c+d", "10.0.0.1" }) |name|
+            try testing.expect(isPlainName(name, os));
+        for ([_][]const u8{ "%PATH%", "fe80::1%eth0", "a,b", "a=b", "/c", "\u{ff02}", "é" }) |name|
+            try testing.expectEqual(os != .windows, isPlainName(name, os));
+        for ([_][]const u8{ "a^b", "a(b)", "a\"&calc&\"", "a\r\nb", "a\tb" }) |name|
+            try testing.expect(!isPlainName(name, os));
+    }
 }
 
 /// A temporary directory with `files` in it, and its path.

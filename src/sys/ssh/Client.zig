@@ -26,6 +26,7 @@
 const Client = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const proctree = @import("proctree");
 const Io = std.Io;
@@ -299,9 +300,8 @@ pub fn connectThrough(
     return c.start(via.gpa, via.io, config);
 }
 
-/// Connects over the standard input and output of the program `argv`, as ssh does with a
-/// `ProxyCommand` (`&.{ shell, "-c", "exec " ++ command }`); `close` stops it. It shares this
-/// process's terminal and standard error, so it can ask for a password of its own. What it
+/// Connects over the standard input and output of the program `argv`; `close` stops it. It shares
+/// this process's terminal and standard error, so it can ask for a password of its own. What it
 /// starts in turn is not stopped: it finds its input at an end.
 pub fn connectCommand(
     gpa: Allocator,
@@ -309,12 +309,110 @@ pub fn connectCommand(
     argv: []const []const u8,
     config: Config,
 ) (Error || std.process.SpawnError)!*Client {
+    return connectSpawned(gpa, io, .{ .argv = argv }, .child, config);
+}
+
+/// Connects through `command`, a `ProxyCommand` whose tokens are expanded
+/// (`config.Host.proxy_command`), as ssh does: `$SHELL -c "exec COMMAND"`, or `/bin/sh` without
+/// the variable; on Windows cmd.exe, which takes it as it would a line typed, save that variables
+/// (`%NAME%`) in it stay as they are, and that programs are not looked for in the working
+/// directory. As `connectCommand`, but on Windows what cmd.exe starts is stopped too.
+pub fn connectProxyCommand(
+    gpa: Allocator,
+    io: Io,
+    command: []const u8,
+    environ: *const std.process.Environ.Map,
+    config: Config,
+) (Error || std.process.SpawnError)!*Client {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const how = try proxyShell(arena_state.allocator(), command, environ, builtin.os.tag);
+    const reach: proctree.Reach = if (builtin.os.tag == .windows) .tree else .child;
+    return connectSpawned(gpa, io, how, reach, config);
+}
+
+/// The variable cmd.exe finds the command in.
+const proxy_variable = "TERMANCY_PROXY_COMMAND";
+
+fn proxyShell(
+    arena: Allocator,
+    command: []const u8,
+    environ: *const std.process.Environ.Map,
+    os: std.Target.Os.Tag,
+) error{ OutOfMemory, FileNotFound }!std.process.SpawnOptions {
+    if (os != .windows) {
+        const shell = environ.get("SHELL") orelse "";
+        const exec = try std.mem.concat(arena, u8, &.{ "exec ", command });
+        return .{ .argv = try arena.dupe([]const u8, &.{
+            if (shell.len > 0) shell else "/bin/sh", "-c", exec,
+        }) };
+    }
+    // A program's arguments and cmd.exe's line have different quotes, and `std` writes the first.
+    // So the command is no argument: cmd.exe reads it from a variable, once, before it looks for
+    // quotes and `&`, and does not look for variables in what it found.
+    const root = environ.get("SystemRoot") orelse return error.FileNotFound;
+    const map = try arena.create(std.process.Environ.Map);
+    map.* = try environ.clone(arena);
+    try map.put(proxy_variable, command);
+    // Or a program there would run in place of the one meant.
+    try map.put("NoDefaultCurrentDirectoryInExePath", "1");
+    return .{
+        .argv = try arena.dupe([]const u8, &.{
+            try std.mem.concat(arena, u8, &.{ root, "\\System32\\cmd.exe" }),
+            // No AutoRun, no second expansion (`!NAME!`).
+            "/d",
+            "/s",
+            "/v:off",
+            "/c",
+            "%" ++ proxy_variable ++ "%",
+        }),
+        .environ_map = map,
+    };
+}
+
+test proxyShell {
+    const testing = std.testing;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var environ: std.process.Environ.Map = .init(arena);
+    const command = "nc -X \"a b\" h %PATH% & x";
+    const plain = try proxyShell(arena, command, &environ, .linux);
+    try testing.expectEqualDeep(
+        &[_][]const u8{ "/bin/sh", "-c", "exec " ++ command },
+        plain.argv,
+    );
+    try testing.expectError(error.FileNotFound, proxyShell(arena, command, &environ, .windows));
+    try environ.put("SHELL", "/bin/zsh");
+    try environ.put("SystemRoot", "C:\\Windows");
+    // Never by the name alone, which would be looked for, nor another shell with other rules.
+    try environ.put("COMSPEC", "sh.exe");
+    try testing.expectEqualStrings(
+        "/bin/zsh",
+        (try proxyShell(arena, command, &environ, .macos)).argv[0],
+    );
+    const how = try proxyShell(arena, command, &environ, .windows);
+    try testing.expectEqualStrings("C:\\Windows\\System32\\cmd.exe", how.argv[0]);
+    // Whatever the command is, it is not on the line.
+    for (how.argv[1..]) |arg| for (arg) |c|
+        try testing.expect(std.ascii.isAlphanumeric(c) or c == '/' or c == ':' or c == '_' or
+            c == '%');
+    try testing.expectEqualStrings(command, how.environ_map.?.get(proxy_variable).?);
+    try testing.expectEqualStrings("/bin/zsh", how.environ_map.?.get("SHELL").?);
+}
+
+fn connectSpawned(
+    gpa: Allocator,
+    io: Io,
+    options: std.process.SpawnOptions,
+    reach: proctree.Reach,
+    config: Config,
+) (Error || std.process.SpawnError)!*Client {
+    var how = options;
+    how.stdin = .pipe;
+    how.stdout = .pipe;
     const c = try gpa.create(Client);
-    const tree = proctree.Tree.spawn(
-        io,
-        .{ .argv = argv, .stdin = .pipe, .stdout = .pipe },
-        .child,
-    ) catch |err| {
+    const tree = proctree.Tree.spawn(io, how, reach) catch |err| {
         gpa.destroy(c);
         return err;
     };

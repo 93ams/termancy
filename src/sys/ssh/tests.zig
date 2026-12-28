@@ -1789,6 +1789,33 @@ test "security keys log in from the agent, which has them touched" {
     try testing.expectEqual(4, touched.count);
 }
 
+test "Windows: cmd.exe runs a ProxyCommand as it is written, and is stopped with what it started" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    const command = try std.fmt.allocPrint(
+        arena,
+        "echo \"a & b\" %OS% !OS! ^& 'c' >\"{s}\\ran here\" & ping -n 60 127.0.0.1",
+        .{dir},
+    );
+    var environ = try testing.environ.createMap(arena);
+    const began = Io.Timestamp.now(testing.io, .awake);
+    const client = Client.connectProxyCommand(testing.allocator, testing.io, command, &environ, .{
+        .user = "kim",
+        .verify_host_key = trust,
+        .login_timeout = .fromSeconds(2),
+    });
+    try testing.expect(std.meta.isError(client));
+    try testing.expect(began.untilNow(testing.io, .awake).toSeconds() < 30);
+    const ran = try tmp.dir.readFileAlloc(testing.io, "ran here", arena, .unlimited);
+    const line = std.mem.trimEnd(u8, ran, " \r\n");
+    try testing.expectEqualStrings("\"a & b\" %OS% !OS! & 'c'", line);
+}
+
 test "a program carries the connection (ProxyCommand), and is stopped with it" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
