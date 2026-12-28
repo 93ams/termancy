@@ -27,7 +27,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.0
-      - run: zig build test --summary all
+      # A test that hangs is named and ended, rather than the whole job.
+      - run: zig build test --summary all --test-timeout 5m
       # The pseudo-terminal e2e cases need util-linux script(1) and zsh/fish for the
       # completion scripts; install them where the runner lacks them.
       - if: runner.os == 'Linux'

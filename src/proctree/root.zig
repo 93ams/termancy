@@ -317,7 +317,7 @@ fn expectEnd(out: Io.File) !void {
     var race: Io.Select(Race) = .init(testing.io, &slots);
     defer race.cancelDiscard();
     try race.concurrent(.ended, Drain.run, .{out});
-    race.async(.late, Io.sleep, .{ testing.io, .fromSeconds(5), .awake });
+    try race.concurrent(.late, Io.sleep, .{ testing.io, .fromSeconds(5), .awake });
     switch (try race.await()) {
         .ended => |result| try result,
         .late => return error.StillRunning,
