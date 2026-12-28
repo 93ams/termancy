@@ -753,6 +753,8 @@ pub const Transport = struct {
                 "rsa-sha2-256",
                 keys.MldsaEd25519.name,
                 keys.MldsaEd25519.name ++ "-cert",
+                keys.SecurityKey.ed25519_name,
+                keys.SecurityKey.ecdsa_name,
             });
             try t.sendDuringKex(info.bytes());
         }

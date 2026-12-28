@@ -103,10 +103,12 @@ fn runGet(ctx: *cli.Context, flags: GetFlags) !void {
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
         .linux, .macos => get: {
-            var key: Key = undefined;
+            var key: SecurityKey = undefined;
             var channel = try openKey(ctx, &key, options.rp_id);
             defer key.close();
-            break :get try withPin(ctx, &channel, options, flags, ctap.assert);
+            break :get try withPin(ctx, flags.pin, ctap.assert, .{
+                ctx.arena, &channel, options, flags.origin,
+            });
         },
         else => return ctx.fail("passkey get is not supported on this system yet", .{}),
     };
@@ -123,10 +125,12 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
         .linux, .macos => create: {
-            var key: Key = undefined;
+            var key: SecurityKey = undefined;
             var channel = try openKey(ctx, &key, options.rp.id);
             defer key.close();
-            break :create try withPin(ctx, &channel, options, flags, ctap.register);
+            break :create try withPin(ctx, flags.pin, ctap.register, .{
+                ctx.arena, &channel, options, flags.origin,
+            });
         },
         else => return ctx.fail("passkey create is not supported on this system yet", .{}),
     };
@@ -173,11 +177,15 @@ fn helloFailed(ctx: *cli.Context, err: windows_hello.Error) error{ CommandFailed
     };
 }
 
-const Key = if (builtin.os.tag == .macos) ctap.IoHid else ctap.Hidraw;
+pub const SecurityKey = if (builtin.os.tag == .macos) ctap.IoHid else ctap.Hidraw;
 
 /// Opens the first security key into `key`, which the caller closes, and says on standard
 /// error when to touch it.
-fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
+pub fn openKey(
+    ctx: *cli.Context,
+    key: *SecurityKey,
+    rp_id: ?[]const u8,
+) !ctap.Channel {
     try plugIn(ctx, key);
     errdefer key.close();
     const channel = ctap.Channel.open(ctx.io, key.device()) catch |err| switch (err) {
@@ -189,16 +197,16 @@ fn openKey(ctx: *cli.Context, key: *Key, rp_id: ?[]const u8) !ctap.Channel {
     return channel;
 }
 
-fn plugIn(ctx: *cli.Context, key: *Key) !void {
+fn plugIn(ctx: *cli.Context, key: *SecurityKey) !void {
     if (builtin.os.tag == .macos) return key.open(ctx.io) catch |err| switch (err) {
         error.NoDevice => ctx.fail("no FIDO security key found", .{}),
         error.AccessDenied => ctx.fail("macOS does not let termancy open the security key", .{}),
         error.DeviceBusy => ctx.fail(busy, .{}),
         else => ctx.fail("cannot open the security key: {t}", .{err}),
     };
-    const paths = try Key.list(ctx.arena, ctx.io);
+    const paths = try SecurityKey.list(ctx.arena, ctx.io);
     if (paths.len == 0) return ctx.fail("no FIDO security key found (in /dev/hidraw*)", .{});
-    key.* = Key.open(ctx.io, paths[0]) catch |err| return switch (err) {
+    key.* = SecurityKey.open(ctx.io, paths[0]) catch |err| return switch (err) {
         error.Canceled => |e| e,
         error.AccessDenied, error.PermissionDenied => ctx.fail(
             "{s}: not allowed to open the security key: a udev rule must let you " ++
@@ -211,32 +219,34 @@ fn plugIn(ctx: *cli.Context, key: *Key) !void {
 
 const busy = "another program is using the security key";
 
-/// Has the key do `ask`. One that wants a PIN nobody gave gets it from the terminal.
-fn withPin(
+/// Has the key do `ask` with `args`, and `pin` unless it is empty. One that wants a PIN nobody
+/// gave gets it from the terminal.
+pub fn withPin(
     ctx: *cli.Context,
-    channel: *ctap.Channel,
-    options: anytype,
-    flags: anytype,
+    pin_given: []const u8,
     comptime ask: anytype,
+    args: anytype,
 ) !@typeInfo(@typeInfo(@TypeOf(ask)).@"fn".return_type.?).error_union.payload {
-    const given: ?[]const u8 = if (flags.pin.len > 0) flags.pin else null;
-    return ask(ctx.arena, channel, options, flags.origin, .{ .pin = given }) catch |err| {
-        if (err != error.PinRequired or given != null or !ssh.canAsk(ctx))
+    const given: ctap.AssertOptions = .{ .pin = if (pin_given.len > 0) pin_given else null };
+    return @call(.auto, ask, args ++ .{given}) catch |err| {
+        if (err != error.PinRequired or given.pin != null or !ssh.canAsk(ctx))
             return keyFailed(ctx, err);
         try ctx.err.writeAll("The security key's PIN: ");
         const pin = try ssh.readHidden(ctx) orelse return keyFailed(ctx, err);
         defer std.crypto.secureZero(u8, pin);
-        return ask(ctx.arena, channel, options, flags.origin, .{ .pin = pin }) catch |again|
+        const asked: ctap.AssertOptions = .{ .pin = pin };
+        return @call(.auto, ask, args ++ .{asked}) catch |again|
             return keyFailed(ctx, again);
     };
 }
 
 fn keyFailed(
     ctx: *cli.Context,
-    err: ctap.AssertError,
+    err: anyerror,
 ) error{ CommandFailed, OutOfMemory, Canceled } {
     return switch (err) {
-        error.OutOfMemory, error.Canceled => |e| e,
+        error.OutOfMemory => error.OutOfMemory,
+        error.Canceled => error.Canceled,
         else => if (keyMessage(err)) |message|
             ctx.fail("{s}", .{message})
         else
@@ -245,21 +255,22 @@ fn keyFailed(
 }
 
 /// What went wrong, and what to do about it; null when the error's name says all there is.
-fn keyMessage(err: ctap.AssertError) ?[]const u8 {
+fn keyMessage(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.InvalidOrigin => invalid_origin,
         error.CredentialExcluded => excluded,
-        error.NoCredentials => "the security key has no credential the relying party accepts",
-        error.PinRequired => "the security key needs its PIN: set $TERMANCY_FIDO_PIN or pass --pin",
+        error.NoCredentials => "the security key has none of the credentials asked for",
+        error.PinRequired => "the security key needs its PIN: set $TERMANCY_FIDO_PIN",
         error.PinInvalid => "wrong PIN; too many wrong ones block the security key",
         error.PinBlocked => "too many wrong PINs: unplug the security key and plug it in " ++
             "again; if it still refuses, it must be reset, which erases its credentials",
-        error.PinNotSet => "the security key has no PIN set: unset $TERMANCY_FIDO_PIN and --pin",
+        error.PinNotSet => "the security key has no PIN set: leave it out ($TERMANCY_FIDO_PIN)",
         error.UserVerificationFailed => "the security key did not recognize you",
-        error.UnsupportedOption => "the security key cannot do what the relying party " ++
-            "requires: verify the user, without a PIN set, or keep a discoverable credential",
+        error.UnsupportedOption => "the security key cannot do what is " ++
+            "required: verify the user, without a PIN set, or keep a discoverable credential",
         error.UnsupportedAlgorithm => "the security key has none of the algorithms the " ++
             "relying party accepts",
+        error.UnsupportedKey => "the key file is not of a key made for SSH",
         error.KeyStoreFull => "the security key has no room for another discoverable credential",
         error.OperationDenied => "the security key refused",
         error.UserActionTimeout, error.Timeout => "the security key was not touched in time",

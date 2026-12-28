@@ -3,16 +3,18 @@
 //! as `ssh-keygen -s ca -I id -n alice -V +1h key.pub` makes them. A server that trusts the
 //! CA (sshd's `TrustedUserCAKeys`) lets the key in as any of its principals.
 //!
-//! `parse` reads certificates of every key kind `keys` knows (Ed25519, ECDSA, RSA), and
+//! `parse` reads certificates of every key kind `keys` knows, and
 //! `parseLine` the line of a `-cert.pub` file; `Client` logs in with them, and `Server`
 //! lets them in. `Certificate.check` does every check sshd does for a user certificate: its
 //! type, a trusted CA (any key kind `keys` verifies, but not itself a certificate), the
 //! CA's signature over the whole certificate, the user among its principals (an empty list
 //! is refused), the validity window, and its critical options: `force-command` (returned,
-//! for the server to run instead) and `source-address` (checked); any other critical option
+//! for the server to run instead), `source-address` (checked), and `verify-required` (returned,
+//! as is the extension `no-touch-required`: what a security key must say of its user; another
+//! key says nothing, so that the first refuses it); any other critical option
 //! refuses the certificate. Its `permit-agent-forwarding`, `permit-port-forwarding`, and
 //! `permit-pty` extensions are returned as `Permits`, which `Server` holds the login to;
-//! other extensions are ignored.
+//! other extensions are ignored. A CA that is a security key must have been touched.
 //!
 //! A host certificate (`ssh-keygen -h -s ca -I id -n db.lan key.pub`) is a server's key
 //! signed the same way, for host names. `known_hosts` decides which authorities are trusted
@@ -40,20 +42,31 @@ pub const host_key_algorithms = [_][]const u8{
 /// What it is for `ssh-mldsa44-ed25519`, whose names are not OpenSSH's own.
 const short_suffix = "-cert";
 
-/// The suffix of certificates for keys that sign with `algorithm`.
-pub fn suffixFor(algorithm: []const u8) []const u8 {
-    return if (std.mem.eql(u8, algorithm, keys.MldsaEd25519.name)) short_suffix else suffix;
+/// What ends the names of security keys' keys, where a certificate's has its suffix.
+const vendor = "@openssh.com";
+
+/// The type (and algorithm) of certificates for keys that sign with `algorithm`, in two parts.
+pub fn typeFor(algorithm: []const u8) [2][]const u8 {
+    if (std.mem.startsWith(u8, algorithm, "sk-") and std.mem.endsWith(u8, algorithm, vendor))
+        return .{ algorithm[0 .. algorithm.len - vendor.len], suffix };
+    const short = std.mem.eql(u8, algorithm, keys.MldsaEd25519.name);
+    return .{ algorithm, if (short) short_suffix else suffix };
 }
 
 /// What a certificate's type or algorithm is without its suffix; null for a plain key's.
 pub fn withoutSuffix(algorithm: []const u8) ?[]const u8 {
+    inline for (.{ keys.SecurityKey.ed25519_name, keys.SecurityKey.ecdsa_name }) |name| {
+        const certified = name[0 .. name.len - vendor.len] ++ suffix;
+        if (std.mem.eql(u8, algorithm, certified)) return name;
+    }
+    if (std.mem.startsWith(u8, algorithm, "sk-")) return null;
     const plain = if (std.mem.endsWith(u8, algorithm, suffix))
         algorithm[0 .. algorithm.len - suffix.len]
     else if (std.mem.endsWith(u8, algorithm, short_suffix))
         algorithm[0 .. algorithm.len - short_suffix.len]
     else
         return null;
-    return if (std.mem.endsWith(u8, algorithm, suffixFor(plain))) plain else null;
+    return if (std.mem.endsWith(u8, algorithm, typeFor(plain)[1])) plain else null;
 }
 
 pub const user_type = 1;
@@ -112,7 +125,13 @@ pub const Certificate = struct {
         var r: wire.Reader = .init(c.critical_options);
         while (!r.done()) {
             const name = r.string() catch return error.Malformed;
-            var data: wire.Reader = .init(r.string() catch return error.Malformed);
+            const raw = r.string() catch return error.Malformed;
+            if (std.mem.eql(u8, name, "verify-required")) {
+                if (raw.len > 0) return error.Malformed;
+                checked.user.verified = true;
+                continue;
+            }
+            var data: wire.Reader = .init(raw);
             const value = data.string() catch return error.Malformed;
             if (std.mem.eql(u8, name, "force-command")) {
                 checked.force_command = value;
@@ -129,6 +148,7 @@ pub const Certificate = struct {
             if (std.mem.eql(u8, name, "permit-agent-forwarding")) p.agent_forwarding = true;
             if (std.mem.eql(u8, name, "permit-port-forwarding")) p.port_forwarding = true;
             if (std.mem.eql(u8, name, "permit-pty")) p.pty = true;
+            if (std.mem.eql(u8, name, "no-touch-required")) checked.user.touch = false;
         }
         return checked;
     }
@@ -186,6 +206,8 @@ pub const Checked = struct {
     force_command: ?[]const u8 = null,
     /// The extensions it grants; anything it does not name is refused.
     permits: Permits = .{},
+    /// What the login's signature must say of whoever uses the key, if a security key holds it.
+    user: keys.UserCheck = .{},
 };
 
 /// What a login may do beyond running its command: what a certificate's `permit-*`
@@ -220,10 +242,11 @@ pub fn parse(blob: []const u8) keys.Error!Certificate {
     const plain = withoutSuffix(kind) orelse return error.UnsupportedKey;
     _ = try r.string(); // nonce
     // The key: its fields as in its own blob, one string for Ed25519 (with ML-DSA
-    // or not) and two for the rest.
+    // or not) and two for the rest; security keys add the application.
     const start = r.index;
     _ = try r.string();
     if (!std.mem.endsWith(u8, plain, "-ed25519")) _ = try r.string();
+    if (std.mem.eql(u8, plain, keys.SecurityKey.ecdsa_name)) _ = try r.string();
     const fields = blob[start..r.index];
     var c: Certificate = undefined;
     c.key_blob_len = 4 + plain.len + fields.len;
@@ -396,6 +419,33 @@ test "certificates ssh-keygen made for ECDSA, RSA, and ML-DSA keys" {
     }
 }
 
+test "certificates ssh-keygen made for security keys' keys, and what they ask" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
+    const options: CheckOptions = .{ .trusted_cas = &.{authority}, .user = "gil", .now = 1 };
+    for (keys.SecurityKey.test_keys, [_]bool{ false, true }) |file, verified| {
+        const blob = (try parseLine(arena, file.certificate)).?;
+        const c = try parse(blob);
+        try testing.expect(c.key().eql((try keys.parseLine(arena, file.public)).?.key));
+        const checked = try c.check(options);
+        try testing.expectEqual(keys.UserCheck{ .verified = verified }, checked.user);
+        try testing.expectError(error.Malformed, parse(blob[0 .. blob.len - 1]));
+        try testing.expectEqual(null, try parseLine(arena, file.public));
+    }
+    const untouched = try buildForTest(arena, testKey(2), testKey(1), .{
+        .extensions = &.{"no-touch-required"},
+    });
+    const ca_blob = testKey(1).publicBlob();
+    const checked = try (try parse(untouched)).check(.{
+        .trusted_cas = &.{try keys.PublicKey.parse(&ca_blob)},
+        .user = "alice",
+        .now = 1,
+    });
+    try testing.expectEqual(keys.UserCheck{ .touch = false }, checked.user);
+}
+
 test "a user certificate: accepted for its principals, in its window, from its CA" {
     const gpa = testing.allocator;
     const authority = testKey(1);
@@ -471,7 +521,7 @@ test "certificates refused: tampered, host, no principals, unknown option, wrong
     try testing.expectError(error.NoPrincipals, (try parse(nobody)).check(opts));
 
     const unknown = try buildForTest(gpa, testKey(2), authority, .{
-        .critical = &.{.{ "verify-required", "" }},
+        .critical = &.{.{ "no-such-option", "" }},
     });
     defer gpa.free(unknown);
     try testing.expectError(error.UnknownCriticalOption, (try parse(unknown)).check(opts));
@@ -515,6 +565,18 @@ test withoutSuffix {
     try testing.expectEqualStrings(name, withoutSuffix(name ++ short_suffix).?);
     for ([_][]const u8{ name ++ suffix, "ssh-rsa" ++ short_suffix, name, "ssh-rsa" }) |other|
         try testing.expectEqual(null, withoutSuffix(other));
+}
+
+test "security keys' certificates have names of their own" {
+    inline for (.{ keys.SecurityKey.ed25519_name, keys.SecurityKey.ecdsa_name }) |name| {
+        const certified = comptime name[0 .. name.len - vendor.len] ++ suffix;
+        const both = try std.mem.concat(testing.allocator, u8, &typeFor(name));
+        defer testing.allocator.free(both);
+        try testing.expectEqualStrings(certified, both);
+        try testing.expectEqualStrings(name, withoutSuffix(certified).?);
+        for ([_][]const u8{ name, name ++ suffix, "x" ++ certified, certified ++ short_suffix }) |n|
+            try testing.expect(!std.mem.startsWith(u8, withoutSuffix(n) orelse "", "sk-"));
+    }
 }
 
 test "a certificate for another encoding of a key, which would not be the revoked one" {

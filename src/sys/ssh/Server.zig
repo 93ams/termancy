@@ -56,6 +56,14 @@ pub const Config = struct {
         user: []const u8,
         cert: *const certificate.Certificate,
     ) bool = null,
+    /// What a login of `user` with a security key's `key` (`sk-`), which `public_key` let in, must
+    /// say of whoever used it, as `keys.Authorized.userCheck` reads it from `authorized_keys`;
+    /// null asks for a touch. A certificate says it itself.
+    user_check: ?*const fn (
+        context: ?*anyopaque,
+        user: []const u8,
+        key: keys.PublicKey,
+    ) keys.UserCheck = null,
     /// Whether `user` may log in with `password`; null for no password logins.
     password: ?*const fn (context: ?*anyopaque, user: []const u8, password: []const u8) bool = null,
     /// Whether `user` may have the server connect to `host`:`port` for them (`ssh -L`,
@@ -523,7 +531,13 @@ const Connection = struct {
         try data.boolean(true);
         try data.string(algorithm);
         try data.string(blob);
-        key.verifyAs(plain, signature, data.bytes()) catch return false;
+        const user_check: keys.UserCheck = if (cert != null)
+            checked.user
+        else if (conn.config.user_check) |ask|
+            ask(conn.config.context, user, key)
+        else
+            .{};
+        key.verifyWith(plain, signature, data.bytes(), user_check) catch return false;
         if (cert == null and !check.?(conn.config.context, user, key)) return false;
         const kept = try conn.arena.dupe(u8, key.blob);
         conn.public_key = .{ .blob = kept, .kind = key.kind };

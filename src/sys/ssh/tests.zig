@@ -14,6 +14,7 @@ const Server = @import("Server.zig");
 const Client = @import("Client.zig");
 const SftpClient = @import("SftpClient.zig");
 const Agent = @import("Agent.zig");
+const ctap = @import("../security/ctap.zig");
 const files = @import("../system/files.zig");
 const wire = @import("wire.zig");
 const transport = @import("transport.zig");
@@ -1368,6 +1369,8 @@ const FakeAgent = struct {
     old: bool = false,
     /// A certificate it holds for the first key.
     certificate: ?[]const u8 = null,
+    /// Signs with the keys that security keys hold.
+    touched: ?*Touched = null,
     listener: Io.net.Server,
     signed: usize = 0,
 
@@ -1422,7 +1425,10 @@ const FakeAgent = struct {
                     const algorithm = if (key.* != .rsa)
                         (try keys.PublicKey.parse(own)).algorithm()
                     else if (flags == 4) "rsa-sha2-512" else "rsa-sha2-256";
-                    const signature = try key.sign(testing.allocator, algorithm, data);
+                    const signature = if (key.securityKey()) |held|
+                        try Touched.sign(a.touched.?, testing.allocator, held, data)
+                    else
+                        try key.sign(testing.allocator, algorithm, data);
                     defer testing.allocator.free(signature);
                     const sha1 = "\x00\x00\x00\x07ssh-rsa\x00\x00\x00\x01x";
                     try b.string(if (a.old) sha1 else signature);
@@ -1607,6 +1613,180 @@ test "user certificates log in: for the keys of files and of the agent, and the 
         })).close();
         try testing.expectEqual(1, agent.signed);
     }
+}
+
+/// The security key that holds one of `SecurityKey.test_keys`, for a client or an agent.
+const Touched = struct {
+    /// The flags its signatures have; null for what they should.
+    claims: ?u8 = null,
+    /// Signs this instead of what it is given.
+    instead: ?[]const u8 = null,
+    /// Gives this for a signature.
+    replayed: ?[]const u8 = null,
+    count: usize = 0,
+    last: [512]u8 = undefined,
+    last_len: usize = 0,
+
+    fn sign(
+        context: ?*anyopaque,
+        gpa: std.mem.Allocator,
+        key: *const keys.SecurityKey,
+        data: []const u8,
+    ) anyerror![]u8 {
+        const t: *Touched = @ptrCast(@alignCast(context.?));
+        t.count += 1;
+        if (t.replayed) |signature| return gpa.dupe(u8, signature);
+        var fake = try key.fakeFor();
+        fake.claims = t.claims;
+        var channel: ctap.Channel = try .open(testing.io, fake.device());
+        const signature = try key.sign(gpa, &channel, t.instead orelse data, .{});
+        @memcpy(t.last[0..signature.len], signature);
+        t.last_len = signature.len;
+        return signature;
+    }
+};
+
+/// Lets in the key and the user it holds, and asks of its security key what it says.
+const Admits = struct {
+    key: keys.PublicKey,
+    user: keys.UserCheck = .{},
+
+    fn allow(context: ?*anyopaque, user: []const u8, key: keys.PublicKey) bool {
+        const a: *const Admits = @ptrCast(@alignCast(context.?));
+        return a.key.eql(key) and std.mem.eql(u8, user, "gil");
+    }
+
+    fn check(context: ?*anyopaque, _: []const u8, _: keys.PublicKey) keys.UserCheck {
+        const a: *const Admits = @ptrCast(@alignCast(context.?));
+        return a.user;
+    }
+};
+
+test "security keys log in: touched, or as authorized_keys and certificates have it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (keys.SecurityKey.test_keys, 0..) |file, i| {
+        const key: keys.PrivateKey =
+            try .read(testing.allocator, file.private, "pw", null, arena);
+        const public: keys.PublicKey = try .parse(try key.publicBlob(arena));
+        var admits: Admits = .{ .key = public };
+        const authority = (try keys.parseLine(arena, keys.test_keys[0].public)).?.key;
+        var f: Fixture = .{
+            .config = .{
+                .host_key = hostKey(),
+                .handler = handler,
+                .public_key = Admits.allow,
+                .user_check = Admits.check,
+                .trusted_user_cas = &.{authority},
+                .context = &admits,
+            },
+            .listener = undefined,
+        };
+        try f.start();
+        defer f.stop();
+        var touched: Touched = .{};
+        var config: Client.Config = .{
+            .user = "gil",
+            .identity = key,
+            .verify_host_key = trust,
+            .security_key = .{ .context = &touched, .sign = Touched.sign },
+        };
+        for ([_]struct { keys.UserCheck, ?u8, bool }{
+            .{ .{}, null, true },
+            .{ .{}, 0, false },
+            .{ .{}, 4, false },
+            .{ .{ .touch = false }, 0, true },
+            .{ .{ .verified = true }, 1, false },
+            .{ .{ .verified = true }, 4, false },
+            .{ .{ .verified = true }, 5, true },
+        }) |case| {
+            admits.user, touched.claims, const gets_in = case;
+            try expectLogin(&f, config, gets_in);
+        }
+        admits.user = .{};
+        touched.claims = null;
+        // One of the last session's, and one of something else.
+        const last = try arena.dupe(u8, touched.last[0..touched.last_len]);
+        touched.replayed = last;
+        try expectLogin(&f, config, false);
+        touched.replayed = null;
+        touched.instead = "something else";
+        try expectLogin(&f, config, false);
+        touched.instead = null;
+        // The key passes for its own user only; without a security key it is not offered.
+        config.user = "ann";
+        try expectLogin(&f, config, false);
+        config.user = "gil";
+        config.security_key = null;
+        try expectLogin(&f, config, false);
+        config.security_key = .{ .context = &touched, .sign = Touched.sign };
+
+        // With its certificate, whatever is asked of the plain key; the second's asks for more
+        // than a touch.
+        f.config.public_key = null;
+        const cert = (try certificate.parseLine(arena, file.certificate)).?;
+        config.certificates = &.{cert};
+        for ([_]u8{ 0, 1, 5 }, [_]bool{ false, i == 0, true }) |claims, gets_in| {
+            touched.claims = claims;
+            try expectLogin(&f, config, gets_in);
+        }
+    }
+}
+
+fn expectLogin(f: *const Fixture, config: Client.Config, gets_in: bool) !void {
+    if (f.connect(config)) |client| {
+        client.close();
+        try testing.expect(gets_in);
+    } else |err| {
+        try testing.expectEqual(error.AuthenticationFailed, err);
+        try testing.expect(!gets_in);
+    }
+}
+
+test "security keys log in from the agent, which has them touched" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var held: [2]keys.PrivateKey = undefined;
+    for (&held, keys.SecurityKey.test_keys) |*key, file|
+        key.* = try .read(testing.allocator, file.private, "pw", null, arena);
+    var name: [24]u8 = undefined;
+    const sock = try std.fmt.bufPrint(&name, "\x00termancy-touch-{x}", .{testing.random_seed});
+    const address: Io.net.UnixAddress = try .init(sock);
+    var touched: Touched = .{};
+    var agent: FakeAgent = .{
+        .held = held,
+        .touched = &touched,
+        .listener = try address.listen(testing.io, .{}),
+    };
+    defer agent.listener.deinit(testing.io);
+    var serving = try testing.io.concurrent(FakeAgent.serve, .{&agent});
+    defer serving.cancel(testing.io);
+    const a = try Agent.connect(testing.allocator, testing.io, sock);
+    defer a.close();
+    for (&held) |*key| {
+        var admits: Admits = .{ .key = try .parse(try key.publicBlob(arena)) };
+        var f: Fixture = .{
+            .config = .{
+                .host_key = hostKey(),
+                .handler = handler,
+                .public_key = Admits.allow,
+                .context = &admits,
+            },
+            .listener = undefined,
+        };
+        try f.start();
+        defer f.stop();
+        const config: Client.Config = .{ .user = "gil", .agent = a, .verify_host_key = trust };
+        touched.claims = null;
+        try expectLogin(&f, config, true);
+        touched.claims = 0;
+        try expectLogin(&f, config, false);
+    }
+    // Twice each: a key the server would not take is not asked for a touch.
+    try testing.expectEqual(4, touched.count);
 }
 
 test "a program carries the connection (ProxyCommand), and is stopped with it" {

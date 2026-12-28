@@ -147,7 +147,17 @@ test "fuzz: ssh key blobs and signatures" {
     try b.string("\x00\x00\x00\x0crsa-sha2-256\x00\x00\x00\x01\x05");
     const rsa = try gpa.dupe(u8, b.bytes());
     defer gpa.free(rsa);
-    try fuzzWith(fuzzKeyBlob, &[_][]const u8{ ed25519, rsa } ++ key_blob_regressions);
+    // A security key's: the application in the key; flags and a count after the signature.
+    b.list.clearRetainingCapacity();
+    try b.string("\x00\x00\x00\x1a" ++ keys.SecurityKey.ed25519_name ++ "\x00\x00\x00\x20" ++
+        blob[blob.len - 32 ..] ++ "\x00\x00\x00\x04ssh:");
+    try b.string("\x00\x00\x00\x1a" ++ keys.SecurityKey.ed25519_name ++ "\x00\x00\x00\x40" ++
+        @as([64]u8, @splat(7)) ++ "\x01\x00\x00\x00\x09");
+    try fuzzWith(fuzzKeyBlob, &[_][]const u8{
+        ed25519,
+        rsa,
+        b.bytes(),
+    } ++ key_blob_regressions);
 }
 
 /// Inputs that once broke the wire reader or the key parser.
@@ -165,6 +175,8 @@ fn fuzzAuthorizedKeys(_: void, smith: *testing.Smith) anyerror!void {
         try entry.key.writeLine(&line.writer, "");
         const back = (try keys.parseLine(arena, line.written())).?;
         try testing.expect(back.key.eql(entry.key));
+        _ = entry.userCheck();
+        try testing.expectEqual(entry.key.isSecurityKey(), entry.key.application() != null);
     }
 }
 
@@ -185,7 +197,12 @@ test "fuzz: authorized_keys" {
     });
     defer gpa.free(text);
     const strong = keys.test_keys[3].public;
-    try fuzzWith(fuzzAuthorizedKeys, &[_][]const u8{ text, strong } ++ authorized_regressions);
+    const held = "verify-required,no-touch-required " ++ keys.SecurityKey.test_keys[1].public;
+    try fuzzWith(fuzzAuthorizedKeys, &[_][]const u8{
+        text,
+        strong,
+        held,
+    } ++ authorized_regressions);
 }
 
 /// Inputs that once broke the `authorized_keys` reader.
@@ -259,7 +276,8 @@ test "fuzz: ssh signatures" {
     try keys.signMessage(gpa, &armored.writer, hostKey(), "file", "hello");
     const seed = try std.mem.concat(gpa, u8, &.{ "\x04file\x05hello", armored.written() });
     defer gpa.free(seed);
-    try fuzzWith(fuzzSignature, &[_][]const u8{seed} ++ signature_regressions);
+    const held = "\x04file\x05hello" ++ @embedFile("ssh/testdata/ecdsask.sig");
+    try fuzzWith(fuzzSignature, &[_][]const u8{ seed, held } ++ signature_regressions);
 }
 
 /// Inputs that once broke the signature reader.

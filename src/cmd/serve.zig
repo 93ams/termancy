@@ -179,7 +179,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
             .{ path, @errorName(err) },
         );
         const all = try ssh.keys.parseAuthorizedKeys(ctx.arena, text);
-        allowed = try withoutOptions(ctx.arena, all);
+        allowed = try enforceable(ctx.arena, all);
         if (allowed.len < all.len) ctx.warn(
             "{s}: {d} keys with options (from=, command=, restrict...) left out: " ++
                 "this server does not enforce them",
@@ -239,6 +239,7 @@ fn run(ctx: *cli.Context, flags: Flags) !void {
         .handler = handle,
         .context = &served,
         .public_key = if (flags.anyone or allowed.len == 0) null else allow,
+        .user_check = userCheck,
         .trusted_user_cas = cas,
         .agent_forwarding = flags.agent_forwarding,
         .sftp = if (flags.sftp) |root|
@@ -540,14 +541,15 @@ fn readRevoked(arena: Allocator, io: Io, path: []const u8) ![]const ssh.keys.Pub
     return out.items;
 }
 
-/// The keys without options: options restrict a key (to an address, a command), and a
-/// key whose restrictions are not enforced must not get in.
-fn withoutOptions(
+/// The keys without options, or with those that say how to use a security key: others restrict a
+/// key (to an address, a command), and one whose restrictions are not enforced must not get in.
+fn enforceable(
     arena: Allocator,
     all: []const ssh.keys.Authorized,
 ) Allocator.Error![]const ssh.keys.Authorized {
     var kept: std.ArrayList(ssh.keys.Authorized) = .empty;
-    for (all) |a| if (a.options.len == 0) try kept.append(arena, a);
+    for (all) |a| if (a.options.len == 0 or a.key.isSecurityKey() and a.userCheck() != null)
+        try kept.append(arena, a);
     return kept.items;
 }
 
@@ -555,6 +557,13 @@ fn allow(context: ?*anyopaque, _: []const u8, key: ssh.keys.PublicKey) bool {
     const served: *Served = @ptrCast(@alignCast(context.?));
     for (served.allowed) |a| if (a.key.eql(key)) return !served.isRevoked(&.{key.blob});
     return false;
+}
+
+/// What the line that let `key` in asks of who uses it: the first with the key, as in `allow`.
+fn userCheck(context: ?*anyopaque, _: []const u8, key: ssh.keys.PublicKey) ssh.keys.UserCheck {
+    const served: *Served = @ptrCast(@alignCast(context.?));
+    for (served.allowed) |*a| if (a.key.eql(key)) return a.userCheck() orelse break;
+    return .{};
 }
 
 fn notRevoked(
@@ -883,17 +892,29 @@ test readRevoked {
     try testing.expectError(error.UnknownLine, readRevoked(arena.allocator(), testing.io, path));
 }
 
-test withoutOptions {
+test enforceable {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const blob = ssh.keys.KeyPair.fromSeed(@splat(1)).publicBlob();
     var line: Io.Writer.Allocating = .init(arena.allocator());
     try (try ssh.keys.PublicKey.parse(&blob)).writeLine(&line.writer, "");
+    const security_key = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t" ++
+        "AAAAIAoAd/8bi3Ei8TJTqjiJJv1JpKDgn9Djn35bSOuxW9ubAAAABHNzaDo= held\n";
     const text = try std.fmt.allocPrint(arena.allocator(), "{s} plain\n" ++
-        "from=\"10.0.0.1\" {s} limited\n", .{ line.written(), line.written() });
+        "from=\"10.0.0.1\" {s} limited\n" ++
+        // For a key that says nothing of its user, it would be a restriction not enforced.
+        "verify-required {s} plain too\n" ++
+        "verify-required {s}" ++ "restrict,no-touch-required {s}", .{
+        line.written(), line.written(), line.written(), security_key, security_key,
+    });
     const all = try ssh.keys.parseAuthorizedKeys(arena.allocator(), text);
-    try std.testing.expectEqual(2, all.len);
-    const kept = try withoutOptions(arena.allocator(), all);
-    try std.testing.expectEqual(1, kept.len);
+    try std.testing.expectEqual(5, all.len);
+    const kept = try enforceable(arena.allocator(), all);
+    try std.testing.expectEqual(2, kept.len);
     try std.testing.expectEqualStrings("plain", kept[0].comment);
+    try std.testing.expectEqualStrings("held", kept[1].comment);
+    var served: Served = undefined;
+    served.allowed = kept;
+    try std.testing.expect(userCheck(&served, "ann", kept[1].key).verified);
+    try std.testing.expect(!userCheck(&served, "ann", kept[0].key).verified);
 }

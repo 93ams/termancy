@@ -1,7 +1,8 @@
 //! SSH keys: public keys as the protocol sends them (blobs) and as files write them
 //! (`ssh-ed25519 AAAA... comment`), their SHA-256 fingerprints, signatures checked for
 //! Ed25519, ECDSA (P-256 and P-384), RSA (SHA-256 and SHA-512), and ML-DSA-44 with Ed25519,
-//! which quantum computers do not forge; `authorized_keys` files;
+//! which quantum computers do not forge, and those that security keys make (`sk-`: PROTOCOL.u2f)
+//! with Ed25519 and P-256; `authorized_keys` files;
 //! Ed25519 key pairs, generated, signed with, and kept in OpenSSH's private key format
 //! (optionally under a passphrase: bcrypt-pbkdf and AES-256-CTR, as `ssh-keygen` does); and
 //! private keys of every kind above read from that format, under each cipher of `ssh-keygen -Z`
@@ -21,6 +22,7 @@ const rsa = std.crypto.Certificate.rsa;
 const Rsa = @import("../security/Rsa.zig");
 const secure = @import("../security/secure.zig");
 pub const MldsaEd25519 = @import("MldsaEd25519.zig");
+pub const SecurityKey = @import("SecurityKey.zig");
 const base64 = std.base64.standard;
 
 pub const Error = error{ InvalidKey, UnsupportedKey, BadSignature } || wire.Error;
@@ -28,6 +30,15 @@ pub const Error = error{ InvalidKey, UnsupportedKey, BadSignature } || wire.Erro
 /// The most bcrypt rounds taken from an encrypted key (`ssh-keygen -a`, 16 or 24 by default): a
 /// file that claims billions would hold up its reader for years.
 pub const max_rounds = 1024;
+
+/// What a security key says in a signature of whoever used it, and what is asked of them. Other
+/// keys say nothing: they pass where a touch is asked for, and not where more is.
+pub const UserCheck = struct {
+    /// Somebody touched it.
+    touch: bool = true,
+    /// It recognized them, by a PIN or a fingerprint.
+    verified: bool = false,
+};
 
 /// A public key, as its wire form (the blob); borrowed, not owned.
 pub const PublicKey = struct {
@@ -37,7 +48,16 @@ pub const PublicKey = struct {
     /// Room for the longest blob signatures are checked for: `ssh-mldsa44-ed25519`'s.
     pub const max_blob = 1400;
 
-    pub const Kind = enum { ed25519, ecdsa_p256, ecdsa_p384, rsa, mldsa44_ed25519 };
+    pub const Kind = enum {
+        ed25519,
+        ecdsa_p256,
+        ecdsa_p384,
+        rsa,
+        mldsa44_ed25519,
+        /// Those of security keys, whose blobs also name an application (`ssh:`).
+        sk_ed25519,
+        sk_ecdsa_p256,
+    };
 
     /// The key in `blob`, checked enough to know its kind; other kinds are unsupported. Only the
     /// one encoding every key has is taken, so that `eql` and lists of blobs (of revoked keys)
@@ -68,6 +88,15 @@ pub const PublicKey = struct {
         } else if (std.mem.eql(u8, name, MldsaEd25519.name)) kind: {
             if ((try r.string()).len != MldsaEd25519.public_length) return error.InvalidKey;
             break :kind .mldsa44_ed25519;
+        } else if (std.mem.eql(u8, name, SecurityKey.ed25519_name)) kind: {
+            if ((try r.string()).len != 32) return error.InvalidKey;
+            _ = try r.string();
+            break :kind .sk_ed25519;
+        } else if (std.mem.eql(u8, name, SecurityKey.ecdsa_name)) kind: {
+            if (!std.mem.eql(u8, try r.string(), "nistp256")) return error.InvalidKey;
+            try checkPoint(EcdsaP256, try r.string());
+            _ = try r.string();
+            break :kind .sk_ecdsa_p256;
         } else return error.UnsupportedKey;
         if (!r.done()) return error.InvalidKey;
         return .{ .blob = blob, .kind = kind };
@@ -87,7 +116,14 @@ pub const PublicKey = struct {
             .ecdsa_p384 => "ecdsa-sha2-nistp384",
             .rsa => "ssh-rsa",
             .mldsa44_ed25519 => MldsaEd25519.name,
+            .sk_ed25519 => SecurityKey.ed25519_name,
+            .sk_ecdsa_p256 => SecurityKey.ecdsa_name,
         };
+    }
+
+    /// Whether a security key holds the private half.
+    pub fn isSecurityKey(key: PublicKey) bool {
+        return key.kind == .sk_ed25519 or key.kind == .sk_ecdsa_p256;
     }
 
     pub fn eql(a: PublicKey, b: PublicKey) bool {
@@ -112,29 +148,76 @@ pub const PublicKey = struct {
         signature: []const u8,
         data: []const u8,
     ) Error!void {
-        var sig: wire.Reader = .init(signature);
-        if (!std.mem.eql(u8, try sig.string(), sig_algorithm)) return error.BadSignature;
-        return key.verify(signature, data);
+        return key.verifyWith(sig_algorithm, signature, data, .{});
     }
 
-    /// Checks `signature` (its wire form: the algorithm, then the signature) over `data`.
+    /// `verifyAs`, a security key's signature being good only if it says what `user` asks.
+    pub fn verifyWith(
+        key: PublicKey,
+        sig_algorithm: []const u8,
+        signature: []const u8,
+        data: []const u8,
+        user: UserCheck,
+    ) Error!void {
+        var sig: wire.Reader = .init(signature);
+        if (!std.mem.eql(u8, try sig.string(), sig_algorithm)) return error.BadSignature;
+        const says = try key.check(signature, data);
+        if (user.touch and !says.touch or user.verified and !says.verified)
+            return error.BadSignature;
+    }
+
+    /// Checks `signature` (its wire form: the algorithm, then the signature) over `data`; one of
+    /// a security key that nobody touched is refused.
     pub fn verify(key: PublicKey, signature: []const u8, data: []const u8) Error!void {
+        if (!(try key.check(signature, data)).touch) return error.BadSignature;
+    }
+
+    /// Checks `signature` over `data`; what it says of the user is for the caller to look at.
+    fn check(key: PublicKey, signature: []const u8, data: []const u8) Error!UserCheck {
         var sig: wire.Reader = .init(signature);
         const sig_algorithm = try sig.string();
         if (!key.signsAs(sig_algorithm)) return error.BadSignature;
         const sig_bytes = try sig.string();
+        var says: UserCheck = .{};
+        var message = data;
+        var signed: [SecurityKey.signed_length]u8 = undefined;
+        if (key.isSecurityKey()) {
+            const answer = (try sig.take(SecurityKey.answer_length))[0..SecurityKey.answer_length];
+            says = SecurityKey.userCheck(answer[0]);
+            signed = SecurityKey.signedData(key.application().?, answer, data);
+            message = &signed;
+        }
         if (!sig.done()) return error.BadSignature;
+        try key.verifyBytes(sig_algorithm, sig_bytes, message);
+        return says;
+    }
+
+    /// The application a security key made its key for: the last field of the blob.
+    pub fn application(key: PublicKey) ?[]const u8 {
+        if (!key.isSecurityKey()) return null;
+        var k: wire.Reader = .init(key.blob);
+        var last: []const u8 = "";
+        while (!k.done()) last = k.string() catch return null;
+        return last;
+    }
+
+    fn verifyBytes(
+        key: PublicKey,
+        sig_algorithm: []const u8,
+        sig_bytes: []const u8,
+        data: []const u8,
+    ) Error!void {
         var k: wire.Reader = .init(key.blob);
         _ = try k.string();
         switch (key.kind) {
-            .ed25519 => {
+            .ed25519, .sk_ed25519 => {
                 const public = Ed25519.PublicKey.fromBytes((try k.string())[0..32].*) catch
                     return error.InvalidKey;
                 if (sig_bytes.len != 64) return error.BadSignature;
                 const s: Ed25519.Signature = .fromBytes(sig_bytes[0..64].*);
                 s.verify(data, public) catch return error.BadSignature;
             },
-            .ecdsa_p256 => try verifyEcdsa(EcdsaP256, &k, sig_bytes, data),
+            .ecdsa_p256, .sk_ecdsa_p256 => try verifyEcdsa(EcdsaP256, &k, sig_bytes, data),
             .ecdsa_p384 => try verifyEcdsa(EcdsaP384, &k, sig_bytes, data),
             .rsa => {
                 const e = try k.mpint();
@@ -198,6 +281,24 @@ pub const Authorized = struct {
     comment: []const u8,
     /// The options before the key (`from="..."`, `command="..."`, `restrict`), unparsed.
     options: []const u8,
+
+    /// What the options ask of whoever uses the key, if it is a security key's
+    /// (`no-touch-required`, `verify-required`), for `Server.Config.user_check`; null if there
+    /// are other options, which this does not know: such a key must not simply be let in.
+    pub fn userCheck(a: *const Authorized) ?UserCheck {
+        var asked: UserCheck = .{};
+        if (a.options.len == 0) return asked;
+        var it = std.mem.splitScalar(u8, a.options, ',');
+        while (it.next()) |option| {
+            if (std.ascii.eqlIgnoreCase(option, "no-touch-required"))
+                asked.touch = false
+            else if (std.ascii.eqlIgnoreCase(option, "verify-required"))
+                asked.verified = true
+            else
+                return null;
+        }
+        return asked;
+    }
 };
 
 /// The keys in an `authorized_keys` file (or a single public key file); blank lines,
@@ -402,17 +503,28 @@ fn writeFile(
     try w.writeAll("-----END OPENSSH PRIVATE KEY-----\n");
 }
 
-/// A private key of any kind `PublicKey` checks, to log in with (`Client.Config.identity`).
+/// A private key of any kind `PublicKey` checks, to log in with (`Client.Config.identity`). Of a
+/// security key's there is only what the security key needs to find it.
 pub const PrivateKey = union(PublicKey.Kind) {
     ed25519: KeyPair,
     ecdsa_p256: EcdsaP256.KeyPair,
     ecdsa_p384: EcdsaP384.KeyPair,
     rsa: Rsa,
     mldsa44_ed25519: MldsaEd25519,
+    sk_ed25519: SecurityKey,
+    sk_ecdsa_p256: SecurityKey,
 
     /// Overwrites the key.
     pub fn wipe(key: *PrivateKey) void {
         std.crypto.secureZero(u8, std.mem.asBytes(key));
+    }
+
+    /// What a security key needs to sign, if one holds the key.
+    pub fn securityKey(key: *const PrivateKey) ?*const SecurityKey {
+        return switch (key.*) {
+            .sk_ed25519, .sk_ecdsa_p256 => |*k| k,
+            else => null,
+        };
     }
 
     /// The public key's blob, in `gpa`.
@@ -436,6 +548,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
                 try b.string(MldsaEd25519.name);
                 try b.string(&k.public);
             },
+            .sk_ed25519, .sk_ecdsa_p256 => |*k| try b.raw(k.blob),
         }
         return b.list.toOwnedSlice(gpa);
     }
@@ -444,7 +557,8 @@ pub const PrivateKey = union(PublicKey.Kind) {
     /// with (`PublicKey.signsAs`): `rsa-sha2-256` or `rsa-sha2-512` for RSA, the key's type
     /// for the others. The signature is checked with the public key before it is returned,
     /// so that a key file whose halves do not match, or a faulty computation, is
-    /// error.BadSignature rather than something the other side sees.
+    /// error.BadSignature rather than something the other side sees. A security key signs with
+    /// `SecurityKey.sign` instead: here its keys are error.UnsupportedKey.
     pub fn sign(
         key: *const PrivateKey,
         gpa: Allocator,
@@ -488,6 +602,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
                     try k.signPkcs1(Sha256, data, &out));
             },
             .mldsa44_ed25519 => |*k| try b.string(&try k.sign(data)),
+            .sk_ed25519, .sk_ecdsa_p256 => return error.UnsupportedKey,
         }
         try public.verify(b.bytes(), data);
         return b.list.toOwnedSlice(gpa);
@@ -519,7 +634,8 @@ pub const PrivateKey = union(PublicKey.Kind) {
         Allocator.Error;
 
     /// Reads a private key in OpenSSH's format, decrypting it with `passphrase` when it is
-    /// encrypted. The comment, when wanted, is copied into `arena`.
+    /// encrypted. The comment, when wanted, is copied into `arena`, and so are the parts of a
+    /// `SecurityKey`.
     pub fn read(
         gpa: Allocator,
         text: []const u8,
@@ -602,6 +718,7 @@ pub const PrivateKey = union(PublicKey.Kind) {
         if (!r.done()) return error.InvalidKey;
         var p: wire.Reader = .init(private);
         if (try p.int() != try p.int()) return error.WrongPassphrase;
+        const start = p.index;
         const name = try p.string();
         const key: PrivateKey = if (std.mem.eql(u8, name, "ssh-ed25519")) key: {
             _ = try p.string();
@@ -623,7 +740,12 @@ pub const PrivateKey = union(PublicKey.Kind) {
             const k: MldsaEd25519 = try .fromSeed(seed[0..MldsaEd25519.seed_length].*);
             if (!std.mem.eql(u8, &k.public, public)) return error.InvalidKey;
             break :key .{ .mldsa44_ed25519 = k };
-        } else return error.UnsupportedKey;
+        } else if (std.mem.eql(u8, name, SecurityKey.ed25519_name))
+            .{ .sk_ed25519 = try readSecurityKey(2, start, &p, arena) }
+        else if (std.mem.eql(u8, name, SecurityKey.ecdsa_name))
+            .{ .sk_ecdsa_p256 = try readSecurityKey(3, start, &p, arena) }
+        else
+            return error.UnsupportedKey;
         const its_comment = try p.string();
         for (p.rest(), 1..) |pad, i| if (pad != @as(u8, @truncate(i))) return error.InvalidKey;
         // The one in the clear is what is shown before the passphrase is known.
@@ -632,6 +754,27 @@ pub const PrivateKey = union(PublicKey.Kind) {
         if (!std.mem.eql(u8, blob, public_blob)) return error.InvalidKey;
         if (comment) |c| c.* = try arena.dupe(u8, its_comment);
         return key;
+    }
+
+    /// The rest of a security key's: `fields` that end the public key, which began at `start`,
+    /// and what only the file has.
+    fn readSecurityKey(
+        fields: usize,
+        start: usize,
+        p: *wire.Reader,
+        arena: Allocator,
+    ) (ReadError || wire.Error)!SecurityKey {
+        for (0..fields) |_| _ = try p.string();
+        const blob = p.bytes[start..p.index];
+        _ = PublicKey.parse(blob) catch return error.InvalidKey;
+        const flags = try p.byte();
+        const handle = try p.string();
+        _ = try p.string(); // reserved
+        return .{
+            .blob = try arena.dupe(u8, blob),
+            .flags = flags,
+            .handle = try arena.dupe(u8, handle),
+        };
     }
 
     fn readEcdsa(

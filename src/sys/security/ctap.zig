@@ -417,6 +417,8 @@ pub const GetAssertion = struct {
     client_data_hash: [Sha256.digest_length]u8,
     /// Raw credential IDs; empty for a discoverable credential.
     allow_list: []const []const u8 = &.{},
+    /// Wait for a touch. WebAuthn always does.
+    user_presence: bool = true,
     /// Ask for built-in user verification.
     user_verification: bool = false,
     /// Verifies the user by PIN instead (`getPinToken`).
@@ -456,7 +458,8 @@ fn writeGetAssertion(w: *Io.Writer, request: GetAssertion) Io.Writer.Error!void 
     // A PIN token verifies the user; the `uv` option would ask the key to do it again.
     const uv = request.user_verification and request.pin_token == null;
     const pin: usize = if (request.pin_token != null) 2 else 0;
-    try cbor.writeMap(w, 2 + @as(usize, @intFromBool(has_list)) + @intFromBool(uv) + pin);
+    const options = @as(usize, @intFromBool(!request.user_presence)) + @intFromBool(uv);
+    try cbor.writeMap(w, 2 + @as(usize, @intFromBool(has_list)) + @min(options, 1) + pin);
     try cbor.writeInt(w, 1);
     try cbor.writeText(w, request.rp_id);
     try cbor.writeInt(w, 2);
@@ -466,9 +469,15 @@ fn writeGetAssertion(w: *Io.Writer, request: GetAssertion) Io.Writer.Error!void 
         try cbor.writeArray(w, request.allow_list.len);
         for (request.allow_list) |id| try writeCredential(w, id);
     }
-    if (uv) {
+    if (options > 0) {
         try cbor.writeInt(w, 5);
-        try cbor.writeMap(w, 1);
+        try cbor.writeMap(w, options);
+    }
+    if (!request.user_presence) {
+        try cbor.writeText(w, "up");
+        try cbor.writeBool(w, false);
+    }
+    if (uv) {
         try cbor.writeText(w, "uv");
         try cbor.writeBool(w, true);
     }
@@ -797,7 +806,7 @@ fn writeNoneAttestation(w: *Io.Writer, authenticator_data: []const u8) Io.Writer
 
 /// How the key is to verify the user: by itself (the `uv` option), or with a token for
 /// `pin`. Preferred verification that would need a PIN nobody gave is left out.
-fn verification(
+pub fn verification(
     arena: Allocator,
     channel: *Channel,
     requirement: webauthn.UserVerification,
@@ -1218,11 +1227,17 @@ pub const Hidraw = struct {
 
 const testing = std.testing;
 const Ed25519 = std.crypto.sign.Ed25519;
+const EcdsaP256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 
 /// A key that answers INIT, PING, getInfo, makeCredential, and getAssertion, signing with
 /// Ed25519. It sends a keepalive and a stray packet for another channel before each CBOR reply.
-const FakeKey = struct {
+/// For tests.
+pub const FakeKey = struct {
     pair: Ed25519.KeyPair,
+    /// Has getAssertion sign with ES256 instead.
+    p256: ?EcdsaP256.KeyPair = null,
+    /// The flags to answer getAssertion with, whatever happened.
+    claims: ?u8 = null,
     credential_id: []const u8 = "credential-one",
     cid: u32 = 0x0102_0304,
     sign_count: u32 = 9,
@@ -1255,7 +1270,7 @@ const FakeKey = struct {
     untouched: bool = false,
     canceled: bool = false,
 
-    fn device(key: *FakeKey) Device {
+    pub fn device(key: *FakeKey) Device {
         return .{ .context = key, .vtable = &.{ .write = write, .read = read } };
     }
 
@@ -1348,6 +1363,7 @@ const FakeKey = struct {
                 var hash: []const u8 = "";
                 var allowed = false;
                 var uv = false;
+                var up = true;
                 var param: ?[]const u8 = null;
                 var protocol: PinProtocol = .one;
                 for (0..try r.map()) |_| switch (try r.int()) {
@@ -1360,6 +1376,7 @@ const FakeKey = struct {
                         const name = try r.textString();
                         const value = try r.boolean();
                         if (std.mem.eql(u8, name, "uv")) uv = value;
+                        if (std.mem.eql(u8, name, "up")) up = value;
                     },
                     6 => param = try r.byteString(),
                     7 => protocol = @fromBackingInt(@intCast(try r.int())),
@@ -1376,12 +1393,12 @@ const FakeKey = struct {
                 var data: [37]u8 = undefined;
                 Sha256.hash(rp_id, data[0..32], .{});
                 // User present, and verified by PIN or fingerprint.
-                data[32] = if (param != null or uv) 0x05 else 0x01;
+                const verified: u8 = if (param != null or uv) 0x04 else 0;
+                data[32] = key.claims orelse (verified | @intFromBool(up));
                 std.mem.writeInt(u32, data[33..37], key.sign_count, .big);
                 var message: [37 + 32]u8 = undefined;
                 @memcpy(message[0..37], &data);
                 @memcpy(message[37..], hash);
-                const signature = try key.pair.sign(&message, null);
                 try w.writeByte(0);
                 try cbor.writeMap(w, 3);
                 try cbor.writeInt(w, 1);
@@ -1389,7 +1406,10 @@ const FakeKey = struct {
                 try cbor.writeInt(w, 2);
                 try cbor.writeBytes(w, &data);
                 try cbor.writeInt(w, 3);
-                try cbor.writeBytes(w, &signature.toBytes());
+                if (key.p256) |pair| {
+                    var der: [EcdsaP256.Signature.der_encoded_length_max]u8 = undefined;
+                    try cbor.writeBytes(w, (try pair.sign(&message, null)).toDer(&der));
+                } else try cbor.writeBytes(w, &(try key.pair.sign(&message, null)).toBytes());
             },
             else => try w.writeByte(0x01),
         }

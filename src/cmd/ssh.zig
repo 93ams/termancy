@@ -4,12 +4,15 @@
 //! (`ssh -L`, `-R`, `-D`), and files copied there and back.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const cli = @import("cli");
 const field = @import("field");
 const sys = @import("sys");
 const term = @import("term");
 const keys = sys.ssh.keys;
 const forwarding = sys.ssh.forwarding;
+const passkey = @import("passkey.zig");
+const Allocator = std.mem.Allocator;
 const mnemonic = sys.mnemonic;
 const glob = sys.ssh.known_hosts.glob;
 const Io = std.Io;
@@ -115,7 +118,8 @@ const RemoteFlags = struct {
 const RemoteSpec = field.Spec(RemoteFlags);
 const remote_spec: RemoteSpec = .{ .fields = .{
     .identity = .{ .help = "The private key to log in with, tried before the agent's " ++
-        "(default: ~/.ssh/id_rsa, id_ecdsa, id_ed25519, and id_mldsa44_ed25519, after them)" },
+        "(default: ~/.ssh/id_rsa, id_ecdsa, id_ed25519, id_mldsa44_ed25519, id_ecdsa_sk, and " ++
+        "id_ed25519_sk, after them)" },
     .port = .{ .help = "The server's port" },
     .known_hosts = .{ .help = "The host keys to trust (default: ~/.ssh/known_hosts)" },
     .accept_new = .{ .help = "Trust and record the key of a host not yet known; a " ++
@@ -171,11 +175,14 @@ pub const command = cli.command(.{
             .description =
             \\Connect to the host, check its key against known_hosts, log in (with -i's key,
             \\then the keys of the ssh-agent at $SSH_AUTH_SOCK, or on Windows of OpenSSH's
-            \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, id_ed25519, and
-            \\id_mldsa44_ed25519; or as anyone, when the server allows it), run the command
+            \\agent when it is not set, then ~/.ssh/id_rsa, id_ecdsa, id_ed25519,
+            \\id_mldsa44_ed25519, id_ecdsa_sk, and id_ed25519_sk; or as anyone, when the server
+            \\allows it), run the command
             \\after --, and show its output; termancy ends with the command's exit status (255
             \\when it has none). Keys are Ed25519, with ML-DSA-44 or not, ECDSA (P-256 and P-384),
-            \\or RSA, which signs with SHA-2 only; one that others can read is not used. One with
+            \\or RSA, which signs with SHA-2 only; one that others can read is not used. The key
+            \\of a FIDO security key (ssh-keygen -t ed25519-sk) has the first one plugged in sign,
+            \\on Linux and macOS, once you touch it; $TERMANCY_FIDO_PIN is its PIN. One with
             \\a certificate beside it (key-cert.pub) is offered with it first. Standard
             \\input is not sent (as ssh -n). At a terminal, a key's passphrase
             \\and what the server asks (a password, a code) are asked there; without one, such a
@@ -487,7 +494,7 @@ fn writePair(
 
 /// The machine's name, as `ssh-keygen` puts it in a comment; "localhost" when unknown.
 fn hostName(ctx: *cli.Context, buffer: *[256]u8) []const u8 {
-    const os = @import("builtin").os.tag;
+    const os = builtin.os.tag;
     if (os == .windows) return ctx.environ.get("COMPUTERNAME") orelse "localhost";
     if (os == .wasi) return "localhost";
     return std.posix.gethostname(buffer[0..std.posix.HOST_NAME_MAX]) catch "localhost";
@@ -950,7 +957,8 @@ const Remote = struct {
         if (identities.items.len == 0 and hop.identity_files.len == 0) {
             var closed: ?[]const u8 = null;
             for ([_][]const u8{
-                "id_rsa", "id_ecdsa", "id_ed25519", "id_mldsa44_ed25519",
+                "id_rsa",             "id_ecdsa",    "id_ed25519",
+                "id_mldsa44_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
             }) |name| {
                 const path = try std.fs.path.join(ctx.arena, &.{ home, ".ssh", name });
                 _ = try addCertificate(ctx, try besideKey(ctx, path), &certificates);
@@ -1001,6 +1009,7 @@ const Remote = struct {
             .identities = identities.items,
             .agent = agent,
             .default_identities = defaults.items,
+            .security_key = .{ .context = ctx, .sign = signTouched },
             .certificates = certificates.items,
             .interactive = if (canAsk(ctx))
                 .{ .context = &asker, .answer = Asker.answer }
@@ -1027,7 +1036,7 @@ const Remote = struct {
         else if (hop.proxy_command) |proxy| connected: {
             // shortcut: no shell to give it to on Windows; run it with cmd.exe, quoted for it,
             // if it is wanted there.
-            if (@import("builtin").os.tag == .windows)
+            if (builtin.os.tag == .windows)
                 return ctx.fail("{s}: ProxyCommand is not supported on Windows", .{host});
             const shell = ctx.environ.get("SHELL") orelse "";
             const exec = try std.mem.concat(ctx.arena, u8, &.{ "exec ", proxy });
@@ -1133,6 +1142,25 @@ const Asker = struct {
         }
     }
 };
+
+/// Has the security key that is plugged in sign; `Client.SecurityKeySigner.sign`.
+fn signTouched(
+    context: ?*anyopaque,
+    gpa: Allocator,
+    key: *const keys.SecurityKey,
+    data: []const u8,
+) anyerror![]u8 {
+    const ctx: *cli.Context = @ptrCast(@alignCast(context.?));
+    switch (builtin.os.tag) {
+        .linux, .macos => {},
+        else => return ctx.fail("a security key cannot be asked on this system yet", .{}),
+    }
+    var device: passkey.SecurityKey = undefined;
+    var channel = try passkey.openKey(ctx, &device, null);
+    defer device.close();
+    const pin = ctx.environ.get("TERMANCY_FIDO_PIN") orelse "";
+    return passkey.withPin(ctx, pin, keys.SecurityKey.sign, .{ key, gpa, &channel, data });
+}
 
 /// `readPrivate` for a key that may be done without.
 fn tryPrivate(

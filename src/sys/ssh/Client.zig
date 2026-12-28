@@ -113,6 +113,9 @@ pub const Config = struct {
     agent: ?*Agent = null,
     /// The keys tried after the agent's (as OpenSSH tries `~/.ssh/id_rsa` and its kin).
     default_identities: []const keys.PrivateKey = &.{},
+    /// Has the security key that holds one of the keys above (`sk-`) sign; null passes such keys
+    /// over. An agent's it has sign itself.
+    security_key: ?SecurityKeySigner = null,
     /// User certificates (blobs, as `certificate.parse` takes them) for the keys above and
     /// below and the agent's: each is offered with the key it is for, before the plain key.
     /// Those the agent holds itself are offered too.
@@ -154,6 +157,21 @@ pub const Config = struct {
     /// Told of the connections `forwardLocal` and its kin took and could not carry on, which are
     /// only closed otherwise.
     forward_failure: ?ForwardFailure = null,
+};
+
+/// Who gets a security key's signature.
+pub const SecurityKeySigner = struct {
+    context: ?*anyopaque = null,
+    /// The signature of `data` in its wire form, in `gpa`: `SecurityKey.sign`, with a channel to
+    /// the security key there is. It waits for a touch, which the server's patience and
+    /// `login_timeout` do not know of. An error gives up on this key, not on the login;
+    /// error.Canceled ends it.
+    sign: *const fn (
+        context: ?*anyopaque,
+        gpa: Allocator,
+        key: *const keys.SecurityKey,
+        data: []const u8,
+    ) anyerror![]u8,
 };
 
 /// Who is told of a forwarded connection that came to nothing.
@@ -623,6 +641,8 @@ const Login = struct {
     }
 
     fn privateKey(l: *Login, key: *const keys.PrivateKey) Error!bool {
+        // Not offered if it could not sign.
+        if (key.securityKey() != null and l.config.security_key == null) return false;
         const blob = try key.publicBlob(l.c.gpa);
         defer l.c.gpa.free(blob);
         return l.withCertificates(blob, .{ .key = key });
@@ -683,10 +703,10 @@ const Login = struct {
         defer l.free(&b);
         const flag = b.list.items.len;
         try b.boolean(false);
-        const suffix = if (cert != null) certificate.suffixFor(algorithm) else "";
-        try b.int(@intCast(algorithm.len + suffix.len));
-        try b.raw(algorithm);
-        try b.raw(suffix);
+        const plain: [2][]const u8 = .{ algorithm, "" };
+        const name = if (cert != null) certificate.typeFor(algorithm) else plain;
+        try b.int(@intCast(name[0].len + name[1].len));
+        for (name) |part| try b.raw(part);
         try b.string(blob);
         try c.transport.send(b.bytes());
         switch ((try l.answer(msg.userauth_pk_ok))[0]) {
@@ -702,8 +722,15 @@ const Login = struct {
         try data.raw(b.bytes());
         switch (signer) {
             .key => |key| {
-                const signature = key.sign(c.gpa, algorithm, data.bytes()) catch |err|
-                    return if (err == error.OutOfMemory) error.OutOfMemory else false;
+                const signed = if (key.securityKey()) |held| signed: {
+                    const by = l.config.security_key.?;
+                    break :signed by.sign(by.context, c.gpa, held, data.bytes());
+                } else key.sign(c.gpa, algorithm, data.bytes());
+                const signature = signed catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.Canceled => error.Canceled,
+                    else => false,
+                };
                 defer c.gpa.free(signature);
                 try b.string(signature);
             },
