@@ -10,8 +10,10 @@ const std = @import("std");
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const dir = args[1];
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    // As a relative one is no home.
+    const dir = try std.Io.Dir.cwd().realPathFileAlloc(io, args[1], arena);
     var environ: std.process.Environ.Map = .init(gpa);
     defer environ.deinit();
     try environ.put("XDG_STATE_HOME", dir);

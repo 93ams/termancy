@@ -197,7 +197,8 @@ pub fn main(init: std.process.Init) !void {
     var check: Check = .{
         .arena = arena,
         .io = init.io,
-        .dir = args[1],
+        // As a relative one is no home.
+        .dir = try std.Io.Dir.cwd().realPathFileAlloc(init.io, args[1], arena),
         .exe = args[2],
         .environ = .init(arena),
     };
