@@ -50,7 +50,7 @@
 //! drags) sets its width; `sized` holds the widths so set.
 //!
 //! Editing, with `apply`, `gpa`, and columns that have `editable`: left/right (h/l) move
-//! the focused cell, enter or f2 (or a click on the focused cell) opens an editor in it
+//! the focused cell, enter or f2 (or a double click on a cell) opens an editor in it
 //! (`input`), enter commits, esc cancels, and tab and shift+tab commit and open the next
 //! editable cell. A `toggle` cell flips between its two choices at once. The table never
 //! changes the rows: it calls `apply` with an `Edit` (the row's index in `rows` or the
@@ -147,6 +147,9 @@ styles: Styles = .{},
 apply: ?Apply = null,
 /// The editor open in the focused cell.
 editor: ?Input = null,
+/// The row and column of an editing table clicked last, while a second click there would
+/// open its editor.
+clicked: ?[2]usize = null,
 /// Why the last edit was refused, shown under the table until the next key.
 refusal: ?[]const u8 = null,
 /// The edits applied, for ctrl+z and ctrl+y.
@@ -196,6 +199,9 @@ pub const Sort = struct {
 
     pub const Order = enum { ascending, descending };
 };
+
+/// The time between the clicks of a double click, at most.
+const double_click: std.Io.Duration = .fromMilliseconds(400);
 
 const Drag = struct { column: usize, x: usize, width: usize };
 
@@ -379,6 +385,10 @@ pub fn update(table: *Table, msg: tui.Msg) tui.Cmd {
             table.screen_width = size.width;
             table.moveTo(table.cursor);
             table.fitEditor();
+            return .none;
+        },
+        .tick => |id| {
+            if (id == table.zone) table.clicked = null;
             return .none;
         },
         else => return .none,
@@ -1026,10 +1036,7 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
         .left => if (mouse.action == .press) {
             const hit = mouse.inZone(table.zone) orelse return .none;
             if (hit.index >= table.count()) return .none;
-            if (table.canEdit()) {
-                table.clickCell(hit.index, hit.x);
-                return .none;
-            }
+            if (table.canEdit()) return table.clickCell(hit.index, hit.x);
             table.moveTo(hit.index);
             table.status = .submitted;
             return .quit;
@@ -1039,23 +1046,26 @@ fn handleMouse(table: *Table, mouse: tui.input.Mouse) tui.Cmd {
     return .none;
 }
 
-/// A click in an editing table: on the focused cell, opens the editor (a click is
-/// as near as a component comes to a double click), elsewhere focuses the cell clicked,
-/// after committing an open editor.
-// shortcut: a second click on the focused cell stands for a double click, as components
-// get no times with mouse events; time the clicks if a single click must not open it.
-fn clickCell(table: *Table, row: usize, x: usize) void {
+/// A click in an editing table focuses the cell clicked, after committing an open editor; a
+/// second one there within `double_click` opens the cell's editor. The command is the timer
+/// that ends the wait for it: without it (or the `.tick` it sends), a second click counts
+/// however late it comes.
+fn clickCell(table: *Table, row: usize, x: usize) tui.Cmd {
     table.refusal = null;
-    const column = table.columnAt(x) orelse return;
+    const column = table.columnAt(x) orelse return .none;
+    const here = row == table.cursor and column == table.column;
+    const before = table.clicked;
+    table.clicked = null;
     if (table.editor != null) {
-        if (row == table.cursor and column == table.column) return;
-        if (!table.commit()) return;
-    } else if (row == table.cursor and column == table.column) {
+        if (here or !table.commit()) return .none;
+    } else if (here and std.meta.eql(before, [2]usize{ row, column })) {
         _ = table.openEditor();
-        return;
+        return .none;
     }
     table.moveTo(row);
     table.column = column;
+    table.clicked = .{ row, column };
+    return .after(table.zone, double_click);
 }
 
 /// The column at `x` columns into a row.
@@ -1966,7 +1976,7 @@ test "a refusal that would take the table's rows is cut to one" {
     try testing.expect(std.mem.endsWith(u8, text, "\nan even…"));
 }
 
-test "the mouse: a click focuses a cell, a second one opens its editor" {
+test "the mouse: a click focuses a cell, a double click opens its editor" {
     var sheet: Sheet = .{};
     defer sheet.deinit();
     sheet.init();
@@ -1978,6 +1988,15 @@ test "the mouse: a click focuses a cell, a second one opens its editor" {
     try testing.expectEqual(1, d.model().cursor);
     try testing.expectEqual(1, d.model().column);
     try testing.expectEqual(null, d.model().editor);
+    // Too late for a double click, and a cell the keys moved to since the last click.
+    try d.advance(.fromMilliseconds(500));
+    try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
+    try testing.expectEqual(null, d.model().editor);
+    try d.press("down");
+    try d.send(.{ .mouse = .{ .x = 8, .y = 3, .button = .left, .action = .press } });
+    try testing.expectEqual(null, d.model().editor);
+    try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
+    try d.advance(.fromMilliseconds(300));
     try d.send(.{ .mouse = .{ .x = 8, .y = 2, .button = .left, .action = .press } });
     try testing.expectEqualStrings("85", d.model().editor.?.value());
     // A click elsewhere commits it.
