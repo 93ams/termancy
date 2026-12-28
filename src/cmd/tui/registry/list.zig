@@ -22,12 +22,14 @@
 //! Reordering, with `reorderable`: alt+up and alt+down move the highlighted item, and a row
 //! dragged onto another drops there (the target row shows `drop_prefix` meanwhile; Escape
 //! cancels). Dragged to the first or last row shown, or past it, the list scrolls a row for
-//! each movement of the pointer; the wheel scrolls it too. The items are the caller's, so
-//! `reorder` returns the move for the model to apply (`Reorder.apply`):
+//! each movement of the pointer, and goes on while it is held there, if the model returns
+//! `update`'s command; the wheel scrolls it too. The items are the caller's, so `reorder`
+//! returns the move for the model to apply (`Reorder.apply`):
 //!
 //! ```zig
-//! _ = list.update(msg);
+//! const cmd = list.update(msg);
 //! if (list.reorder(msg)) |move| move.apply([]const u8, &items);
+//! return cmd;
 //! ```
 
 const std = @import("std");
@@ -59,6 +61,8 @@ drop_prefix: []const u8 = "» ",
 /// The drag under way, and the row it would drop on.
 drag: tui.Drag = .{},
 drop: ?usize = null,
+/// The way a dragged row held where it is scrolls the list: up (-1), down (1), or not (0).
+edge: isize = 0,
 /// The row under the pointer.
 hover: tui.Hover = .{},
 styles: Styles = .{},
@@ -89,11 +93,26 @@ pub fn useTheme(list: *List, theme: tui.Theme) void {
 /// The first and one-past-the-last index of the items on screen.
 pub const Window = struct { start: usize, end: usize };
 
-/// Moves on navigation keys and records the terminal width. Never quits.
+/// Between the rows that scroll by while a dragged one is held at an edge.
+const drag_scroll: std.Io.Duration = .fromMilliseconds(100);
+
+/// Moves on navigation keys and records the terminal width. Never quits: its command is the
+/// timer that scrolls while a dragged row is held at an edge.
 pub fn update(list: *List, msg: tui.Msg) tui.Cmd {
     switch (msg) {
         .key => |key| _ = list.handleKey(key),
-        .mouse => |mouse| _ = list.handleMouse(mouse),
+        .mouse => |mouse| {
+            _ = list.handleMouse(mouse);
+            // `reorder` has yet to see where this movement leads.
+            if (list.drag.held != null and mouse.action == .motion) {
+                return .after(list.zone, drag_scroll);
+            }
+        },
+        .tick => |id| if (id == list.zone and list.drag.dragging() and list.edge != 0) {
+            const before = list.offset;
+            list.scrollDrag(list.edge);
+            if (list.offset != before) return .after(list.zone, drag_scroll);
+        },
         .resize => |size| list.width = size.width,
         else => {},
     }
@@ -186,11 +205,11 @@ pub fn reorder(list: *List, msg: tui.Msg) ?Reorder {
             const to = if (over < list.items.len) over else list.drop orelse from;
             if (event.phase != .drop) {
                 list.drop = to;
-                // shortcut: a row a movement, so holding still scrolls nothing; a tick would,
-                // once `reorder` can return a command.
                 const shown = list.window();
-                if (event.dy < 0 and to == shown.start) list.scrollDrag(-1);
-                if (event.dy > 0 and to + 1 == shown.end) list.scrollDrag(1);
+                const up = event.dy < 0 and to == shown.start;
+                const down = event.dy > 0 and to + 1 == shown.end;
+                list.edge = if (up) -1 else if (down) 1 else 0;
+                if (list.edge != 0) list.scrollDrag(list.edge);
                 return null;
             }
             list.drop = null;
@@ -543,11 +562,11 @@ test "a drag to the first or last row shown scrolls, and drops on the row under 
         pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
             for (&m.names, m.order) |*name, i| name.* = labels[i];
             m.list.setItems(&m.names); // on every message, as a model may
-            _ = m.list.update(msg);
+            const cmd = m.list.update(msg);
             m.move = m.list.reorder(msg);
             if (m.move) |move| move.apply([]const u8, &m.names);
             if (m.move) |move| move.apply(u8, &m.order);
-            return .none;
+            return cmd;
         }
 
         pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -587,6 +606,26 @@ test "a drag to the first or last row shown scrolls, and drops on the row under 
     try testing.expectEqual(2, list.offset);
     try d.mouse(2, 0, .left, .release);
 
+    // Held at an edge, it scrolls on, to the end and no further; moved off it, it stops.
+    try d.mouse(2, 2, .left, .press);
+    try d.mouse(2, 4, .left, .motion);
+    const start = list.offset;
+    try d.advance(.fromMilliseconds(350));
+    try testing.expectEqual(start + 3, list.offset);
+    try testing.expectEqual(start + 3 + 4, list.drop.?);
+    try d.mouse(2, 3, .left, .motion);
+    try d.advance(.fromSeconds(1));
+    try testing.expectEqual(start + 3, list.offset);
+    try d.mouse(2, 4, .left, .motion);
+    try d.advance(.fromSeconds(20));
+    try testing.expectEqual(95, list.offset);
+    try testing.expectEqual(null, d.program.nextDeadline());
+    try d.mouse(2, 0, .left, .motion);
+    try d.advance(.fromSeconds(20));
+    try testing.expectEqual(0, list.offset);
+    try d.press("esc");
+    try d.mouse(2, 0, .left, .release);
+
     // Wherever a drag goes, it drops on the row it is released over; a click moves nothing.
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
@@ -596,6 +635,7 @@ test "a drag to the first or last row shown scrolls, and drops on the row under 
         for (0..random.uintLessThan(usize, 12)) |_| {
             const x = random.uintLessThan(u16, 2);
             try d.mouse(x, random.uintLessThan(u16, 5), .left, .motion);
+            try d.advance(.fromMilliseconds(random.uintLessThan(u16, 400)));
         }
         const y = random.uintLessThan(u16, 5);
         if (list.drag.dragging()) try testing.expect(list.drop.? < 100);
