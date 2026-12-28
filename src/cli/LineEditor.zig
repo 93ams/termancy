@@ -22,7 +22,7 @@
 //! terminal, the rows around the cursor show until it is submitted.
 //!
 //! With `vi` set, vi's keys: the line starts in insert mode, where readline's keys work;
-//! esc goes to normal mode, which moves with h l w b e 0 $ and f t F T (a character),
+//! esc goes to normal mode, which moves with h l w b e W B E 0 $ and f t F T (a character),
 //! edits with x D C p P, d and c before a motion (dw, cw, d$, df,, ...) or doubled (dd,
 //! cc), goes back to insert with i a I A, undoes with u, repeats the last change with `.`,
 //! and walks the history with k and j. The cursor is a bar in insert mode and a block in
@@ -389,12 +389,14 @@ fn normalKey(e: *LineEditor, c: u8) Allocator.Error!void {
         'l' => try e.motion(e.following(e.cursor), false),
         '0' => try e.motion(0, false),
         '$' => try e.motion(items.len, false),
-        'w' => if (v.operator == 'c' and e.cursor < items.len and items[e.cursor] != ' ') {
-            // `cw` changes to the end of the word, as `ce`.
-            try e.motion(e.wordLast(), true);
-        } else try e.motion(e.nextWordStart(), false),
-        'b' => try e.motion(e.wordStart(), false),
-        'e' => try e.motion(e.wordLast(), true),
+        // `cw` changes to the end of the word the cursor is in; `ce` at its end, of the next.
+        'w', 'W' => if (v.operator == 'c' and e.cursor < items.len and
+            Class.of(items[e.cursor], true) != .blank)
+            try e.motion(e.runLast(e.cursor, c == 'W'), true)
+        else
+            try e.motion(e.nextWordStart(c == 'W'), false),
+        'b', 'B' => try e.motion(e.viWordStart(c == 'B'), false),
+        'e', 'E' => try e.motion(e.wordLast(c == 'E'), true),
         'f', 't', 'F', 'T' => v.find = c,
         'd', 'c' => if (v.operator == c) {
             v.operator = null;
@@ -478,28 +480,58 @@ fn findChar(e: *const LineEditor, command: u8, c: u8) ?usize {
     }
 }
 
-// shortcut: vi's words are runs of anything but spaces (its WORDs), not its words, which
-// also end at punctuation; split by character class if users miss it.
+/// What a character is to vi's words: they are runs of `word` or of `other`; with `big`, its
+/// WORDs, of anything but blanks. A character outside ASCII is a letter.
+const Class = enum {
+    blank,
+    word,
+    other,
+
+    fn of(c: u8, big: bool) Class {
+        if (std.ascii.isWhitespace(c)) return .blank;
+        const word = big or c == '_' or c > 0x7f or std.ascii.isAlphanumeric(c);
+        return if (word) .word else .other;
+    }
+};
 
 /// The start of the next word after the cursor.
-fn nextWordStart(e: *const LineEditor) usize {
+fn nextWordStart(e: *const LineEditor, big: bool) usize {
     const items = e.line.items;
     var i = e.cursor;
-    while (i < items.len and items[i] != ' ') i += 1;
-    while (i < items.len and items[i] == ' ') i += 1;
+    if (i == items.len) return i;
+    const class: Class = .of(items[i], big);
+    while (i < items.len and Class.of(items[i], big) == class) i += 1;
+    while (i < items.len and Class.of(items[i], big) == .blank) i += 1;
+    return i;
+}
+
+/// The start of the word before the cursor, or of the one it is in.
+fn viWordStart(e: *const LineEditor, big: bool) usize {
+    const items = e.line.items;
+    var i = e.cursor;
+    while (i > 0 and Class.of(items[i - 1], big) == .blank) i -= 1;
+    if (i == 0) return 0;
+    const class: Class = .of(items[i - 1], big);
+    while (i > 0 and Class.of(items[i - 1], big) == class) i -= 1;
     return i;
 }
 
 /// The last character of the word the cursor is in, or of the next one when it is at the
 /// end of a word already.
-fn wordLast(e: *const LineEditor) usize {
+fn wordLast(e: *const LineEditor, big: bool) usize {
     const items = e.line.items;
     var i = e.following(e.cursor);
-    while (i < items.len and items[i] == ' ') i += 1;
-    while (i < items.len and e.following(i) < items.len and items[e.following(i)] != ' ') {
-        i = e.following(i);
-    }
-    return @min(i, e.previous(items.len));
+    while (i < items.len and Class.of(items[i], big) == .blank) i += 1;
+    return if (i < items.len) e.runLast(i, big) else e.previous(i);
+}
+
+/// The last character of the run of its class that the one at `at` is in.
+fn runLast(e: *const LineEditor, at: usize, big: bool) usize {
+    const items = e.line.items;
+    const class: Class = .of(items[at], big);
+    var i = at;
+    while (i < items.len and Class.of(items[i], big) == class) i += 1;
+    return e.previous(i);
 }
 
 fn takesHint(k: Key) bool {
@@ -1113,6 +1145,49 @@ test "vi: normal mode moves and edits, insert mode types, . repeats the last cha
     try viKeys(&e, "$Tld0");
     try testing.expectEqualStrings("der", e.line.items);
     try testing.expectEqual(.submitted, try e.key(.{ .code = .enter }));
+}
+
+test "vi: w, b, and e stop at punctuation, W, B, and E only at blanks" {
+    const line = "foo.bar_1 (x)  été-9!";
+    const moves = [_]struct { u8, usize, []const usize }{
+        .{ 'w', 0, &.{ 3, 4, 10, 11, 12, 15, 20, 21, 22 } },
+        .{ 'W', 0, &.{ 10, 15, 22 } },
+        .{ 'e', 0, &.{ 2, 3, 8, 10, 11, 12, 18, 20, 21, 22 } },
+        .{ 'E', 0, &.{ 8, 12, 22 } },
+        .{ 'b', 22, &.{ 21, 20, 15, 12, 11, 10, 4, 3, 0 } },
+        .{ 'B', 22, &.{ 15, 10, 0 } },
+    };
+    for (moves) |m| {
+        var e: LineEditor = .{ .gpa = testing.allocator, .vi = .{} };
+        defer e.deinit();
+        try e.line.appendSlice(testing.allocator, line);
+        try viKeys(&e, "\x1b");
+        e.cursor = m[1];
+        for (m[2]) |at| {
+            try viKeys(&e, &.{m[0]});
+            try testing.expectEqual(at, e.cursor);
+        }
+    }
+    const edits = [_][2][]const u8{
+        .{ "cwX", "X.bar_1 (x)  été-9!" },
+        .{ "cWX", "X (x)  été-9!" },
+        .{ "dw", ".bar_1 (x)  été-9!" },
+        .{ "dW", "(x)  été-9!" },
+        .{ "de", ".bar_1 (x)  été-9!" },
+        .{ "dE", " (x)  été-9!" },
+        .{ "wcw-", "foo-bar_1 (x)  été-9!" }, // a word of one character, not the next one too
+        .{ "$db", "foo.bar_1 (x)  été-!" },
+        .{ "$dB", "foo.bar_1 (x)  !" },
+        .{ "WcwX\x1bw.", "foo.bar_1 XxX  été-9!" }, // `.` repeats it
+    };
+    for (edits) |edit_| {
+        var e: LineEditor = .{ .gpa = testing.allocator, .vi = .{} };
+        defer e.deinit();
+        try e.line.appendSlice(testing.allocator, line);
+        try viKeys(&e, "\x1b0");
+        try viKeys(&e, edit_[0]);
+        try testing.expectEqualStrings(edit_[1], e.line.items);
+    }
 }
 
 test "vi: the cursor is a bar to insert and a block in normal mode" {
