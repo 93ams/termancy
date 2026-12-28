@@ -2934,6 +2934,8 @@ test "a full-screen program's first frame waits for the background, shortly" {
         reply: []const u8,
         calls: usize = 0,
         drawn_at_start: bool = false,
+        /// When it was first asked to wait, and until when, at the latest.
+        began: ?Io.Timestamp = null,
         waited: Io.Duration = .zero,
         pub fn next(s: *@This(), timeout: Io.Timeout) Io.Cancelable!union(enum) {
             data: []const u8,
@@ -2953,9 +2955,9 @@ test "a full-screen program's first frame waits for the background, shortly" {
                 if (asked and s.reply.len > 0) return .{ .data = s.reply };
             }
             if (drawn) return .closed;
-            const left = now.durationTo(timeout.deadline.raw);
-            s.waited = .fromNanoseconds(s.waited.nanoseconds + left.nanoseconds);
-            try testing.io.sleep(left, .awake);
+            if (s.began == null) s.began = now;
+            s.waited = s.began.?.durationTo(timeout.deadline.raw);
+            try testing.io.sleep(now.durationTo(timeout.deadline.raw), .awake);
             return .timeout;
         }
     };

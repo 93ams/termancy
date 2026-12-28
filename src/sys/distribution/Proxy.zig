@@ -1135,9 +1135,10 @@ test "a refused or broken tunnel is an error, and nothing is sent another way" {
 
 test "a proxy that is not there is an error" {
     const any: net.IpAddress = .{ .ip4 = .loopback(0) };
-    var gone = try any.listen(testing.io, .{});
-    const port = gone.socket.address.getPort();
-    gone.deinit(testing.io);
+    // Held, or another program could get the port meanwhile.
+    const gone = try any.bind(testing.io, .{ .mode = .stream });
+    defer gone.close(testing.io);
+    const port = gone.address.getPort();
     var buffer: [64]u8 = undefined;
     var c: TestClient = undefined;
     try c.start(&.{.{ "ALL_PROXY", try std.fmt.bufPrint(&buffer, "127.0.0.1:{d}", .{port}) }});

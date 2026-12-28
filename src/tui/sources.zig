@@ -487,7 +487,7 @@ test "canceling a process that closed its output while it runs kills it" {
 
 test "a socket's lines until the other end closes it" {
     const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(testing.io, .{ .reuse_address = true });
+    var listener = try address.listen(testing.io, .{});
     defer listener.deinit(testing.io);
     const Serve = struct {
         fn run(server: *Io.net.Server) !void {
@@ -536,7 +536,7 @@ test "canceling a process whose output is closed, while its errors stay open, ki
 
 test "canceling a socket stream blocked on a quiet connection" {
     const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(testing.io, .{ .reuse_address = true });
+    var listener = try address.listen(testing.io, .{});
     defer listener.deinit(testing.io);
     const to = try Io.net.IpAddress.parse("127.0.0.1", listener.socket.address.getPort());
     const stream = try to.connect(testing.io, .{ .mode = .stream });

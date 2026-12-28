@@ -983,6 +983,8 @@ test "the page and the socket want the token and this server's origin" {
     for (cases, 1..) |case, n| {
         var client: Client = undefined;
         const status = try client.open(io, address, case.target, case.origin);
+        // To its end: who hangs up before it was given no answer, says the audit.
+        _ = try client.reader.interface.discardRemaining();
         client.close();
         while (Told.count.load(.acquire) < n) try io.sleep(.fromMilliseconds(1), .awake);
         try testing.expectEqual(case.status, Told.statuses[n - 1].load(.monotonic));

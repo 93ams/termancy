@@ -96,7 +96,7 @@ const Fixture = struct {
 
     fn start(f: *Fixture) !void {
         const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
-        f.listener = try address.listen(testing.io, .{ .reuse_address = true });
+        f.listener = try address.listen(testing.io, .{});
         f.future = try testing.io.concurrent(serve, .{f});
     }
 
@@ -404,11 +404,11 @@ test "local forwarding (ssh -L): off by default, through when allowed" {
     try f.start();
     defer f.stop();
     const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
-    var target = try loopback.listen(testing.io, .{ .reuse_address = true });
+    var target = try loopback.listen(testing.io, .{});
     defer target.deinit(testing.io);
     var echoing = try testing.io.concurrent(echo, .{&target});
     defer echoing.cancel(testing.io);
-    var local = try loopback.listen(testing.io, .{ .reuse_address = true });
+    var local = try loopback.listen(testing.io, .{});
     defer local.deinit(testing.io);
     const target_port = target.socket.address.getPort();
     const local_address = try Io.net.IpAddress.parse("127.0.0.1", local.socket.address.getPort());
@@ -578,10 +578,10 @@ test "a SOCKS proxy (ssh -D): by address and by name, versions 5 and 4a, data se
     }
 
     // A port nothing listens on: said to the program and to who started the proxy.
-    var gone = try Proxy.any_port.listen(testing.io, .{});
-    const gone_port = gone.socket.address.getPort();
+    const gone = try Proxy.any_port.bind(testing.io, .{ .mode = .stream });
+    defer gone.close(testing.io);
+    const gone_port = gone.address.getPort();
     std.mem.writeInt(u16, &port, gone_port, .big);
-    gone.deinit(testing.io);
     const failed = try p.ask("\x05\x01\x00\x05\x01\x00\x03\x09localhost" ++ port, "\x05\x00" ++
         "\x05\x01\x00\x01" ++ none);
     failed.close(testing.io);
@@ -859,7 +859,7 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     try f.start();
     defer f.stop();
     const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
-    var target = try loopback.listen(testing.io, .{ .reuse_address = true });
+    var target = try loopback.listen(testing.io, .{});
     defer target.deinit(testing.io);
     const target_port = target.socket.address.getPort();
     {
@@ -889,9 +889,10 @@ test "remote forwarding (ssh -R): refused, on a port the server chooses, and can
     echoing.await(testing.io);
 
     // Nothing listens where this one goes: its connections end, and the rest goes on.
-    var gone = try loopback.listen(testing.io, .{});
-    const gone_port = gone.socket.address.getPort();
-    gone.deinit(testing.io);
+    // The port is held all the same, or another program could get it meanwhile.
+    const gone = try loopback.bind(testing.io, .{ .mode = .stream });
+    defer gone.close(testing.io);
+    const gone_port = gone.address.getPort();
     const nowhere = try client.forwardRemote("localhost", 0, "127.0.0.1", gone_port);
     try testing.expect(nowhere.port != forwarded.port);
     try expectClosed(nowhere.port);
