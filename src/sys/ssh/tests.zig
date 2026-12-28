@@ -2903,7 +2903,11 @@ test "one address cannot take every place before the login" {
     defer f.stop();
     // Those that are in do not count.
     var in: [3]*Client = undefined;
-    for (&in) |*client| client.* = try f.connect(.{ .user = "gus", .verify_host_key = trust });
+    for (&in) |*client| {
+        client.* = try f.connect(.{ .user = "gus", .verify_host_key = trust });
+        // The client hears that it is in before its place is free; a session comes after.
+        (try client.*.session()).close();
+    }
     defer for (in) |client| client.close();
     const address = try Io.net.IpAddress.parse("127.0.0.1", f.port());
     var waiting: [2]Io.net.Stream = undefined;

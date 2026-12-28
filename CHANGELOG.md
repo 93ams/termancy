@@ -20,7 +20,8 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   `--fields` and `--sort`, "did you mean", aliases, plugins, a shell (`repl`), completion for
   bash, zsh, fish, PowerShell, and Nushell, man pages, translation, and crash reports. Flows ask
   several questions, undo, and resume; `cli.mcp` serves commands to AI models as tools;
-  `cli.auth` mounts a login; `cli.install` puts a program on the user's PATH.
+  `cli.auth` mounts a login; `cli.install` puts a program on the user's PATH. `cli.testing` runs a
+  command in memory, a document's examples, or the built program in a real terminal.
 - **`cfg`:** layered configuration (defaults, files, profiles, environment, flags) decoded into
   structs, from TOML, YAML, JSON, ZON, dotenv, INI, KDL, HCL, CSV, and property lists. It says
   where a value came from and which line is wrong, edits files in place and keeps their
@@ -38,7 +39,7 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   `termancy tui add`: forms, tables, trees, an editor, a chat, charts, and more.
 - **`sys`:** directories, files replaced whole with their links and permissions kept, ports
   that no other program has, processes stopped with what they started, retries, caches,
-  rotating logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and
+  directories watched with all below them, rotating logs, OpenTelemetry (traces, metrics, and logs), user services and schedules, and
   proxies; a client for web APIs (retries, paging, caching, server-sent events, uploads that
   are not held in memory); a gRPC client, plain or over TLS (with a client certificate if
   asked), with HTTP/2 and protobuf; an MCP server over HTTP, with a rate limit, an audit hook, and
