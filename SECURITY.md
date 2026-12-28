@@ -33,6 +33,8 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   repository only composes them, as the protocols specify: SSH's packet protection
   (`chacha20-poly1305@openssh.com`, AES-GCM), key exchange, and key files, and TLS 1.3's server side: its handshake and records. RSA
   signatures, for SSH and TLS, are padded here and computed with std's constant-time arithmetic.
+- **No real security key has been tried.** SSH logins with `sk-` keys are tested against OpenSSH's
+  client, agent, and server, with signatures from a simulated key.
 - **`serve` runs a command for whoever connects.** Over SSH, only keys in
   `--authorized-keys` get in; with `--web`, only holders of the printed token. `--anyone`
   turns both off: it is for demos on trusted networks. With `--web --anyone` off the
@@ -45,7 +47,7 @@ Most of termancy is local tooling, but some of it faces the network or untrusted
   not trust write to otherwise.
 - **Who connects can be recorded.** `serve -v` logs who logged in, failed to, or was turned away,
   and `sys.ssh.Server` and `sys.web.Server` tell the `audit` in their `Config`. Neither hears of
-  passwords, tokens, or queries.
+  passwords, answers, tokens, or queries.
 - **`--web` is plain HTTP unless you give it a certificate.** It listens on loopback by
   default; anywhere else, give it `--tls-cert` and `--tls-key`, or put it behind a reverse
   proxy that adds TLS. The token is in the link either way.

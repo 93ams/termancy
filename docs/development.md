@@ -208,6 +208,11 @@ These credentials take no room on the key (they are not discoverable), and nothi
    blinks: "the security key was unplugged, or stopped answering".
 8. The same steps with each kind of key at hand, one with a fingerprint reader and one that
    speaks only PIN protocol one (CTAP 2.0) most of all.
+9. For SSH: `ssh-keygen -t ed25519-sk -f ./sk -N ""` (or `ecdsa-sk`), then
+   `t serve -l 127.0.0.1:2222 -k sk.pub -- echo in` in one terminal, and
+   `t ssh run --accept-new --known-hosts ./kn -i sk -p 2222 127.0.0.1 -- x` in another: after a
+   touch, "in". The same with `ssh -i sk -p 2222 127.0.0.1`, and with a key made with
+   `-O verify-required`, which asks for the PIN.
 
 A signature is not checked by these commands; `sys.webauthn.verify` does it in a program. On
 macOS, say too which version it is and whether it asked for a permission.
