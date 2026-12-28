@@ -162,6 +162,7 @@ pub fn Driver(comptime Model: type) type {
         /// to, then syncs the screen.
         fn lend(d: *Self) Error!void {
             try d.program.pasteFromSystem(d.io);
+            d.program.copyToSystem(d.io);
             if ((@hasDecl(Model, "work") or @hasDecl(Model, "stream")) and Program.App != void) {
                 while (d.program.takeWork()) |taken| {
                     var job = taken;
@@ -1920,6 +1921,41 @@ test "Cmd.paste: without a system reader, a late answer counts until the wait en
     try d.feed("\x1b]52;c;eW8=\x07" ++ device_attributes);
     try d.expectFrame("[hi]");
     try testing.expectEqual(1, d.model().reports);
+}
+
+test "what is copied goes to Options.write_clipboard too" {
+    const Copier = struct {
+        text: []const u8,
+        pub fn update(m: *@This(), msg: Msg) Cmd {
+            if (msg != .key) return .none;
+            if (msg.key.matches("e")) m.text = "";
+            if (msg.key.matches("q")) return .batch(&.{ .clipboard, .quit });
+            return .clipboard;
+        }
+        pub fn view(_: *const @This(), _: *Io.Writer) Io.Writer.Error!void {}
+        pub fn clipboard(m: *const @This(), w: *Io.Writer) Io.Writer.Error!void {
+            try w.writeAll(m.text);
+        }
+
+        var copies: usize = 0;
+        fn toSystem(_: Io, text: []const u8) bool {
+            if (std.mem.eql(u8, text, "copied")) copies += 1;
+            return true;
+        }
+    };
+    Copier.copies = 0;
+    var d: Driver(Copier) = try .init(testing.allocator, .{ .text = "copied" }, .{
+        .program = .{ .write_clipboard = Copier.toSystem },
+    });
+    defer d.deinit();
+    try d.press("c");
+    try testing.expectEqual(1, Copier.copies);
+    try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b]52;c;Y29waWVk") != null);
+    try d.press("e"); // nothing to copy
+    d.model().text = "copied";
+    try d.press("q");
+    try testing.expect(d.done());
+    try testing.expectEqual(2, Copier.copies);
 }
 
 test "monkey: a model survives random events, and a broken invariant is found" {

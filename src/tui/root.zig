@@ -20,7 +20,7 @@
 //! | `History(T)` | undo and redo for a model, by snapshots or commands, grouped and joined |
 //! | `Stack(Screens)` | several screens: push one over another, hear how it ended |
 //! | `state` | what users adjust (split sizes, sort, tab, ...), saved as ZON and read back |
-//! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket |
+//! | `sources` | `Cmd.stream` sources: a child process's lines, a followed file, a socket's lines or frames |
 //! | `testing` | `Driver(Model)`: a program over memory with a virtual clock and screen |
 //! | `zone` | clickable regions: mark parts of a view, ask which one a mouse event hit |
 //! | `term`, and its `Terminal`, `Style`, `Color`, `layout`, `width`, `input`, ... | see `term` |
@@ -142,6 +142,7 @@ pub const state = @import("state.zig");
 pub const History = @import("History.zig").History;
 pub const clipboard = @import("clipboard.zig");
 pub const ReadClipboard = program.ReadClipboard;
+pub const WriteClipboard = program.WriteClipboard;
 pub const FrameStats = program.FrameStats;
 const forward = @import("forward.zig");
 pub const Forward = forward.Forward;

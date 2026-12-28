@@ -50,7 +50,9 @@ pub const RunOptions = struct {
     /// `&tui.messages.all`. The plain lines take them too.
     languages: []const Messages.Language = &.{},
     /// Read the clipboard with the system's tools (`tui.clipboard.read`) for `Cmd.paste`
-    /// when the terminal does not answer, unless `program.read_clipboard` is set.
+    /// when the terminal does not answer, unless `program.read_clipboard` is set; and copy
+    /// with them too (`tui.clipboard.writerFor` `environ`), unless `program.write_clipboard`
+    /// is.
     system_clipboard: bool = true,
 };
 
@@ -95,6 +97,9 @@ pub fn run(gpa: Allocator, io: Io, model: anytype, options: RunOptions) !u8 {
     program_options.capability = terminal.capabilityIn(options.environ);
     if (options.system_clipboard and program_options.read_clipboard == null) {
         program_options.read_clipboard = clipboard.read;
+    }
+    if (options.system_clipboard and program_options.write_clipboard == null) {
+        program_options.write_clipboard = clipboard.writerFor(options.environ);
     }
     var program: program_zig.Program(Model) = .init(gpa, model, terminal.writer(), program_options);
     defer program.deinit();

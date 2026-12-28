@@ -7,7 +7,7 @@
 //! A left drag selects the cells from the press to the pointer, in reading order, or the
 //! rectangle between them with alt held; a double click selects a word and a triple click a
 //! line (dragging on extends by the same unit). The selection is drawn in reverse video
-//! over the frame and copied, through OSC 52, on release (`copy_on_release`) or on
+//! over the frame and copied, as `Cmd.clipboard` copies, on release (`copy_on_release`) or on
 //! `copy_key`. Escape, a click, a resize, or a change to the text in it clears it.
 //!
 //! A line that was broken to fit the screen is copied as one line (`term.wrap_mark`).

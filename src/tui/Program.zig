@@ -342,8 +342,9 @@ pub const Cmd = struct {
         return one(.{ .cancel_timer = .one(id) });
     }
 
-    /// Copies the text `Model.clipboard(model, writer)` writes to the system clipboard,
-    /// through the terminal (OSC 52; many terminals ask first or refuse).
+    /// Copies the text `Model.clipboard(model, writer)` writes to the system clipboard:
+    /// through the terminal (OSC 52; many terminals ask first or refuse), and with
+    /// `Options.write_clipboard` (the system's tools, `tui.clipboard.write`).
     pub const clipboard: Cmd = one(.clipboard);
     /// Rings the bell.
     pub const bell: Cmd = one(.bell);
@@ -447,11 +448,20 @@ pub const Options = struct {
     /// `tui.clipboard.read` (which `tui.run` sets), or a function of the program's own.
     /// Null reads only through the terminal.
     read_clipboard: ?ReadClipboard = null,
+    /// Also copies what `Cmd.clipboard` and a selection copy, as a terminal that ignores the
+    /// request to (OSC 52) does not say so: `tui.clipboard.write` (which `tui.run` sets on
+    /// the user's own machine), or a function of the program's own. Null copies only
+    /// through the terminal, as `runSession` always does.
+    write_clipboard: ?WriteClipboard = null,
 };
 
 /// Reads the system clipboard (`Options.read_clipboard`): its text, owned by the caller,
 /// or null when there is none to read.
 pub const ReadClipboard = *const fn (io: Io, gpa: Allocator) ?[]u8;
+
+/// Puts `text` on the system clipboard (`Options.write_clipboard`); whether it could.
+/// Called in the background, and canceled when something else is copied.
+pub const WriteClipboard = *const fn (io: Io, text: []const u8) bool;
 
 /// What `Model.frameDrawn` is told of a frame drawn, for devtools. Measured only for a model
 /// that declares `frameDrawn`; telling it changes nothing on screen until the next frame.
@@ -667,6 +677,8 @@ pub fn Program(comptime Model: type) type {
         paste_deadline: ?Io.Timestamp = null,
         paste_replies: u8 = 0,
         paste_system: bool = false,
+        /// Copied, and still to be given to `Options.write_clipboard`; owned.
+        copy_system: ?[]u8 = null,
         /// Until when the first frame waits for the terminal's background (`awaitTheme`).
         theme_deadline: ?Io.Timestamp = null,
         /// The clock `Model.frameDrawn` is timed with: `run`'s and `runSession`'s `Io`.
@@ -746,6 +758,7 @@ pub fn Program(comptime Model: type) type {
             p.above.deinit(p.gpa);
             p.title_shown.deinit(p.gpa);
             p.selection.deinit(p.gpa);
+            if (p.copy_system) |text| p.gpa.free(text);
             for (p.inbox.items) |posted| p.drop(posted.msg);
             p.inbox.deinit(p.gpa);
             p.* = undefined;
@@ -1286,6 +1299,39 @@ pub fn Program(comptime Model: type) type {
             try p.send(.{ .paste = text });
         }
 
+        /// Asks the terminal to copy `text`, and keeps it for `Options.write_clipboard`.
+        fn copyOut(p: *Self, w: *Io.Writer, text: []const u8) Error!void {
+            try ansi.copyToClipboard(w, text);
+            if (p.options.write_clipboard == null or text.len == 0) return;
+            const kept = try p.gpa.dupe(u8, text);
+            if (p.copy_system) |old| p.gpa.free(old);
+            p.copy_system = kept;
+        }
+
+        /// Gives what was copied last to `Options.write_clipboard`, and waits for it: for
+        /// whoever has an `Io`, as `testing.Driver` does; `run` does so in the background.
+        pub fn copyToSystem(p: *Self, io: Io) void {
+            const text = p.copy_system orelse return;
+            p.copy_system = null;
+            copyAndFree(io, p.gpa, p.options.write_clipboard.?, text);
+        }
+
+        fn copyAndFree(io: Io, gpa: Allocator, write: WriteClipboard, text: []u8) void {
+            defer gpa.free(text);
+            _ = write(io, text);
+        }
+
+        /// `copyToSystem` in the background: `copying`, whose text is no longer wanted, is
+        /// canceled first.
+        fn startCopy(p: *Self, io: Io, copying: *?Io.Future(void)) void {
+            const text = p.copy_system orelse return;
+            if (copying.*) |*earlier| earlier.cancel(io);
+            const write = p.options.write_clipboard.?;
+            copying.* = io.concurrent(copyAndFree, .{ io, p.gpa, write, text }) catch
+                return p.copyToSystem(io);
+            p.copy_system = null;
+        }
+
         fn addTimer(p: *Self, deadline: Io.Timestamp, tick: Cmd.Tick) Allocator.Error!void {
             if (tick.latest) p.cancelTimers(.one(tick.id));
             const timer: Timer = .{ .deadline = deadline, .id = tick.id, .seq = p.timer_seq };
@@ -1504,7 +1550,7 @@ pub fn Program(comptime Model: type) type {
                     var text: Io.Writer.Allocating = .init(p.gpa);
                     defer text.deinit();
                     p.model.clipboard(&text.writer) catch {};
-                    try ansi.copyToClipboard(w, text.written());
+                    try p.copyOut(w, text.written());
                 }
             }
             if (p.selection_copy) {
@@ -1512,7 +1558,7 @@ pub fn Program(comptime Model: type) type {
                 var text: Io.Writer.Allocating = .init(p.gpa);
                 defer text.deinit();
                 try p.selection.write(&p.cells, &text.writer);
-                try ansi.copyToClipboard(w, text.written());
+                try p.copyOut(w, text.written());
             }
             if (p.notify_pending) {
                 p.notify_pending = false;
@@ -1763,6 +1809,12 @@ pub fn Program(comptime Model: type) type {
             var signal_armed = false;
             var jobs: Jobs = .{ .gpa = p.gpa, .io = io };
             defer jobs.cancelAll(p);
+            var copying: ?Io.Future(void) = null;
+            // What was copied just before the program quit is copied all the same.
+            defer {
+                p.startCopy(io, &copying);
+                if (copying) |*last| last.await(io);
+            }
             while (!p.done()) {
                 // `Cmd.altScreen` and `Cmd.mouse` change them; an error or a panic restores
                 // what was last recorded.
@@ -1770,6 +1822,7 @@ pub fn Program(comptime Model: type) type {
                 try jobs.start(p);
                 try jobs.collect();
                 try p.pasteFromSystem(io);
+                p.startCopy(io, &copying);
                 if (p.done()) break;
                 if (p.pending != null) {
                     if (armed or signal_armed) {

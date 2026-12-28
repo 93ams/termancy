@@ -40,7 +40,8 @@ const gpa = std.testing.allocator;
 pub const Options = struct {
     /// The program's environment, as name/value pairs. Added where missing: `TERM`
     /// (`xterm-256color`), and this process's `PATH`, and `SystemRoot`, which Windows needs.
-    /// So it sees neither `HOME` nor `CI`.
+    /// So it sees neither `HOME` nor `CI`. `TERMANCY_NO_SYSTEM_CLIPBOARD` is set, so that
+    /// what a `tui` program copies stays off the clipboard of whoever runs the tests.
     env: []const [2][]const u8 = &.{},
     /// Its working directory, such as a `std.testing.tmpDir`'s; null for this process's.
     cwd: ?Io.Dir = null,
@@ -79,6 +80,7 @@ pub fn start(argv: []const []const u8, options: Options) !*Terminal {
 
     var environ: std.process.Environ.Map = .init(arena);
     try environ.put("TERM", "xterm-256color");
+    try environ.put("TERMANCY_NO_SYSTEM_CLIPBOARD", "1");
     for ([_][]const u8{ "PATH", "SystemRoot" }) |name| {
         if (std.testing.environ.getAlloc(arena, name)) |value| {
             try environ.put(name, value);

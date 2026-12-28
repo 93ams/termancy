@@ -629,6 +629,15 @@ const PtyCase = struct {
     hides: []const u8 = "",
 };
 
+/// `md` with a clipboard tool of the test's own first on `PATH`, a slow one; prints what it was
+/// given. Never the user's clipboard: it succeeds, so none after it is tried.
+const md_copy =
+    "(d=$(mktemp -d); for t in wl-copy pbcopy; do " ++
+    "printf '#!/bin/sh\\nsleep 0.3; cat > \"%s/copied\"\\n' \"$d\" > \"$d/$t\"; " ++
+    "chmod +x \"$d/$t\"; done; echo '# Hi' > \"$d/a.md\"; " ++
+    "PATH=\"$d:$PATH\" TERMANCY_NO_SYSTEM_CLIPBOARD= \"$TERMANCY\" md \"$d/a.md\" > /dev/tty; s=$?; " ++
+    "cat \"$d/copied\"; rm -rf \"$d\"; exit $s)";
+
 /// `cfg edit` of a fresh `app.toml` holding `a = 1`, with `reedit.sh` as the editor (a
 /// broken file first, then `a = 2`); prints the file afterwards, and exits as termancy did.
 const cfg_edit =
@@ -714,6 +723,12 @@ const pty_cases = [_]PtyCase{
             "\"$TERMANCY\" ui choose --input-delimiter , --output-delimiter '\\t' --no-limit",
         .keys = "a\\r",
         .stdout = "x\ty\n",
+    },
+    .{
+        .name = "md: what is copied just before quitting reaches the clipboard's tool",
+        .command = md_copy,
+        .keys = "cq",
+        .stdout = "# Hi\n",
     },
     .{ .name = "confirm: y", .command = "\"$TERMANCY\" ui confirm Sure?", .keys = "y" },
     .{ .name = "confirm: n", .command = "\"$TERMANCY\" ui confirm", .keys = "n", .status = 1 },
@@ -1363,6 +1378,7 @@ fn addPtyCase(
     run.color = .manual;
     if (b.graph.environ_map.get("PATH")) |path| run.setEnvironmentVariable("PATH", path);
     run.setEnvironmentVariable("TERM", "xterm-256color");
+    run.setEnvironmentVariable("TERMANCY_NO_SYSTEM_CLIPBOARD", "1");
     for (case.env) |pair| run.setEnvironmentVariable(pair[0], pair[1]);
     run.expectStdOutEqual(case.stdout);
     run.expectStdErrEqual("");

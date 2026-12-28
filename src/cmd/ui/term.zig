@@ -72,6 +72,7 @@ pub fn runOutcome(
     defer terminal.close();
     var with_capability = options;
     with_capability.capability = terminal.capabilityIn(ctx.environ);
+    with_capability.write_clipboard = tui.clipboard.writerFor(ctx.environ);
     var program: tui.Program(Model) = .init(ctx.gpa, model, terminal.writer(), with_capability);
     defer program.deinit();
     return program.run(&terminal);
