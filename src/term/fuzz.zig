@@ -380,6 +380,7 @@ test "fuzz: png, gif, and jpeg" {
         @embedFile("testdata/jpeg_rare/lossless_rst_33x17.jpg"),
         @embedFile("testdata/jpeg_rare/arithmetic_rst_33x17_420.jpg"),
         @embedFile("testdata/jpeg_rare/arithmetic_prog_33x17_420.jpg"),
+        @embedFile("testdata/jpeg_rare/dnl_33x17_444.jpg"),
     };
     try fuzzWith(fuzzImage, &(seeds ++ image_regressions));
 }

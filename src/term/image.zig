@@ -1128,8 +1128,8 @@ pub const readWebp = webp.read;
 /// 8), coded with Huffman's codes or arithmetically; lossless, 2 to 16 bits a sample (the
 /// top 8 kept), with Huffman's; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling
 /// factors; restart intervals; turned as its EXIF orientation says. Not read
-/// (`error.UnsupportedImage`): hierarchical JPEG, lossless that is coded arithmetically or
-/// has subsampled colors, and a height left to a DNL marker.
+/// (`error.UnsupportedImage`): hierarchical JPEG, and lossless that is coded arithmetically or
+/// has subsampled colors.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1330,27 +1330,36 @@ const Jpeg = struct {
         for (j.components[0..j.count]) |c| j.gpa.free(c.coefs);
     }
 
-    fn read(j: *Jpeg) DecodeError!void {
+    const Segment = struct { marker: u8, body: []const u8 };
+
+    /// The next marker segment from `at` on, which it moves past it; null at the end.
+    fn segment(j: *const Jpeg, at: *usize) DecodeError!?Segment {
         const data = j.data;
-        var at: usize = 2;
         while (true) {
-            while (at < data.len and data[at] != 0xff) at += 1;
-            while (at < data.len and data[at] == 0xff) at += 1;
-            if (at >= data.len) break;
-            const marker = data[at];
-            at += 1;
+            while (at.* < data.len and data[at.*] != 0xff) at.* += 1;
+            while (at.* < data.len and data[at.*] == 0xff) at.* += 1;
+            if (at.* >= data.len) return null;
+            const marker = data[at.*];
+            at.* += 1;
             switch (marker) {
-                0xd9 => break,
+                0xd9 => return null,
                 0x01, 0xd0...0xd8 => continue,
                 else => {},
             }
-            if (at + 2 > data.len) return error.InvalidImage;
-            const len = std.mem.readInt(u16, data[at..][0..2], .big);
-            if (len < 2 or at + len > data.len) return error.InvalidImage;
-            const body = data[at + 2 .. at + len];
-            at += len;
-            switch (marker) {
-                0xc0...0xc3, 0xc9, 0xca => try j.frame(body, marker),
+            if (at.* + 2 > data.len) return error.InvalidImage;
+            const len = std.mem.readInt(u16, data[at.*..][0..2], .big);
+            if (len < 2 or at.* + len > data.len) return error.InvalidImage;
+            defer at.* += len;
+            return .{ .marker = marker, .body = data[at.* + 2 .. at.* + len] };
+        }
+    }
+
+    fn read(j: *Jpeg) DecodeError!void {
+        var at: usize = 2;
+        while (try j.segment(&at)) |next| {
+            const body = next.body;
+            switch (next.marker) {
+                0xc0...0xc3, 0xc9, 0xca => try j.frame(body, next.marker, at),
                 0xc5...0xc7, 0xcb, 0xcd...0xcf => return error.UnsupportedImage,
                 0xc4 => try j.huffman(body),
                 0xcc => try j.condition(body),
@@ -1370,7 +1379,22 @@ const Jpeg = struct {
         if (j.scans == 0) return error.InvalidImage;
     }
 
-    fn frame(j: *Jpeg, body: []const u8, marker: u8) DecodeError!void {
+    /// The height a DNL segment gives, right after the first scan (T.81, B.2.5) of the frame
+    /// whose header ends at `start`.
+    fn lines(j: *const Jpeg, start: usize) DecodeError!u16 {
+        var at = start;
+        while (try j.segment(&at)) |header| {
+            if (header.marker != 0xda) continue;
+            at = j.scanEnd(at);
+            const next = try j.segment(&at) orelse break;
+            if (next.marker != 0xdc or next.body.len < 2) break;
+            return std.mem.readInt(u16, next.body[0..2], .big);
+        }
+        return error.InvalidImage;
+    }
+
+    /// `at` is where the segments after the header begin.
+    fn frame(j: *Jpeg, body: []const u8, marker: u8, at: usize) DecodeError!void {
         if (j.count != 0 or body.len < 6) return error.InvalidImage;
         j.precision = body[0];
         j.progressive = marker == 0xc2 or marker == 0xca;
@@ -1380,8 +1404,9 @@ const Jpeg = struct {
             j.precision != 12) return error.UnsupportedImage;
         j.height = std.mem.readInt(u16, body[1..3], .big);
         j.width = std.mem.readInt(u16, body[3..5], .big);
-        if (j.height == 0) return error.UnsupportedImage; // set by a DNL marker
-        if (j.width == 0 or j.width > 1 << 15 or j.height > 1 << 15) return error.InvalidImage;
+        if (j.height == 0) j.height = try j.lines(at);
+        if (j.width == 0 or j.height == 0 or j.width > 1 << 15 or j.height > 1 << 15)
+            return error.InvalidImage;
         const count = body[5];
         if (count == 2 or count > 4) return error.UnsupportedImage;
         if (count == 0 or body.len < 6 + 3 * @as(usize, count)) return error.InvalidImage;
@@ -1568,8 +1593,12 @@ const Jpeg = struct {
                 };
             };
         }
-        // Past the data to the next marker that is not a restart.
-        var at = bits.at;
+        return j.scanEnd(bits.at);
+    }
+
+    /// Past a scan's data, from `start` on, to the next marker that is not a restart.
+    fn scanEnd(j: *const Jpeg, start: usize) usize {
+        var at = start;
         while (at + 1 < j.data.len) : (at += 1) {
             if (j.data[at] != 0xff) continue;
             const next = j.data[at + 1];
@@ -2195,6 +2224,18 @@ test "JPEG: lossless is exact, with every predictor and depth" {
     try expectJpegIn("jpeg_rare", "lossless_16bit_33x17", 33, 17, 0);
 }
 
+test "JPEG: a height left to a DNL marker" {
+    try expectJpegIn("jpeg_rare", "dnl_33x17_444", 33, 17, 50);
+    try expectJpegIn("jpeg_rare", "dnl_lossless_33x17", 33, 17, 0);
+    // Without the marker there is no telling.
+    const gpa = testing.allocator;
+    var data = @embedFile("testdata/jpeg_rare/dnl_33x17_444.jpg").*;
+    const dnl = std.mem.lastIndexOf(u8, &data, "\xff\xdc\x00\x04\x00\x11").?;
+    try testing.expectError(error.InvalidImage, readJpeg(gpa, data[0..dnl]));
+    @memcpy(data[dnl + 4 ..][0..2], "\x00\x00");
+    try testing.expectError(error.InvalidImage, readJpeg(gpa, &data));
+}
+
 test "JPEG: extended is baseline's; hierarchical, 10-bit, and garbage are refused" {
     const gpa = testing.allocator;
     const original = @embedFile("testdata/jpeg/rgb_33x17_444.jpg");
@@ -2225,6 +2266,7 @@ test "JPEG: cut short or corrupted, an error or an image, never a crash" {
         "jpeg/prog_rst_33x17_444",            "jpeg/rst_33x17_420",
         "jpeg_rare/lossless_9x7_4",           "jpeg_rare/lossless_rst_33x17",
         "jpeg_rare/arithmetic_rst_33x17_420", "jpeg_rare/arithmetic_prog_33x17_420",
+        "jpeg_rare/dnl_33x17_444",
     }) |name| {
         const original = @embedFile("testdata/" ++ name ++ ".jpg");
         for (0..original.len) |n| {
