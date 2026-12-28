@@ -371,6 +371,7 @@ pub const Screen = struct {
         if (cluster_width == 2 and s.column + 1 >= w) {
             if (!s.autowrap or w < 2) return;
             // A wide character does not fit in the last column: it wraps whole.
+            s.splitWide(s.row, s.column);
             s.clearCell(s.row, s.column);
             s.grid().wrapped[s.row] = true;
             s.column = 0;
@@ -1452,6 +1453,14 @@ test "grapheme clusters and wide characters" {
     // A wide character that does not fit in the last column wraps whole.
     s.write("\x1b[2;7H中");
     try expectText(&s, "e\u{301} x👨‍👩‍👧❤\u{fe0f}\n\n中");
+}
+
+test "a wide character that wraps at the right half of another leaves no left half" {
+    var s: Screen = try .init(testing.allocator, .{ .width = 4, .height = 2 });
+    defer s.deinit();
+    s.write("ab日\x1b[1;4H本");
+    try testing.expect(s.cell(0, 2).isBlank() and !s.cell(0, 2).wide);
+    try testing.expect(s.cell(1, 0).wide and s.cell(1, 1).tail);
 }
 
 test "cursor movement, tabs, and origin mode" {
