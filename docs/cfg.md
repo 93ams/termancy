@@ -98,7 +98,26 @@ try config.setDefaults(Settings, defaults);
 | `loadText`, `loadReader` | text already in hand, or a reader |
 | `loadFrom` | a `cfg.Config.Source` (a small vtable, so remote stores live in their own modules) |
 | `cfg.http.Remote` | a document at a URL, as a `Source`: `loadFrom(io, remote.source(), &diag)` |
-| `loadAppFile(io, "app", .{ .path, .env }, &diag)` | the `--config` path, the file a variable names, or `config.toml` in the user's configuration directory; a missing file is not an error |
+| `loadAppFile(io, "app", .{ .path, .env }, &diag)` | the `--config` path, the file a variable names, or `config.toml` in the user's configuration directory ([below](#the-apps-own-file)) |
+
+### The app's own file
+
+```zig
+config.useEnv(ctx.environ); // first: the directory is found from it
+var diag: cfg.Diagnostic = .{};
+const file = config.loadAppFile(ctx.io, "app", .{ .path = flags.config }, &diag) catch |err|
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.SyntaxError => ctx.configError("{f}", .{diag}),
+        else => ctx.configError("cannot load the configuration: {t}", .{err}),
+    };
+if (!file.found and flags.config != null)
+    return ctx.configError("{s} does not exist", .{file.path});
+```
+
+A file that does not exist is not an error, the one from `--config` included: ask `found` where it
+should be. `path` is where one would go. Only `error.SyntaxError` fills the diagnostic, here and
+in `loadFile`; name the file yourself for the others.
 
 Finding files:
 
@@ -235,8 +254,8 @@ it.
 
 - `get`, typed getters (`getInt`, `getDuration`, `getStringList`, ...), and `keys`.
 - `decode(T)` into a struct, with coercion from text, range checks, and required fields.
-  Unknown keys are rejected (`.unknown = .reject`) or reported as warnings at their file and
-  line with a "did you mean" (`.unknown = .warn`).
+  Unknown keys are ignored unless you say otherwise: `.unknown = .reject` fails, and `.unknown =
+  .warn` warns, both with their file and line and a "did you mean".
 - `view("db")` hands a component its own section: `getString("host")` reads `db.host`, and
   `decode` decodes just that part.
 - `Duration` (`1h30m`) and `ByteSize` (`10MiB`) work as config fields and as flag types;

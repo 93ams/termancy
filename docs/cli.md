@@ -47,7 +47,8 @@ Either counted words or a typed struct:
 - **Counted:** `.args = .{ .min, .max, .usage }`. `.interspersed = false` stops flag parsing at
   the first one; `.passthrough = true` hands everything after `--` to `ctx.passthrough`
   untouched.
-- **Typed:** `.args = struct { key: []const u8, value: ?[]const u8 = null }` decodes like flags.
+- **Typed:** `.args = SetArgs`, with `const SetArgs = struct { key: []const u8, value: ?[]const u8 =
+  null };`, decodes like flags. Name the struct, as the handler takes the same type.
   The usage line, counts, completion of enums, and docs are derived from the struct;
   `cli.args(Args, Specs, .{ .fields = .{ .key = .{ .name = "k", .prompt = "Key" } } })` adds
   help and checks from specs, and per field a `.name`, a `.complete`, and a `.prompt`.
@@ -59,10 +60,13 @@ A handler is one of:
 ```
 fn (*cli.Context) !void
 fn (*cli.Context, Flags) !void
-fn (*cli.Context, Flags, Args) !void // with typed positionals
+fn (*cli.Context, Args) !void        // with typed positionals and no flags
+fn (*cli.Context, Flags, Args) !void // with both
 ```
 
-Hooks run in this order, and `cleanup` runs after all of them however the command ended:
+Hooks run in this order, and `cleanup` (`fn (*cli.Context) void`) runs after all of them, whether
+they failed or not. Ctrl-C ends the process at once, without it, unless the app has
+`App.cancel_on_interrupt`:
 
 ```text
 persistent_pre_run (root first) → pre_run → run → post_run → persistent_post_run (leaf first)
@@ -74,6 +78,7 @@ persistent_pre_run (root first) → pre_run → run → post_run → persistent_
 |---|---|
 | `io`, `gpa`, `arena`, `environ` | the run's I/O, allocators (the arena is per invocation), environment |
 | `out`, `err` | standard output and error |
+| `color`, `err_color` | how many colors `out` and `err` take: `.none` in a pipe and with `NO_COLOR` ([below](#color)) |
 | `args`, `path` | the arguments and the command path |
 | `ctx.data(*T)` | typed app data |
 | `ctx.flags(T)` | any visible flags struct, from the command line, the environment, and `App.defaults` |
@@ -85,6 +90,18 @@ persistent_pre_run (root first) → pre_run → run → post_run → persistent_
 | `ctx.warn` | a warning, silenced by `-q` |
 | `ctx.parallel(tasks, .{ .jobs = 4 })` | runs tasks at once, each with a line on standard error (a spinner, then ✓ or ✗ and how long it took) and its output kept apart: the failed ones' written in full at the end, or each after its line where nothing is redrawn (a pipe, CI). `-q` writes only the failed ones, `-v` every one; Ctrl-C under `cancel_on_interrupt` cancels the rest. Returns each task's outcome, error, output, and duration, and a status (0, 1, or 130) |
 | `ctx.lock(name, .{ .wait = false })` | one process at a time from here to the command's end: a file lock in the app's runtime directory; another process holding it fails the command, naming its process id |
+
+### Color
+
+`out` and `err` are written as you write to them, so say what the terminal takes:
+
+```zig
+const warm: term.Style = .{ .fg = .hex(0xff8700), .bold = true };
+try warm.renderFor(ctx.out, ctx.color, "warm"); // plain text in a pipe, or with NO_COLOR
+```
+
+`Style.paint` does not ask, and is for `tui` views, whose frames are lowered as they are drawn.
+Help and messages take their look from `App.theme`.
 
 ## Flags
 
@@ -547,7 +564,7 @@ again, until Ctrl-C.
   for a password in it at `/dev/tty` stops it on POSIX.
 - **Changes** count once the files have been quiet for 100 ms, or after a second without such a
   pause. The run still going is stopped together with what it started: `SIGTERM`, then
-  `SIGKILL` after two seconds. `cleanup` hooks, which run on Ctrl-C, do not run for it.
+  `SIGKILL` after two seconds. `cleanup` hooks do not run for it.
 - After each run a line on standard error says that it waits, and the exit status when that was
   not 0. `-q` leaves out the line after a success.
 - **Ctrl-C**, `SIGTERM`, and `SIGHUP` stop the run and exit with 128 and the signal's number.
@@ -604,6 +621,8 @@ All off by default.
 | `messages` | every sentence the library prints, replaceable to translate |
 | `translations` | [translation](#translation) |
 | `prompter` | how missing flags are asked for |
+| `asker` | how `cli.Flow` asks: menus and forms from the `prompts` component; else a plain line per question |
+| `theme = &.{ .heading = .{ ... } }` | the colors of help and messages (`cli.Theme`) |
 | `pager` | help taller than the terminal goes through `$PAGER`, else `less -FRX`, as git does |
 | `markdown_help = cli.help.markdown` | descriptions and help topics rendered as Markdown (headings, lists, emphasis, code, hyperlinks) where help takes color; as written elsewhere. About 130 KB, linked only by apps that name it |
 | `color_flag` | `--color auto\|always\|never` over the environment's choice |

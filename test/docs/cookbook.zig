@@ -327,8 +327,160 @@ test "a screen" {
     try std.testing.expect(std.mem.indexOf(u8, shown, "count: 1") != null);
 }
 
+pub const keeping_data = struct {
+    const AddArgs = struct { text: []const u8 };
+    pub const command = cli.command(.{ .name = "add", .args = AddArgs, .run = add });
+
+    const Note = struct { text: []const u8, done: bool = false };
+    const notes_file = "notes.json";
+
+    /// The app's store: `~/.local/share/notes` on Linux, and what macOS and Windows have for it.
+    fn openNotes(ctx: *cli.Context) !sys.files.Store {
+        const dir = try sys.dirs.nativePath(ctx.arena, ctx.environ, .data, "notes");
+        return .open(ctx.io, .cwd(), dir);
+    }
+
+    fn add(ctx: *cli.Context, args: AddArgs) !void {
+        const store = try openNotes(ctx);
+        defer store.close(ctx.io);
+        try ctx.lock("notes", .{ .wait = true }); // two adds at once would lose one
+        const text = try store.read(ctx.io, ctx.arena, notes_file, .limited(16 << 20)) orelse "[]";
+        const old = try std.json.parseFromSliceLeaky([]const Note, ctx.arena, text, .{});
+        const all = try std.mem.concat(ctx.arena, Note, &.{ old, &.{.{ .text = args.text }} });
+        const json = try std.json.Stringify.valueAlloc(ctx.arena, all, .{ .whitespace = .indent_2 });
+        try store.write(ctx.io, notes_file, json);
+    }
+};
+
+pub const shipping = struct {
+    const version = "1.2.0";
+    pub const command = cli.command(.{ .name = "update", .confirm = true, .run = update });
+
+    /// Of `termancy release keygen`: a release not signed with its other half is refused.
+    const public_key: [32]u8 = key: {
+        var key: [32]u8 = undefined;
+        std.base64.standard.Decoder.decode(&key, "Km3RAUtsq/6Nw0K18QyRO/69uUdhz4ezAf3SmC0PPhU=") catch unreachable;
+        break :key key;
+    };
+
+    const releases: sys.update.Options = .{
+        .source = .{ .owner = "acme", .repo = "brew" },
+        .current = sys.Version.parse(version) catch unreachable,
+        .public_key = public_key,
+    };
+
+    fn update(ctx: *cli.Context) !void {
+        var client: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io }; // or a `sys.Proxy`'s io
+        defer client.deinit();
+        var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(600) };
+        const plan = switch (try sys.update.check(ctx.arena, http.transport(), releases)) {
+            .up_to_date => return ctx.out.print("brew {s} is the latest\n", .{version}),
+            .available => |plan| plan,
+        };
+        try ctx.confirm("Update to {f}?", .{plan.latest});
+        const exe = try sys.exe.pathAlloc(ctx.io, ctx.arena);
+        _ = try sys.update.apply(ctx.gpa, ctx.io, http.transport(), plan, releases, .cwd(), exe);
+        try ctx.out.print("updated to {f}\n", .{plan.latest});
+    }
+};
+
+const components = @import("components");
+const Split = components.Split;
+const List = components.List;
+const Viewport = components.Viewport;
+
+const Files = struct {
+    names: []const []const u8,
+    texts: []const []const u8,
+    split: Split = .{
+        .panes = &.{ .{ .title = "Files", .size = .{ .length = 24 } }, .{ .title = "Text" } },
+        .reserved = 1, // the help line below
+    },
+    list: List,
+    preview: Viewport,
+
+    pub fn init(names: []const []const u8, texts: []const []const u8) Files {
+        const list: List = .{ .items = names };
+        return .{ .names = names, .texts = texts, .list = list, .preview = .{ .content = texts[0] } };
+    }
+
+    pub fn update(m: *Files, msg: tui.Msg) tui.Cmd {
+        if (msg == .key and msg.key.matches("q")) return .quit;
+        const cmd = m.split.update(msg); // tab, a click, a dragged border, the new size
+        if (msg == .key) {
+            // Keys go to the pane that has the focus.
+            _ = if (m.split.focused == 0) m.list.update(msg) else m.preview.update(msg);
+        }
+        m.fit();
+        const text = m.texts[m.list.cursor];
+        if (text.ptr != m.preview.content.ptr) {
+            m.preview.content = text;
+            m.preview.offset = 0;
+        }
+        return cmd;
+    }
+
+    /// Gives each component the room inside its pane.
+    fn fit(m: *Files) void {
+        const left = m.split.inner(0);
+        const right = m.split.inner(1);
+        m.list.width = left.width;
+        m.list.height = left.height;
+        m.preview.width = right.width;
+        m.preview.height = right.height;
+    }
+
+    pub fn view(m: *const Files, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        var buffers: [2][16 << 10]u8 = undefined; // each pane's text, before it is laid out
+        var left: std.Io.Writer = .fixed(&buffers[0]);
+        var right: std.Io.Writer = .fixed(&buffers[1]);
+        m.list.view(&left) catch {}; // too long for the buffer: cut there
+        m.preview.view(&right) catch {};
+        try m.split.view(w, &.{ left.buffered(), right.buffered() });
+        try w.writeAll("\ntab: other pane  q: quit");
+    }
+};
+
+test "a list with a preview" {
+    var driver: tui.testing.Driver(Files) = try .init(
+        std.testing.allocator,
+        .init(&.{ "a.txt", "b.txt" }, &.{ "first", "second" }),
+        .{},
+    );
+    defer driver.deinit();
+    try driver.expectFrameContains("first");
+    try driver.press("down");
+    try driver.expectFrameContains("second");
+    try driver.press("tab");
+    try driver.press("up"); // for the preview now
+    try driver.expectFrameContains("second");
+}
+
+test "keeping data between runs" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const app: cli.App = .{ .root = &comptime cli.command(.{
+        .name = "notes",
+        .subcommands = .{keeping_data.command},
+    }) };
+    const env: []const [2][]const u8 = &.{
+        .{ "HOME", dir },        .{ "XDG_DATA_HOME", dir }, .{ "XDG_RUNTIME_DIR", dir },
+        .{ "USERPROFILE", dir }, .{ "LOCALAPPDATA", dir },
+    };
+    for ([_][]const u8{ "one", "two" }) |text| {
+        const r = try cli.testing.run(app, &.{ "add", text }, .{ .env = env });
+        defer r.deinit();
+        errdefer std.debug.print("{s}\n", .{r.err});
+        try std.testing.expectEqual(0, r.status);
+    }
+}
+
 test {
     inline for (.{
-        @This(), logging_in, calling, updating, completing, telemetry, layered, snake_case,
+        @This(),  logging_in, calling, updating, completing, telemetry, layered, snake_case,
+        shipping, Files,
     }) |T| std.testing.refAllDecls(T);
 }

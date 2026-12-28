@@ -253,7 +253,8 @@ GitHub Pages.
    Whatever it calls breaking belongs under **Breaking** in the CHANGELOG, and from 1.0 in a
    major version only.
 4. Set `.version` in `build.zig.zon`, turn `## Unreleased` in the CHANGELOG into
-   `## <version> - <date>` under a new empty one, commit, and push.
+   `## <version> - <date>` under a new empty one, commit, and push. For 0.1.0, take "Until 0.1.0
+   is out" out of the README's **Install**.
 5. `git tag v<version> && git push origin v<version>`. The workflow refuses a tag that is not
    the version termancy reports, and a tag with a hyphen (`v0.2.0-rc.1`) makes a pre-release.
 6. Try what the README says: the `curl` line, `scoop install`, `apt install` and `dnf install`,

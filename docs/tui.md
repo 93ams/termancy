@@ -67,10 +67,11 @@ A model that wraps another (as `hints` and `devtools` do) passes these on with
 
 `tui.Program` runs a model on the terminal; `tui.run` is the short form.
 
-- `tui.run` returns the exit status (130 when interrupted) and, without a terminal, prints the
-  first frame as text.
+- `tui.run` returns the exit status (130 when interrupted). Without a terminal it returns
+  `error.NotATerminal`, or, with a writer in `.snapshot_out`, writes the first frame there as
+  text (`.snapshot = true` does so at a terminal too).
 - `Program` borrows the model through a pointer, so components may hold slices of it.
-- Inline (redrawn in place) or full screen. The UI draws on the controlling terminal even when
+- Inline (redrawn in place), or full screen with `.program = .{ .alt_screen = true }`. The UI draws on the controlling terminal even when
   stdio is redirected, so a program works inside `$(...)`.
 - Ctrl-C ends the program as interrupted (exit 130), and the terminal is always restored.
 - Ctrl-Z is an ordinary key (undo in text fields). A program that wants job control sets
@@ -283,7 +284,7 @@ model, or of the model and an allocator. One of any other shape does not compile
 Components are not part of the module. `termancy tui add select` copies `select.zig` (and
 `list.zig`, which it needs) into your project. From then on the file is yours to change;
 `termancy tui diff` and `termancy tui add` (which refuses to overwrite your edits) keep you in
-touch with upstream. `termancy ui demo <component>` runs one on sample data, and `--svg` draws
+touch with upstream. The comment each file starts with shows how to use it. `termancy ui demo <component>` runs one on sample data, and `--svg` draws
 it.
 
 `termancy tui dev` runs your program while you edit it. Saving a source file builds it (with
@@ -311,7 +312,8 @@ Zig 0.17 it did not always recover from an error). On Windows it compiles, but h
 run yet; there the program gets ctrl+c instead of a closing terminal.
 
 Components keep to the terminal, whose size they take from `.resize`: forward it to the ones
-in a model, less what the rest of the view takes of it. A `width` you set is bounded by it.
+in a model, less what the rest of the view takes of it
+([a list with a preview](cookbook.md#a-list-with-a-preview)). A `width` you set is bounded by it.
 Text wraps or is cut with `…`, text inputs scroll sideways to the cursor, bars shrink, and a
 table leaves out the columns farthest from the focused one (left and right reach them; h and
 l in a `treetable`). `zig build monkey` checks this down to 6 columns by 8 rows, but for

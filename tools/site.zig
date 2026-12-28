@@ -92,7 +92,14 @@ pub fn main(init: std.process.Init) !void {
 
     // The guide.
     try header(w, "Your first app in 10 minutes", "");
-    try markdown(w, try read(io, arena, args[6]));
+    var guide = try read(io, arena, args[6]);
+    // Its links are to the other documents, which are on GitHub.
+    for ([_][]const u8{ "cli", "cfg", "tui", "term", "sys", "termancy" }) |name| {
+        const from = try std.fmt.allocPrint(arena, "]({s}.md", .{name});
+        const to = try std.fmt.allocPrint(arena, "](" ++ repository ++ "/blob/master/docs/{s}.md", .{name});
+        guide = try std.mem.replaceOwned(u8, arena, guide, from, to);
+    }
+    try markdown(w, guide);
     try footer(w);
     try flush(io, out, "guide.html", &page);
 

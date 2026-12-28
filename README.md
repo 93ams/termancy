@@ -26,6 +26,9 @@ a tree as git sees it, `src/walk` (`sys.walk`). All five import only `std`.
 
 ## Install
 
+Until 0.1.0 is out there is nothing to download: clone the repository and run `zig build`
+(`zig-out/bin/termancy`), then start projects with `--module-path /path/to/the/clone`.
+
 ### The program
 
 Each [release](https://github.com/93ams/termancy/releases) has an archive per system
@@ -52,7 +55,7 @@ built a file, from this repository; `termancy.cdx.json` is the bill of materials
 
 The release also carries Homebrew (`termancy.rb`) and winget (`termancy.yaml`; `winget install
 --manifest termancy.yaml`) manifests. To build it instead: `zig build -Doptimize=ReleaseSafe`
-with Zig 0.17.0.
+with Zig 0.17.0, which takes some minutes and about 4 GB of memory.
 
 On Windows, the release Authenticode-signs `termancy.exe` once the repository has a
 code-signing certificate (the secrets `WINDOWS_CERTIFICATE` and
@@ -75,9 +78,10 @@ exe.root_module.addImport("cfg", termancy.module("cfg"));
 exe.root_module.addImport("field", termancy.module("field"));
 exe.root_module.addImport("tui", termancy.module("tui"));
 exe.root_module.addImport("sys", termancy.module("sys"));
+exe.root_module.addImport("term", termancy.module("term"));
 ```
 
-Or let `termancy` set the project up ([below](#start-a-project)).
+`zig fetch --save /path/to/termancy` takes them from a clone instead. Or let `termancy` set the project up ([below](#start-a-project)).
 
 ## A complete example
 
@@ -118,12 +122,18 @@ const serve_flags = cli.flags(ServeFlags, Specs, .{ .fields = .{
 fn load(ctx: *cli.Context) !Settings {
     const flags = try ctx.flags(ServeFlags);
     var config: cfg.Config = try .initFor(settings, ctx.arena);
-    if (flags.config) |file| try config.loadFile(ctx.io, .cwd(), file, null, null);
+    var diag: cfg.Diagnostic = .{};
+    if (flags.config) |file| config.loadFile(ctx.io, .cwd(), file, null, &diag) catch |err|
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SyntaxError => ctx.configError("{f}", .{diag}), // where, and what
+            else => ctx.configError("{s}: {t}", .{ file, err }),
+        };
     config.useEnv(ctx.environ);
     try config.useEnvPrefix("APP"); // APP_PORT=9000
     try config.bindFlags(try ctx.changedFlags(), .{}); // --port 9001
-    var diag: cfg.Diagnostic = .{};
-    return config.decode(settings, .{}, &diag) catch |err| switch (err) {
+    // A misspelled key is an error, with a "did you mean"; without `.reject` it is ignored.
+    return config.decode(settings, .{ .unknown = .reject }, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => ctx.configError("{f}", .{diag}),
     };
@@ -172,7 +182,8 @@ files included, with [a command for each operation](docs/termancy.md#a-program-f
 
 - `init` writes `build.zig`, `build.zig.zon`, `src/main.zig` (the entry point and the command
   tree), an example `hello` command in `src/cmd/hello.zig`, and `src/settings.zig`, whose
-  `Settings` struct is what the configuration file holds.
+  `Settings` struct is what the configuration file holds. Nothing reads one yet: that takes a
+  loader, such as `load` in the example above ([settings](docs/cli.md#settings)).
 - `zig build schema` writes that struct's JSON Schema, from which `termancy cfg init demo.toml
   --schema zig-out/schema.json` writes a starter file.
 - `add` writes one file per command with a typed flags struct, a handler, and a test, and wires

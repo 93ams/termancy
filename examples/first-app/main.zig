@@ -80,6 +80,7 @@ fn brew(ctx: *cli.Context, order: *Order) !void {
     var display = ctx.live(&items);
     try display.draw(.now(ctx.io, .awake));
     for (0..grams) |_| {
+        try ctx.io.sleep(.fromMilliseconds(10), .awake); // a gram at a time
         grind.add(1);
         try display.tick(.now(ctx.io, .awake));
     }
@@ -108,11 +109,13 @@ const pick_flags = cli.flags(PickFlags, field.Set(.{field.Spec(PickFlags){ .fiel
 fn pick(ctx: *cli.Context, flags: PickFlags) !void {
     const settings = try loadSettings(ctx, flags.config);
     var menu: Select = .{ .header = "What would you like?", .list = .{ .items = settings.menu } };
-    const status = tui.run(ctx.gpa, ctx.io, &menu, .{ .environ = ctx.environ }) catch |err|
-        switch (err) {
-            error.NotATerminal => return ctx.fail("pick needs a terminal", .{}),
-            else => |e| return e,
-        };
+    const status = tui.run(ctx.gpa, ctx.io, &menu, .{
+        .environ = ctx.environ,
+        .program = .{ .alt_screen = true },
+    }) catch |err| switch (err) {
+        error.NotATerminal => return ctx.fail("pick needs a terminal", .{}),
+        else => |e| return e,
+    };
     if (status != 0) return ctx.exit(status);
     if (menu.status == .submitted) try ctx.out.print("{s}\n", .{menu.selected().?});
 }
@@ -144,18 +147,6 @@ pub fn main(init: std.process.Init) u8 {
 const testing = std.testing;
 const test_app: cli.App = .{ .root = &root };
 
-test "flags answer the questions, and brew.toml names the beans" {
-    const result = try cli.testing.run(test_app, &.{
-        "make", "-d", "filter", "-n", "3", "-c", "examples/first-app/brew.toml",
-    }, .{});
-    defer result.deinit();
-    try testing.expectEqual(0, result.status);
-    try testing.expectEqualStrings("3 filter, from 54g of Ethiopia Yirgacheffe\n", result.out);
-    // Without a terminal the bar logs lines, never a cursor movement.
-    try testing.expect(std.mem.indexOf(u8, result.err, "✓ grinding") != null);
-    try testing.expect(std.mem.indexOf(u8, result.err, "\x1b[") == null);
-}
-
 test "questions not given as flags are asked, and a missing file means the defaults" {
     // The drink (2 = latte), then the cups.
     const result = try cli.testing.run(test_app, &.{ "make", "-c", "nope.toml" }, .{
@@ -177,6 +168,18 @@ test "the select component chooses from the menu" {
     try driver.press("enter");
     try testing.expect(driver.done());
     try testing.expectEqualStrings("latte", driver.model().selected().?);
+}
+
+test "flags answer the questions, and brew.toml names the beans" {
+    const result = try cli.testing.run(test_app, &.{
+        "make", "-d", "filter", "-n", "3", "-c", "examples/first-app/brew.toml",
+    }, .{});
+    defer result.deinit();
+    try testing.expectEqual(0, result.status);
+    try testing.expectEqualStrings("3 filter, from 54g of Ethiopia Yirgacheffe\n", result.out);
+    // Without a terminal the bar logs lines, never a cursor movement.
+    try testing.expect(std.mem.indexOf(u8, result.err, "✓ grinding") != null);
+    try testing.expect(std.mem.indexOf(u8, result.err, "\x1b[") == null);
 }
 
 test "every Zig snippet of docs/guide.md is in this file" {

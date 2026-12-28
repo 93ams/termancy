@@ -239,6 +239,53 @@ pub fn reported(ctx: *cli.Context, url: []const u8) !void {
     });
 }
 
+pub const cli_color = struct {
+    pub fn print(ctx: *cli.Context) !void {
+        const warm: term.Style = .{ .fg = .hex(0xff8700), .bold = true };
+        try warm.renderFor(ctx.out, ctx.color, "warm"); // plain text in a pipe, or with NO_COLOR
+    }
+};
+
+pub const cli_mcp_own = struct {
+    pub const all = .{mcp};
+    fn fill(_: std.Io, _: []const u8) !void {}
+
+    const Flags = struct { cache: []const u8 = "cache.db" };
+    const mcp = cli.command(.{ .name = "mcp", .flags = Flags, .reads_stdin = true, .run = serve });
+
+    fn serve(ctx: *cli.Context, flags: Flags) !void {
+        try fill(ctx.io, flags.cache);
+        try cli.mcp.serveStdio(ctx, .{ .instructions = "Look before you change." });
+    }
+};
+
+pub const cfg_app_file = struct {
+    pub fn load(ctx: *cli.Context, config: *cfg.Config, flags: struct { config: ?[]const u8 }) !void {
+        config.useEnv(ctx.environ); // first: the directory is found from it
+        var diag: cfg.Diagnostic = .{};
+        const file = config.loadAppFile(ctx.io, "app", .{ .path = flags.config }, &diag) catch |err|
+            return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.SyntaxError => ctx.configError("{f}", .{diag}),
+                else => ctx.configError("cannot load the configuration: {t}", .{err}),
+            };
+        if (!file.found and flags.config != null)
+            return ctx.configError("{s} does not exist", .{file.path});
+    }
+};
+
+pub const sys_watch_tree = struct {
+    fn rebuild() !void {}
+
+    pub fn run(io: std.Io, gpa: std.mem.Allocator) !void {
+        var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{});
+        defer tree.deinit(io);
+        while (true) {
+            if (try tree.wait(io, .fromSeconds(60))) try rebuild(); // `.zero` looks without waiting
+        }
+    }
+};
+
 pub const cli_mcp = struct {
     fn runList(_: *cli.Context) !void {}
 
@@ -690,10 +737,10 @@ pub fn web_api(io: Io, gpa: Allocator, arena: Allocator, id: []const u8) ![]cons
 
 test {
     inline for (.{
-        @This(),      cfg_defaults, cfg_watch,   cfg_specs, cfg_migrate, cli_flags,
-        cli_settings, cli_mcp,      cli_columns, cli_watch, cli_rows,    cli_flow,
-        sys_web,      sys_http,     sys_mcp,     term_live, tui_confirm, tui_search,
-        tui_screens,  tui_state,
+        @This(),      cfg_defaults, cfg_watch,   cfg_specs,   cfg_migrate,  cli_flags,
+        cli_settings, cli_mcp,      cli_columns, cli_watch,   cli_rows,     cli_flow,
+        sys_web,      sys_http,     sys_mcp,     term_live,   tui_confirm,  tui_search,
+        tui_screens,  tui_state,    cli_color,   cli_mcp_own, cfg_app_file, sys_watch_tree,
     }) |T| std.testing.refAllDecls(T);
 }
 

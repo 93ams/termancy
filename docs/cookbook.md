@@ -227,6 +227,93 @@ git diff src/api
 
 More: [a program from a web API](termancy.md#a-program-from-a-web-api).
 
+## Keeping data between runs
+
+```zig
+const Note = struct { text: []const u8, done: bool = false };
+const notes_file = "notes.json";
+
+/// The app's store: `~/.local/share/notes` on Linux, and what macOS and Windows have for it.
+fn openNotes(ctx: *cli.Context) !sys.files.Store {
+    const dir = try sys.dirs.nativePath(ctx.arena, ctx.environ, .data, "notes");
+    return .open(ctx.io, .cwd(), dir);
+}
+
+fn add(ctx: *cli.Context, args: AddArgs) !void {
+    const store = try openNotes(ctx);
+    defer store.close(ctx.io);
+    try ctx.lock("notes", .{ .wait = true }); // two adds at once would lose one
+    const text = try store.read(ctx.io, ctx.arena, notes_file, .limited(16 << 20)) orelse "[]";
+    const old = try std.json.parseFromSliceLeaky([]const Note, ctx.arena, text, .{});
+    const all = try std.mem.concat(ctx.arena, Note, &.{ old, &.{.{ .text = args.text }} });
+    const json = try std.json.Stringify.valueAlloc(ctx.arena, all, .{ .whitespace = .indent_2 });
+    try store.write(ctx.io, notes_file, json);
+}
+```
+
+- `sys.dirs` has `.config`, `.data`, `.cache`, `.state`, and `.runtime` for an app's name.
+- `sys.files.Store` keeps files that only the user can read, each written whole or not at all.
+- In tests, point the directories elsewhere: `.env = &.{.{ "HOME", dir }, .{ "XDG_DATA_HOME", dir }}`
+  in `cli.testing.run`'s options (`USERPROFILE` and `LOCALAPPDATA` on Windows).
+
+Example: [`kv`](../examples/kv/main.zig).
+
+## Shipping your app
+
+With your repository on GitHub, a release is a tag with these files:
+
+```sh
+termancy release keygen ~/.config/brew/release.key  # once; prints the public key. Back the file up
+for target in x86_64-linux-musl aarch64-macos x86_64-windows; do
+  zig build -Dtarget=$target -Doptimize=ReleaseSafe --prefix out/$target
+done
+mkdir dist
+tar -czf dist/brew-linux-x86_64.tar.gz -C out/x86_64-linux-musl/bin brew
+tar -czf dist/brew-macos-aarch64.tar.gz -C out/aarch64-macos/bin brew
+(cd out/x86_64-windows/bin && zip ../../../dist/brew-windows-x86_64.zip brew.exe)
+(cd dist && sha256sum * > SHA256SUMS)
+for file in dist/*.tar.gz dist/*.zip; do termancy release sign --key ~/.config/brew/release.key "$file"; done
+termancy release manifest -f homebrew --name brew --version 1.3.0 --sums dist/SHA256SUMS \
+  --url https://github.com/acme/brew/releases/download/v1.3.0 --description "Brews coffee" \
+  --homepage https://github.com/acme/brew --license MIT --publisher acme > dist/brew.rb
+gh release create v1.3.0 dist/*
+```
+
+Name the archives `<app>-<os>-<cpu>`, as above, and `brew update` finds the right one:
+
+```zig
+/// Of `termancy release keygen`: a release not signed with its other half is refused.
+const public_key: [32]u8 = key: {
+    var key: [32]u8 = undefined;
+    std.base64.standard.Decoder.decode(&key, "Km3RAUtsq/6Nw0K18QyRO/69uUdhz4ezAf3SmC0PPhU=") catch unreachable;
+    break :key key;
+};
+
+const releases: sys.update.Options = .{
+    .source = .{ .owner = "acme", .repo = "brew" },
+    .current = sys.Version.parse(version) catch unreachable,
+    .public_key = public_key,
+};
+
+fn update(ctx: *cli.Context) !void {
+    var client: std.http.Client = .{ .allocator = ctx.gpa, .io = ctx.io }; // or a `sys.Proxy`'s io
+    defer client.deinit();
+    var http: sys.update.HttpTransport = .{ .client = &client, .timeout = .fromSeconds(600) };
+    const plan = switch (try sys.update.check(ctx.arena, http.transport(), releases)) {
+        .up_to_date => return ctx.out.print("brew {s} is the latest\n", .{version}),
+        .available => |plan| plan,
+    };
+    try ctx.confirm("Update to {f}?", .{plan.latest});
+    const exe = try sys.exe.pathAlloc(ctx.io, ctx.arena);
+    _ = try sys.update.apply(ctx.gpa, ctx.io, http.transport(), plan, releases, .cwd(), exe);
+    try ctx.out.print("updated to {f}\n", .{plan.latest});
+}
+```
+
+`termancy release package` makes a `.deb` and an `.rpm`, and `release diff` patches from the version
+before ([distribution](sys/distribution.md)). termancy's own
+[`release.yml`](../.github/workflows/release.yml) does all of it in GitHub Actions.
+
 ## Telling users a new version is out
 
 An app on `cli` and `sys` prints "brew 1.3.0 is available (this is 1.2.0); run `brew
@@ -540,6 +627,75 @@ frees what it keeps. The tests at the end of `src/cmd/tui/registry/table.zig` us
 
 Example: [`monitor`](../examples/monitor/main.zig) (tabs, a table, a keymap listed in the
 view); for a split, the tests at the end of `src/cmd/tui/registry/split.zig`.
+
+## A list with a preview
+
+A model made of components: it passes each message to the ones it is for, gives them the room they
+have, and draws them into its own view.
+
+```zig
+const Files = struct {
+    names: []const []const u8,
+    texts: []const []const u8,
+    split: Split = .{
+        .panes = &.{ .{ .title = "Files", .size = .{ .length = 24 } }, .{ .title = "Text" } },
+        .reserved = 1, // the help line below
+    },
+    list: List,
+    preview: Viewport,
+
+    pub fn init(names: []const []const u8, texts: []const []const u8) Files {
+        const list: List = .{ .items = names };
+        return .{ .names = names, .texts = texts, .list = list, .preview = .{ .content = texts[0] } };
+    }
+
+    pub fn update(m: *Files, msg: tui.Msg) tui.Cmd {
+        if (msg == .key and msg.key.matches("q")) return .quit;
+        const cmd = m.split.update(msg); // tab, a click, a dragged border, the new size
+        if (msg == .key) {
+            // Keys go to the pane that has the focus.
+            _ = if (m.split.focused == 0) m.list.update(msg) else m.preview.update(msg);
+        }
+        m.fit();
+        const text = m.texts[m.list.cursor];
+        if (text.ptr != m.preview.content.ptr) {
+            m.preview.content = text;
+            m.preview.offset = 0;
+        }
+        return cmd;
+    }
+
+    /// Gives each component the room inside its pane.
+    fn fit(m: *Files) void {
+        const left = m.split.inner(0);
+        const right = m.split.inner(1);
+        m.list.width = left.width;
+        m.list.height = left.height;
+        m.preview.width = right.width;
+        m.preview.height = right.height;
+    }
+
+    pub fn view(m: *const Files, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        var buffers: [2][16 << 10]u8 = undefined; // each pane's text, before it is laid out
+        var left: std.Io.Writer = .fixed(&buffers[0]);
+        var right: std.Io.Writer = .fixed(&buffers[1]);
+        m.list.view(&left) catch {}; // too long for the buffer: cut there
+        m.preview.view(&right) catch {};
+        try m.split.view(w, &.{ left.buffered(), right.buffered() });
+        try w.writeAll("\ntab: other pane  q: quit");
+    }
+};
+```
+
+- A message is a `union(enum)`: `.key`, `.mouse`, `.paste`, `.focus`, `.resize`, `.report`, `.tick`
+  (a timer), `.resumed`, and `.app` (your own, with `tui.Message(App)`).
+- A component that draws a cursor or runs on ticks also needs those: pass `.tick` on, and return
+  its `tui.Cmd` when it is not `.none`.
+- Run it full screen: `tui.run(gpa, io, &files, .{ .environ = environ, .program = .{ .alt_screen =
+  true } })`.
+
+Drive it in a test with `tui.testing.Driver(Files)`: `driver.press("down")` takes a key's name,
+`driver.typeText("ada")` text.
 
 ## Several screens
 

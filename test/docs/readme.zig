@@ -36,12 +36,18 @@ const serve_flags = cli.flags(ServeFlags, Specs, .{ .fields = .{
 fn load(ctx: *cli.Context) !Settings {
     const flags = try ctx.flags(ServeFlags);
     var config: cfg.Config = try .initFor(settings, ctx.arena);
-    if (flags.config) |file| try config.loadFile(ctx.io, .cwd(), file, null, null);
+    var diag: cfg.Diagnostic = .{};
+    if (flags.config) |file| config.loadFile(ctx.io, .cwd(), file, null, &diag) catch |err|
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SyntaxError => ctx.configError("{f}", .{diag}), // where, and what
+            else => ctx.configError("{s}: {t}", .{ file, err }),
+        };
     config.useEnv(ctx.environ);
     try config.useEnvPrefix("APP"); // APP_PORT=9000
     try config.bindFlags(try ctx.changedFlags(), .{}); // --port 9001
-    var diag: cfg.Diagnostic = .{};
-    return config.decode(settings, .{}, &diag) catch |err| switch (err) {
+    // A misspelled key is an error, with a "did you mean"; without `.reject` it is ignored.
+    return config.decode(settings, .{ .unknown = .reject }, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => ctx.configError("{f}", .{diag}),
     };
@@ -75,6 +81,7 @@ pub fn addTo(b: anytype, exe: anytype, target: anytype, optimize: anytype) void 
     exe.root_module.addImport("field", termancy.module("field"));
     exe.root_module.addImport("tui", termancy.module("tui"));
     exe.root_module.addImport("sys", termancy.module("sys"));
+    exe.root_module.addImport("term", termancy.module("term"));
 }
 
 test {

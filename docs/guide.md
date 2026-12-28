@@ -82,8 +82,9 @@ menu = ["espresso", "latte", "filter", "cold brew"]
 ## 3. A two-step flow
 
 `brew make` takes an order. Its flags are a struct too, and the same struct is the state
-of a `cli.Flow`: the first step asks for the drink and the cups on one form (at a terminal;
-one line each otherwise), skipping what a flag already answered, and the second brews.
+of a `cli.Flow`: the first step asks for the drink and the cups, skipping what a flag already
+answered, and the second brews. It asks a line at a time; `termancy tui add prompts` and `App.asker`
+make it a form ([flows](cli.md#flows)).
 
 ```zig
 /// The order: the flow's state, and the flags of `brew make`. A question whose flag was
@@ -134,6 +135,7 @@ fn brew(ctx: *cli.Context, order: *Order) !void {
     var display = ctx.live(&items);
     try display.draw(.now(ctx.io, .awake));
     for (0..grams) |_| {
+        try ctx.io.sleep(.fromMilliseconds(10), .awake); // a gram at a time
         grind.add(1);
         try display.tick(.now(ctx.io, .awake));
     }
@@ -170,11 +172,13 @@ const pick_flags = cli.flags(PickFlags, field.Set(.{field.Spec(PickFlags){ .fiel
 fn pick(ctx: *cli.Context, flags: PickFlags) !void {
     const settings = try loadSettings(ctx, flags.config);
     var menu: Select = .{ .header = "What would you like?", .list = .{ .items = settings.menu } };
-    const status = tui.run(ctx.gpa, ctx.io, &menu, .{ .environ = ctx.environ }) catch |err|
-        switch (err) {
-            error.NotATerminal => return ctx.fail("pick needs a terminal", .{}),
-            else => |e| return e,
-        };
+    const status = tui.run(ctx.gpa, ctx.io, &menu, .{
+        .environ = ctx.environ,
+        .program = .{ .alt_screen = true },
+    }) catch |err| switch (err) {
+        error.NotATerminal => return ctx.fail("pick needs a terminal", .{}),
+        else => |e| return e,
+    };
     if (status != 0) return ctx.exit(status);
     if (menu.status == .submitted) try ctx.out.print("{s}\n", .{menu.selected().?});
 }
@@ -224,13 +228,40 @@ zig build run -- pick
 ## 8. Test it
 
 `cli.testing.run` runs a command in memory, with standard input to answer the questions,
-and `tui.testing.Driver` runs a component on a virtual screen. The tests at the end of
-`examples/first-app/main.zig` do both; copy them into your `src/main.zig` and run
-`zig build test`.
+and `tui.testing.Driver` runs a component on a virtual screen. Put these at the end of
+`src/main.zig` and run `zig build test`:
+
+```zig
+const testing = std.testing;
+const test_app: cli.App = .{ .root = &root };
+
+test "questions not given as flags are asked, and a missing file means the defaults" {
+    // The drink (2 = latte), then the cups.
+    const result = try cli.testing.run(test_app, &.{ "make", "-c", "nope.toml" }, .{
+        .stdin = "2\n2\n",
+    });
+    defer result.deinit();
+    try testing.expectEqual(0, result.status);
+    try testing.expectEqualStrings("2 latte, from 30g of house blend\n", result.out);
+}
+
+test "the select component chooses from the menu" {
+    var driver: tui.testing.Driver(Select) = try .init(testing.allocator, .{
+        .header = "What would you like?",
+        .list = .{ .items = (Settings{}).menu },
+    }, .{});
+    defer driver.deinit();
+    try driver.expectFrameContains("What would you like?");
+    try driver.press("down");
+    try driver.press("enter");
+    try testing.expect(driver.done());
+    try testing.expectEqualStrings("latte", driver.model().selected().?);
+}
+```
 
 ## Next
 
-- [The components](components/index.html): each one recorded, with its source.
-- [The command reference](commands.html): everything `termancy` does.
-- The libraries: [cli](lib/cli.html), [cfg](lib/cfg.html), [tui](lib/tui.html),
-  [term](lib/term.html), [sys](lib/sys.html).
+- [The components](tui.md#components): each one recorded, with its source.
+- [The command reference](termancy.md): everything `termancy` does.
+- The libraries: [cli](cli.md), [cfg](cfg.md), [tui](tui.md),
+  [term](term.md), [sys](sys.md).
