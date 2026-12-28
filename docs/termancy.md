@@ -285,8 +285,8 @@ when it is due, until `shop logout`. The tokens are [in the keychain](cookbook.m
 - **Register the program** with the service, as a public client whose redirect URI is
   `http://127.0.0.1/callback` for any port, and put its ID into `src/client.zig` as `client_id`,
   or into `SHOP_CLIENT_ID`.
-- **A machine's own account** has `SHOP_CLIENT_ID` and `SHOP_CLIENT_SECRET`, and no login; a token
-  is got for each run.
+- **A machine's own account** has `SHOP_CLIENT_ID` and `SHOP_CLIENT_SECRET`, and no login; the
+  token is kept in the keychain until it is due, or got for each run where there is no keychain.
 - **The scopes** asked for are those that the chosen operations need. `pub fn configureLogin(ctx,
   login)` in `src/client.zig` can change them, and what else a service wants, before each use:
 

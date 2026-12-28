@@ -8,7 +8,8 @@
 //!   client that they are for: after a change of either, nobody is logged in. They are renewed
 //!   when they are due.
 //! - **A program of its own account** (`clientCredentials`) has its secret in
-//!   `<PROGRAM>_CLIENT_SECRET`, and gets a token with it each time it is run.
+//!   `<PROGRAM>_CLIENT_SECRET`, and gets a token with it, which is kept in the keychain, where
+//!   there is one, until it is due.
 //! - **Where they go** is in `operations.zig`, from the API's description, and is changed by
 //!   `configureLogin` in `src/client.zig` only: no flag, variable, or tool's call has a say.
 //!
@@ -31,6 +32,8 @@ const runtime = @import("runtime.zig");
 pub const Login = sys.login.Login(cfg.keychain.Keychain);
 
 const offline = "offline_access";
+/// Seconds before a token is due that it is no longer used.
+const leeway = 60;
 const discovery_path = "/.well-known/openid-configuration";
 
 fn contains(list: []const []const u8, name: []const u8) bool {
@@ -107,8 +110,16 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
         };
 
         fn auth(ctx: *cli.Context, http: *std.http.Client) anyerror!?sys.http.Client.Auth {
-            if (ctx.environ.get(api.env ++ "_CLIENT_SECRET")) |secret| if (secret.len > 0)
-                return .{ .token = try machineToken(ctx, http, secret) };
+            if (ctx.environ.get(api.env ++ "_CLIENT_SECRET")) |secret| if (secret.len > 0) {
+                const machine = try ctx.arena.create(Machine);
+                machine.* = .{
+                    .ctx = ctx,
+                    .http = http,
+                    .secret = secret,
+                    .token = try machineToken(ctx, http, secret, null),
+                };
+                return .{ .bearer = .from(machine) };
+            };
             const kept = try ctx.arena.create(Kept);
             kept.* = .{ .ctx = ctx, .http = http };
             kept.first = kept.token(ctx.arena, null) catch |err| switch (err) {
@@ -186,13 +197,8 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
                 // Tokens never go to another address, or with another client, than those that
                 // they were got with.
                 const p = &s.login.provider;
-                var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
-                for ([_][]const u8{ p.token_url, p.issuer orelse "", p.client_id }) |text| {
-                    hash.update(text);
-                    hash.update("\n");
-                }
                 s.login.account = try std.fmt.allocPrint(ctx.arena, "{x}", .{
-                    hash.finalResult()[0..16],
+                    digest(&.{ p.token_url, p.issuer orelse "", p.client_id })[0..16],
                 });
             }
 
@@ -282,9 +288,35 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
             return sys.dirs.nativePath(ctx.arena, ctx.environ, .state, api.name);
         }
 
-        /// The client credentials grant (RFC 6749 section 4.4).
-        // shortcut: a token is got for each run; one that is asked for often wants it kept.
-        fn machineToken(ctx: *cli.Context, http: *std.http.Client, secret: []const u8) ![]const u8 {
+        /// The token of the program's own account, for `sys.http.Client`.
+        const Machine = struct {
+            ctx: *cli.Context,
+            http: *std.http.Client,
+            secret: []const u8,
+            token: []const u8,
+
+            pub fn accessToken(m: *Machine, _: Allocator) ![]const u8 {
+                return m.token;
+            }
+
+            pub fn accessTokenAfter(m: *Machine, _: Allocator, refused: []const u8) ![]const u8 {
+                m.token = try machineToken(m.ctx, m.http, m.secret, refused);
+                return m.token;
+            }
+        };
+
+        /// What the keychain has for a program's own account: when the token is due, and a hash
+        /// of the secret it was got with, so that another secret gets one of its own.
+        const Own = struct { due: i64, secret: []const u8, token: []const u8 };
+
+        /// The kept token, unless it is due or `refused`; or one by the client credentials
+        /// grant (RFC 6749 section 4.4).
+        fn machineToken(
+            ctx: *cli.Context,
+            http: *std.http.Client,
+            secret: []const u8,
+            refused: ?[]const u8,
+        ) ![]const u8 {
             const arena = ctx.arena;
             var s: Session = undefined;
             try s.start(ctx, http);
@@ -299,6 +331,16 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
                 if (std.mem.eql(u8, scope, offline)) continue;
                 if (scopes.items.len > 0) try scopes.append(arena, ' ');
                 try scopes.appendSlice(arena, scope);
+            }
+            const name = try std.fmt.allocPrint(arena, "own-{x}", .{
+                digest(&.{ s.login.account, api.machine_url, scopes.items })[0..16],
+            });
+            const secret_hash = try std.fmt.allocPrint(arena, "{x}", .{&digest(&.{secret})});
+            const now = Io.Clock.real.now(ctx.io).toSeconds();
+            if (try keptToken(&s.login, arena, name)) |own| {
+                const is_other = refused == null or !std.mem.eql(u8, refused.?, own.token);
+                if (is_other and own.due - leeway > now and
+                    std.mem.eql(u8, own.secret, secret_hash)) return own.token;
             }
             if (api.machine_url.len == 0 and p.token_url.len == 0) _ = try s.discover();
             const url = if (api.machine_url.len > 0) api.machine_url else p.token_url;
@@ -332,17 +374,51 @@ pub fn For(comptime api: operation.Login, comptime Client: type) type {
                     .bytes = form.written(),
                 },
             }) catch |err| return if (client.failure) |f| ctx.fail("{f}", .{f}) else err;
-            const answer = sys.oauth.parseTokenResponse(arena, response.body, 0) catch |err|
+            const answer = sys.oauth.parseTokenResponse(arena, response.body, now) catch |err|
                 switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return ctx.fail("{s}: {d}, and no token", .{
                         url, @backingInt(response.status),
                     }),
                 };
-            return switch (answer) {
-                .token => |token| token.access_token,
-                .failure => |failure| ctx.fail("{s}: no token: {t}", .{ url, failure.kind() }),
+            const token = switch (answer) {
+                .token => |token| token,
+                .failure => |failure| return ctx.fail("{s}: no token: {t}", .{
+                    url, failure.kind(),
+                }),
             };
+            if (token.expires_at) |due| if (due - leeway > now) {
+                const own: Own = .{
+                    .due = due,
+                    .secret = secret_hash,
+                    .token = token.access_token,
+                };
+                const text = try std.json.Stringify.valueAlloc(arena, own, .{});
+                // Without a keychain, each run gets one.
+                s.login.store.set(ctx.io, arena, api.name, name, text) catch |err| switch (err) {
+                    error.OutOfMemory, error.Canceled => |e| return e,
+                    else => {},
+                };
+            };
+            return token.access_token;
+        }
+
+        fn keptToken(l: *Login, arena: Allocator, name: []const u8) !?Own {
+            const kept = l.store.get(l.io, arena, api.name, name) catch |err| switch (err) {
+                error.OutOfMemory, error.Canceled => |e| return e,
+                else => return null,
+            };
+            const text = kept orelse return null;
+            return std.json.parseFromSliceLeaky(Own, arena, text, .{}) catch null;
+        }
+
+        fn digest(texts: []const []const u8) [32]u8 {
+            var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+            for (texts) |text| {
+                hash.update(text);
+                hash.update("\n");
+            }
+            return hash.finalResult();
         }
 
         /// As section 2.3.1 has them in the header.

@@ -251,6 +251,51 @@ test "a program with a secret of its own" {
     defer moved.deinit();
     try testing.expectEqual(1, moved.status);
     try testing.expect(std.mem.find(u8, moved.err, "p%3Aw") == null);
+    // None said for how long it is good.
+    try testing.expectEqual(0, hooks.secrets.count());
+}
+
+test "a program with a secret of its own keeps its token until it is due or refused" {
+    const got = struct {
+        fn token(comptime name: []const u8, comptime seconds: []const u8) Server.Answer {
+            return .{ .body = "{\"access_token\":\"" ++ name ++ "\",\"token_type\":\"Bearer\"," ++
+                "\"expires_in\":" ++ seconds ++ "}" };
+        }
+    };
+    var answers = [_]Server.Answer{
+        .{},                       got.token("one", "3600"),                   me,
+        me,                        .{ .status = .unauthorized, .body = "{}" }, .{},
+        got.token("two", "3600"),  me,                                         .{},
+        got.token("three", "30"),  me,                                         .{},
+        got.token("four", "3600"), me,
+    };
+    var s: Setup = undefined;
+    try s.start(&answers);
+    defer s.stop();
+    const ask = [_][]const u8{ "people", "show-me", "-ojsonl" };
+    // Where in `answers` each run is asked for "me", with which token, and secret.
+    for ([_]struct { usize, []const u8, []const u8 }{
+        .{ 2, "one", "a" },
+        .{ 3, "one", "a" }, // kept
+        .{ 7, "two", "a" }, // `one` is refused
+        .{ 10, "three", "b" }, // another secret; soon due, so not kept
+        .{ 13, "four", "b" },
+    }) |run| {
+        const env = [_][2][]const u8{
+            .{ "CLUB_CLIENT_ID", "id" }, .{ "CLUB_CLIENT_SECRET", run[2] },
+        };
+        const result = try s.run(&ask, &env);
+        defer result.deinit();
+        try result.expect(0, "{\"name\":\"ann\"}\n", "");
+        const bearer = try std.fmt.allocPrint(testing.allocator, "Bearer {s}", .{run[1]});
+        defer testing.allocator.free(bearer);
+        try s.server.expect(run[0], "GET /me", "", &.{
+            .{ .name = "authorization", .value = bearer },
+        });
+    }
+    try testing.expectEqual(1, hooks.secrets.count());
+    // The secret itself is not in it.
+    try testing.expect(std.mem.find(u8, hooks.secrets.values()[0], "\"b\"") == null);
 }
 
 test "an issuer that is another" {
