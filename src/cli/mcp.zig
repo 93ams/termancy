@@ -103,6 +103,23 @@ pub const Options = struct {
     /// }
     /// ```
     filter: ?*const fn (ctx: *Context, tool: []const u8, command: *const Command) bool = null,
+    /// Asked once per flag of each tool offered, when the server starts: whether a call may set
+    /// it. One left out is unknown to the client, and a call that sets it all the same is refused;
+    /// it keeps the value the server was started with, or that of its variable, the
+    /// configuration, or its default. Not asked about flags that no call may set: secret and
+    /// hidden ones, and those the server was started with.
+    ///
+    /// ```zig
+    /// fn noForce(_: *cli.Context, _: []const u8, _: *const cli.Command, flag: *const cli.Flag) bool {
+    ///     return !std.mem.eql(u8, flag.name, "force");
+    /// }
+    /// ```
+    flag_filter: ?*const fn (
+        ctx: *Context,
+        tool: []const u8,
+        command: *const Command,
+        flag: *const Flag,
+    ) bool = null,
 };
 
 /// Something to read, for the client to put before the model: what one of the app's own
@@ -175,11 +192,7 @@ pub fn commandWith(comptime options: Options) Command {
         .reads_stdin = true,
         .run = struct {
             fn run(ctx: *Context) !void {
-                // The functions are named only here, so an app without resources has none.
-                try serve(ctx, options, if (comptime options.resources.len > 0)
-                    &resource_support
-                else
-                    null);
+                try serveStdio(ctx, options);
             }
         }.run,
     });
@@ -197,13 +210,25 @@ fn check(comptime options: Options) void {
     }
 }
 
-/// Serves until standard input ends.
-fn serve(ctx: *Context, options: Options, support: ?*const ResourceSupport) !void {
+/// `command` as a function, for a command of your own that has flags or something to set up
+/// first: serves on standard input and output until standard input ends. The command needs
+/// `.reads_stdin = true`, and must write nothing else to `ctx.out`.
+///
+/// ```zig
+/// fn mcp(ctx: *cli.Context, flags: Flags) !void {
+///     try openLog(ctx, flags.log);
+///     try cli.mcp.serveStdio(ctx, .{ .instructions = "Look before you change." });
+/// }
+/// ```
+///
+/// Ends on signals, and keeps the command's own secret flags to itself, as `serveOver` does.
+pub fn serveStdio(ctx: *Context, comptime options: Options) !void {
+    comptime check(options);
     const in = ctx.in orelse return ctx.fail("mcp needs standard input", .{});
     var environ = try ctx.environ.clone(ctx.gpa);
     defer environ.deinit();
     var active: std.atomic.Value(usize) = .init(0);
-    var server = try prepare(false, ctx, options, support, &environ, &active);
+    var server = try prepare(ctx, options, supportFor(options), &environ, &active);
     const Session = struct { server: *Server, in: *Io.Reader };
     const session: Session = .{ .server = &server, .in = in };
     return untilSignal(ctx, &session, struct {
@@ -237,10 +262,13 @@ fn untilSignal(
     };
 }
 
+/// The functions are named only here, so an app without resources has none.
+fn supportFor(comptime options: Options) ?*const ResourceSupport {
+    return if (options.resources.len > 0) &resource_support else null;
+}
+
 /// What serves the app of `ctx`. `environ`, a copy of its environment, becomes the commands'.
 fn prepare(
-    /// For `serveOver`, whose command has flags that are not for the commands.
-    comptime over_transport: bool,
     ctx: *Context,
     options: Options,
     support: ?*const ResourceSupport,
@@ -251,9 +279,8 @@ fn prepare(
         // The commands would get it on their command lines, where every process can read it.
         // Typed or read from `--<name>-file`, it is the same by now.
         const flag = occurrence.flag;
-        if (over_transport) for (ctx.path[ctx.path.len - 1].flags) |*own| {
-            if (own == flag) continue :occurrences;
-        };
+        // The serving command's own flags are not for the commands.
+        for (ctx.path[ctx.path.len - 1].flags) |*own| if (own == flag) continue :occurrences;
         if (flag.secret and occurrence.source == .argv) return ctx.fail(
             "mcp does not pass --{s} on, since it is a secret: set {s} instead",
             .{ flag.name, flag.env orelse "it in the environment or the configuration" },
@@ -270,7 +297,14 @@ fn prepare(
         var list: std.ArrayList(Tool) = try .initCapacity(ctx.arena, tools.len);
         for (tools) |tool| if (filter(ctx, tool.name, tool.leaf())) list.appendAssumeCapacity(tool);
         break :chosen list.items;
-    } else tools;
+    } else try ctx.arena.dupe(Tool, tools);
+    if (options.flag_filter) |filter| for (chosen) |*tool| {
+        var flags: std.ArrayList(*const Flag) = try .initCapacity(ctx.arena, tool.flags.len);
+        for (tool.flags) |flag| {
+            if (filter(ctx, tool.name, tool.leaf(), flag)) flags.appendAssumeCapacity(flag);
+        }
+        tool.flags = flags.items;
+    };
     const reads: []const Read = if (support) |s|
         s.resolve(ctx.arena, ctx.path[0], ctx.occurrences, options.resources, &problem) catch |err|
             switch (err) {
@@ -279,6 +313,11 @@ fn prepare(
             }
     else
         &.{};
+    for (ctx.path[ctx.path.len - 1].flags) |flag| {
+        if (flag.secret) if (flag.env) |name| {
+            _ = environ.swapRemove(name);
+        };
+    }
     try environ.put("NO_COLOR", "1");
     try environ.put(variable, "1");
     for ([_][]const u8{ "FORCE_COLOR", "CLICOLOR_FORCE" }) |name| _ = environ.swapRemove(name);
@@ -395,15 +434,9 @@ pub fn serveOver(ctx: *Context, comptime options: Options, transport: anytype) !
     var environ = try ctx.environ.clone(ctx.gpa);
     defer environ.deinit();
     var active: std.atomic.Value(usize) = .init(0);
-    var host: Host = .{ .server = try prepare(true, ctx, options, if (options.resources.len > 0)
-        &resource_support
-    else
-        null, &environ, &active) };
-    for (ctx.path[ctx.path.len - 1].flags) |flag| {
-        if (flag.secret) if (flag.env) |name| {
-            _ = environ.swapRemove(name);
-        };
-    }
+    var host: Host = .{
+        .server = try prepare(ctx, options, supportFor(options), &environ, &active),
+    };
     const Session = struct { ctx: *Context, transport: @TypeOf(transport), host: *Host };
     const session: Session = .{ .ctx = ctx, .transport = transport, .host = &host };
     return untilSignal(ctx, &session, struct {
@@ -2575,6 +2608,49 @@ test "Options.filter: a tool left out is neither listed nor called" {
         try testing.expect(std.mem.indexOf(u8, r.out, "\"name\":\"app_app_db_list\"") != null);
         const unknown = std.mem.indexOf(u8, r.out, "\"error\":{\"code\":-32602") != null;
         try testing.expectEqual(env.len > 0, unknown);
+    }
+}
+
+test "serveStdio in a command of one's own; a flag left out is unlisted, and refused" {
+    const Flags = struct { only: []const u8 = "", key: ?[]const u8 = null };
+    const own = struct {
+        fn run(ctx: *Context, flags: Flags) !void {
+            try testing.expectEqualStrings("hunter2", flags.key.?);
+            return serveStdio(ctx, .{ .flag_filter = calm });
+        }
+        fn calm(ctx: *Context, tool: []const u8, cmd: *const Command, flag: *const Flag) bool {
+            testing.expect(!flag.secret and !flag.hidden) catch unreachable;
+            testing.expect(std.mem.endsWith(u8, tool, cmd.name)) catch unreachable;
+            return !ctx.environ.contains("APP_CALM") or !std.mem.eql(u8, flag.name, "force");
+        }
+    };
+    const app: App = .{ .root = &comptime spec.command(.{
+        .name = "app",
+        .subcommands = .{ test_support.root, spec.command(.{
+            .name = "serve",
+            .flags = sets.flags(Flags, field_.Set(.{field_.Spec(Flags){ .fields = .{
+                .key = .{ .secret = true },
+            } }}), .{ .fields = .{ .key = .{ .env = "APP_KEY" } } }),
+            .reads_stdin = true,
+            .run = own.run,
+        }) },
+    }) };
+    const head = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"";
+    // `mode` is of the wrong type, so that no call gets as far as running.
+    const input = head ++ "tools/list\",\"params\":{" ++ test_support.meta_line ++ "}}\n" ++
+        head ++ "tools/call\",\"params\":{\"name\":\"app_app_set\"," ++
+        "\"arguments\":{\"force\":true,\"mode\":1}," ++ test_support.meta_line ++ "}}\n";
+    const key: [2][]const u8 = .{ "APP_KEY", "hunter2" };
+    for ([_][]const [2][]const u8{ &.{key}, &.{ key, .{ "APP_CALM", "1" } } }) |env| {
+        const r = try cli_testing.run(app, &.{ "serve", "--only", "x" }, .{ .stdin = input, .env = env });
+        defer r.deinit();
+        errdefer std.debug.print("{s}\n{s}\n", .{ r.out, r.err });
+        try testing.expectEqual(0, r.status);
+        const calm = env.len > 1;
+        try testing.expectEqual(!calm, std.mem.indexOf(u8, r.out, "\"force\":{") != null);
+        try testing.expect(std.mem.indexOf(u8, r.out, "\"mode\":{") != null);
+        const refused = std.mem.indexOf(u8, r.out, "\\\"force\\\" is not an argument of") != null;
+        try testing.expectEqual(calm, refused);
     }
 }
 

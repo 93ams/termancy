@@ -395,6 +395,10 @@ left out is not sent, and clients then assume the worst.
       return !ctx.environ.contains("APP_READ_ONLY") or command.mcp.?.read_only == true;
   }
   ```
+- **Fewer flags:** `.flag_filter` asks the same about each flag of the tools offered. One left out
+  is unknown to the client, and refused if sent; it keeps the value the server was started with,
+  or its default. For flags people should see and a model should not set (`--force`, a path to
+  write to); `.hidden` and `.secret` ones are never offered.
 - **Progress:** `ctx.progress(done, total, "Uploading")` (`total` may be null) tells a client that
   sent a `progressToken` with the call how far it is, ten times a second at most. In any other
   run it does nothing. It travels on standard error behind a random key made for the call, and
@@ -426,6 +430,19 @@ left out is not sent, and clients then assume the worst.
   the calls are in job objects that end with the server, `TerminateProcess` included.
 - **Revisions:** 2026-07-28, and 2025-11-25 and 2025-06-18 for clients that open with
   `initialize`.
+
+To have flags on the serving command, or set something up first, write the command yourself and end
+it with `cli.mcp.serveStdio`, which takes the same options:
+
+```zig
+const Flags = struct { cache: []const u8 = "cache.db" };
+const mcp = cli.command(.{ .name = "mcp", .flags = Flags, .reads_stdin = true, .run = serve });
+
+fn serve(ctx: *cli.Context, flags: Flags) !void {
+    try fill(ctx.io, flags.cache);
+    try cli.mcp.serveStdio(ctx, .{ .instructions = "Look before you change." });
+}
+```
 
 `.mcp` cannot be given to a command with `.reads_stdin` or `.passthrough`. The server refuses to
 start when two commands would have the same tool name (`a b_c` and `a_b c`).
