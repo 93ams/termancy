@@ -112,3 +112,12 @@ for name, *args in ("", "-s", "1x1,2x2,2x2"), ("rst_", "-z", "33"):
          smooth=not name)
 make("lossless_arithmetic_16bit_33x18", 33, 18, "-p", "-c", "-a", bits=16, iso=True,
      reduce=lambda v: v >> 8)
+# "-c" (RGB): converting colors makes more of the 1 that the programs' rounding differs by.
+make("hierarchical_33x17_420", 33, 17, "-q", "90", "-h", "-c", "-y", "2", "-s",
+     "1x1,2x2,2x2", iso=True, smooth=True)
+make("hierarchical_arithmetic_prog_33x17", 33, 17, "-q", "90", "-a", "-v", "-c", "-y", "3",
+     iso=True)
+make("hierarchical_deep_33x17", 33, 17, "-q", "90", "-h", "-c", "-y", "2", bits=12, iso=True,
+     reduce=nearest)
+make("hierarchical_lossless_33x17", 33, 17, "-p", "-h", "-c", "-y", "2", iso=True)
+make("hierarchical_residue_33x17", 33, 17, "-q", "80", "-a", "-c", "-y", "1", iso=True)

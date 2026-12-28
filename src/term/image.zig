@@ -1125,10 +1125,10 @@ pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
 pub const readWebp = webp.read;
 
 /// Reads a JPEG: baseline, extended, and progressive DCT, 8 bits a sample or 12 (rounded to
-/// 8); lossless, 2 to 16 bits a sample (the top 8 kept); coded with Huffman's codes or
-/// arithmetically; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors;
-/// restart intervals; turned as its EXIF orientation says. Not read
-/// (`error.UnsupportedImage`): hierarchical JPEG.
+/// 8); lossless, 2 to 16 bits a sample (the top 8 kept); hierarchical, of 8 bits or 12, every
+/// frame with all its components; coded with Huffman's codes or arithmetically; grayscale,
+/// YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors; restart intervals; turned as its
+/// EXIF orientation says. A hierarchical one cut short is as small as the last frame it has.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1276,12 +1276,19 @@ const Component = struct {
     h: u8,
     v: u8,
     quant: u8,
+    /// Samples across and down that cover the image.
+    width: usize = 0,
+    height: usize = 0,
     /// Blocks across and down, every MCU's included.
     blocks_w: usize = 0,
     blocks_h: usize = 0,
     /// A block's coefficients after another's; of a lossless image, the samples (`u16`), a
     /// row of `blocks_w * 8` after another.
     coefs: []i16 = &.{},
+    /// Of a hierarchical image, the samples from the frames before, as a lossless one's.
+    base: []i16 = &.{},
+    /// Its quantization table when its first scan came.
+    table: [64]u16 = @splat(0),
     dc: i32 = 0,
     /// What its last DC difference was like, for arithmetic coding.
     context: u8 = 0,
@@ -1295,6 +1302,25 @@ const Component = struct {
     fn block(c: *const Component, bx: usize, by: usize) *[64]i16 {
         return c.coefs[(by * c.blocks_w + bx) * 64 ..][0..64];
     }
+
+    /// Makes the samples of the frame before, `c`, those the next frame of `to` adds to: with
+    /// `expand`, those between two are halfway (T.81, J.1.1.2).
+    fn expandTo(c: *const Component, to: *Component, expand: [2]u1) DecodeError!void {
+        if (to.width > c.width << expand[0] or to.height > c.height << expand[1])
+            return error.InvalidImage;
+        for (0..to.height) |y| {
+            const top = y >> expand[1];
+            const upper = c.base[top * c.blocks_w * 8 ..];
+            const lower = c.base[@min(top + (y & expand[1]), c.height - 1) * c.blocks_w * 8 ..];
+            for (to.base[y * to.blocks_w * 8 ..][0..to.width], 0..) |*out, x| {
+                const left = x >> expand[0];
+                const right = @min(left + (x & expand[0]), c.width - 1);
+                const above = (@as(i32, upper[left]) + upper[right]) >> 1;
+                const below = (@as(i32, lower[left]) + lower[right]) >> 1;
+                out.* = @intCast((above + below) >> 1);
+            }
+        }
+    }
 };
 
 const Jpeg = struct {
@@ -1304,7 +1330,7 @@ const Jpeg = struct {
     quant_set: [4]bool = @splat(false),
     dc: [4]Huffman = @splat(.{}),
     ac: [4]Huffman = @splat(.{}),
-    components: [4]Component = undefined,
+    components: [4]Component = @splat(.{ .id = 0, .h = 1, .v = 1, .quant = 0 }),
     count: usize = 0,
     width: usize = 0,
     height: usize = 0,
@@ -1315,6 +1341,13 @@ const Jpeg = struct {
     progressive: bool = false,
     lossless: bool = false,
     arithmetic: bool = false,
+    /// Whether the image is made of frames, each after the first the `differential` from the
+    /// one before, which may be `expand`ed to twice its size: across, down.
+    hierarchical: bool = false,
+    differential: bool = false,
+    expand: [2]u1 = .{ 0, 0 },
+    /// Of all frames.
+    pixels: usize = 0,
     qm: qm.Decoder = .{},
     conditioning: qm.Decoder.Conditioning = .{},
     /// Blocks decoded arithmetically from the zeros after a scan's data.
@@ -1328,7 +1361,10 @@ const Jpeg = struct {
     orientation: u8 = 1,
 
     fn deinit(j: *Jpeg) void {
-        for (j.components[0..j.count]) |c| j.gpa.free(c.coefs);
+        for (j.components[0..j.count]) |c| {
+            j.gpa.free(c.coefs);
+            j.gpa.free(c.base);
+        }
     }
 
     const Segment = struct { marker: u8, body: []const u8 };
@@ -1360,8 +1396,9 @@ const Jpeg = struct {
         while (try j.segment(&at)) |next| {
             const body = next.body;
             switch (next.marker) {
-                0xc0...0xc3, 0xc9...0xcb => try j.frame(body, next.marker, at),
-                0xc5...0xc7, 0xcd...0xcf => return error.UnsupportedImage,
+                0xc0...0xc3, 0xc5...0xc7, 0xc9...0xcb, 0xcd...0xcf => {
+                    try j.frame(body, next.marker, at);
+                },
                 0xc4 => try j.huffman(body),
                 0xcc => try j.condition(body),
                 0xdb => try j.quantization(body),
@@ -1370,6 +1407,13 @@ const Jpeg = struct {
                     j.restart_interval = std.mem.readInt(u16, body[0..2], .big);
                 },
                 0xda => at = try j.scan(body, at),
+                0xde => if (j.count == 0) {
+                    j.hierarchical = true;
+                },
+                0xdf => {
+                    if (body.len < 1) return error.InvalidImage;
+                    j.expand = .{ @truncate(body[0] >> 4), @truncate(body[0]) };
+                },
                 0xe1 => j.exif(body),
                 0xee => if (body.len >= 12 and std.mem.startsWith(u8, body, "Adobe")) {
                     j.adobe = body[11];
@@ -1396,13 +1440,23 @@ const Jpeg = struct {
 
     /// `at` is where the segments after the header begin.
     fn frame(j: *Jpeg, body: []const u8, marker: u8, at: usize) DecodeError!void {
-        if (j.count != 0 or body.len < 6) return error.InvalidImage;
+        const differential = marker & 4 != 0;
+        if (body.len < 6 or differential != (j.count != 0) or differential and !j.hierarchical)
+            return error.InvalidImage;
+        if (differential) {
+            // So there are no more frames than scans, which are counted.
+            for (j.components[0..j.count]) |c| if (!c.coded) return error.InvalidImage;
+            j.reconstruct();
+        }
+        j.differential = differential;
         j.precision = body[0];
-        j.progressive = marker == 0xc2 or marker == 0xca;
-        j.arithmetic = marker >= 0xc9;
-        j.lossless = marker == 0xc3 or marker == 0xcb;
-        if (if (j.lossless) j.precision < 2 or j.precision > 16 else j.precision != 8 and
-            j.precision != 12) return error.UnsupportedImage;
+        j.progressive = marker & 3 == 2;
+        j.arithmetic = marker & 8 != 0;
+        j.lossless = marker & 3 == 3;
+        if (if (j.lossless and !j.hierarchical)
+            j.precision < 2 or j.precision > 16
+        else
+            j.precision != 8 and j.precision != 12) return error.UnsupportedImage;
         j.height = std.mem.readInt(u16, body[1..3], .big);
         j.width = std.mem.readInt(u16, body[3..5], .big);
         if (j.height == 0) j.height = try j.lines(at);
@@ -1411,6 +1465,9 @@ const Jpeg = struct {
         const count = body[5];
         if (count == 2 or count > 4) return error.UnsupportedImage;
         if (count == 0 or body.len < 6 + 3 * @as(usize, count)) return error.InvalidImage;
+        if (differential and count != j.count) return error.UnsupportedImage;
+        j.h_max = 1;
+        j.v_max = 1;
         var components: [4]Component = undefined;
         for (components[0..count], 0..) |*c, i| {
             const spec = body[6 + 3 * i ..][0..3];
@@ -1425,39 +1482,60 @@ const Jpeg = struct {
         // Each block, or lossless sample, takes at least a bit: a file too short for its size
         // is not one.
         var least: usize = 0;
-        for (components[0..count]) |c| least += if (j.lossless)
-            j.samplesAcross(c) * j.samplesDown(c)
-        else
-            j.blocksAcross(c) * j.blocksDown(c);
+        for (components[0..count]) |*c| {
+            c.width = (j.width * c.h + j.h_max - 1) / j.h_max;
+            c.height = (j.height * c.v + j.v_max - 1) / j.v_max;
+            least += if (j.lossless)
+                c.width * c.height
+            else
+                blocks(c.width) * blocks(c.height);
+        }
         // But arithmetically, a picture of one color takes none.
         if (!j.arithmetic and j.data.len * 8 < least) return error.InvalidImage;
-        if (j.width * j.height > max_pixels) return error.UnsupportedImage;
-        for (components[0..count]) |*c| {
+        j.pixels += j.width * j.height;
+        if (j.pixels > max_pixels) return error.UnsupportedImage;
+        j.padded = 0;
+        for (components[0..count], j.components[0..count]) |from, *c| {
+            const before = c.*;
+            defer j.gpa.free(before.base);
+            c.* = from;
+            if (!differential) j.count += 1;
             c.blocks_w = j.mcus_x * c.h;
             c.blocks_h = j.mcus_y * c.v;
             c.coefs = try j.gpa.alloc(i16, c.blocks_w * c.blocks_h * 64);
             @memset(c.coefs, 0);
-            j.components[j.count] = c.*;
-            j.count += 1;
+            if (!j.hierarchical) continue;
+            c.base = try j.gpa.alloc(i16, c.coefs.len);
+            @memset(c.base, 0);
+            if (!differential) continue;
+            if (before.id != c.id) return error.UnsupportedImage;
+            try before.expandTo(c, j.expand);
+        }
+        j.expand = .{ 0, 0 };
+    }
+
+    /// Of a hierarchical image, adds the frame just decoded to the ones before.
+    fn reconstruct(j: *Jpeg) void {
+        const middle = @as(u16, 1) << @intCast(j.precision - 1);
+        const level: f32 = if (j.differential) 0 else @floatFromInt(middle);
+        for (j.components[0..j.count]) |*c| {
+            if (j.lossless) {
+                for (c.base, c.coefs) |*sum, v| sum.* +%= v << c.shift;
+            } else for (0..c.blocks_h) |by| for (0..c.blocks_w) |bx| {
+                for (idct(c.block(bx, by), &c.table, 1, level), 0..) |line, y| {
+                    const out = c.base[((by * 8 + y) * c.blocks_w + bx) * 8 ..][0..8];
+                    for (out, @as([8]f32, line)) |*sum, v|
+                        sum.* +%= @intFromFloat(std.math.clamp(@round(v), -32768, 32767));
+                }
+            };
+            j.gpa.free(c.coefs);
+            c.coefs = &.{};
         }
     }
 
-    /// The samples across a component that cover the image (an MCU's padding not counted).
-    fn samplesAcross(j: *const Jpeg, c: Component) usize {
-        return (j.width * c.h + j.h_max - 1) / j.h_max;
-    }
-
-    fn samplesDown(j: *const Jpeg, c: Component) usize {
-        return (j.height * c.v + j.v_max - 1) / j.v_max;
-    }
-
-    /// The same in blocks.
-    fn blocksAcross(j: *const Jpeg, c: Component) usize {
-        return (j.samplesAcross(c) + 7) / 8;
-    }
-
-    fn blocksDown(j: *const Jpeg, c: Component) usize {
-        return (j.samplesDown(c) + 7) / 8;
+    /// The blocks that `n` samples in a row or column take.
+    fn blocks(n: usize) usize {
+        return (n + 7) / 8;
     }
 
     fn huffman(j: *Jpeg, body: []const u8) DecodeError!void {
@@ -1560,7 +1638,8 @@ const Jpeg = struct {
         const al: u5 = @intCast(tail[2] & 15);
         if (j.lossless) {
             // `ss` is the predictor, `al` the shift; neither has to do with coefficients.
-            if (ss < 1 or ss > 7 or al >= j.precision) return error.InvalidImage;
+            if (ss == 0 and !j.differential or ss > 7 or al >= j.precision)
+                return error.InvalidImage;
         } else if (j.progressive) {
             if (ss > se or se > 63 or (ss == 0 and se != 0) or (ss > 0 and n != 1) or
                 ah > 13 or al > 13) return error.InvalidImage;
@@ -1573,6 +1652,10 @@ const Jpeg = struct {
                     return error.InvalidImage;
             }
             if (j.lossless and c.coded) return error.InvalidImage;
+            if (!j.lossless and !c.coded) {
+                if (!j.quant_set[c.quant]) return error.InvalidImage;
+                c.table = j.quant[c.quant];
+            }
             c.coded = true;
             c.shift = @intCast(al);
             c.dc = 0;
@@ -1592,7 +1675,7 @@ const Jpeg = struct {
         } else if (n == 1) {
             // One component: an MCU is a block, and only blocks that show are coded.
             const c = in_scan[0];
-            for (0..j.blocksDown(c.*)) |by| for (0..j.blocksAcross(c.*)) |bx| {
+            for (0..blocks(c.height)) |by| for (0..blocks(c.width)) |bx| {
                 j.restartIf(&bits, &mcus, in_scan[0..1]);
                 try j.decodeBlock(&bits, c, c.block(bx, by), scan_);
             };
@@ -1644,10 +1727,10 @@ const Jpeg = struct {
         // is a rectangle of each.
         const one = in_scan.len == 1;
         const across = if (one)
-            j.samplesAcross(in_scan[0].*)
+            in_scan[0].width
         else
             (j.width + j.h_max - 1) / j.h_max;
-        const down = if (one) j.samplesDown(in_scan[0].*) else (j.height + j.v_max - 1) / j.v_max;
+        const down = if (one) in_scan[0].height else (j.height + j.v_max - 1) / j.v_max;
         // An interval is whole rows (T.81, H.1.1), the first of which has none above it.
         const interval = j.restart_interval / across;
         if (j.restart_interval % across != 0) return error.InvalidImage;
@@ -1665,6 +1748,8 @@ const Jpeg = struct {
             for (0..across) |mx| for (in_scan, 0..) |comp, i| {
                 const h = if (one) 1 else comp.h;
                 const v = if (one) 1 else comp.v;
+                const all: []u16 = @ptrCast(comp.coefs);
+                const width = comp.blocks_w * 8;
                 for (0..v) |dy| for (0..h) |dx| {
                     const x = mx * h + dx;
                     const y = my * v + dy;
@@ -1685,13 +1770,11 @@ const Jpeg = struct {
                         if (size > 16) return error.InvalidImage;
                         break :huffman if (size == 16) 1 << 15 else bits.signed(@intCast(size));
                     };
-                    const all: []u16 = @ptrCast(comp.coefs);
-                    const width = comp.blocks_w * 8;
                     const at = y * width + x;
                     const a: i32 = if (x > 0) all[at - 1] else 0;
                     const b: i32 = if (!first) all[at - width] else 0;
                     const c: i32 = if (x > 0 and !first) all[at - width - 1] else 0;
-                    const predicted = if (first and x == 0)
+                    const predicted = if (j.differential) 0 else if (first and x == 0)
                         (@as(i32, 1) << @intCast(j.precision - 1)) >> comp.shift
                     else if (first) a else if (x == 0) b else switch (predictor) {
                         1 => a,
@@ -1717,6 +1800,7 @@ const Jpeg = struct {
         b: *[64]i16,
         s: Scan,
     ) DecodeError!void {
+        if (j.differential) c.dc = 0;
         if (j.arithmetic) return j.arithmeticBlock(bits, c, b, s);
         // Past the data the blocks stay as they are, as libjpeg leaves them: decoding the
         // zeros there cost what real data does, for data that is not there.
@@ -1806,9 +1890,9 @@ const Jpeg = struct {
         if (bits.padding > 0) {
             // Blocks may well follow the data, whose last zeros are left out: in one scan,
             // or in the few that refine each. Not in the hundred of a file made to be slow.
-            var blocks: usize = 0;
-            for (j.components[0..j.count]) |x| blocks += x.blocks_w * x.blocks_h;
-            if (j.padded >= 8 * blocks) return;
+            var all: usize = 0;
+            for (j.components[0..j.count]) |x| all += x.blocks_w * x.blocks_h;
+            if (j.padded >= 8 * all) return;
             j.padded += 1;
         }
         const d = &j.qm;
@@ -1836,15 +1920,20 @@ const Jpeg = struct {
     /// The image: each component's blocks transformed back to samples, chroma upsampled
     /// (bilinear, centered, as libjpeg's "fancy" upsampling), converted to RGB, and turned.
     fn output(j: *Jpeg) DecodeError!Image {
+        if (j.hierarchical) j.reconstruct();
         var planes: [4][]u8 = undefined;
         var made: usize = 0;
         defer for (planes[0..made]) |p| j.gpa.free(p);
         const scale: f32 = if (j.precision == 12) 1.0 / 16.0 else 1;
         for (j.components[0..j.count], 0..) |*c, i| {
-            if (!j.lossless and !j.quant_set[c.quant]) return error.InvalidImage;
             const stride = c.blocks_w * 8;
             planes[i] = try j.gpa.alloc(u8, stride * c.blocks_h * 8);
             made += 1;
+            if (j.hierarchical) {
+                for (planes[i], c.base) |*out, v|
+                    out.* = clamp8(@as(f32, @floatFromInt(v)) * scale);
+                continue;
+            }
             if (j.lossless) {
                 const all: []const u16 = @ptrCast(c.coefs);
                 for (planes[i], all) |*out, v| out.* = top8(v << c.shift, j.precision);
@@ -1852,7 +1941,9 @@ const Jpeg = struct {
             }
             for (0..c.blocks_h) |by| for (0..c.blocks_w) |bx| {
                 const out = planes[i][(by * stride + bx) * 8 ..];
-                idct(c.block(bx, by), &j.quant[c.quant], scale, out, stride);
+                for (idct(c.block(bx, by), &c.table, scale, 128), 0..) |line, y| {
+                    for (out[y * stride ..][0..8], @as([8]f32, line)) |*o, v| o.* = clamp8(v);
+                }
             };
         }
         const turned = j.orientation >= 5;
@@ -1866,7 +1957,8 @@ const Jpeg = struct {
         const rgb = j.count == 3 and if (j.adobe) |transform|
             transform == 0
         else
-            j.lossless or cs[0].id == 'R' and cs[1].id == 'G' and cs[2].id == 'B';
+            j.lossless and !j.hierarchical or
+                cs[0].id == 'R' and cs[1].id == 'G' and cs[2].id == 'B';
         var s: [4]u8 = undefined;
         for (0..j.height) |y| for (0..j.width) |x| {
             for (j.components[0..j.count], 0..) |*c, i| s[i] = j.sampleAt(c, planes[i], x, y);
@@ -1910,16 +2002,14 @@ const Jpeg = struct {
         // libjpeg interpolates only halved chroma; other factors it repeats.
         if (j.h_max > 2 * c.h or j.v_max > 2 * c.v or j.h_max % c.h != 0 or j.v_max % c.v != 0)
             return plane[y * c.v / j.v_max * stride + x * c.h / j.h_max];
-        const cw = j.samplesAcross(c.*);
-        const ch = j.samplesDown(c.*);
         const fx = (@as(f32, @floatFromInt(x)) + 0.5) * @as(f32, @floatFromInt(c.h)) /
             @as(f32, @floatFromInt(j.h_max)) - 0.5;
         const fy = (@as(f32, @floatFromInt(y)) + 0.5) * @as(f32, @floatFromInt(c.v)) /
             @as(f32, @floatFromInt(j.v_max)) - 0.5;
         const x0: usize = @intFromFloat(@max(0, @floor(fx)));
         const y0: usize = @intFromFloat(@max(0, @floor(fy)));
-        const x1 = @min(x0 + 1, cw - 1);
-        const y1 = @min(y0 + 1, ch - 1);
+        const x1 = @min(x0 + 1, c.width - 1);
+        const y1 = @min(y0 + 1, c.height - 1);
         const tx = std.math.clamp(fx - @as(f32, @floatFromInt(x0)), 0, 1);
         const ty = std.math.clamp(fy - @as(f32, @floatFromInt(y0)), 0, 1);
         const a: f32 = @floatFromInt(plane[y0 * stride + x0]);
@@ -1950,9 +2040,14 @@ const idct_table: [8]@Vector(8, f32) = table: {
     break :table t;
 };
 
-/// Dequantizes block `b` and transforms it back into 8 by 8 samples at `out`, brought to 8
-/// bits by `scale`.
-fn idct(b: *const [64]i16, quant: *const [64]u16, scale: f32, out: []u8, stride: usize) void {
+/// Dequantizes block `b` and transforms it back into 8 rows of 8 samples, times `scale` and
+/// around `level`.
+fn idct(
+    b: *const [64]i16,
+    quant: *const [64]u16,
+    scale: f32,
+    level: f32,
+) [8]@Vector(8, f32) {
     // Rows first, each a vector over x; then the columns, a vector over x for each y.
     var rows: [8]@Vector(8, f32) = @splat(@splat(0));
     for (0..8) |v| for (0..8) |u| {
@@ -1961,11 +2056,11 @@ fn idct(b: *const [64]i16, quant: *const [64]u16, scale: f32, out: []u8, stride:
         const value = @as(f32, @floatFromInt(b[k])) * @as(f32, @floatFromInt(quant[k])) * scale;
         rows[v] += @as(@Vector(8, f32), @splat(value)) * idct_table[u];
     };
-    inline for (0..8) |y| {
-        var line: @Vector(8, f32) = @splat(128);
-        for (0..8) |v| line += rows[v] * @as(@Vector(8, f32), @splat(idct_table[v][y]));
-        inline for (0..8) |x| out[y * stride + x] = clamp8(line[x]);
+    var out: [8]@Vector(8, f32) = @splat(@splat(level));
+    inline for (&out, 0..) |*line, y| {
+        for (0..8) |v| line.* += rows[v] * @as(@Vector(8, f32), @splat(idct_table[v][y]));
     }
+    return out;
 }
 
 fn clamp8(v: f32) u8 {
@@ -2304,7 +2399,81 @@ test "JPEG: a height left to a DNL marker" {
     try testing.expectError(error.InvalidImage, readJpeg(gpa, &data));
 }
 
-test "JPEG: extended is baseline's; hierarchical, 10-bit, and garbage are refused" {
+test "JPEG: hierarchical, of frames that each add to the one before" {
+    try expectJpegIn("jpeg_rare", "hierarchical_33x17_420", 33, 17, 50);
+    try expectJpegIn("jpeg_rare", "hierarchical_arithmetic_prog_33x17", 33, 17, 100);
+    try expectJpegIn("jpeg_rare", "hierarchical_deep_33x17", 33, 17, 50);
+    try expectJpegIn("jpeg_rare", "hierarchical_lossless_33x17", 33, 17, 50);
+    // A DCT frame, then without loss what it lacks: exact but for how the first is rounded.
+    try expectJpegIn("jpeg_rare", "hierarchical_residue_33x17", 33, 17, 50);
+}
+
+test "JPEG: a hierarchical frame expands the one before across, down, or both" {
+    var from: [64]i16 = @splat(0);
+    from[0..3].* = .{ 1, 4, -8 };
+    from[8..11].* = .{ 11, 14, 2 };
+    const c: Component = .{
+        .id = 1,
+        .h = 1,
+        .v = 1,
+        .quant = 0,
+        .width = 3,
+        .height = 2,
+        .blocks_w = 1,
+        .blocks_h = 1,
+        .base = &from,
+    };
+    var out: [64]i16 = undefined;
+    var to = c;
+    to.base = &out;
+    to.width = 6;
+    try c.expandTo(&to, .{ 1, 0 });
+    try testing.expectEqualSlices(i16, &.{ 1, 2, 4, -2, -8, -8 }, out[0..6]);
+    try testing.expectError(error.InvalidImage, c.expandTo(&to, .{ 0, 1 }));
+    to.width = 3;
+    to.height = 4;
+    try c.expandTo(&to, .{ 0, 1 });
+    for ([_][3]i16{ .{ 1, 4, -8 }, .{ 6, 9, -3 }, .{ 11, 14, 2 }, .{ 11, 14, 2 } }, 0..) |row, y|
+        try testing.expectEqualSlices(i16, &row, out[y * 8 ..][0..3]);
+    try c.expandTo(&to, .{ 1, 1 });
+    try testing.expectEqualSlices(i16, &.{ 6, 7, 9 }, out[8..11]);
+}
+
+test "JPEG: hierarchical frames are limited together" {
+    const gpa = testing.allocator;
+    // 8192 by 4097 in grayscale, coded arithmetically from nothing; then as much to add to it.
+    const dqt = "\xff\xdb\x00\x43\x00" ++ @as([64]u8, @splat(1));
+    const size = "\x00\x0b\x08\x10\x01\x20\x00\x01\x01\x11\x00";
+    const sos = "\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00";
+    const two = "\xff\xc9" ++ size ++ sos ++ "\xff\xcd" ++ size;
+    try testing.expectError(error.UnsupportedImage, readJpeg(
+        gpa,
+        "\xff\xd8" ++ dqt ++ "\xff\xde" ++ size ++ two,
+    ));
+    // And one that follows no whole frame, or in an image that is not hierarchical, is none.
+    const small = "\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00";
+    inline for (.{
+        "\xff\xde" ++ small ++ "\xff\xc5" ++ small,
+        "\xff\xde" ++ small ++ "\xff\xc9" ++ small ++ "\xff\xcd" ++ small ++ sos,
+        "\xff\xc9" ++ small ++ sos ++ "\xff\xcd" ++ small ++ sos,
+    }) |frames| try testing.expectError(
+        error.InvalidImage,
+        readJpeg(gpa, "\xff\xd8" ++ dqt ++ frames),
+    );
+}
+
+test "JPEG: a component keeps the quantization table its first scan found" {
+    const gpa = testing.allocator;
+    const original = @embedFile("testdata/jpeg/gray_33x17.jpg");
+    var a = try readJpeg(gpa, original);
+    defer a.deinit(gpa);
+    const other = "\xff\xdb\x00\x43\x00" ++ @as([64]u8, @splat(1)) ++ "\xff\xd9";
+    var b = try readJpeg(gpa, original[0 .. original.len - 2] ++ other);
+    defer b.deinit(gpa);
+    try testing.expectEqualSlices(Rgba, a.pixels, b.pixels);
+}
+
+test "JPEG: extended is baseline's; 10-bit and garbage are refused" {
     const gpa = testing.allocator;
     const original = @embedFile("testdata/jpeg/rgb_33x17_444.jpg");
     var data = original.*;
@@ -2315,8 +2484,6 @@ test "JPEG: extended is baseline's; hierarchical, 10-bit, and garbage are refuse
     var b = try readJpeg(gpa, &data);
     defer b.deinit(gpa);
     try testing.expectEqualSlices(Rgba, a.pixels, b.pixels);
-    data[sof + 1] = 0xc5;
-    try testing.expectError(error.UnsupportedImage, readJpeg(gpa, &data));
     data[sof + 1] = 0xc0;
     data[sof + 4] = 10;
     try testing.expectError(error.UnsupportedImage, readJpeg(gpa, &data));
@@ -2336,6 +2503,7 @@ test "JPEG: cut short or corrupted, an error or an image, never a crash" {
         "jpeg_rare/arithmetic_rst_33x17_420",  "jpeg_rare/arithmetic_prog_33x17_420",
         "jpeg_rare/dnl_33x17_444",             "jpeg_rare/lossless_rst_33x18_422",
         "jpeg_rare/lossless_arithmetic_33x18", "jpeg_rare/lossless_arithmetic_rst_33x18",
+        "jpeg_rare/hierarchical_33x17_420",    "jpeg_rare/hierarchical_residue_33x17",
     }) |name| {
         const original = @embedFile("testdata/" ++ name ++ ".jpg");
         for (0..original.len) |n| {
