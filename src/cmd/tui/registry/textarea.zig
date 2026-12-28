@@ -21,7 +21,7 @@
 //! Typing joins one undo step per word (a line break ends a word), and so does a run of
 //! backspaces or deletes; a paste, a ctrl+w/ctrl+u/ctrl+k, `setValue`, and any edit after
 //! the cursor moved are steps of their own. A new edit forgets what was undone.
-//! `undo_limit` steps are kept, each a copy of the whole text; 0 turns undo off. A
+//! `undo_limit` steps are kept, each what it took out of the text; 0 turns undo off. A
 //! `tui.Program` with `suspend_on_ctrl_z` on stops the process on ctrl+z instead.
 //!
 //! With `width`, a line longer than a row continues on the next (between words, or
@@ -51,6 +51,8 @@ pub const Status = enum { active, submitted, canceled };
 const Textarea = @This();
 
 gpa: Allocator,
+/// Change it with `insert` and `setValue`: undo forgets its steps when it finds the text
+/// longer or shorter than it left it.
 text: std.ArrayList(u8) = .empty,
 /// Byte offset of the cursor in `text`, always at a cluster boundary.
 cursor: usize = 0,
@@ -85,11 +87,11 @@ focused: bool = true,
 line_numbers: bool = false,
 status: Status = .active,
 /// The most edits ctrl+z can take back; 0 turns undo off.
-// shortcut: each step copies the whole text, so memory is undo_limit times its size;
-// store the edits instead if texts grow to megabytes.
 undo_limit: usize = 100,
-/// The text and cursor before each edit that can be undone, and those undone.
-history: tui.History(Snapshot) = .{},
+/// The edits that can be undone, and those undone.
+history: tui.History(Step) = .{},
+/// The length of the text the steps lead to.
+recorded_len: usize = 0,
 /// The last edit and where it left the cursor: another like it there joins its step.
 last_edit: Edit = .none,
 edit_end: usize = 0,
@@ -102,16 +104,16 @@ search: ?Search = null,
 theme: ?tui.Theme = null,
 messages: *const tui.Messages = &.english,
 
-pub const Snapshot = struct {
-    text: std.ArrayList(u8),
+/// An edit: the `len` bytes at `at` are there in place of `text`. Undoing it swaps the two,
+/// and the cursor with the one before the edit, which makes it the step to redo it.
+pub const Step = struct {
+    at: usize,
+    len: usize,
+    text: []u8,
     cursor: usize,
 
-    pub fn clone(s: *const Snapshot, gpa: Allocator) Allocator.Error!Snapshot {
-        return .{ .text = .fromOwnedSlice(try gpa.dupe(u8, s.text.items)), .cursor = s.cursor };
-    }
-
-    pub fn deinit(s: *Snapshot, gpa: Allocator) void {
-        s.text.deinit(gpa);
+    pub fn deinit(s: *Step, gpa: Allocator) void {
+        gpa.free(s.text);
     }
 };
 
@@ -173,20 +175,19 @@ pub fn value(area: *const Textarea) []const u8 {
 /// `\n`, no other control character. So before writing `value` back to where the text came
 /// from (a makefile, say), compare the two here, and warn or refuse when they differ.
 pub fn setValue(area: *Textarea, text: []const u8) Allocator.Error!void {
-    area.remember(.other);
-    area.text.clearRetainingCapacity();
-    area.cursor = 0;
+    var clean = try area.cleaned(text, "");
+    defer clean.deinit(area.gpa);
+    try area.splice(0, area.text.items.len, clean.items, .other);
     area.offset = 0;
-    try area.insertAs(text, .none);
+    area.goal = null;
+    area.scroll();
 }
 
 /// Asks plainly (`tui.plain`, which `tui.run` uses with `ACCESSIBLE` set): lines typed
 /// until an empty line twice or the end of input; with nothing typed, the text stays.
 /// Sets `status` to submitted and returns true.
 pub fn askPlainly(area: *Textarea, lines: *tui.plain.Lines) !bool {
-    // A copy: `setValue` clears the text before copying what `text` answers with.
-    const kept = try lines.arena.dupe(u8, area.value());
-    try area.setValue(try lines.text("", area.placeholder, kept));
+    try area.setValue(try lines.text("", area.placeholder, area.value()));
     area.status = .submitted;
     return true;
 }
@@ -197,12 +198,25 @@ pub fn insert(area: *Textarea, text: []const u8) Allocator.Error!void {
     return area.insertAs(text, .other);
 }
 
-/// `insert`, recorded for undo as `kind` (`.none`: not recorded).
+/// `insert`, recorded for undo as `kind`.
 fn insertAs(area: *Textarea, text: []const u8, kind: Edit) Allocator.Error!void {
-    var clean: std.ArrayList(u8) = .empty;
+    var clean = try area.cleaned(text, area.value());
     defer clean.deinit(area.gpa);
-    var room = if (area.char_limit) |limit| limit -| clusterCount(area.value()) else null;
-    const lines = std.mem.count(u8, area.value(), "\n") + 1;
+    if (clean.items.len > 0) try area.splice(area.cursor, area.cursor, clean.items, kind);
+    area.goal = null;
+    area.scroll();
+}
+
+/// `text` as it can be typed, as much as the limits allow beside `held`.
+fn cleaned(
+    area: *const Textarea,
+    text: []const u8,
+    held: []const u8,
+) Allocator.Error!std.ArrayList(u8) {
+    var clean: std.ArrayList(u8) = .empty;
+    errdefer clean.deinit(area.gpa);
+    var room = if (area.char_limit) |limit| limit -| clusterCount(held) else null;
+    const lines = std.mem.count(u8, held, "\n") + 1;
     var breaks = if (area.max_lines) |limit| limit -| lines else null;
     var it: tui.width.Iterator = .init(text);
     while (it.next()) |cluster| {
@@ -221,27 +235,65 @@ fn insertAs(area: *Textarea, text: []const u8, kind: Edit) Allocator.Error!void 
         try clean.appendSlice(area.gpa, bytes);
         if (room) |*left| left.* -= 1;
     }
-    if (clean.items.len > 0) {
-        area.remember(kind);
-        try area.text.insertSlice(area.gpa, area.cursor, clean.items);
-        area.cursor += clean.items.len;
-        area.edit_end = area.cursor;
-    }
-    area.goal = null;
-    area.scroll();
+    return clean;
 }
 
-/// Records the text before an edit of `kind`, unless it continues the last edit (the
-/// same kind of typing or erasing, where that one left the cursor). A new step
-/// forgets what was undone. Without memory for it, the edit goes unrecorded.
-fn remember(area: *Textarea, kind: Edit) void {
-    if (kind == .none) return;
+/// Puts `with` in place of the bytes `from` to `to`, the cursor after it, recorded for undo.
+fn splice(
+    area: *Textarea,
+    from: usize,
+    to: usize,
+    with: []const u8,
+    kind: Edit,
+) Allocator.Error!void {
+    try area.text.ensureUnusedCapacity(area.gpa, with.len -| (to - from));
+    area.remember(from, to, with.len, kind);
+    area.text.replaceRangeAssumeCapacity(from, to - from, with);
+    area.cursor = from + with.len;
+    area.edit_end = area.cursor;
+}
+
+/// Records, before it is made, the edit that puts `len` bytes in place of those `from` to
+/// `to`: in the last step if it continues that one (the same kind of typing or erasing,
+/// where that one left the cursor), or else as a new step, which forgets what was undone.
+/// Without memory for it, or with undo off, every step is forgotten: they lead to a text
+/// that is no longer there.
+fn remember(area: *Textarea, from: usize, to: usize, len: usize, kind: Edit) void {
+    area.checkSteps();
     const joins = kind != .other and kind == area.last_edit and
-        area.cursor == area.edit_end;
+        area.cursor == area.edit_end and area.history.canUndo();
+    const removed = area.text.items[from..to];
+    area.recorded_len = area.text.items.len - removed.len + len;
     area.last_edit = kind;
-    if (joins) return;
-    area.history.limit = area.undo_limit;
-    _ = area.history.record(area.gpa, &.{ .text = area.text, .cursor = area.cursor }, null);
+    if (joins) area.join(from, removed, len) catch area.forgetSteps() else {
+        area.history.limit = area.undo_limit;
+        const text = area.gpa.dupe(u8, removed) catch return area.forgetSteps();
+        const step: Step = .{ .at = from, .len = len, .text = text, .cursor = area.cursor };
+        if (!area.history.push(area.gpa, step, null)) area.forgetSteps();
+    }
+}
+
+/// Adds to the last step what was typed after it, or erased before or after it.
+fn join(area: *Textarea, from: usize, removed: []const u8, len: usize) Allocator.Error!void {
+    const done = area.history.done.items(.value);
+    const last = &done[done.len - 1];
+    last.len += len;
+    if (removed.len == 0) return;
+    const parts = if (from < last.at) .{ removed, last.text } else .{ last.text, removed };
+    const text = try std.mem.concat(area.gpa, u8, &parts);
+    area.gpa.free(last.text);
+    last.text = text;
+    last.at = from;
+}
+
+fn forgetSteps(area: *Textarea) void {
+    area.history.clear(area.gpa);
+    area.last_edit = .none;
+}
+
+/// Forgets the steps when the text was changed without them.
+fn checkSteps(area: *Textarea) void {
+    if (area.text.items.len != area.recorded_len) area.forgetSteps();
 }
 
 /// Takes back the last edit step; returns whether there was one.
@@ -254,20 +306,32 @@ pub fn redo(area: *Textarea) bool {
     return area.swapStep(.redo);
 }
 
-/// Swaps the text and cursor with the history's, undone or redone.
 fn swapStep(area: *Textarea, way: enum { undo, redo }) bool {
-    var state: Snapshot = .{ .text = area.text, .cursor = area.cursor };
-    const swapped = switch (way) {
-        .undo => area.history.undo(area.gpa, &state),
-        .redo => area.history.redo(area.gpa, &state),
+    area.checkSteps();
+    const history = &area.history;
+    const steps = if (way == .undo) history.undoSteps(area.gpa) else history.redoSteps(area.gpa);
+    // The textarea pushes one step an edit.
+    if (steps.len != 1) return false;
+    area.apply(&steps[0]) catch {
+        _ = if (way == .undo) history.redoSteps(area.gpa) else history.undoSteps(area.gpa);
+        return false;
     };
-    if (!swapped) return false;
-    area.text = state.text;
-    area.cursor = state.cursor;
+    area.recorded_len = area.text.items.len;
     area.last_edit = .none;
     area.goal = null;
     area.scroll();
     return true;
+}
+
+/// Swaps the text `step` holds with what is there, and the cursors.
+fn apply(area: *Textarea, step: *Step) Allocator.Error!void {
+    const taken = try area.gpa.dupe(u8, area.text.items[step.at..][0..step.len]);
+    errdefer area.gpa.free(taken);
+    try area.text.replaceRange(area.gpa, step.at, step.len, step.text);
+    area.gpa.free(step.text);
+    step.len = step.text.len;
+    step.text = taken;
+    std.mem.swap(usize, &area.cursor, &step.cursor);
 }
 
 fn sanitize(cluster: tui.width.Cluster) ?[]const u8 {
@@ -374,11 +438,7 @@ fn edit(area: *Textarea, key: tui.input.Key) bool {
 }
 
 fn erase(area: *Textarea, from: usize, to: usize, kind: Edit) void {
-    if (from == to) return;
-    area.remember(kind);
-    area.text.replaceRangeAssumeCapacity(from, to - from, &.{});
-    area.cursor = from;
-    area.edit_end = from;
+    if (from < to) area.splice(from, to, "", kind) catch unreachable; // no byte more
 }
 
 const Direction = enum { up, down };
@@ -776,22 +836,18 @@ fn replaceRanges(area: *Textarea, ranges: []const Search.Match) bool {
         for (ranges) |r| count -= clusterCount(area.value()[r.start..r.end]);
         if (count > limit) return false;
     }
-    const grown = ranges.len * with.items.len;
-    area.text.ensureUnusedCapacity(area.gpa, grown) catch return false;
-    area.remember(.other);
-    var i = ranges.len;
-    while (i > 0) {
-        i -= 1;
-        const r = ranges[i];
-        area.text.replaceRangeAssumeCapacity(r.start, r.end - r.start, with.items);
+    // From the first range to the last, as it is to be.
+    const start = ranges[0].start;
+    const end = ranges[ranges.len - 1].end;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(area.gpa);
+    var at = start;
+    for (ranges) |r| {
+        out.appendSlice(area.gpa, area.value()[at..r.start]) catch return false;
+        out.appendSlice(area.gpa, with.items) catch return false;
+        at = r.end;
     }
-    // The last range's start, moved by what replacing the ones before it changed.
-    area.cursor = ranges[ranges.len - 1].start;
-    for (ranges[0 .. ranges.len - 1]) |r| {
-        area.cursor = area.cursor + with.items.len - (r.end - r.start);
-    }
-    area.cursor += with.items.len;
-    area.edit_end = area.cursor;
+    area.splice(start, end, out.items, .other) catch return false;
     return true;
 }
 
@@ -865,6 +921,8 @@ pub fn wordEnd(text: []const u8, index: usize) usize {
 }
 
 const testing = std.testing;
+/// The rounds of the tests with random events.
+const rounds = 40;
 const Driver = tui.testing.Driver(Textarea);
 
 fn startArea(d: *Driver, area: Textarea) !void {
@@ -1153,6 +1211,107 @@ test "undo_limit bounds the textarea's history" {
     try testing.expect(area.undo());
     try testing.expect(!area.undo());
     try testing.expectEqualStrings("a\nb", area.value());
+}
+
+test "undo and redo give the texts and cursors that whole copies would" {
+    const gpa = testing.allocator;
+    const Copy = struct { text: []const u8, cursor: usize };
+    const keys = [_][]const u8{
+        "a",      "b",      "a",         "space",  "enter",  "backspace", "backspace",
+        "delete", "delete", "ctrl+w",    "ctrl+u", "left",   "right",     "ctrl+k",
+        "home",   "end",    "alt+right",
+        "é",
+        "up",     "ctrl+z", "ctrl+z",    "ctrl+z", "ctrl+y", "ctrl+y",
+    };
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..rounds) |_| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var done: std.ArrayList(Copy) = .empty;
+        var undone: std.ArrayList(Copy) = .empty;
+        var last: Edit = .none;
+        var last_end: usize = 0;
+        var area: Textarea = .{ .gpa = gpa, .undo_limit = random.intRangeAtMost(usize, 0, 9) };
+        defer area.deinit();
+        for (0..200) |_| {
+            const now: Copy = .{
+                .text = try arena.allocator().dupe(u8, area.value()),
+                .cursor = area.cursor,
+            };
+            var kind: Edit = .other;
+            var way: ?*std.ArrayList(Copy) = null;
+            var records = true;
+            switch (random.uintLessThan(u8, 24)) {
+                0 => try area.setValue(if (random.boolean()) "one two\nthree" else ""),
+                1 => try area.insert("x\r\n\x07y\tz"),
+                2 => {
+                    var search: Search = .init(gpa);
+                    defer search.deinit();
+                    try search.replacement.setValue(if (random.boolean()) "long" else "");
+                    area.search = search;
+                    defer area.search = null;
+                    var found: std.ArrayList(Search.Match) = .empty;
+                    var at: usize = 0;
+                    while (std.mem.indexOfScalarPos(u8, now.text, at, 'a')) |i| : (at = i + 1) {
+                        const match: Search.Match = .{ .item = 0, .start = i, .end = i + 1 };
+                        try found.append(arena.allocator(), match);
+                    }
+                    records = area.replaceRanges(found.items);
+                },
+                else => {
+                    const name = keys[random.uintLessThan(usize, keys.len)];
+                    const key: tui.input.Key = try .parse(name);
+                    try testing.expect(area.handleKey(key));
+                    if (std.mem.eql(u8, name, "ctrl+z")) way = &done;
+                    if (std.mem.eql(u8, name, "ctrl+y")) way = &undone;
+                    records = !std.mem.eql(u8, now.text, area.value());
+                    if (key.printable() != null or key.matches("enter")) kind = .typing;
+                    if (key.matches("backspace") or key.matches("delete")) kind = .erasing;
+                    if (key.printable()) |c| if (c != ' ' and now.cursor > 0 and
+                        isSpace(now.text[now.cursor - 1]))
+                    {
+                        last = .none;
+                    };
+                },
+            }
+            if (way) |from| {
+                const copy = from.pop();
+                try testing.expectEqualStrings((copy orelse now).text, area.value());
+                try testing.expectEqual((copy orelse now).cursor, area.cursor);
+                if (copy == null) continue;
+                const to = if (from == &done) &undone else &done;
+                try to.append(arena.allocator(), now);
+                last = .none;
+            } else if (records) {
+                const joins = kind != .other and kind == last and now.cursor == last_end;
+                last = kind;
+                last_end = area.cursor;
+                if (joins or area.undo_limit == 0) continue;
+                undone.clearRetainingCapacity();
+                try done.append(arena.allocator(), now);
+                if (done.items.len > area.undo_limit) _ = done.orderedRemove(0);
+            }
+        }
+    }
+}
+
+test "a step holds what it took out, not the text; a text changed without it has none" {
+    var area: Textarea = .{ .gpa = testing.allocator };
+    defer area.deinit();
+    try area.setValue(&@as([10_000]u8, @splat('a')));
+    for (0..50) |_| {
+        try area.insert(" pasted");
+        _ = area.handleKey(try .parse("ctrl+w"));
+        try area.insert("b c ");
+    }
+    var held: usize = 0;
+    for (area.history.done.items(.value)) |step| held += step.text.len;
+    try testing.expect(held < 11_000);
+    area.text.shrinkRetainingCapacity(3);
+    area.cursor = 0;
+    try testing.expect(!area.undo());
+    try testing.expectEqualStrings("aaa", area.value());
 }
 
 test "searchable: ctrl+f finds from the cursor, ctrl+r replaces, one undo step each" {
