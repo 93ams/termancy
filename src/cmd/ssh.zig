@@ -1160,6 +1160,13 @@ fn signTouched(
     const ctx: *cli.Context = @ptrCast(@alignCast(context.?));
     switch (builtin.os.tag) {
         .linux, .macos => {},
+        .windows => return key.signHello(gpa, data, .{}) catch |err| switch (err) {
+            error.NotAllowed,
+            error.Unavailable,
+            error.Failed,
+            => |e| passkey.helloFailed(ctx, e),
+            else => passkey.keyFailed(ctx, err),
+        },
         else => return ctx.fail("a security key cannot be asked on this system yet", .{}),
     }
     const opened = try passkey.openKeys(ctx);

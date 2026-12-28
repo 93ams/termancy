@@ -85,12 +85,19 @@ pub fn assert(
     var client: Io.Writer.Allocating = .init(arena);
     const data: webauthn.ClientData = .{ .challenge = options.challenge, .origin = origin };
     data.writeJson(&client.writer) catch return error.OutOfMemory;
-    const client_json = client.written();
+    return api.assert(arena, rp_id, client.written(), options, how);
+}
 
-    const rp_id_w = std.unicode.wtf8ToWtf16LeAllocZ(arena, rp_id) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidWtf8 => return error.InvalidOrigin,
-    };
+/// `Api.assert`.
+fn getAssertion(
+    api: Api,
+    arena: Allocator,
+    rp_id: []const u8,
+    client_json: []const u8,
+    options: webauthn.RequestOptions,
+    how: AssertOptions,
+) Error!webauthn.Assertion {
+    const rp_id_w = try wide(arena, rp_id, error.InvalidOrigin);
     const credentials = try arena.alloc(Credential, options.allow_credentials.len);
     for (options.allow_credentials, credentials) |allowed, *credential| credential.* = .{
         .id_len = @intCast(allowed.id.len),
@@ -239,8 +246,8 @@ fn errorOf(status: i32) Error {
     const code: u32 = @bitCast(status);
     return switch (code) {
         // NTE_USER_CANCELLED, HRESULT_FROM_WIN32(ERROR_CANCELLED), NTE_NOT_FOUND,
-        // HRESULT_FROM_WIN32(ERROR_TIMEOUT).
-        0x80090036, 0x800704C7, 0x80090011, 0x800705B4 => error.NotAllowed,
+        // HRESULT_FROM_WIN32(ERROR_TIMEOUT), NTE_DEVICE_NOT_FOUND.
+        0x80090036, 0x800704C7, 0x80090011, 0x800705B4, 0x80090035 => error.NotAllowed,
         0x8009000F => error.Excluded, // NTE_EXISTS
         else => error.Failed,
     };
@@ -364,17 +371,21 @@ const AssertionV1 = extern struct {
     user_id: ?[*]const u8,
 };
 
-/// Empty elsewhere: other targets have no `.winapi` calling convention to name.
-const Api = if (!is_windows) struct {} else struct {
-    get_api_version: *const fn () callconv(.winapi) DWORD,
+/// Elsewhere only a test calls them, and some targets have no `.winapi` to name.
+const winapi: std.builtin.CallingConvention = if (is_windows) .winapi else .c;
+
+/// The functions of `webauthn.dll`, and those that find the dialog's window: `load`'s, or a
+/// test's.
+pub const Api = struct {
+    get_api_version: *const fn () callconv(winapi) DWORD,
     get_assertion: *const fn (
         window: ?*anyopaque,
         rp_id: [*:0]const u16,
         client_data: *const ClientData,
         options: *const GetAssertionOptionsV1,
         assertion: *?*const AssertionV1,
-    ) callconv(.winapi) HRESULT,
-    free_assertion: *const fn (assertion: *const AssertionV1) callconv(.winapi) void,
+    ) callconv(winapi) HRESULT,
+    free_assertion: *const fn (assertion: *const AssertionV1) callconv(winapi) void,
     make_credential: *const fn (
         window: ?*anyopaque,
         rp: *const RpEntity,
@@ -383,16 +394,21 @@ const Api = if (!is_windows) struct {} else struct {
         client_data: *const ClientData,
         options: *const MakeCredentialOptionsV1,
         attestation: *?*const AttestationV1,
-    ) callconv(.winapi) HRESULT,
-    free_attestation: *const fn (attestation: *const AttestationV1) callconv(.winapi) void,
-    console_window: *const fn () callconv(.winapi) ?*anyopaque,
-    foreground_window: *const fn () callconv(.winapi) ?*anyopaque,
-    window_visible: *const fn (window: *anyopaque) callconv(.winapi) i32,
+    ) callconv(winapi) HRESULT,
+    free_attestation: *const fn (attestation: *const AttestationV1) callconv(winapi) void,
+    console_window: *const fn () callconv(winapi) ?*anyopaque,
+    foreground_window: *const fn () callconv(winapi) ?*anyopaque,
+    window_visible: *const fn (window: *anyopaque) callconv(winapi) i32,
+
+    /// `assert` for data that is not WebAuthn's: signs with the SHA-256 of `client_data`, which
+    /// Windows does not read. Only the credentials, user verification, and timeout of `options`
+    /// count.
+    pub const assert = getAssertion;
 };
 
 /// The functions, looked up on each use: a load of a loaded library only counts a
 /// reference, which is nothing next to a dialog. The libraries stay loaded.
-fn load() ?Api {
+pub fn load() ?Api {
     if (!is_windows) return null;
     const dll = kernel32.LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("webauthn.dll")) orelse
         return null;
@@ -419,6 +435,100 @@ const kernel32 = struct {
 };
 
 const testing = std.testing;
+const ctap = @import("ctap.zig");
+
+/// `webauthn.dll` with a simulated security key behind it: like the real one, it is given what
+/// is signed for and hashes it itself. For tests.
+pub const FakeDll = struct {
+    key: *ctap.FakeKey,
+    arena: Allocator,
+    /// Answers still to be given back.
+    held: usize = 0,
+    /// The last request's.
+    user_verification: DWORD = 0,
+
+    var current: *FakeDll = undefined;
+
+    pub fn api(dll: *FakeDll) Api {
+        current = dll;
+        return .{
+            .get_api_version = version,
+            .get_assertion = answer,
+            .free_assertion = free,
+            .make_credential = undefined,
+            .free_attestation = undefined,
+            .console_window = noWindow,
+            .foreground_window = noWindow,
+            .window_visible = undefined,
+        };
+    }
+
+    fn version() callconv(winapi) DWORD {
+        return 1;
+    }
+
+    fn noWindow() callconv(winapi) ?*anyopaque {
+        return null;
+    }
+
+    fn free(_: *const AssertionV1) callconv(winapi) void {
+        current.held -= 1;
+    }
+
+    fn answer(
+        _: ?*anyopaque,
+        rp_id: [*:0]const u16,
+        client: *const ClientData,
+        options: *const GetAssertionOptionsV1,
+        out: *?*const AssertionV1,
+    ) callconv(winapi) HRESULT {
+        out.* = current.sign(rp_id, client, options) catch |err| {
+            // NTE_NOT_FOUND, NTE_INVALID_PARAMETER.
+            const status: u32 = if (err == error.NoCredentials) 0x80090011 else 0x80090027;
+            return @bitCast(status);
+        };
+        return 0;
+    }
+
+    fn sign(
+        dll: *FakeDll,
+        rp_id: [*:0]const u16,
+        client: *const ClientData,
+        options: *const GetAssertionOptionsV1,
+    ) !*const AssertionV1 {
+        if (client.version != 1 or options.version != 1) return error.BadVersion;
+        if (!std.mem.eql(u16, std.mem.span(client.hash_algorithm), sha_256))
+            return error.BadHash;
+        dll.user_verification = options.user_verification;
+        const allowed = options.credentials.items.?[0..options.credentials.count];
+        const ids = try dll.arena.alloc([]const u8, allowed.len);
+        for (ids, allowed) |*id, credential| id.* = credential.id[0..credential.id_len];
+        var request: ctap.GetAssertion = .{
+            .rp_id = try std.unicode.utf16LeToUtf8Alloc(dll.arena, std.mem.span(rp_id)),
+            .client_data_hash = undefined,
+            .allow_list = ids,
+            .user_verification = options.user_verification == 1,
+        };
+        const data = client.json[0..client.json_len];
+        std.crypto.hash.sha2.Sha256.hash(data, &request.client_data_hash, .{});
+        var channel: ctap.Channel = try .open(testing.io, dll.key.device());
+        const got = try ctap.getAssertion(dll.arena, &channel, request, null);
+        const id = got.credential_id.?;
+        const assertion = try dll.arena.create(AssertionV1);
+        assertion.* = .{
+            .version = 1,
+            .authenticator_data_len = @intCast(got.authenticator_data.len),
+            .authenticator_data = got.authenticator_data.ptr,
+            .signature_len = @intCast(got.signature.len),
+            .signature = got.signature.ptr,
+            .credential = .{ .id_len = @intCast(id.len), .id = id.ptr },
+            .user_id_len = 0,
+            .user_id = null,
+        };
+        dll.held += 1;
+        return assertion;
+    }
+};
 
 test "the structures have webauthn.h's layout on 64-bit Windows" {
     if (@sizeOf(usize) != 8) return error.SkipZigTest;

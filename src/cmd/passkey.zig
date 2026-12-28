@@ -165,7 +165,10 @@ const invalid_origin = "--origin names no host, or the options name an RP ID tha
 
 const excluded = "this authenticator already has a credential for the account";
 
-fn helloFailed(ctx: *cli.Context, err: windows_hello.Error) error{ CommandFailed, OutOfMemory } {
+pub fn helloFailed(
+    ctx: *cli.Context,
+    err: windows_hello.Error,
+) error{ CommandFailed, OutOfMemory } {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotAllowed => ctx.fail("not allowed: cancelled, timed out, or no authenticator " ++

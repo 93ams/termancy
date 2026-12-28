@@ -20,6 +20,7 @@ const Allocator = std.mem.Allocator;
 const keys = @import("keys.zig");
 const wire = @import("wire.zig");
 const ctap = @import("../security/ctap.zig");
+const windows_hello = @import("../security/windows_hello.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const EcdsaP256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 
@@ -137,20 +138,63 @@ pub fn sign(
         how.pin,
     );
     const got = try ctap.getAssertion(arena, channel, request, how.keepalive);
+    return wireForm(gpa, public, got.authenticator_data, got.signature, data);
+}
+
+pub const HelloError = windows_hello.Error || keys.Error || error{InvalidResponse};
+
+/// `sign` on Windows, which keeps security keys from programs and asks for the touch and the PIN
+/// in a dialog of its own: through `webauthn.dll`, as Win32-OpenSSH does. Always with a touch.
+pub fn signHello(
+    key: *const SecurityKey,
+    gpa: Allocator,
+    data: []const u8,
+    how: windows_hello.AssertOptions,
+) HelloError![]u8 {
+    return key.signThrough(windows_hello.load() orelse return error.Unavailable, gpa, data, how);
+}
+
+fn signThrough(
+    key: *const SecurityKey,
+    api: windows_hello.Api,
+    gpa: Allocator,
+    data: []const u8,
+    how: windows_hello.AssertOptions,
+) HelloError![]u8 {
+    const public, const app = try key.forSsh();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const got = try api.assert(arena_state.allocator(), app, data, .{
+        .challenge = "",
+        .allow_credentials = &.{.{ .id = key.handle }},
+        .user_verification = if (key.flags & verify != 0) .required else .discouraged,
+    }, how);
+    return wireForm(gpa, public, got.authenticator_data, got.signature, data);
+}
+
+/// The signature of `data` as SSH has it, in `gpa`, checked.
+fn wireForm(
+    gpa: Allocator,
+    public: keys.PublicKey,
+    authenticator_data: []const u8,
+    signature: []const u8,
+    data: []const u8,
+) (Allocator.Error || keys.Error || error{InvalidResponse})![]u8 {
     // The application's hash, and the answer. With more there, the signature would not check.
-    if (got.authenticator_data.len != 32 + answer_length) return error.InvalidResponse;
+    if (authenticator_data.len != 32 + answer_length) return error.InvalidResponse;
     var b: wire.Builder = .init(gpa);
     errdefer b.deinit();
     try b.string(public.algorithm());
     if (public.kind == .sk_ecdsa_p256) {
-        const s = (EcdsaP256.Signature.fromDer(got.signature) catch
+        const s = (EcdsaP256.Signature.fromDer(signature) catch
             return error.InvalidResponse).toBytes();
-        var parts: wire.Builder = .init(arena);
+        var parts: wire.Builder = .init(gpa);
+        defer parts.deinit();
         try parts.mpint(s[0..32]);
         try parts.mpint(s[32..]);
         try b.string(parts.bytes());
-    } else try b.string(got.signature);
-    try b.raw(got.authenticator_data[32..]);
+    } else try b.string(signature);
+    try b.raw(authenticator_data[32..]);
     try public.verifyWith(public.algorithm(), b.bytes(), data, .{ .touch = false });
     return b.list.toOwnedSlice(gpa);
 }
@@ -367,6 +411,45 @@ test "of several security keys, the one that holds the key signs, and only it is
         var channel = try key.find(gpa, testing.io, all[3..]);
         const signature = try key.sign(arena, &channel, "data", .{ .pin = "1234" });
         try public.verifyWith(public.algorithm(), signature, "data", .{ .verified = true });
+    }
+}
+
+test "through webauthn.dll, which is given the data and not its hash" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (test_keys) |file| {
+        const private: keys.PrivateKey = try .read(gpa, file.private, "pw", null, arena);
+        var key = private.securityKey().?.*;
+        const public: keys.PublicKey = try .parse(key.blob);
+        var fake = try fakeFor(&key);
+        fake.uv = true;
+        var dll: windows_hello.FakeDll = .{ .key = &fake, .arena = arena };
+        for ([_]u8{ touch, 0, touch | verify }, [_]u32{ 3, 3, 1 }) |flags, asked| {
+            key.flags = flags;
+            const signature = try key.signThrough(dll.api(), gpa, "data", .{});
+            defer gpa.free(signature);
+            const user: keys.UserCheck = .{ .verified = flags & verify != 0 };
+            try public.verifyWith(public.algorithm(), signature, "data", user);
+            try testing.expectEqual(asked, dll.user_verification);
+        }
+        try testing.expectEqual(3, fake.touches);
+
+        fake.credential_id = "another";
+        const absent = key.signThrough(dll.api(), gpa, "data", .{});
+        try testing.expectError(error.NotAllowed, absent);
+        fake.credential_id = key.handle;
+        fake.pair = try .generateDeterministic(@splat(1));
+        fake.p256 = if (fake.p256 == null) null else try .generateDeterministic(@splat(1));
+        const other = key.signThrough(dll.api(), gpa, "data", .{});
+        try testing.expectError(error.BadSignature, other);
+        const website = try arena.dupe(u8, key.blob);
+        website[website.len - 1] = 'x';
+        key.blob = website;
+        const refused = key.signThrough(dll.api(), gpa, "data", .{});
+        try testing.expectError(error.UnsupportedKey, refused);
+        try testing.expectEqual(0, dll.held);
     }
 }
 
