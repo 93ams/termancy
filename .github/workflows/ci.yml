@@ -33,12 +33,12 @@ jobs:
         run: |
           nohup bash -c 'while sleep 20; do
             ps -ax -o pid= -o etime= -o command= | awk "\$2 ~ /^0?4:[0-5][0-9]\$/ && /zig-cache.*\/test /{print \$1}" |
-              while read -r pid; do [ -e "$RUNNER_TEMP/stacks.$pid" ] || sample "$pid" 1 -file "$RUNNER_TEMP/stacks.$pid"; done
-          done' > /dev/null 2>&1 &
+              while read -r pid; do [ -e "$RUNNER_TEMP/stacks.$pid" ] || sudo sample "$pid" 1 -file "$RUNNER_TEMP/stacks.$pid"; done
+          done' > "$RUNNER_TEMP/sampler.log" 2>&1 &
       # A test that hangs is named and ended, rather than the whole job.
       - run: zig build test --summary all --test-timeout 5m
       - if: failure() && runner.os == 'macOS'
-        run: cat "$RUNNER_TEMP"/stacks.* || true
+        run: cat "$RUNNER_TEMP"/sampler.log "$RUNNER_TEMP"/stacks.* || true
       # The pseudo-terminal e2e cases need util-linux script(1) and zsh/fish for the
       # completion scripts; install them where the runner lacks them.
       - if: runner.os == 'Linux'
