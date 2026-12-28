@@ -32,6 +32,31 @@ const capability = @import("capability.zig");
 
 const Terminal = @This();
 
+/// `tcgetattr` and `tcsetattr`. On Linux they are the kernel's, with libc too: std's `termios`
+/// is the kernel's there (44 bytes), and libc's `tcgetattr` writes its own (60), past the end.
+const tty = if (native_os != .linux) posix else struct {
+    const linux = std.os.linux;
+
+    fn tcgetattr(fd: posix.fd_t) posix.TermiosGetError!posix.termios {
+        var got: posix.termios = undefined;
+        return switch (linux.errno(linux.tcgetattr(fd, &got))) {
+            .SUCCESS => got,
+            .NOTTY => error.NotATerminal,
+            else => |err| posix.unexpectedErrno(err),
+        };
+    }
+
+    fn tcsetattr(fd: posix.fd_t, when: posix.TCSA, to: posix.termios) posix.TermiosSetError!void {
+        while (true) return switch (linux.errno(linux.tcsetattr(fd, when, &to))) {
+            .SUCCESS => {},
+            .INTR => continue,
+            .NOTTY => error.NotATerminal,
+            .IO => error.ProcessOrphaned,
+            else => |err| posix.unexpectedErrno(err),
+        };
+    }
+};
+
 io: Io,
 input: File,
 output: File,
@@ -314,7 +339,7 @@ pub fn enterRaw(t: *Terminal) RawError!void {
 }
 
 fn enterRawPosix(t: *Terminal) RawError!Saved {
-    const original = posix.tcgetattr(t.input.handle) catch |err| return switch (err) {
+    const original = tty.tcgetattr(t.input.handle) catch |err| return switch (err) {
         error.NotATerminal => error.NotATerminal,
         error.Unexpected => error.Unexpected,
     };
@@ -347,7 +372,7 @@ fn enterRawPosix(t: *Terminal) RawError!Saved {
 /// Changes modes at once, keeping unread input: keys typed ahead (between two prompts, or
 /// while a program starts) reach whoever reads next instead of being discarded.
 fn setTermios(file: File, termios: posix.termios) posix.TermiosSetError!void {
-    try posix.tcsetattr(file.handle, .NOW, termios);
+    try tty.tcsetattr(file.handle, .NOW, termios);
 }
 
 const console = struct {
@@ -428,10 +453,10 @@ pub fn echoOff(io: Io, file: File) ?Echo {
         },
         .wasi, .freestanding => return null,
         else => {
-            const saved = posix.tcgetattr(file.handle) catch return null;
+            const saved = tty.tcgetattr(file.handle) catch return null;
             var quiet = saved;
             quiet.lflag.ECHO = false;
-            posix.tcsetattr(file.handle, .FLUSH, quiet) catch return null;
+            tty.tcsetattr(file.handle, .FLUSH, quiet) catch return null;
             return saved;
         },
     }
@@ -445,7 +470,7 @@ pub fn echoRestore(io: Io, file: File, saved: Echo) void {
             _ = set.operate(io, file) catch {};
         },
         .wasi, .freestanding => {},
-        else => posix.tcsetattr(file.handle, .FLUSH, saved) catch {},
+        else => tty.tcsetattr(file.handle, .FLUSH, saved) catch {},
     }
 }
 

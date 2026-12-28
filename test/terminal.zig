@@ -51,3 +51,10 @@ test "a file is read" {
     try app.press("q");
     try app.expectExit(0);
 }
+
+test "raw mode in a program that links libc" {
+    const app: *Terminal = try .start(&.{built.raw}, .{});
+    defer app.deinit();
+    try app.waitFor("quiet, raw, and back");
+    try app.expectExit(0);
+}

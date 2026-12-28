@@ -524,6 +524,16 @@ fn terminalTests(
         });
         built.addOptionPath(example.name, exe.getEmittedBin());
     }
+    // As programs that link libc are shipped: only then is an overrun stack noticed.
+    const safe = modules(b, target, .ReleaseSafe, false, b.addOptions().createModule());
+    const raw = b.addExecutable(.{ .name = "raw", .root_module = b.createModule(.{
+        .root_source_file = b.path("test/terminal/raw.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{.{ .name = "term", .module = safe.libs[library("term")] }},
+    }) });
+    built.addOptionPath("raw", raw.getEmittedBin());
     const tests = b.addTest(.{
         .name = "terminal",
         .root_module = b.createModule(.{
