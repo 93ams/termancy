@@ -17,6 +17,8 @@
 //! `tui.motion.Animation`) instead of jumping; `offset` is the row it is going to. Forward
 //! `.tick` messages to `update`, and set `scroll.reduce_motion` (`tui.motion.reduced`) to
 //! jump again.
+//!
+//! `scrollbar` draws one in the last column when there is more than fits.
 
 const std = @import("std");
 const tui = @import("tui");
@@ -46,6 +48,9 @@ x_step: usize = 4,
 smooth: bool = false,
 /// The row drawn first while gliding.
 scroll: tui.motion.Animation = .{ .id = 0x5649_4557 }, // "VIEW"
+/// Keep the last column for a scrollbar, drawn when there is something to scroll to.
+scrollbar: bool = false,
+scrollbar_style: tui.Style = .{ .fg = .{ .indexed = 238 } },
 
 /// Scrolls on navigation keys and the wheel (gliding there when `smooth`); records the
 /// terminal width. Never quits.
@@ -154,12 +159,28 @@ fn maxOffset(viewport: *const Viewport) usize {
     return viewport.rowCount() -| viewport.height;
 }
 
+/// The columns of text.
 fn columns(viewport: *const Viewport) usize {
+    return viewport.fullWidth() - @intFromBool(viewport.hasScrollbar());
+}
+
+fn fullWidth(viewport: *const Viewport) usize {
     return @max(1, tui.layout.narrower(viewport.width, viewport.terminal_width) orelse 80);
+}
+
+/// Whether the last column is the scrollbar's: a single one is the text's.
+fn hasScrollbar(viewport: *const Viewport) bool {
+    return viewport.scrollbar and viewport.fullWidth() > 1;
 }
 
 /// Exactly `height` rows: the content from `offset`, then blank rows.
 pub fn view(viewport: *const Viewport, w: *Writer) Writer.Error!void {
+    const limit = viewport.columns();
+    const bar: tui.layout.Scrollbar = .{
+        .total = if (viewport.hasScrollbar()) viewport.rowCount() else 0,
+        .shown = viewport.height,
+        .offset = viewport.top(),
+    };
     var it = viewport.rows();
     for (0..viewport.top()) |_| _ = it.next();
     for (0..viewport.height) |i| {
@@ -169,9 +190,12 @@ pub fn view(viewport: *const Viewport, w: *Writer) Writer.Error!void {
             try row.writeMarked(w);
         } else {
             const from = viewport.x_offset;
-            try tui.width.cut(w, row.bytes, from, from + viewport.columns());
+            try tui.width.cut(w, row.bytes, from, from + limit);
         }
         if (std.mem.indexOfScalar(u8, row.bytes, 0x1b) != null) try w.writeAll(tui.ansi.reset);
+        if (!bar.needed()) continue;
+        try w.splatByteAll(' ', limit -| (row.width -| if (viewport.wrap) 0 else viewport.x_offset));
+        try viewport.scrollbar_style.paint(w, bar.glyph(i));
     }
 }
 
@@ -348,4 +372,31 @@ test "a width wider than the terminal is the terminal's" {
     }, .{ .program = .{ .size = .{ .width = 4, .height = 4 } } });
     defer d.deinit();
     try d.expectFrame("one\ntwo");
+}
+
+test "a scrollbar in the last column, whose room the text gives up" {
+    var d: tui.testing.Driver(Viewport) = try .init(testing.allocator, .{
+        .content = "one two\nthree\n\nfour",
+        .width = 6,
+        .height = 3,
+        .scrollbar = true,
+    }, .{});
+    defer d.deinit();
+    try d.expectFrame("one  █\ntwo  │\nthree│");
+    try d.press("G");
+    try d.expectFrame("three│\n     │\nfour █");
+    // Sideways, the bar stays where it is.
+    d.model().* = .{
+        .content = "0123456789\nab\nc",
+        .width = 5,
+        .height = 2,
+        .wrap = false,
+        .scrollbar = true,
+    };
+    try d.press("right");
+    try d.expectFrame("4567█\n    │");
+    // Nothing to scroll to: no bar.
+    d.model().height = 3;
+    try d.press("left");
+    try d.expectFrame("0123\nab\nc");
 }

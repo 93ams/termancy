@@ -19,6 +19,8 @@
 //! (`tui.zone`), so the list need not know where on screen it is drawn. The row under the
 //! pointer shows in `styles.hover` (`tui.Hover`; every movement with `Cmd.mouse(.motion)`).
 //!
+//! `scrollbar` draws one in the last column when there are more items than fit.
+//!
 //! Reordering, with `reorderable`: alt+up and alt+down move the highlighted item, and a row
 //! dragged onto another drops there (the target row shows `drop_prefix` meanwhile; Escape
 //! cancels). Dragged to the first or last row shown, or past it, the list scrolls a row for
@@ -65,6 +67,8 @@ drop: ?usize = null,
 edge: isize = 0,
 /// The row under the pointer.
 hover: tui.Hover = .{},
+/// Keep the last column of `width` for a scrollbar, drawn when there is something to scroll to.
+scrollbar: bool = false,
 styles: Styles = .{},
 
 pub const Styles = struct {
@@ -75,13 +79,19 @@ pub const Styles = struct {
     item: tui.Style = .{},
     /// The item under the pointer, unless it is highlighted.
     hover: tui.Style = .{ .underline = true },
+    scrollbar: tui.Style = .{ .fg = .{ .indexed = 238 } },
 
     /// The roles of `theme`: the cursor in `accent`, items in `text`, the hovered one
-    /// underlined.
+    /// underlined, the scrollbar in `border`.
     pub fn fromTheme(theme: tui.Theme) Styles {
         var hover = theme.text;
         hover.underline = true;
-        return .{ .cursor = theme.accent, .item = theme.text, .hover = hover };
+        return .{
+            .cursor = theme.accent,
+            .item = theme.text,
+            .hover = hover,
+            .scrollbar = theme.border,
+        };
     }
 };
 
@@ -305,6 +315,13 @@ pub fn textStyle(list: *const List, index: usize) tui.Style {
     return list.styles.cursor_text orelse list.styles.cursor;
 }
 
+/// The scrollbar, when there is one and a column for it.
+fn bar(list: *const List) ?tui.layout.Scrollbar {
+    if (!list.scrollbar or (list.width orelse 0) < 2) return null;
+    const shown = list.window();
+    return .{ .total = list.items.len, .shown = shown.end - shown.start, .offset = shown.start };
+}
+
 /// Writes item `index` as the list shows it, with `text` in place of the item, so
 /// models built on the list can decorate items (marks, highlights) and keep its look.
 pub fn writeRow(
@@ -313,6 +330,8 @@ pub fn writeRow(
     index: usize,
     text: []const u8,
 ) std.Io.Writer.Error!void {
+    const scrollbar = list.bar();
+    const width = if (scrollbar != null) list.width.? - 1 else list.width;
     try tui.zone.begin(w, list.zone, @intCast(index));
     const is_cursor = index == list.cursor;
     const is_drop = list.drop == index and !is_cursor;
@@ -320,10 +339,10 @@ pub fn writeRow(
         list.drop_prefix
     else if (is_cursor) list.cursor_prefix else list.item_prefix;
     const before = if (is_cursor or is_drop) list.styles.cursor else list.styles.item;
-    try before.paintCut(w, prefix, list.width);
+    try before.paintCut(w, prefix, width);
     const style = list.textStyle(index);
     try style.writeSgr(w);
-    const room = if (list.width) |width| width -| tui.width.of(prefix) else null;
+    const room = if (width) |columns| columns -| tui.width.of(prefix) else null;
     if (room) |columns| {
         try tui.width.truncate(w, text, columns, "…");
     } else {
@@ -331,6 +350,24 @@ pub fn writeRow(
     }
     if (style.hasSgr()) try w.writeAll(tui.ansi.reset);
     try tui.zone.end(w);
+    const drawn = scrollbar orelse return;
+    if (!drawn.needed()) return;
+    const written = tui.width.of(text);
+    // Cut, it may end a column early: before a wide character that did not fit.
+    try w.splatByteAll(' ', room.? -| if (written > room.?) cutWidth(text, room.?) else written);
+    try list.styles.scrollbar.paint(w, drawn.glyph(index - drawn.offset));
+}
+
+/// The width `tui.width.truncate` leaves of `text`, which is wider than `room`.
+fn cutWidth(text: []const u8, room: usize) usize {
+    if (room == 0) return 0;
+    var used: usize = 0;
+    var it: tui.width.Iterator = .init(text);
+    while (it.next()) |cluster| {
+        if (used + cluster.width > room - 1) break;
+        used += cluster.width;
+    }
+    return used + 1;
 }
 
 const testing = std.testing;
@@ -707,4 +744,19 @@ test "the row under the pointer is drawn in styles.hover, with motion only" {
     try d.mouse(banana.x, banana.y, .none, .motion);
     try testing.expectEqual(1, d.model().hover.index());
     try testing.expect(std.mem.indexOf(u8, d.frameBytes(), "\x1b[1mbanana") != null);
+}
+
+test "a scrollbar beside the rows, at the same column however they are cut" {
+    var d: tui.testing.Driver(List) = try .init(testing.allocator, .{
+        .items = &.{ "one", "a long item", "中文中文", "four" },
+        .height = 3,
+        .scrollbar = true,
+    }, .{ .program = .{ .size = .{ .width = 8, .height = 5 } } });
+    defer d.deinit();
+    try d.expectFrame("> one  █\n  a lo…█\n  中文…│");
+    try d.press("G");
+    try d.expectFrame("  a lo…│\n  中文…█\n> four █");
+    d.model().height = 4; // everything fits
+    try d.press("g");
+    try d.expectFrame("> one\n  a lo…\n  中文…\n  four");
 }

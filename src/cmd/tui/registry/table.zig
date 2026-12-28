@@ -109,6 +109,9 @@ reserved: usize = 0,
 /// The terminal's size, from the last resize.
 screen_height: ?usize = null,
 screen_width: ?usize = null,
+/// Draw a scrollbar beside the rows when there are more than fit: in the border, or after the
+/// last column.
+scrollbar: bool = false,
 /// Whether a row is highlighted and can be chosen.
 selectable: bool = true,
 /// Which rows size the columns that have no `width`.
@@ -291,6 +294,13 @@ pub const Styles = struct {
         };
     }
 };
+
+/// The scrollbar, when there is one.
+fn bar(table: *const Table) ?tui.layout.Scrollbar {
+    if (!table.scrollbar) return null;
+    const start, const end = table.window();
+    return .{ .total = table.count(), .shown = end - start, .offset = start };
+}
 
 /// Takes its styles from `theme` (`Styles.fromTheme`).
 pub fn useTheme(table: *Table, theme: tui.Theme) void {
@@ -1015,7 +1025,9 @@ fn layout(table: *const Table, buffer: *[max_columns]usize) Layout {
 fn around(table: *const Table, n: usize) usize {
     // Beside the cells: with a border, a space each side and a line between and around
     // them all; without, two spaces between.
-    return if (table.border != null) 3 * n + 1 else 2 * (n -| 1);
+    // A border has the scrollbar in it; without one, it comes after a space.
+    const beside: usize = if (table.scrollbar) 2 else 0;
+    return if (table.border != null) 3 * n + 1 else 2 * (n -| 1) + beside;
 }
 
 /// The columns `before` (`Source.prefix`) takes beside a cell of `text` columns in a column
@@ -1131,6 +1143,7 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         try table.rule(w, laid, .middle);
     }
     const editing = table.canEdit();
+    const scrollbar = table.bar();
     for (start..end) |i| {
         var row = table.rowAt(i);
         try w.writeByte('\n');
@@ -1150,7 +1163,12 @@ pub fn view(table: *const Table, w: *Writer) Writer.Error!void {
         }
         const focus: ?usize = if (highlighted and editing) table.column else null;
         if (table.selectable) try tui.zone.begin(w, table.zone, @intCast(i));
-        try table.writeRow(w, laid, row, style, focus, table.prefixOf(table.rowIndex(i)));
+        const beside: ?[]const u8 = if (scrollbar) |rows_bar|
+            if (rows_bar.needed()) rows_bar.glyph(i - start) else null
+        else
+            null;
+        const prefix = table.prefixOf(table.rowIndex(i));
+        try table.writeRow(w, laid, row, style, focus, prefix, beside);
         if (table.selectable) try tui.zone.end(w);
     }
     if (table.border != null) {
@@ -1190,7 +1208,7 @@ fn writeHeader(table: *const Table, w: *Writer, laid: Layout) Writer.Error!void 
         title.* = std.fmt.bufPrint(&marked[i], "{s} {s}", .{ column.title, arrow }) catch
             column.title;
     }
-    try table.writeRow(w, laid, titles[0..columns.len], table.styles.header, null, null);
+    try table.writeRow(w, laid, titles[0..columns.len], table.styles.header, null, null, null);
 }
 
 fn writeRow(
@@ -1203,6 +1221,8 @@ fn writeRow(
     focus: ?usize,
     /// Before the first cell (`Source.prefix`); null for the header.
     prefix: ?[]const u8,
+    /// The scrollbar's part beside the row.
+    beside: ?[]const u8,
 ) Writer.Error!void {
     const header = prefix == null;
     // Inside a border, cells have a space on each side; without one, two spaces
@@ -1236,7 +1256,12 @@ fn writeRow(
     if (marked and table.border != null) {
         try tui.zone.begin(w, table.edge_zone, @intCast(laid.last - 1));
     }
-    if (table.border) |border| try table.styles.border.paint(w, border.vertical);
+    if (table.border) |border| {
+        try table.styles.border.paint(w, beside orelse border.vertical);
+    } else if (beside) |glyph| {
+        try w.writeByte(' ');
+        try table.styles.border.paint(w, glyph);
+    }
     if (marked and table.border != null) try tui.zone.end(w);
 }
 
@@ -2069,4 +2094,23 @@ test "a terminal too narrow for the columns shows those around the focused one" 
     try d.resize(.{ .width = 40, .height = 10 });
     try d.press("left");
     try testing.expectEqual(2, d.model().column);
+}
+
+test "a scrollbar in the border, or after the last column" {
+    var table: Table = .{
+        .columns = &.{.{ .title = "N" }},
+        .rows = &.{ &.{"1"}, &.{"2"}, &.{"3"}, &.{"4"} },
+        .height = 2,
+        .scrollbar = true,
+        .border = null,
+    };
+    table.moveTo(3);
+    try expectView(table, "N\n3 │\n4 █");
+    table.border = .rounded;
+    try expectView(table, "╭───╮\n│ N │\n├───┤\n│ 3 │\n│ 4 █\n╰───╯");
+    table.moveTo(0);
+    try expectView(table, "╭───╮\n│ N │\n├───┤\n│ 1 █\n│ 2 │\n╰───╯");
+    table.height = 4;
+    table.border = null;
+    try expectView(table, "N\n1\n2\n3\n4");
 }

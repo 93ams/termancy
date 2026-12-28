@@ -887,6 +887,10 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
     try drive.run(List, List{ .items = &S.fruits, .height = 3 }, S.options(List));
     const select: Select = .{ .list = .{ .items = &S.fruits }, .header = S.fruits[0] };
     try drive.run(Select, select, S.options(Select));
+    var barred_select = select;
+    barred_select.list.height = 2;
+    barred_select.list.scrollbar = true;
+    try drive.run(Select, barred_select, S.options(Select));
     try drive.run(MultiSelect, S.multiselect, S.options(MultiSelect));
     try drive.run(Filter, S.filter, S.options(Filter));
     try drive.run(Combobox, S.combobox, S.options(Combobox));
@@ -901,6 +905,14 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
         .contents = &.{ "first", "second", "third" },
     }, S.options(Tabs));
     try drive.run(Table, Table{ .columns = &S.columns, .rows = &S.rows }, S.options(Table));
+    const barred: Table = .{
+        .columns = &S.columns,
+        .rows = &S.rows,
+        .height = 2,
+        .border = null,
+        .scrollbar = true,
+    };
+    try drive.run(Table, barred, S.options(Table));
     const editing: Table = .{
         .columns = &S.editable,
         .rows = &S.rows,
@@ -912,6 +924,9 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
     try drive.run(Tree, Tree{ .roots = &roots }, S.options(Tree));
     const viewport: Viewport = .{ .content = S.text ++ S.text, .height = 4 };
     try drive.run(Viewport, viewport, S.options(Viewport));
+    var scrolled = viewport;
+    scrolled.scrollbar = true;
+    try drive.run(Viewport, scrolled, S.options(Viewport));
     try drive.run(Markdown, Markdown{ .gpa = gpa, .source = S.text }, S.options(Markdown));
     try drive.run(Pager, S.pager, S.options(Pager));
     try drive.run(JsonView, S.jsonview, S.options(JsonView));

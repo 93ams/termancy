@@ -588,6 +588,58 @@ pub fn overlay(
     }
 }
 
+/// `overlay` with `block` in the middle of a screen of `room`: a question over what it is
+/// about, say. A block larger than the room starts at its top left.
+pub fn overlayCenter(
+    w: *Writer,
+    base: []const u8,
+    block: []const u8,
+    room: Size,
+) Writer.Error!void {
+    const block_size = size(block);
+    const x = Position.center.offset(block_size.width, room.width);
+    const y = Position.center.offset(block_size.height, room.height);
+    try overlay(w, base, block, x, y);
+}
+
+/// A vertical scrollbar beside `shown` rows of `total`, drawn a row at a time:
+///
+/// ```zig
+/// const bar: tui.layout.Scrollbar = .{ .total = lines.len, .shown = height, .offset = top };
+/// for (0..height) |row| {
+///     ...
+///     try style.paint(w, bar.glyph(row));
+/// }
+/// ```
+///
+/// Every glyph is one column, and the thumb differs from the track by more than its color.
+pub const Scrollbar = struct {
+    total: usize,
+    /// The rows on screen, which is how high the bar is.
+    shown: usize,
+    /// The first row on screen.
+    offset: usize,
+
+    pub const track = "│";
+    pub const thumb = "█";
+
+    /// Whether there is anything to scroll to.
+    pub fn needed(bar: Scrollbar) bool {
+        return bar.shown > 0 and bar.total > bar.shown;
+    }
+
+    /// What to draw beside screen row `row`: `track`, `thumb`, or a space when everything
+    /// fits. The thumb is at the bottom only when the last row is on screen.
+    pub fn glyph(bar: Scrollbar, row: usize) []const u8 {
+        if (!bar.needed()) return " ";
+        const shown: u128 = bar.shown;
+        const length = @max(shown * shown / bar.total, 1);
+        const hidden = bar.total - bar.shown;
+        const start = (shown - length) * @min(bar.offset, hidden) / hidden;
+        return if (row >= start and row < start + length) thumb else track;
+    }
+};
+
 const testing = std.testing;
 
 fn expectJoin(
@@ -866,4 +918,40 @@ test overlay {
     try overlay(&w, "abcdef\nghijkl", "XY\nZ", 2, 1);
     const expected = "abcdef\ngh\x1b[0mXY\x1b[0mkl\n  \x1b[0mZ \x1b[0m";
     try testing.expectEqualStrings(expected, w.buffered());
+}
+
+test overlayCenter {
+    var buffer: [256]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    // By the room, not by how wide the base's lines happen to be.
+    try overlayCenter(&w, "ab", "XY", .{ .width = 6, .height = 3 });
+    try testing.expectEqualStrings("ab\n  \x1b[0mXY\x1b[0m", w.buffered());
+    w = .fixed(&buffer);
+    try overlayCenter(&w, "ab", "wide", .{ .width = 2, .height = 1 });
+    try testing.expectEqualStrings("\x1b[0mwide\x1b[0m", w.buffered());
+}
+
+test Scrollbar {
+    const Case = struct { usize, usize, usize, []const u8 };
+    for ([_]Case{
+        .{ 8, 4, 0, "██││" },
+        .{ 8, 4, 2, "│██│" },
+        .{ 8, 4, 3, "│██│" }, // not at the bottom yet
+        .{ 8, 4, 4, "││██" },
+        .{ 8, 4, 99, "││██" }, // past the end
+        .{ 1_000_000, 3, 0, "█││" },
+        .{ 1_000_000, 3, 999_996, "│█│" },
+        .{ std.math.maxInt(usize), 3, std.math.maxInt(usize), "││█" },
+        .{ 3, 3, 0, "   " },
+        .{ 0, 2, 0, "  " },
+    }) |case| {
+        const total, const shown, const offset, const expected = case;
+        const bar: Scrollbar = .{ .total = total, .shown = shown, .offset = offset };
+        var buffer: [64]u8 = undefined;
+        var w: Writer = .fixed(&buffer);
+        for (0..shown) |row| try w.writeAll(bar.glyph(row));
+        try testing.expectEqualStrings(expected, w.buffered());
+    }
+    try testing.expectEqual(1, width.of(Scrollbar.track));
+    try testing.expectEqual(1, width.of(Scrollbar.thumb));
 }
