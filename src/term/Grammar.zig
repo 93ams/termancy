@@ -299,12 +299,13 @@ fn hasBackrefs(source: []const u8) bool {
 
 /// `source` with each `\N` replaced by group N of `groups` in `line`, escaped.
 fn substitute(
-    arena: Allocator,
+    gpa: Allocator,
     source: []const u8,
     groups: []const ?Regex.Match,
     line: []const u8,
 ) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
     var i: usize = 0;
     while (i < source.len) : (i += 1) {
         const c = source[i];
@@ -314,20 +315,20 @@ fn substitute(
                 const n = d - '0';
                 if (n < groups.len) if (groups[n]) |m| {
                     for (line[m.start..m.end]) |b| {
-                        if (b < 0x80 and !std.ascii.isAlphanumeric(b)) try out.append(arena, '\\');
-                        try out.append(arena, b);
+                        if (b < 0x80 and !std.ascii.isAlphanumeric(b)) try out.append(gpa, '\\');
+                        try out.append(gpa, b);
                     }
                 };
                 i += 1;
                 continue;
             }
-            try out.appendSlice(arena, source[i .. i + 2]);
+            try out.appendSlice(gpa, source[i .. i + 2]);
             i += 1;
             continue;
         }
-        try out.append(arena, c);
+        try out.append(gpa, c);
     }
-    return out.items;
+    return out.toOwnedSlice(gpa);
 }
 
 /// A selector of a TextMate-style theme and its style: `comment`, `string.quoted`, or
@@ -485,305 +486,329 @@ pub fn tokenize(
     source: []const u8,
     sink: anytype,
 ) (Writer.Error || Allocator.Error)!void {
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    var t: Tokenizer(@TypeOf(sink)) = .{
-        .g = g,
-        .gpa = gpa,
-        .arena = arena_state.allocator(),
-        .sink = sink,
-    };
+    var t: Tokenizer = try .init(g, gpa);
     defer t.deinit();
-    try t.scopes.append(gpa, g.scope_name);
     var lines = std.mem.splitScalar(u8, source, '\n');
     var at: usize = 0;
     while (lines.next()) |raw| {
         const end = @min(at + raw.len + 1, source.len);
         if (end == at) break;
-        try t.line(source[at..end]);
+        try t.line(source[at..end], sink);
         at = end;
     }
 }
 
-fn Tokenizer(comptime Sink: type) type {
-    return struct {
-        g: *const Grammar,
-        gpa: Allocator,
-        /// End and while patterns compiled at each `begin`, for the whole source.
-        arena: Allocator,
-        sink: Sink,
-        scopes: std.ArrayList([]const u8) = .empty,
-        stack: std.ArrayList(Frame) = .empty,
-        /// Each pattern's last search on the line.
-        found: std.AutoHashMapUnmanaged(*const Regex, struct {
-            from: usize,
-            match: ?Regex.Match,
-        }) = .empty,
+/// Splits a text into tokens a line at a time, for a text that changes: what one line leaves
+/// for the next is `stack`. A copy of it, put back, goes on from there, and where two are the
+/// same (`Frame.same`) so is all that follows the same text.
+pub const Tokenizer = struct {
+    g: *const Grammar,
+    gpa: Allocator,
+    /// Holds `patterns`.
+    arena: std.heap.ArenaAllocator,
+    /// End and while patterns made from what a `begin` captured, by their source; null for
+    /// one that does not compile.
+    patterns: std.StringHashMapUnmanaged(?*const Regex) = .empty,
+    scopes: std.ArrayList([]const u8) = .empty,
+    /// The regions begun and not yet ended, the innermost last.
+    stack: std.ArrayList(Frame) = .empty,
+    /// Each pattern's last search on the line.
+    found: std.AutoHashMapUnmanaged(*const Regex, struct {
+        from: usize,
+        match: ?Regex.Match,
+    }) = .empty,
 
-        const Self = @This();
+    /// A region begun and not yet ended.
+    pub const Frame = struct {
+        rule: u32,
+        end: ?*const Regex,
+        @"while": ?*const Regex,
+        /// `scopes` up to the region's name, before its content name.
+        inner: usize,
 
-        /// A region begun and not yet ended.
-        const Frame = struct {
-            rule: u32,
-            end: ?*const Regex,
-            @"while": ?*const Regex,
-            /// `scopes` up to the region's name, before its content name.
-            inner: usize,
-        };
-
-        const Candidate = struct { match: Regex.Match, rule: u32, end: bool };
-
-        fn deinit(t: *Self) void {
-            t.found.deinit(t.gpa);
-            t.scopes.deinit(t.gpa);
-            t.stack.deinit(t.gpa);
+        pub fn same(a: []const Frame, b: []const Frame) bool {
+            if (a.len != b.len) return false;
+            return for (a, b) |x, y| {
+                if (!std.meta.eql(x, y)) break false;
+            } else true;
         }
+    };
 
-        fn line(t: *Self, text: []const u8) !void {
-            t.found.clearRetainingCapacity();
-            var pos: usize = 0;
-            var anchor: ?usize = null;
-            var groups: [Regex.max_groups + 1]?Regex.Match = undefined;
-            // Regions with `while` go on only while it matches at the start of each line.
-            var i: usize = 0;
-            while (i < t.stack.items.len) : (i += 1) {
-                const f = t.stack.items[i];
-                const re = f.@"while" orelse continue;
-                const m = re.searchCaptures(text, pos, .{ .anchor = pos }, &groups);
-                if (m != null and m.?.start == pos) {
-                    t.scopes.items.len = f.inner;
-                    try t.emitMatch(text, &groups, null, t.g.rules[f.rule].while_captures);
-                    pos = m.?.end;
-                    anchor = pos;
-                    continue;
-                }
-                t.stack.items.len = i;
-                break;
-            }
-            try t.restoreScopes();
+    const Candidate = struct { match: Regex.Match, rule: u32, end: bool };
 
-            var stuck: usize = 0;
-            // Where a region last began, so one that begins and ends in place stops.
-            var last_begin: ?struct { usize, u32 } = null;
-            while (pos < text.len) {
-                const best = try t.next(text, pos, anchor, &groups) orelse {
-                    try t.emit(text[pos..]);
-                    return;
-                };
-                try t.emit(text[pos..best.match.start]);
-                const rule = t.g.rules[best.rule];
-                const before_depth = t.stack.items.len;
-                const empty = best.match.end == pos;
-                const again = rule.begin != null and !best.end and empty and last_begin != null and
-                    last_begin.?[0] == pos and last_begin.?[1] == best.rule;
-                if (again or stuck > 16) {
-                    // A match that takes nothing and changes nothing, or that keeps
-                    // beginning and ending regions in place, cannot go round forever.
-                    const len = std.unicode.utf8ByteSequenceLength(text[pos]) catch 1;
-                    const step = @min(len, text.len - pos);
-                    try t.emit(text[pos..][0..step]);
-                    pos += step;
-                    stuck = 0;
-                    anchor = pos;
-                    continue;
-                }
-                if (best.end) {
-                    const f = t.stack.pop().?;
-                    t.scopes.items.len = f.inner;
-                    try t.emitMatch(text, &groups, null, rule.end_captures);
-                    try t.restoreScopes();
-                } else if (rule.match != null) {
-                    try t.emitMatch(text, &groups, rule.name, rule.captures);
-                } else {
-                    if (rule.name) |n| try t.scopes.append(t.gpa, n);
-                    const inner = t.scopes.items.len;
-                    try t.emitMatch(text, &groups, null, rule.begin_captures);
-                    if (rule.content_name) |n| try t.scopes.append(t.gpa, n);
-                    const while_re = if (rule.@"while") |e|
-                        try t.compiled(e, &groups, text)
-                    else
-                        null;
-                    try t.stack.append(t.gpa, .{
-                        .rule = best.rule,
-                        .end = if (rule.end) |e| try t.compiled(e, &groups, text) else null,
-                        .@"while" = while_re,
-                        .inner = inner,
-                    });
-                    last_begin = .{ pos, best.rule };
-                }
-                if (!empty) {
-                    stuck = 0;
-                    last_begin = null;
-                } else if (t.stack.items.len == before_depth and !best.end) {
-                    // A match of nothing outside any region: step over a character.
-                    stuck = 17;
-                } else stuck += 1;
-                pos = best.match.end;
+    /// At the start of a text. Free with `deinit`; `g` must outlive it.
+    pub fn init(g: *const Grammar, gpa: Allocator) Allocator.Error!Tokenizer {
+        var t: Tokenizer = .{ .g = g, .gpa = gpa, .arena = .init(gpa) };
+        try t.scopes.append(gpa, g.scope_name);
+        return t;
+    }
+
+    pub fn deinit(t: *Tokenizer) void {
+        t.arena.deinit();
+        t.patterns.deinit(t.gpa);
+        t.found.deinit(t.gpa);
+        t.scopes.deinit(t.gpa);
+        t.stack.deinit(t.gpa);
+    }
+
+    /// The tokens of the next line, its newline included, to `sink` as `tokenize` does.
+    pub fn line(
+        t: *Tokenizer,
+        text: []const u8,
+        sink: anytype,
+    ) (Writer.Error || Allocator.Error)!void {
+        t.found.clearRetainingCapacity();
+        var pos: usize = 0;
+        var anchor: ?usize = null;
+        var groups: [Regex.max_groups + 1]?Regex.Match = undefined;
+        // Regions with `while` go on only while it matches at the start of each line.
+        var i: usize = 0;
+        while (i < t.stack.items.len) : (i += 1) {
+            const f = t.stack.items[i];
+            const re = f.@"while" orelse continue;
+            const m = re.searchCaptures(text, pos, .{ .anchor = pos }, &groups);
+            if (m != null and m.?.start == pos) {
+                try t.restoreScopes();
+                t.scopes.items.len = f.inner;
+                try t.emitMatch(text, &groups, null, t.g.rules[f.rule].while_captures, sink);
+                pos = m.?.end;
                 anchor = pos;
+                continue;
             }
+            t.stack.items.len = i;
+            break;
         }
+        try t.restoreScopes();
 
-        /// The scopes of the innermost region's content, by the regions there are.
-        fn restoreScopes(t: *Self) Allocator.Error!void {
-            t.scopes.items.len = 1;
-            for (t.stack.items) |f| {
-                const rule = t.g.rules[f.rule];
-                if (rule.name) |n| try t.scopes.append(t.gpa, n);
-                if (rule.content_name) |n| try t.scopes.append(t.gpa, n);
-            }
-        }
-
-        /// An end or while pattern for a region that begins with `groups`.
-        fn compiled(
-            t: *Self,
-            p: Pattern,
-            groups: []const ?Regex.Match,
-            text: []const u8,
-        ) Allocator.Error!?*const Regex {
-            if (p.regex) |re| return re;
-            const source = try substitute(t.arena, p.source, groups, text);
-            const re = Regex.compile(t.arena, source) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                // A capture that makes the pattern invalid: the region never ends.
-                error.InvalidPattern => return null,
+        var stuck: usize = 0;
+        // Where a region last began, so one that begins and ends in place stops.
+        var last_begin: ?struct { usize, u32 } = null;
+        while (pos < text.len) {
+            const best = try t.next(text, pos, anchor, &groups) orelse {
+                try t.emit(text[pos..], sink);
+                return;
             };
-            const slot = try t.arena.create(Regex);
-            slot.* = re;
-            return slot;
+            try t.emit(text[pos..best.match.start], sink);
+            const rule = t.g.rules[best.rule];
+            const before_depth = t.stack.items.len;
+            const empty = best.match.end == pos;
+            const again = rule.begin != null and !best.end and empty and last_begin != null and
+                last_begin.?[0] == pos and last_begin.?[1] == best.rule;
+            if (again or stuck > 16) {
+                // A match that takes nothing and changes nothing, or that keeps
+                // beginning and ending regions in place, cannot go round forever.
+                const len = std.unicode.utf8ByteSequenceLength(text[pos]) catch 1;
+                const step = @min(len, text.len - pos);
+                try t.emit(text[pos..][0..step], sink);
+                pos += step;
+                stuck = 0;
+                anchor = pos;
+                continue;
+            }
+            if (best.end) {
+                const f = t.stack.pop().?;
+                t.scopes.items.len = f.inner;
+                try t.emitMatch(text, &groups, null, rule.end_captures, sink);
+                try t.restoreScopes();
+            } else if (rule.match != null) {
+                try t.emitMatch(text, &groups, rule.name, rule.captures, sink);
+            } else {
+                if (rule.name) |n| try t.scopes.append(t.gpa, n);
+                const inner = t.scopes.items.len;
+                try t.emitMatch(text, &groups, null, rule.begin_captures, sink);
+                if (rule.content_name) |n| try t.scopes.append(t.gpa, n);
+                const while_re = if (rule.@"while") |e|
+                    try t.compiled(e, &groups, text)
+                else
+                    null;
+                try t.stack.append(t.gpa, .{
+                    .rule = best.rule,
+                    .end = if (rule.end) |e| try t.compiled(e, &groups, text) else null,
+                    .@"while" = while_re,
+                    .inner = inner,
+                });
+                last_begin = .{ pos, best.rule };
+            }
+            if (!empty) {
+                stuck = 0;
+                last_begin = null;
+            } else if (t.stack.items.len == before_depth and !best.end) {
+                // A match of nothing outside any region: step over a character.
+                stuck = 17;
+            } else stuck += 1;
+            pos = best.match.end;
+            anchor = pos;
         }
+    }
 
-        /// The leftmost match of the innermost region's end and patterns (the end first
-        /// on a tie, unless `applyEndPatternLast`), with its groups in `groups`.
-        fn next(
-            t: *Self,
-            text: []const u8,
-            pos: usize,
-            anchor: ?usize,
-            groups: *[Regex.max_groups + 1]?Regex.Match,
-        ) Allocator.Error!?Candidate {
-            const frame: ?Frame = if (t.stack.items.len > 0)
-                t.stack.items[t.stack.items.len - 1]
-            else
-                null;
-            const owner = if (frame) |f| f.rule else t.g.root;
-            const rule = t.g.rules[owner];
-            var best: ?Candidate = null;
-            var best_re: *const Regex = undefined;
-            const options: Regex.SearchOptions = .{ .anchor = anchor };
-            const end_re: ?*const Regex = if (frame) |f| f.end else null;
-            if (end_re != null and !rule.apply_end_last) {
-                if (try t.find(end_re.?, text, pos, options)) |m| {
+    /// The scopes of the innermost region's content, by the regions there are.
+    fn restoreScopes(t: *Tokenizer) Allocator.Error!void {
+        t.scopes.items.len = 1;
+        for (t.stack.items) |f| {
+            const rule = t.g.rules[f.rule];
+            if (rule.name) |n| try t.scopes.append(t.gpa, n);
+            if (rule.content_name) |n| try t.scopes.append(t.gpa, n);
+        }
+    }
+
+    /// An end or while pattern for a region that begins with `groups`.
+    fn compiled(
+        t: *Tokenizer,
+        p: Pattern,
+        groups: []const ?Regex.Match,
+        text: []const u8,
+    ) Allocator.Error!?*const Regex {
+        if (p.regex) |re| return re;
+        const source = try substitute(t.gpa, p.source, groups, text);
+        defer t.gpa.free(source);
+        if (t.patterns.get(source)) |re| return re;
+        const arena = t.arena.allocator();
+        const kept = try arena.dupe(u8, source);
+        const slot = try arena.create(Regex);
+        // A capture that makes the pattern invalid: the region never ends.
+        const re: ?*const Regex = if (Regex.compile(arena, kept)) |re| compiled: {
+            slot.* = re;
+            break :compiled slot;
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidPattern => null,
+        };
+        try t.patterns.put(t.gpa, kept, re);
+        return re;
+    }
+
+    /// The leftmost match of the innermost region's end and patterns (the end first
+    /// on a tie, unless `applyEndPatternLast`), with its groups in `groups`.
+    fn next(
+        t: *Tokenizer,
+        text: []const u8,
+        pos: usize,
+        anchor: ?usize,
+        groups: *[Regex.max_groups + 1]?Regex.Match,
+    ) Allocator.Error!?Candidate {
+        const frame: ?Frame = if (t.stack.items.len > 0)
+            t.stack.items[t.stack.items.len - 1]
+        else
+            null;
+        const owner = if (frame) |f| f.rule else t.g.root;
+        const rule = t.g.rules[owner];
+        var best: ?Candidate = null;
+        var best_re: *const Regex = undefined;
+        const options: Regex.SearchOptions = .{ .anchor = anchor };
+        const end_re: ?*const Regex = if (frame) |f| f.end else null;
+        if (end_re != null and !rule.apply_end_last) {
+            if (try t.find(end_re.?, text, pos, options)) |m| {
+                best = .{ .match = m, .rule = owner, .end = true };
+                best_re = end_re.?;
+            }
+        }
+        for (rule.flat) |index| {
+            if (best) |b| if (b.match.start == pos) break;
+            const r = t.g.rules[index];
+            const re = r.match orelse r.begin orelse continue;
+            const m = try t.find(re, text, pos, options) orelse continue;
+            if (best == null or m.start < best.?.match.start) {
+                best = .{ .match = m, .rule = index, .end = false };
+                best_re = re;
+            }
+        }
+        if (end_re != null and rule.apply_end_last) {
+            if (try t.find(end_re.?, text, pos, options)) |m| {
+                if (best == null or m.start < best.?.match.start) {
                     best = .{ .match = m, .rule = owner, .end = true };
                     best_re = end_re.?;
                 }
             }
-            for (rule.flat) |index| {
-                if (best) |b| if (b.match.start == pos) break;
-                const r = t.g.rules[index];
-                const re = r.match orelse r.begin orelse continue;
-                const m = try t.find(re, text, pos, options) orelse continue;
-                if (best == null or m.start < best.?.match.start) {
-                    best = .{ .match = m, .rule = index, .end = false };
-                    best_re = re;
-                }
-            }
-            if (end_re != null and rule.apply_end_last) {
-                if (try t.find(end_re.?, text, pos, options)) |m| {
-                    if (best == null or m.start < best.?.match.start) {
-                        best = .{ .match = m, .rule = owner, .end = true };
-                        best_re = end_re.?;
-                    }
-                }
-            }
-            // The groups of the one match that is used, found again where it starts.
-            const b = best orelse return null;
-            _ = best_re.searchCaptures(text, b.match.start, options, groups);
-            return b;
         }
+        // The groups of the one match that is used, found again where it starts.
+        const b = best orelse return null;
+        _ = best_re.searchCaptures(text, b.match.start, options, groups);
+        return b;
+    }
 
-        /// The leftmost match of `re` from `pos`, remembered for the line: a match not yet
-        /// passed, or none, is still the answer further on (unless `\G` makes the start
-        /// matter).
-        fn find(
-            t: *Self,
-            re: *const Regex,
-            text: []const u8,
-            pos: usize,
-            options: Regex.SearchOptions,
-        ) Allocator.Error!?Regex.Match {
-            if (re.anchored) return re.searchCaptures(text, pos, options, &.{});
-            const got = try t.found.getOrPut(t.gpa, re);
-            if (got.found_existing) {
-                const c = got.value_ptr.*;
-                if (pos >= c.from and (c.match == null or c.match.?.start >= pos)) return c.match;
-            }
-            const m = re.searchCaptures(text, pos, options, &.{});
-            got.value_ptr.* = .{ .from = pos, .match = m };
-            return m;
+    /// The leftmost match of `re` from `pos`, remembered for the line: a match not yet
+    /// passed, or none, is still the answer further on (unless `\G` makes the start
+    /// matter).
+    fn find(
+        t: *Tokenizer,
+        re: *const Regex,
+        text: []const u8,
+        pos: usize,
+        options: Regex.SearchOptions,
+    ) Allocator.Error!?Regex.Match {
+        if (re.anchored) return re.searchCaptures(text, pos, options, &.{});
+        const got = try t.found.getOrPut(t.gpa, re);
+        if (got.found_existing) {
+            const c = got.value_ptr.*;
+            if (pos >= c.from and (c.match == null or c.match.?.start >= pos)) return c.match;
         }
+        const m = re.searchCaptures(text, pos, options, &.{});
+        got.value_ptr.* = .{ .from = pos, .match = m };
+        return m;
+    }
 
-        fn emit(t: *Self, text: []const u8) !void {
-            if (text.len == 0) return;
-            try t.sink.token(text, t.scopes.items);
+    fn emit(t: *Tokenizer, text: []const u8, sink: anytype) !void {
+        if (text.len == 0) return;
+        try sink.token(text, t.scopes.items);
+    }
+
+    /// The match in `groups[0]`, its groups named by `captures`, in the scope `name`.
+    fn emitMatch(
+        t: *Tokenizer,
+        text: []const u8,
+        groups: []const ?Regex.Match,
+        name: ?[]const u8,
+        captures: []const Capture,
+        sink: anytype,
+    ) !void {
+        const whole = groups[0].?;
+        const base = t.scopes.items.len;
+        defer t.scopes.items.len = base;
+        if (name) |n| try t.scopes.append(t.gpa, n);
+        // The named groups by where they start, outer before inner.
+        var spans: [Regex.max_groups + 1]struct { Regex.Match, []const u8 } = undefined;
+        var n: usize = 0;
+        for (captures) |c| {
+            if (c.index >= groups.len) continue;
+            const m = groups[c.index] orelse continue;
+            if (m.end <= m.start) continue;
+            spans[n] = .{ m, c.name };
+            n += 1;
         }
-
-        /// The match in `groups[0]`, its groups named by `captures`, in the scope `name`.
-        fn emitMatch(
-            t: *Self,
-            text: []const u8,
-            groups: []const ?Regex.Match,
-            name: ?[]const u8,
-            captures: []const Capture,
-        ) !void {
-            const whole = groups[0].?;
-            const base = t.scopes.items.len;
-            defer t.scopes.items.len = base;
-            if (name) |n| try t.scopes.append(t.gpa, n);
-            // The named groups by where they start, outer before inner.
-            var spans: [Regex.max_groups + 1]struct { Regex.Match, []const u8 } = undefined;
-            var n: usize = 0;
-            for (captures) |c| {
-                if (c.index >= groups.len) continue;
-                const m = groups[c.index] orelse continue;
-                if (m.end <= m.start) continue;
-                spans[n] = .{ m, c.name };
-                n += 1;
+        std.mem.sort(@TypeOf(spans[0]), spans[0..n], {}, struct {
+            fn less(_: void, a: @TypeOf(spans[0]), b: @TypeOf(spans[0])) bool {
+                if (a[0].start != b[0].start) return a[0].start < b[0].start;
+                return a[0].end > b[0].end;
             }
-            std.mem.sort(@TypeOf(spans[0]), spans[0..n], {}, struct {
-                fn less(_: void, a: @TypeOf(spans[0]), b: @TypeOf(spans[0])) bool {
-                    if (a[0].start != b[0].start) return a[0].start < b[0].start;
-                    return a[0].end > b[0].end;
-                }
-            }.less);
-            var open: [Regex.max_groups + 1]struct { usize, usize } = undefined; // end, scopes
-            var depth: usize = 0;
-            var cursor = whole.start;
-            for (spans[0..n]) |span| {
-                const m = span[0];
-                while (depth > 0 and open[depth - 1][0] <= m.start) {
-                    depth -= 1;
-                    try t.emit(text[cursor..open[depth][0]]);
-                    cursor = open[depth][0];
-                    t.scopes.items.len = open[depth][1];
-                }
-                if (m.start < cursor) continue; // overlapping what came before
-                try t.emit(text[cursor..m.start]);
-                cursor = m.start;
-                const limit = if (depth > 0) open[depth - 1][0] else whole.end;
-                open[depth] = .{ @min(m.end, limit), t.scopes.items.len };
-                depth += 1;
-                try t.scopes.append(t.gpa, span[1]);
-            }
-            while (depth > 0) {
+        }.less);
+        var open: [Regex.max_groups + 1]struct { usize, usize } = undefined; // end, scopes
+        var depth: usize = 0;
+        var cursor = whole.start;
+        for (spans[0..n]) |span| {
+            const m = span[0];
+            while (depth > 0 and open[depth - 1][0] <= m.start) {
                 depth -= 1;
-                try t.emit(text[cursor..open[depth][0]]);
+                try t.emit(text[cursor..open[depth][0]], sink);
                 cursor = open[depth][0];
                 t.scopes.items.len = open[depth][1];
             }
-            try t.emit(text[cursor..whole.end]);
+            if (m.start < cursor) continue; // overlapping what came before
+            try t.emit(text[cursor..m.start], sink);
+            cursor = m.start;
+            const limit = if (depth > 0) open[depth - 1][0] else whole.end;
+            open[depth] = .{ @min(m.end, limit), t.scopes.items.len };
+            depth += 1;
+            try t.scopes.append(t.gpa, span[1]);
         }
-    };
-}
+        while (depth > 0) {
+            depth -= 1;
+            try t.emit(text[cursor..open[depth][0]], sink);
+            cursor = open[depth][0];
+            t.scopes.items.len = open[depth][1];
+        }
+        try t.emit(text[cursor..whole.end], sink);
+    }
+};
 
 /// Grammars to pick from by name, as `markdown.Options.code` wants them.
 pub const Set = struct {
@@ -830,6 +855,23 @@ fn expectTokens(json: []const u8, source: []const u8, expected: []const u8) !voi
         }
     };
     try g.tokenize(testing.allocator, source, Sink{ .w = &out.writer });
+    try testing.expectEqualStrings(expected, out.written());
+
+    // Each line by the other of two tokenizers, which has only the stack of the one before.
+    out.clearRetainingCapacity();
+    var both: [2]Tokenizer = undefined;
+    for (&both) |*t| t.* = try .init(&g, testing.allocator);
+    defer for (&both) |*t| t.deinit();
+    var at: usize = 0;
+    var i: usize = 0;
+    while (at < source.len) : (i += 1) {
+        const end = if (std.mem.indexOfScalarPos(u8, source, at, '\n')) |n| n + 1 else source.len;
+        const t = &both[i % 2];
+        t.stack.clearRetainingCapacity();
+        try t.stack.appendSlice(testing.allocator, both[(i + 1) % 2].stack.items);
+        try t.line(source[at..end], Sink{ .w = &out.writer });
+        at = end;
+    }
     try testing.expectEqualStrings(expected, out.written());
 }
 

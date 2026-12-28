@@ -21,8 +21,9 @@
 //! highlighted is kept to find the first and last bytes that differ. A built-in language
 //! is lexed again from the start of a line at or before the change, until a token starts a
 //! line after it where the old tokens had one too; from there the old tokens stand,
-//! moved. A grammar's tokenizer cannot resume, so a grammar is run from the start, but
-//! only to the end of the last line on screen (all of it without `area.height`).
+//! moved. A grammar's state is kept every `state_lines` lines: it runs from the last one
+//! before the change to one after it that it reaches the same, and no further than the end
+//! of the last line on screen otherwise (all of the text without `area.height`).
 //!
 //! With `fit`, the editor takes the terminal's size, less a line for messages and the
 //! search bar's lines while it is open. `area.width` does not count the signs, two columns
@@ -62,6 +63,9 @@ spans: std.ArrayList(Span) = .empty,
 highlighted: std.ArrayList(u8) = .empty,
 /// With a grammar: the bytes from the start `spans` cover.
 covered: usize = 0,
+/// With a grammar: what runs it, and its states at lines in `covered`, in order.
+tokenizer: ?highlight.Grammar.Tokenizer = null,
+states: std.ArrayList(State) = .empty,
 /// The bracket at (or before) the cursor and the one that matches it.
 brackets: ?[2]usize = null,
 keys: tui.Keymap(Action) = default_keys,
@@ -79,6 +83,9 @@ pub const Severity = enum { info, warning, @"error" };
 
 /// A token: bytes `start` to `end` of the text, of `kind`.
 pub const Span = struct { start: usize, end: usize, kind: highlight.Kind };
+
+/// The regions a grammar has open at `at`, where a line starts.
+pub const State = struct { at: usize, stack: []highlight.Grammar.Tokenizer.Frame };
 
 pub const Action = enum { indent, newline };
 
@@ -113,6 +120,8 @@ pub const Styles = struct {
 
 /// The columns the signs take.
 const sign_width = 2;
+/// The most lines from one of the grammar's states kept to the next.
+const state_lines = 64;
 
 /// An empty editor with line numbers. Free with `deinit`.
 pub fn init(gpa: Allocator) Editor {
@@ -121,9 +130,11 @@ pub fn init(gpa: Allocator) Editor {
 
 pub fn deinit(ed: *Editor) void {
     const gpa = ed.area.gpa;
+    ed.forget();
     ed.area.deinit();
     ed.spans.deinit(gpa);
     ed.highlighted.deinit(gpa);
+    ed.states.deinit(gpa);
     ed.* = undefined;
 }
 
@@ -152,10 +163,24 @@ pub fn setValue(ed: *Editor, text: []const u8) Allocator.Error!void {
 /// Highlights the text as `syntax` (null: plain) from now on.
 pub fn setSyntax(ed: *Editor, syntax: ?highlight.Syntax) void {
     ed.syntax = syntax;
+    ed.forget();
+    ed.refresh();
+}
+
+/// Forgets the highlighting: the next starts anew.
+fn forget(ed: *Editor) void {
     ed.spans.clearRetainingCapacity();
     ed.highlighted.clearRetainingCapacity();
     ed.covered = 0;
-    ed.refresh();
+    if (ed.tokenizer) |*tokenizer| tokenizer.deinit();
+    ed.tokenizer = null;
+    ed.dropStates(0, ed.states.items.len);
+}
+
+/// Takes the states `from` to `to` out.
+fn dropStates(ed: *Editor, from: usize, to: usize) void {
+    for (ed.states.items[from..to]) |state| ed.area.gpa.free(state.stack);
+    ed.states.replaceRangeAssumeCapacity(from, to - from, &.{});
 }
 
 /// Asks plainly as the textarea does.
@@ -232,11 +257,7 @@ pub fn apply(ed: *Editor, action: Action) Allocator.Error!void {
 /// Highlights the text again where it changed, and finds the brackets at the cursor.
 /// `update` and `setValue` call it; call it after changing `area` yourself.
 pub fn refresh(ed: *Editor) void {
-    ed.rehighlight() catch {
-        ed.spans.clearRetainingCapacity();
-        ed.highlighted.clearRetainingCapacity();
-        ed.covered = 0;
-    };
+    ed.rehighlight() catch ed.forget();
     ed.brackets = ed.matchBrackets();
     ed.fitScreen();
 }
@@ -256,27 +277,70 @@ fn rehighlight(ed: *Editor) Allocator.Error!void {
     try ed.highlighted.appendSlice(gpa, text);
 }
 
+/// Where a text differs from the one before: its bytes `start` to `end`, which moved those
+/// after them by `delta`.
+const Change = struct {
+    start: usize,
+    end: usize,
+    delta: isize,
+
+    /// Null: the texts are the same.
+    fn between(old: []const u8, text: []const u8) ?Change {
+        const start = std.mem.indexOfDiff(u8, old, text) orelse return null;
+        var suffix: usize = 0;
+        const most = @min(old.len, text.len) - start;
+        while (suffix < most and old[old.len - 1 - suffix] == text[text.len - 1 - suffix]) {
+            suffix += 1;
+        }
+        const delta = @as(isize, @intCast(text.len)) - @as(isize, @intCast(old.len));
+        return .{ .start = start, .end = text.len - suffix, .delta = delta };
+    }
+
+    /// Where `at`, past the change, was before it.
+    fn before(change: Change, at: usize) usize {
+        return @intCast(@as(isize, @intCast(at)) - change.delta);
+    }
+
+    /// Moves `at`, which was past the change.
+    fn move(change: Change, at: *usize) void {
+        at.* = @intCast(@as(isize, @intCast(at.*)) + change.delta);
+    }
+};
+
+/// Puts `fresh` in place of the spans `from` to `to`, and moves those after as `change` did.
+fn replaceSpans(
+    ed: *Editor,
+    from: usize,
+    to: usize,
+    fresh: []const Span,
+    change: Change,
+) Allocator.Error!void {
+    try ed.spans.replaceRange(ed.area.gpa, from, to - from, fresh);
+    for (ed.spans.items[from + fresh.len ..]) |*span| {
+        change.move(&span.start);
+        change.move(&span.end);
+    }
+}
+
+/// The first span starting at `at` or after it.
+fn spanFrom(ed: *const Editor, at: usize) usize {
+    return std.sort.partitionPoint(Span, ed.spans.items, at, struct {
+        fn before(i: usize, span: Span) bool {
+            return span.start < i;
+        }
+    }.before);
+}
+
 /// Lexes `text` again from a line at or before where it differs from `highlighted`, until
 /// the tokens meet the old ones again.
 fn relex(ed: *Editor, lang: *const highlight.Language, text: []const u8) Allocator.Error!void {
     const gpa = ed.area.gpa;
-    const old = ed.highlighted.items;
-    const prefix = std.mem.indexOfDiff(u8, old, text) orelse return;
-    var suffix: usize = 0;
-    const most = @min(old.len, text.len) - prefix;
-    while (suffix < most and old[old.len - 1 - suffix] == text[text.len - 1 - suffix]) suffix += 1;
-    const changed_end = text.len - suffix;
-    const delta = @as(isize, @intCast(text.len)) - @as(isize, @intCast(old.len));
+    const change = Change.between(ed.highlighted.items, text) orelse return;
 
     // The last token starting at or before the changed line, back to one that starts a
     // line: the lexer starts there as it did before.
     const spans = ed.spans.items;
-    const line_start = Textarea.lineOf(text, prefix).start;
-    var k = std.sort.partitionPoint(Span, spans, line_start, struct {
-        fn atOrBefore(at: usize, span: Span) bool {
-            return span.start <= at;
-        }
-    }.atOrBefore) -| 1;
+    var k = ed.spanFrom(Textarea.lineOf(text, change.start).start + 1) -| 1;
     while (k > 0 and !startsLine(text, spans[k].start)) k -= 1;
     const restart = if (spans.len == 0) 0 else spans[k].start;
 
@@ -289,8 +353,8 @@ fn relex(ed: *Editor, lang: *const highlight.Language, text: []const u8) Allocat
         const start = lexer.index - token.text.len;
         // Past the change, at a line's start where an old token started: the rest is
         // the old tokens, moved.
-        if (start > changed_end and startsLine(text, start)) {
-            const old_start: usize = @intCast(@as(isize, @intCast(start)) - delta);
+        if (start > change.end and startsLine(text, start)) {
+            const old_start = change.before(start);
             while (j < spans.len and spans[j].start < old_start) j += 1;
             if (j < spans.len and spans[j].start == old_start) {
                 resume_at = j;
@@ -299,35 +363,84 @@ fn relex(ed: *Editor, lang: *const highlight.Language, text: []const u8) Allocat
         }
         try fresh.append(gpa, .{ .start = start, .end = lexer.index, .kind = token.kind });
     }
-    const replaced = (resume_at orelse spans.len) - k;
-    try ed.spans.replaceRange(gpa, k, @min(replaced, spans.len - k), fresh.items);
-    for (ed.spans.items[k + fresh.items.len ..]) |*span| {
-        span.start = @intCast(@as(isize, @intCast(span.start)) + delta);
-        span.end = @intCast(@as(isize, @intCast(span.end)) + delta);
-    }
+    try ed.replaceSpans(k, @max(k, resume_at orelse spans.len), fresh.items, change);
 }
 
 fn startsLine(text: []const u8, at: usize) bool {
     return at == 0 or text[at - 1] == '\n';
 }
 
-/// Runs `grammar` over the text from the start to the end of the last line on screen,
-/// unless what changed is past what was covered and that reaches far enough.
-// shortcut: from the start on every change and every scroll further down, with no cap;
-// keep the tokenizer's state at each line in `term.highlight.Grammar` if long files are
-// edited near their ends.
+/// Runs `grammar` where `text` differs from `highlighted`, and on to the end of the last
+/// line on screen.
 fn retokenize(
     ed: *Editor,
     grammar: *const highlight.Grammar,
     text: []const u8,
 ) Allocator.Error!void {
+    if (ed.tokenizer == null) ed.tokenizer = try .init(grammar, ed.area.gpa);
     const want = ed.shownEnd();
-    const changed_at = std.mem.indexOfDiff(u8, ed.highlighted.items, text) orelse text.len;
-    if (changed_at >= ed.covered and ed.covered >= want and ed.covered <= text.len) return;
-    ed.spans.clearRetainingCapacity();
-    var sink: Sink = .{ .spans = &ed.spans, .gpa = ed.area.gpa, .source = text };
-    grammar.tokenize(ed.area.gpa, text[0..want], &sink) catch return error.OutOfMemory;
-    ed.covered = want;
+    if (Change.between(ed.highlighted.items, text)) |change| {
+        if (change.start <= ed.covered) try ed.tokenize(text, change, want);
+    }
+    const rest: Change = .{ .start = ed.covered, .end = text.len, .delta = 0 };
+    if (ed.covered < want) try ed.tokenize(text, rest, want);
+}
+
+/// Runs the grammar from the last state before `change` until it is past it and as it was
+/// there before, so that what follows stands, moved; or else to `want`.
+fn tokenize(ed: *Editor, text: []const u8, change: Change, want: usize) Allocator.Error!void {
+    const gpa = ed.area.gpa;
+    const t = &ed.tokenizer.?;
+    const old = ed.states.items;
+    const first = std.sort.partitionPoint(State, old, change.start, struct {
+        fn atOrBefore(at: usize, state: State) bool {
+            return state.at <= at;
+        }
+    }.atOrBefore);
+    const from = if (first > 0) old[first - 1].at else 0;
+    t.stack.clearRetainingCapacity();
+    if (first > 0) try t.stack.appendSlice(gpa, old[first - 1].stack);
+
+    var spans: std.ArrayList(Span) = .empty;
+    defer spans.deinit(gpa);
+    var states: std.ArrayList(State) = .empty;
+    defer states.deinit(gpa);
+    errdefer for (states.items) |state| gpa.free(state.stack);
+    var sink: Sink = .{ .spans = &spans, .gpa = gpa, .source = text };
+    var at = from;
+    var next = first;
+    var differs = false;
+    var lines: usize = 0;
+    const met = while (at < text.len) {
+        if (at >= want and (at < change.end or differs or next == old.len)) break false;
+        const start = at;
+        at = if (std.mem.indexOfScalarPos(u8, text, at, '\n')) |i| i + 1 else text.len;
+        t.line(text[start..at], &sink) catch return error.OutOfMemory;
+        lines += 1;
+        if (!startsLine(text, at)) break false; // the text's end
+        if (at >= change.end) {
+            while (next < old.len and old[next].at < change.before(at)) next += 1;
+            if (next < old.len and old[next].at == change.before(at)) {
+                if (highlight.Grammar.Tokenizer.Frame.same(old[next].stack, t.stack.items)) {
+                    break true;
+                }
+                differs = true;
+            }
+        }
+        if (lines % state_lines == 0) {
+            try states.ensureUnusedCapacity(gpa, 1);
+            const stack = try gpa.dupe(highlight.Grammar.Tokenizer.Frame, t.stack.items);
+            states.appendAssumeCapacity(.{ .at = at, .stack = stack });
+        }
+    } else false;
+
+    try ed.states.ensureUnusedCapacity(gpa, states.items.len);
+    const end = if (met) ed.spanFrom(change.before(at)) else ed.spans.items.len;
+    try ed.replaceSpans(ed.spanFrom(from), end, spans.items, change);
+    ed.dropStates(first, if (met) next else old.len);
+    for (ed.states.items[first..]) |*state| change.move(&state.at);
+    ed.states.replaceRangeAssumeCapacity(first, 0, states.items);
+    if (met) change.move(&ed.covered) else ed.covered = at;
 }
 
 /// Collects a grammar's tokens as spans.
@@ -508,6 +621,8 @@ pub fn view(ed: *const Editor, w: *Writer) Writer.Error!void {
 }
 
 const testing = std.testing;
+/// The rounds of the test with random edits under a grammar.
+const rounds = 30;
 const Driver = tui.testing.Driver(Editor);
 
 /// Every token of `text`, lexed from the start.
@@ -655,6 +770,74 @@ test "a grammar highlights only as far as the screen shows" {
     try testing.expectEqual(2, ed.area.offset);
     try testing.expectEqual(ed.value().len, ed.covered);
     try testing.expectEqual(highlight.Kind.keyword, ed.kindAt(18).?);
+}
+
+/// Regions in regions, one that ends with what began it, and one that goes on by `while`.
+const regions =
+    \\{"scopeName": "source.t", "patterns": [{"include": "#all"}], "repository": {"all": {
+    \\  "patterns": [
+    \\    {"begin": "/\\*", "end": "\\*/", "name": "comment"},
+    \\    {"begin": "\"", "end": "\"", "name": "string"},
+    \\    {"begin": "<<(\\w+)", "end": "^\\1$", "contentName": "string"},
+    \\    {"begin": "\\(", "end": "\\)", "contentName": "variable",
+    \\     "patterns": [{"include": "#all"}]},
+    \\    {"begin": "^>", "while": "^>", "name": "keyword", "contentName": "entity.name.type",
+    \\     "patterns": [{"include": "#all"}]},
+    \\    {"match": "\\d+", "name": "constant.numeric"}]}}}
+;
+
+test "random edits under a grammar highlight as running it from the start does" {
+    const gpa = testing.allocator;
+    var grammar: highlight.Grammar = try .load(gpa, regions);
+    defer grammar.deinit();
+    try testing.expectEqual(0, grammar.skipped);
+    const pieces = [_][]const u8{
+        "/*", "*/", "\"", "<<ab\n", "<<b\n", "\nab\n", "\nb\n", "(", ")", "\n>",
+        ">",  "1",  "x",  "\n",
+    };
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..rounds) |_| {
+        var ed: Editor = .init(gpa);
+        defer ed.deinit();
+        ed.setSyntax(.{ .grammar = &grammar });
+        if (random.boolean()) ed.area.height = 20;
+        var many: std.ArrayList(u8) = .empty;
+        defer many.deinit(gpa);
+        for (0..random.uintLessThan(usize, 600)) |_| {
+            const piece = pieces[random.uintLessThan(usize, pieces.len)];
+            try many.appendSlice(gpa, if (random.uintLessThan(u8, 9) == 0) piece else "1 x\n");
+        }
+        try ed.setValue(many.items);
+        for (0..60) |_| {
+            const len = ed.value().len;
+            const at = random.uintAtMost(usize, len);
+            const most: usize = if (random.uintLessThan(u8, 9) == 0) len else 3;
+            const erase = @min(random.uintAtMost(usize, most), len - at);
+            const put = if (random.uintLessThan(u8, 9) == 0)
+                many.items[0..random.uintAtMost(usize, many.items.len)]
+            else
+                pieces[random.uintLessThan(usize, pieces.len)];
+            try ed.area.text.replaceRange(gpa, at, erase, put);
+            const rows = std.mem.count(u8, ed.value(), "\n") + 1;
+            ed.area.offset = random.uintLessThan(usize, rows);
+            ed.area.cursor = 0;
+            ed.refresh();
+            try testing.expect(ed.covered >= ed.shownEnd());
+            var expected: std.ArrayList(Span) = .empty;
+            defer expected.deinit(gpa);
+            const text = ed.value();
+            var sink: Sink = .{ .spans = &expected, .gpa = gpa, .source = text };
+            try grammar.tokenize(gpa, text[0..ed.covered], &sink);
+            try testing.expectEqualSlices(Span, expected.items, ed.spans.items);
+            var last: usize = 0;
+            for (ed.states.items) |state| {
+                try testing.expect(state.at > last and startsLine(text, state.at));
+                try testing.expect(std.mem.count(u8, text[last..state.at], "\n") <= state_lines);
+                last = state.at;
+            }
+        }
+    }
 }
 
 test "random edits in several languages highlight as lexing it all does" {
