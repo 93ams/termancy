@@ -12,7 +12,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Environ = std.process.Environ;
-const dirs = @import("dirs.zig");
+const dirs = @import("dirs");
 const files = @import("files.zig");
 const proctree = @import("proctree");
 

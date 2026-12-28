@@ -2,14 +2,14 @@
 //! the executable, the environment, child processes, signals, files, daemons, the process
 //! title, and shared libraries.
 //!
-//! Imports only `std`, `builtin`, `proctree`, `replace`, and `walk`. Nothing here starts a thread or a timer, or touches the
-//! file system, unless the function called says it does.
+//! Imports only `std`, `builtin`, `dirs`, `proctree`, `replace`, and `walk`. Nothing here
+//! starts a thread or a timer, or touches the file system, unless the function called says it does.
 
 const std = @import("std");
 
 /// Config, cache, data, state, runtime, bin, and temp directories per OS; the config
 /// search path.
-pub const dirs = @import("dirs.zig");
+pub const dirs = @import("dirs");
 /// Run children captured (with a timeout) or streamed, and stopped alone or with what
 /// they started; `which`; the editor, also for a
 /// string; opening URLs; PID liveness.
@@ -54,7 +54,6 @@ test {
     // `refAllDecls` is shallow, so every file is named here; a file missing from this list
     // would have its tests silently skipped.
     std.testing.refAllDecls(@This());
-    std.testing.refAllDecls(dirs);
     std.testing.refAllDecls(process);
     std.testing.refAllDecls(Cache);
     std.testing.refAllDecls(event);

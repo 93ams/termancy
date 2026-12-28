@@ -33,7 +33,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const Io = std.Io;
-const dirs = @import("../system/dirs.zig");
+const dirs = @import("dirs");
 
 /// The longest path this module handles, in bytes. Longer paths are refused.
 pub const max_path_bytes = 4096;

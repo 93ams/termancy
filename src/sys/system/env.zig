@@ -8,7 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const Environ = std.process.Environ;
-const dirs = @import("dirs.zig");
+const dirs = @import("dirs");
 
 /// The operating system whose conventions to follow.
 pub const Os = dirs.Os;

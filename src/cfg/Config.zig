@@ -35,6 +35,7 @@ const decoding = @import("decode.zig");
 const settings_ = @import("settings.zig");
 const cfg_settings = settings_;
 const field = @import("field");
+const dirs = @import("dirs");
 const replace = @import("replace");
 const dotenv = @import("dotenv.zig");
 const path = @import("path.zig");
@@ -1666,53 +1667,17 @@ pub fn loadAppFile(
     } else null;
     const file_path = if (named) |given| try a.dupe(u8, given) else path: {
         const environ = config.environ orelse return error.NoConfigDir;
-        const os = @import("builtin").os.tag;
-        const dir = try appConfigDir(a, environ, os, app) orelse return error.NoConfigDir;
-        break :path try std.mem.concat(a, u8, &.{ dir, separator(os), options.name });
+        const dir = dirs.nativePath(a, environ, .config, app) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.HomeNotFound, error.RuntimeDirNotSet => return error.NoConfigDir,
+        };
+        break :path try dirs.join(a, dirs.native, &.{ dir, options.name });
     };
     config.loadFile(io, .cwd(), file_path, options.format, diag) catch |err| switch (err) {
         error.FileNotFound => return .{ .path = file_path, .found = false },
         else => |e| return e,
     };
     return .{ .path = file_path, .found = true };
-}
-
-fn separator(os: std.Target.Os.Tag) []const u8 {
-    return if (os == .windows) "\\" else "/";
-}
-
-/// The user's configuration directory for `app` on `os`, in `a`; null without a home.
-/// Follows `sys.dirs`, which `cfg` does not import.
-fn appConfigDir(
-    a: Allocator,
-    environ: *const std.process.Environ.Map,
-    os: std.Target.Os.Tag,
-    app: []const u8,
-) Allocator.Error!?[]const u8 {
-    const sep = separator(os);
-    if (os == .windows) {
-        if (absolute(os, environ.get("APPDATA"))) |dir| return try std.mem.concat(a, u8, &.{
-            dir, sep, app,
-        });
-        const home = absolute(os, environ.get("USERPROFILE")) orelse return null;
-        return try std.mem.concat(a, u8, &.{ home, "\\AppData\\Roaming\\", app });
-    }
-    if (absolute(os, environ.get("XDG_CONFIG_HOME"))) |dir| {
-        return try std.mem.concat(a, u8, &.{ dir, sep, app });
-    }
-    const home = absolute(os, environ.get("HOME")) orelse return null;
-    const middle = if (os.isDarwin()) "/Library/Application Support/" else "/.config/";
-    return try std.mem.concat(a, u8, &.{ home, middle, app });
-}
-
-/// `value` when it is an absolute path on `os`.
-fn absolute(os: std.Target.Os.Tag, value: ?[]const u8) ?[]const u8 {
-    const v = value orelse return null;
-    if (os != .windows) return if (v.len > 0 and v[0] == '/') v else null;
-    const drive = v.len >= 3 and std.ascii.isAlphabetic(v[0]) and v[1] == ':' and
-        (v[2] == '\\' or v[2] == '/');
-    const unc = v.len >= 2 and (v[0] == '\\' or v[0] == '/') and (v[1] == '\\' or v[1] == '/');
-    return if (drive or unc) v else null;
 }
 
 /// Activates a profile: the table at `profiles.<name>` in the file layer is merged above the
@@ -3348,30 +3313,6 @@ test flagText {
     try config.set("name", "changed");
     try testing.expectEqualStrings("web", name);
     try testing.expectEqualStrings("changed", (try config.flagText("name")).?);
-}
-
-test "the configuration directory follows each system's convention" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var environ: std.process.Environ.Map = .init(testing.allocator);
-    defer environ.deinit();
-    try testing.expectEqual(null, try appConfigDir(a, &environ, .linux, "app"));
-    try environ.put("HOME", "/home/u");
-    try environ.put("USERPROFILE", "C:\\Users\\u");
-    const linux = (try appConfigDir(a, &environ, .linux, "app")).?;
-    try testing.expectEqualStrings("/home/u/.config/app", linux);
-    const mac = (try appConfigDir(a, &environ, .macos, "app")).?;
-    try testing.expectEqualStrings("/home/u/Library/Application Support/app", mac);
-    const win = (try appConfigDir(a, &environ, .windows, "app")).?;
-    try testing.expectEqualStrings("C:\\Users\\u\\AppData\\Roaming\\app", win);
-    try environ.put("XDG_CONFIG_HOME", "relative"); // Ignored, as XDG says.
-    try environ.put("APPDATA", "D:\\Roaming");
-    try testing.expectEqualStrings(linux, (try appConfigDir(a, &environ, .linux, "app")).?);
-    const roaming = (try appConfigDir(a, &environ, .windows, "app")).?;
-    try testing.expectEqualStrings("D:\\Roaming\\app", roaming);
-    try environ.put("XDG_CONFIG_HOME", "/x");
-    try testing.expectEqualStrings("/x/app", (try appConfigDir(a, &environ, .freebsd, "app")).?);
 }
 
 test "a stamp is racy only near the moment the file was read" {

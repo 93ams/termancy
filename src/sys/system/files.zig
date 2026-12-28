@@ -22,7 +22,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const process = @import("process.zig");
-const dirs = @import("dirs.zig");
+const dirs = @import("dirs");
 
 const Permissions = Io.File.Permissions;
 

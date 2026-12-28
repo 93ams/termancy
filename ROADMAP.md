@@ -34,7 +34,6 @@ Size: **S** is about a day, **M** a few days, **L** a week or more.
 | **CTAP2 on a real key** | S | The protocol layers, ClientPIN included, are tested against a simulated authenticator (and AES-CBC against NIST's vectors); no hardware key has been through `Hidraw` yet, and macOS's `IoHid` has never run but against fakes of the frameworks. What to try: [docs/development.md](docs/development.md#trying-a-security-key). |
 | **More of SSH** | S | A real security key has not been tried; on Windows one signs only through an ssh-agent; one key plugged in at a time; no `sk-` host keys. P-521 waits for Zig's standard library, which has no such curve: we maintain no cryptography. |
 | **Rarer JPEGs** | S | `term.image` reads baseline, progressive, 12-bit, arithmetic-coded, and lossless JPEGs. Not read: hierarchical ones, a height left to a DNL marker, and lossless ones coded arithmetically or with subsampled colors, which libjpeg-turbo does not write, so there is nothing to check them against. |
-| **`cfg` and `sys.dirs` in step** | S | `cfg` places its configuration directory by hand, since it imports only std: a change to one needs the other. |
 
 ## Left out
 

@@ -418,6 +418,9 @@ fn library(comptime name: []const u8) usize {
 const Modules = struct {
     /// One per entry of `libraries`, in the same order.
     libs: [libraries.len]*std.Build.Module,
+    /// `src/dirs`: where an application keeps its files, shared by `cfg`, `cli`, and `sys`
+    /// (`sys.dirs`).
+    dirs: *std.Build.Module,
     /// `src/watch`: the file watcher `cfg`, `cli`, `tui`, and `sys` share. Not a library of
     /// its own (`sys.watch` is its public name), so it is not exported.
     watch: *std.Build.Module,
@@ -435,9 +438,9 @@ const Modules = struct {
     walk: *std.Build.Module,
     termancy: *std.Build.Module,
 
-    fn all(m: Modules) [libraries.len + 6]*std.Build.Module {
+    fn all(m: Modules) [libraries.len + 7]*std.Build.Module {
         return m.libs ++ [_]*std.Build.Module{
-            m.watch, m.proctree, m.replace, m.plain, m.walk, m.termancy,
+            m.dirs, m.watch, m.proctree, m.replace, m.plain, m.walk, m.termancy,
         };
     }
 };
@@ -487,6 +490,12 @@ fn importsFiles(comptime name: []const u8) bool {
         std.mem.eql(u8, name, "tui") or std.mem.eql(u8, name, "sys");
 }
 
+/// The libraries that import `dirs`.
+fn importsDirs(comptime name: []const u8) bool {
+    return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "cli") or
+        std.mem.eql(u8, name, "sys");
+}
+
 /// The libraries that import `plain`.
 fn importsPlain(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "term") or std.mem.eql(u8, name, "cfg") or
@@ -515,6 +524,11 @@ fn modules(
 ) Modules {
     var libs: [libraries.len]*std.Build.Module = undefined;
     var imports: [libraries.len]std.Build.Module.Import = undefined;
+    const dirs = b.createModule(.{
+        .root_source_file = b.path("src/dirs/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const watch = b.createModule(.{
         .root_source_file = b.path("src/watch/root.zig"),
         .target = target,
@@ -540,6 +554,7 @@ fn modules(
         .target = target,
         .optimize = optimize,
     });
+    watch.addImport("walk", walk);
     inline for (libraries, &libs, &imports) |name, *lib, *import| {
         const options: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
@@ -550,6 +565,7 @@ fn modules(
         inline for (comptime libraryImports(name)) |dependency| {
             lib.*.addImport(dependency, libs[library(dependency)]);
         }
+        if (importsDirs(name)) lib.*.addImport("dirs", dirs);
         if (importsFiles(name)) {
             lib.*.addImport("watch", watch);
             lib.*.addImport("replace", replace);
@@ -568,6 +584,7 @@ fn modules(
     termancy.addImport("build_options", build_options);
     return .{
         .libs = libs,
+        .dirs = dirs,
         .watch = watch,
         .proctree = proctree,
         .replace = replace,
