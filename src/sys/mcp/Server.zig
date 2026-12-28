@@ -1505,3 +1505,43 @@ test "over TLS" {
     }
     try testing.expect(std.mem.startsWith(u8, try f.say(arena, good), "HTTP/1.1 400 "));
 }
+
+test "a certificate that is renewed is served without a restart" {
+    const with = @import("../tls/tests.zig");
+    const tls = @import("../tls/root.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "cert", .data = with.files[0][0] });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "key", .data = with.files[0][1] });
+    var files: tls.IdentityFiles = try .load(testing.allocator, testing.io, tmp.dir, "cert", "key");
+    defer files.deinit();
+    files.every = .zero;
+    var f: Fixture = undefined;
+    try f.start(.{ .auth = .{ .token = "s3cret" }, .tls = files.https() });
+    defer f.stop();
+    const ping = comptime testRequest("", testMessage("ping"));
+    // The client takes the first and the last, and not the one between.
+    const pairs: [3][2][]const u8 = with.files;
+    for (pairs, [_]bool{ true, false, true }) |pair, is_taken| {
+        try tmp.dir.writeFile(testing.io, .{
+            .sub_path = "cert",
+            .data = if (is_taken) pair[0] else with.alone(pair[0]),
+        });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "key", .data = pair[1] });
+        const peer = try arena.create(with.Peer);
+        peer.stream = try f.connect();
+        defer peer.stream.close(testing.io);
+        const shaken = peer.shake("localhost", null);
+        if (!is_taken) {
+            try testing.expect(std.meta.isError(shaken));
+            continue;
+        }
+        try shaken;
+        try peer.send(try std.mem.replaceOwned(u8, arena, ping, "@", "tools.example.com"));
+        const got = try peer.client.reader.allocRemaining(arena, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 "));
+    }
+}

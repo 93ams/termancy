@@ -462,7 +462,7 @@ fn visit(listener: *Io.net.Server, https: Https) !void {
 
 /// Without the one between it and the authority, so that clients refuse it (each system with an
 /// error of its own): how these tests tell it from the others.
-fn alone(pem: []const u8) []const u8 {
+pub fn alone(pem: []const u8) []const u8 {
     const end = "-----END CERTIFICATE-----\n";
     return pem[0 .. std.mem.find(u8, pem, end).? + end.len];
 }
