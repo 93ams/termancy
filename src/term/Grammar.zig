@@ -557,10 +557,10 @@ fn Tokenizer(comptime Sink: type) type {
                     anchor = pos;
                     continue;
                 }
-                t.popTo(i);
+                t.stack.items.len = i;
                 break;
             }
-            t.restoreScopes();
+            try t.restoreScopes();
 
             var stuck: usize = 0;
             // Where a region last began, so one that begins and ends in place stops.
@@ -591,7 +591,7 @@ fn Tokenizer(comptime Sink: type) type {
                     const f = t.stack.pop().?;
                     t.scopes.items.len = f.inner;
                     try t.emitMatch(text, &groups, null, rule.end_captures);
-                    t.restoreScopes();
+                    try t.restoreScopes();
                 } else if (rule.match != null) {
                     try t.emitMatch(text, &groups, rule.name, rule.captures);
                 } else {
@@ -623,20 +623,14 @@ fn Tokenizer(comptime Sink: type) type {
             }
         }
 
-        /// The scopes of the innermost region's content, as they stand after its begin.
-        fn restoreScopes(t: *Self) void {
-            if (t.stack.items.len == 0) {
-                t.scopes.items.len = 1;
-                return;
+        /// The scopes of the innermost region's content, by the regions there are.
+        fn restoreScopes(t: *Self) Allocator.Error!void {
+            t.scopes.items.len = 1;
+            for (t.stack.items) |f| {
+                const rule = t.g.rules[f.rule];
+                if (rule.name) |n| try t.scopes.append(t.gpa, n);
+                if (rule.content_name) |n| try t.scopes.append(t.gpa, n);
             }
-            const f = t.stack.items[t.stack.items.len - 1];
-            const content = t.g.rules[f.rule].content_name != null;
-            t.scopes.items.len = f.inner + @intFromBool(content);
-        }
-
-        fn popTo(t: *Self, depth: usize) void {
-            t.stack.items.len = depth;
-            t.restoreScopes();
         }
 
         /// An end or while pattern for a region that begins with `groups`.
@@ -937,6 +931,29 @@ test "regions whose ends differ, one after another on a line" {
         \\`<code>
         \\d<code>
         \\`<code>
+        \\
+    );
+}
+
+test "a while pattern's captures leave the scopes of what is inside the region" {
+    const quote =
+        \\{"scopeName": "source.t", "patterns": [
+        \\  {"begin": "^>", "while": "^(>)", "name": "quote", "contentName": "inner",
+        \\   "whileCaptures": {"1": {"name": "mark"}},
+        \\   "patterns": [{"begin": "\"", "end": "\"", "name": "string"}]}]}
+    ;
+    try expectTokens(quote, ">a\n>\"b\n>c\"d",
+        \\><quote>
+        \\a
+        \\<inner>
+        \\><mark>
+        \\"<string>
+        \\b
+        \\<string>
+        \\><mark>
+        \\c<string>
+        \\"<string>
+        \\d<inner>
         \\
     );
 }
