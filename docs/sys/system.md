@@ -54,6 +54,8 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
     nested `.gitignore` files, those above the start up to the repository's root, `info/exclude`
     (of worktrees and submodules too), on request the user's global file and more ignore files such
     as `.ignore`
+  - patterns of your own in `exclude`, before those of any file: `.{ .exclude =
+    &.{"node_modules/"} }`
   - hidden files, kinds, depth, `skip`, and following symbolic links without going round are
     options
   - a directory that cannot be read is an entry with a `problem`. No threads. The index is not
@@ -66,10 +68,13 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
   `"src/."` is what is made and removed in `src`), polling on WASI, network file systems, or when
   the kernel refuses; cancelable through `Io`. Its own module (`src/watch`), which `cfg.Watch`,
   `.watch` of `cli`, and `tui.sources.follow` use too. `watch.Tree` watches whole directories,
-  subdirectories made later included, without what git ignores (`Options.ignore`):
+  subdirectories made later included, without what git ignores, what starts with a dot, and what
+  you name:
 
   ```zig
-  var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{});
+  var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{
+      .ignore = .{ .exclude = &.{ "node_modules/", "/dist/" }, .hidden = false },
+  });
   defer tree.deinit(io);
   while (true) {
       if (try tree.wait(io, .fromSeconds(60))) try rebuild(); // `.zero` looks without waiting

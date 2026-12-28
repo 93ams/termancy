@@ -32,7 +32,8 @@ const Watcher = root_zig.Watcher;
 
 pub const Options = struct {
     /// What is left out of the directories. By default what `.gitignore` files and the
-    /// repository's `info/exclude` ignore, and names that start with a dot.
+    /// repository's `info/exclude` ignore, and names that start with a dot. Patterns of your own
+    /// go in `exclude`: `.{ .exclude = &.{"node_modules/"}, .hidden = false }`.
     /// `sys.walk.globalExcludes` finds the user's own ignore file, for `global_excludes`.
     ignore: walk.Options = .{ .hidden = false },
     /// How long files must be quiet before a change counts.
@@ -99,7 +100,8 @@ pub fn setRoots(tree: *Tree, io: Io, roots: []const []const u8) Error!void {
 
 /// Returns true once what is watched has changed since the last time it returned true, or
 /// since `init`; false when `timeout` passed first. A change not quiet yet is kept for the next
-/// call, so `.zero` asks without waiting. Canceled through `io`.
+/// call, so `.zero` asks without waiting: it returns at once, or, when there is something to look
+/// at or `look_again` has passed, after one look at the files. Canceled through `io`.
 pub fn wait(tree: *Tree, io: Io, timeout: Io.Duration) Error!bool {
     const deadline = Io.Timestamp.now(io, .awake).addDuration(timeout);
     while (true) {
@@ -468,19 +470,30 @@ test "a tree: changes anywhere below, in directories made later, and nothing els
     try tmp.dir.writeFile(io, .{ .sub_path = ".gitignore", .data = "out/\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/deep/a", .data = "one" });
 
-    var tree: Tree = try .init(io, testing.allocator, &.{root}, .{});
+    var tree: Tree = try .init(io, testing.allocator, &.{root}, .{
+        .ignore = .{ .exclude = &.{"node_modules/"}, .hidden = false },
+    });
     defer tree.deinit(io);
-    // Without waiting: well within the time that files must be quiet.
-    const begun: Io.Timestamp = .now(io, .awake);
-    try testing.expect(!try tree.wait(io, .zero));
-    try testing.expect(begun.untilNow(io, .awake).toMilliseconds() < 5_000);
+    {
+        // `.zero` does not wait, not even for the files to be quiet.
+        var slow: Tree = try .init(io, testing.allocator, &.{root}, .{
+            .quiet = .fromSeconds(600),
+            .quiet_limit = .fromSeconds(600),
+        });
+        defer slow.deinit(io);
+        const begun: Io.Timestamp = .now(io, .awake);
+        for (0..50) |_| try testing.expect(!try slow.wait(io, .zero));
+        try testing.expect(begun.untilNow(io, .awake).toSeconds() < 60);
+    }
 
     const Step = struct { path: []const u8, data: []const u8, seen: bool };
     for ([_]Step{
         .{ .path = "src/deep/a", .data = "two", .seen = true },
         .{ .path = "src/deep/a", .data = "two", .seen = false }, // as it was
         .{ .path = "out/app", .data = "x", .seen = false }, // ignored
+        .{ .path = "node_modules/m/a", .data = "x", .seen = false }, // left out by name
         .{ .path = "new/deeper/b", .data = "1", .seen = true },
+        .{ .path = "new/deeper/node_modules/a", .data = "x", .seen = false },
         .{ .path = "new/deeper/b", .data = "2", .seen = true }, // where nobody watched before
     }) |step| {
         errdefer std.debug.print("{s}: {s}\n", .{ step.path, step.data });

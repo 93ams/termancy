@@ -38,6 +38,10 @@ pub const gitignore = @import("gitignore.zig");
 
 /// What a walk leaves out.
 pub const Options = struct {
+    /// Patterns of your own, as lines of a `.gitignore` in the start would be, before those of any
+    /// file: `&.{ "node_modules/", "/dist/", "*.tmp" }`. What is in a directory left out is not
+    /// read. With a `!` in front, what a file ignores is returned all the same.
+    exclude: []const []const u8 = &.{},
     /// Apply `.gitignore` files and the repository's `info/exclude`.
     gitignore: bool = true,
     /// More ignore files to read in every directory, in the same format, each before the
@@ -108,6 +112,8 @@ pub const Walker = struct {
     levels: std.ArrayList(Level) = .empty,
     /// The rules for every repository.
     global: Rules = .empty,
+    /// Those of `Options.exclude`.
+    excluded: Rules = .empty,
     repository: Repository = .{},
     /// The path of the last entry, from the root of the repository the start is in.
     path: std.ArrayList(u8) = .empty,
@@ -149,6 +155,11 @@ pub const Walker = struct {
             if (options.global_excludes) |file| {
                 w.global = try w.read(.cwd(), file, true) orelse .empty;
             }
+            if (options.exclude.len > 0) {
+                const lines = try std.mem.join(gpa, "\n", options.exclude);
+                defer gpa.free(lines);
+                w.excluded = try .parse(gpa, lines);
+            }
             if (options.gitignore) try w.readAbove(top);
             try w.frames.ensureUnusedCapacity(gpa, 1);
         }
@@ -165,6 +176,7 @@ pub const Walker = struct {
         w.frames.deinit(w.gpa);
         w.path.deinit(w.gpa);
         w.global.deinit(w.gpa);
+        w.excluded.deinit(w.gpa);
         w.* = undefined;
     }
 
@@ -245,6 +257,7 @@ pub const Walker = struct {
     fn isIgnored(w: *const Walker, kind: gitignore.Kind) bool {
         const case: gitignore.Case = .{ .ignore_case = w.options.ignore_case };
         const path = w.path.items;
+        if (w.excluded.verdict(path[w.start..], kind, case)) |v| return v == .ignored;
         var i = w.levels.items.len;
         while (i > w.repository.level) {
             i -= 1;
@@ -614,6 +627,29 @@ test "more ignore files, and the user's own" {
     });
 }
 
+test "patterns of one's own: before every file's, in any repository, from the start on" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fill(tmp.dir, &.{
+        repository,
+        .{ ".gitignore", "*.log\n!*.tmp\n" },
+        .{ "a/node_modules/x", "" },
+        .{ "a/dist/f", "" },
+        .{ "a/keep.log", "" },
+        .{ "a/other.log", "" },
+        .{ "a/b.tmp", "" },
+        .{ "dist/x", "" },
+        .{ "inner/.git/HEAD", "ref: refs/heads/main\n" },
+        .{ "inner/node_modules/x", "" },
+        .{ "inner/f", "" },
+    });
+    const exclude = &.{ "node_modules/", "/dist/", "*.tmp", "!keep.log" };
+    const options: Options = .{ .exclude = exclude, .hidden = false, .kinds = .initOne(.file) };
+    try expectWalk("a/dist/f\na/keep.log\ninner/f", tmp.dir, ".", options);
+    // Relative to the start, not to the repository.
+    try expectWalk("keep.log", tmp.dir, "a", options);
+}
+
 test "a repository inside another follows its own rules" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -724,7 +760,7 @@ test "running out of memory anywhere leaks nothing" {
     });
     const Run = struct {
         fn run(gpa: Allocator, dir: Io.Dir) !void {
-            var w: Walker = try .init(gpa, testing.io, dir, "a", .{});
+            var w: Walker = try .init(gpa, testing.io, dir, "a", .{ .exclude = &.{"x/"} });
             defer w.deinit();
             while (try w.next()) |_| {}
         }

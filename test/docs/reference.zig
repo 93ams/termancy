@@ -278,7 +278,9 @@ pub const sys_watch_tree = struct {
     fn rebuild() !void {}
 
     pub fn run(io: std.Io, gpa: std.mem.Allocator) !void {
-        var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{});
+        var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{
+            .ignore = .{ .exclude = &.{ "node_modules/", "/dist/" }, .hidden = false },
+        });
         defer tree.deinit(io);
         while (true) {
             if (try tree.wait(io, .fromSeconds(60))) try rebuild(); // `.zero` looks without waiting
