@@ -252,6 +252,25 @@ const examples = [_]Example{
         ,
     },
     .{
+        .name = "browse",
+        .args = &.{"--help"},
+        .components = true,
+        .stdout =
+        \\Read the files of a directory
+        \\
+        \\Usage:
+        \\  browse [flags] [directory]
+        \\
+        \\Additional Commands:
+        \\  help   Help about any command
+        \\
+        \\Flags:
+        \\  -h, --help    Help for browse
+        \\  -q, --quiet   Suppress warnings
+        \\
+        ,
+    },
+    .{
         .name = "repos",
         .args = &.{ "list", "-o", "json", "-c" },
         .path_arg = "examples/repos/repos.toml",
@@ -494,7 +513,7 @@ fn terminalTests(
     const components = componentsModule(b, m, target, optimize);
     const built = b.addOptions();
     for (examples) |example| {
-        const driven = for ([_][]const u8{ "deploy", "monitor" }) |name| {
+        const driven = for ([_][]const u8{ "deploy", "monitor", "browse" }) |name| {
             if (std.mem.eql(u8, name, example.name)) break true;
         } else false;
         if (!driven) continue;
@@ -839,15 +858,18 @@ pub fn build(b: *std.Build) void {
     const compare = b.addRunArtifact(b.addExecutable(.{ .name = "docs-check", .root_module = docs_check }));
     compare.addFileArg(b.path("README.md"));
     for ([_][]const u8{
-        "cfg",               "cli",        "cookbook",     "field",            "guide",   "term",
-        "tui",               "sys/system", "sys/security", "sys/ssh",          "sys/web", "sys/http",
-        "sys/observability", "sys/grpc",   "sys/mcp",      "sys/distribution",
+        "cfg",     "cli",              "cookbook",     "field",   "guide",   "term",     "tui-tutorial",      "troubleshooting",
+        "tui",     "sys/system",       "sys/security", "sys/ssh", "sys/web", "sys/http", "sys/observability", "sys/grpc",
+        "sys/mcp", "sys/distribution",
     }) |name|
         compare.addFileArg(b.path(b.fmt("docs/{s}.md", .{name})));
     compare.addArg("--");
     for ([_][]const u8{ "readme", "cookbook", "field", "reference" }) |name|
         compare.addFileArg(b.path(b.fmt("test/docs/{s}.zig", .{name})));
-    compare.addFileArg(b.path("examples/first-app/main.zig"));
+    for ([_][]const u8{
+        "examples/first-app/main.zig",     "examples/browse/main.zig",
+        "src/cmd/cli/starter/tui_app.zig", "src/cmd/cli/starter/tui_terminal.zig",
+    }) |path| compare.addFileArg(b.path(path));
     compare.addFileArg(b.path("test/terminal.zig"));
     compare.expectExitCode(0);
     examples_step.dependOn(&compare.step);
@@ -1141,7 +1163,7 @@ fn addSite(b: *std.Build, step: *std.Build.Step, site: Site) void {
     generate.addDirectoryArg(b.path("src/cmd/tui/registry"));
     generate.addFileArg(listing.captureStdOut(.{}));
     generate.addFileArg(commands.captureStdOut(.{}));
-    generate.addFileArg(b.path("docs/guide.md"));
+    generate.addDirectoryArg(b.path("docs"));
     if (site.gifs) for (tapes(b)) |name| {
         // The tapes type `termancy ...`, so the termancy being built goes first on PATH.
         const record = b.addSystemCommand(&.{

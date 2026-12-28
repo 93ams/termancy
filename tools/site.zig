@@ -1,10 +1,10 @@
 //! Generates the documentation site that `zig build site` installs to `zig-out/site`: the
-//! front page, the guide (`docs/guide.md`), a page per library from its `//!` module docs,
+//! front page, the guides (`guides`, of `docs/`), a page per library from its `//!` module docs,
 //! the component gallery with a page per component, and the command reference, all on one
 //! style sheet. Everything comes from the sources; nothing is written by hand here but the
 //! frame around it.
 //!
-//!     site <out> <src> <registry> <components.json> <commands.html> <guide.md> [name=gif]...
+//!     site <out> <src> <registry> <components.json> <commands.html> <docs> [name=gif]...
 //!
 //! `components.json` is `termancy tui list -o json`, `commands.html` is `termancy cli docs -f html
 //! --stylesheet style.css`, and each `name=gif` is a component's recording, copied to
@@ -16,6 +16,12 @@ const Writer = Io.Writer;
 const Allocator = std.mem.Allocator;
 
 const libraries = [_][]const u8{ "term", "field", "cli", "cfg", "tui", "sys" };
+/// The documents of `docs/` that are pages here.
+const guides = [_]struct { name: []const u8, title: []const u8 }{
+    .{ .name = "guide", .title = "Your first app in 10 minutes" },
+    .{ .name = "tui-tutorial", .title = "A terminal program, a step at a time" },
+    .{ .name = "troubleshooting", .title = "Troubleshooting" },
+};
 const repository = "https://github.com/93ams/termancy";
 
 const Component = struct {
@@ -67,6 +73,8 @@ pub fn main(init: std.process.Init) !void {
         \\them, with a <code>termancy</code> program that scaffolds, records, and inspects.</p>
         \\<ul>
         \\<li><a href="guide.html">Your first app in 10 minutes</a></li>
+        \\<li><a href="tui-tutorial.html">A terminal program, a step at a time</a></li>
+        \\<li><a href="troubleshooting.html">Troubleshooting</a></li>
         \\<li><a href="
     ++ repository ++
         \\/blob/master/docs/cookbook.md">Cookbook</a>: short recipes for common jobs</li>
@@ -90,18 +98,30 @@ pub fn main(init: std.process.Init) !void {
     try footer(w);
     try flush(io, out, "index.html", &page);
 
-    // The guide.
-    try header(w, "Your first app in 10 minutes", "");
-    var guide = try read(io, arena, args[6]);
-    // Its links are to the other documents, which are on GitHub.
-    for ([_][]const u8{ "cli", "cfg", "tui", "term", "sys", "termancy" }) |name| {
-        const from = try std.fmt.allocPrint(arena, "]({s}.md", .{name});
-        const to = try std.fmt.allocPrint(arena, "](" ++ repository ++ "/blob/master/docs/{s}.md", .{name});
-        guide = try std.mem.replaceOwned(u8, arena, guide, from, to);
+    for (guides) |guide| {
+        try header(w, guide.title, "");
+        var text = try read(io, arena, try std.fs.path.join(arena, &.{ args[6], try std.fmt.allocPrint(arena, "{s}.md", .{guide.name}) }));
+        for (guides) |other| text = try std.mem.replaceOwned(
+            u8,
+            arena,
+            text,
+            try std.fmt.allocPrint(arena, "]({s}.md", .{other.name}),
+            try std.fmt.allocPrint(arena, "]({s}.html", .{other.name}),
+        );
+        // Links to the documents that have no page here go to GitHub.
+        for ([_][]const u8{
+            "cli", "cfg", "tui", "term", "sys", "termancy", "cookbook", "stability",
+        }) |name| text = try std.mem.replaceOwned(
+            u8,
+            arena,
+            text,
+            try std.fmt.allocPrint(arena, "]({s}.md", .{name}),
+            try std.fmt.allocPrint(arena, "](" ++ repository ++ "/blob/master/docs/{s}.md", .{name}),
+        );
+        try markdown(w, text);
+        try footer(w);
+        try flush(io, out, try std.fmt.allocPrint(arena, "{s}.html", .{guide.name}), &page);
     }
-    try markdown(w, guide);
-    try footer(w);
-    try flush(io, out, "guide.html", &page);
 
     // A page per library.
     for (libraries) |name| {

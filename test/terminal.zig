@@ -39,3 +39,15 @@ test "monitor fills the screen, follows its size, and gives the terminal back" {
     try std.testing.expectEqual(false, app.screen.privateModeState(1049).?);
     try std.testing.expectEqual(true, app.screen.privateModeState(25).?); // the cursor
 }
+
+test "a file is read" {
+    const app: *Terminal = try .start(&.{ built.browse, "examples/browse/sample" }, .{});
+    defer app.deinit();
+    try app.waitFor("one.txt");
+    try app.press("enter");
+    try app.waitFor("the first file");
+    try app.press("esc");
+    try app.waitFor("two.txt");
+    try app.press("q");
+    try app.expectExit(0);
+}

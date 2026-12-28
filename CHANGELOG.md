@@ -51,7 +51,7 @@ from them, for Linux, macOS, and Windows on x86_64 and ARM64. Licensed under
   self-updates with patches. The browser terminal and the MCP server speak HTTPS (TLS 1.3, with
   X25519MLKEM768 where the client has it) with a certificate of yours, which may be renewed while
   they run; the SSH server and the browser terminal tell an audit hook who came.
-- **`termancy`:** `cli init` and `tui add` to start a project; `cli init --from` and `cli
+- **`termancy`:** `cli init` (`--tui` for a program on the screen) and `tui add` to start a project; `cli init --from` and `cli
   generate` to write a program for a web API from its OpenAPI 3 or Swagger 2.0 document or
   `.proto` files (native gRPC with streams both ways, Connect, or its `google.api.http` rules),
   all of it or the operations you choose, with its OAuth login, in a new project or one you

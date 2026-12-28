@@ -200,9 +200,11 @@ The generated project builds and its tests pass with no edits. For a walkthrough
 | | |
 |---|---|
 | [Your first app in 10 minutes](docs/guide.md) | a guided tour: config, a flow, live progress, a TUI picker |
+| [A terminal program, a step at a time](docs/tui-tutorial.md) | a file browser: state, keys, background work, screens, tests |
 | [Cookbook](docs/cookbook.md) | short recipes: build progress, a REPL, layered config, CLI tests, big tables, SSH-served TUIs |
 | [`cli`](docs/cli.md), [`cfg`](docs/cfg.md), [`field`](docs/field.md), [`term`](docs/term.md), [`tui`](docs/tui.md), [`sys`](docs/sys.md) | each library in depth |
 | [The `termancy` program](docs/termancy.md) | every command |
+| [Troubleshooting](docs/troubleshooting.md) | compiler messages, terminals, keys, and tests that hang |
 | [Examples](examples/README.md) | small runnable apps, each showing a set of features |
 | [Coming from Charm](docs/coming-from-charm.md) | where each Charm library and tool's work is done here |
 | [Machine output](docs/machine-output.md) | what `termancy` prints for scripts, as a contract |

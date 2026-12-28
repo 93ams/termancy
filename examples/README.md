@@ -19,6 +19,7 @@ each `main.zig` lists what it shows and how to try it.
 | `logs` | a log file followed as it grows (`tui.sources.follow`) in the `logview` component: levels colored, a typed filter, the lowest level, following the tail |
 | `monitor` | a full-screen `tui` program from components (tabs, table, chart, spinner, progress), keymaps, timers, the mouse, and headless tests |
 | `trips` | several screens on `tui.Stack`: components pushed over a list, each answer read from the screen that ended; a `combobox` that searches in the background as you type (`Cmd.after`, `Cmd.workLatest`) |
+| `browse` | the program of the [TUI tutorial](../docs/tui-tutorial.md): a directory read in the background, a file on a second screen, what background work owns and who frees it |
 | `lobby` | a guestbook served over SSH: `sys.ssh.Server`, `Program.runSession`, state shared between sessions, border titles and gradients, golden-file and scripted-session tests |
 | `repos` | a real tool end to end: a config file under `REPOS_*` overrides, a first-run `cli.Flow` that keeps the file's comments, `list -o text\|json\|jsonl`, concurrent `git fetch` under `ctx.live`, a filterable TUI from components copied with `termancy tui add` (its `ui/` and `tui.zon`), served with `--web` |
 | `oauth` | `login`, `logout`, and `whoami` against an OAuth 2.0 provider: `cli.auth`, `sys.login`, and the keychain joined, a request that renews its token, and a provider on the loopback to try it all with (`oauth demo`) |
