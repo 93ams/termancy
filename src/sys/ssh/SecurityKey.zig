@@ -6,7 +6,7 @@
 //! ```zig
 //! var hid: ctap.Hidraw = try .open(io, paths[0]);
 //! defer hid.close();
-//! var channel: ctap.Channel = try .open(io, hid.device());
+//! var channel = try key.find(gpa, io, &.{hid.device()});
 //! const signature = try key.sign(gpa, &channel, data, .{ .pin = pin });
 //! ```
 //!
@@ -60,11 +60,58 @@ pub fn userCheck(flags: u8) keys.UserCheck {
 
 pub const SignError = ctap.CommandError || keys.Error;
 
+pub const FindError = SignError || error{
+    /// None of several security keys says it holds the key, which `verify-required` keeps from
+    /// whoever has not given the PIN: with only the right one plugged in, there is no question.
+    Undecided,
+};
+
+/// A channel to the one of `devices` that holds the key: each is asked in turn, without a touch
+/// or a PIN, as `ssh` does. A single one is not asked, since it could hold a key that it hides.
+/// One that does not answer is passed over; error.NoCredentials if none holds it.
+pub fn find(
+    key: *const SecurityKey,
+    gpa: Allocator,
+    io: std.Io,
+    devices: []const ctap.Device,
+) FindError!ctap.Channel {
+    _, const app = try key.forSsh();
+    if (devices.len == 1) return .open(io, devices[0]);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    for (devices) |device| {
+        var channel = ctap.Channel.open(io, device) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => continue,
+        };
+        // The signature is of no use: of nothing, and untouched.
+        _ = ctap.getAssertion(arena_state.allocator(), &channel, .{
+            .rp_id = app,
+            .client_data_hash = @splat(0),
+            .allow_list = &.{key.handle},
+            .user_presence = false,
+        }, null) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => |e| return e,
+            else => continue,
+        };
+        return channel;
+    }
+    return if (key.flags & verify != 0) error.Undecided else error.NoCredentials;
+}
+
+/// The public key and its application, which a file must not name as it likes: what the security
+/// key keeps for a website is not for SSH. `ssh-keygen` sees to the `ssh:`.
+fn forSsh(key: *const SecurityKey) keys.Error!struct { keys.PublicKey, []const u8 } {
+    const public: keys.PublicKey = try .parse(key.blob);
+    const app = public.application() orelse return error.UnsupportedKey;
+    if (!std.mem.startsWith(u8, app, "ssh:")) return error.UnsupportedKey;
+    return .{ public, app };
+}
+
 /// Has the security key behind `channel` sign `data`, once it is touched if the key was made so;
 /// the signature's wire form, in `gpa`, checked. A key made with `verify-required` needs
-/// `how.pin`, unless the security key knows its user by itself. Only a key made for SSH (whose
-/// application begins with `ssh:`, as `ssh-keygen` sees to) signs: a file must not get at
-/// what the security key keeps for a website.
+/// `how.pin`, unless the security key knows its user by itself. Only a key made for SSH signs,
+/// whose application begins with `ssh:`.
 pub fn sign(
     key: *const SecurityKey,
     gpa: Allocator,
@@ -72,14 +119,12 @@ pub fn sign(
     data: []const u8,
     how: ctap.AssertOptions,
 ) SignError![]u8 {
-    const public: keys.PublicKey = try .parse(key.blob);
-    const application = public.application() orelse return error.UnsupportedKey;
-    if (!std.mem.startsWith(u8, application, "ssh:")) return error.UnsupportedKey;
+    const public, const app = try key.forSsh();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var request: ctap.GetAssertion = .{
-        .rp_id = application,
+        .rp_id = app,
         .client_data_hash = undefined,
         .allow_list = &.{key.handle},
         .user_presence = key.flags & touch != 0,
@@ -278,6 +323,51 @@ test "what a security key is asked: a touch, the PIN, and nothing for a website"
     try b.string("example.com");
     key.blob = b.bytes();
     try testing.expectError(error.UnsupportedKey, key.sign(gpa, &channel, "data", .{}));
+    const devices = [_]ctap.Device{ fake.device(), fake.device() };
+    try testing.expectError(error.UnsupportedKey, key.find(gpa, testing.io, &devices));
+}
+
+test "of several security keys, the one that holds the key signs, and only it is touched" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (test_keys) |file| {
+        const private: keys.PrivateKey = try .read(gpa, file.private, "pw", null, arena);
+        var key = private.securityKey().?.*;
+        const public: keys.PublicKey = try .parse(key.blob);
+        var dead = try fakeFor(&key);
+        dead.untouched = true; // Answers nothing but INIT.
+        var other: ctap.FakeKey = .{ .pair = .generate(testing.io), .pin = "1234" };
+        var third: ctap.FakeKey = .{ .pair = .generate(testing.io) };
+        var holder = try fakeFor(&key);
+        const all = [_]ctap.Device{
+            dead.device(), other.device(), third.device(), holder.device(),
+        };
+        for (0..all.len) |i| {
+            var devices = all;
+            std.mem.swap(ctap.Device, &devices[i], &devices[3]);
+            const touches = holder.touches;
+            var channel = try key.find(gpa, testing.io, &devices);
+            try testing.expectEqual(touches, holder.touches);
+            try public.verify(try key.sign(arena, &channel, "data", .{}), "data");
+            try testing.expectEqual(touches + 1, holder.touches);
+        }
+        // Nobody else was touched, or given a PIN.
+        try testing.expectEqual(0, other.touches + third.touches);
+        try testing.expectEqual(8, other.retries);
+
+        try testing.expectError(error.NoCredentials, key.find(gpa, testing.io, all[0..3]));
+        try testing.expectError(error.NoCredentials, key.find(gpa, testing.io, &.{}));
+        // Hidden without the PIN: one alone is taken, of several none.
+        key.flags |= verify;
+        holder.hides = true;
+        holder.pin = "1234";
+        try testing.expectError(error.Undecided, key.find(gpa, testing.io, all[2..]));
+        var channel = try key.find(gpa, testing.io, all[3..]);
+        const signature = try key.sign(arena, &channel, "data", .{ .pin = "1234" });
+        try public.verifyWith(public.algorithm(), signature, "data", .{ .verified = true });
+    }
 }
 
 test "files ssh-keygen -Y signed with security keys, one of them untouched" {

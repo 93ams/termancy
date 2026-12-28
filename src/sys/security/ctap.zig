@@ -1269,6 +1269,10 @@ pub const FakeKey = struct {
     /// Says it waits for a touch, and then nothing.
     untouched: bool = false,
     canceled: bool = false,
+    /// Knows of its credential only once the user is verified (credProtect level 3).
+    hides: bool = false,
+    /// How often it was touched to sign.
+    touches: usize = 0,
 
     pub fn device(key: *FakeKey) Device {
         return .{ .context = key, .vtable = &.{ .write = write, .read = read } };
@@ -1383,7 +1387,9 @@ pub const FakeKey = struct {
                     else => try r.skip(),
                 };
                 if (uv and key.uv != true) return w.writeByte(0x2c);
-                if (key.pin != null and param == null and !uv) return w.writeByte(0x36);
+                const verified_user = param != null or uv;
+                if (key.hides and !verified_user) return w.writeByte(0x2e);
+                if (key.pin != null and !verified_user) return w.writeByte(0x36);
                 if (param) |given| {
                     var expected: [HmacSha256.mac_length]u8 = undefined;
                     const want = pinAuthenticate(protocol, &key.token, hash, &expected);
@@ -1393,7 +1399,8 @@ pub const FakeKey = struct {
                 var data: [37]u8 = undefined;
                 Sha256.hash(rp_id, data[0..32], .{});
                 // User present, and verified by PIN or fingerprint.
-                const verified: u8 = if (param != null or uv) 0x04 else 0;
+                const verified: u8 = if (verified_user) 0x04 else 0;
+                key.touches += @intFromBool(up);
                 data[32] = key.claims orelse (verified | @intFromBool(up));
                 std.mem.writeInt(u32, data[33..37], key.sign_count, .big);
                 var message: [37 + 32]u8 = undefined;

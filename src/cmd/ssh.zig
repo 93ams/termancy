@@ -1150,7 +1150,7 @@ const Asker = struct {
     }
 };
 
-/// Has the security key that is plugged in sign; `Client.SecurityKeySigner.sign`.
+/// Has the security key that holds `key` sign; `Client.SecurityKeySigner.sign`.
 fn signTouched(
     context: ?*anyopaque,
     gpa: Allocator,
@@ -1162,9 +1162,15 @@ fn signTouched(
         .linux, .macos => {},
         else => return ctx.fail("a security key cannot be asked on this system yet", .{}),
     }
-    var device: passkey.SecurityKey = undefined;
-    var channel = try passkey.openKey(ctx, &device, null);
-    defer device.close();
+    const opened = try passkey.openKeys(ctx);
+    defer for (opened) |*device| device.close();
+    const devices = try ctx.arena.alloc(sys.ctap.Device, opened.len);
+    for (devices, opened) |*device, *hid| device.* = hid.device();
+    var channel = key.find(gpa, ctx.io, devices) catch |err| return switch (err) {
+        error.NoCredentials, error.Undecided, error.UnsupportedKey => passkey.keyFailed(ctx, err),
+        else => passkey.noChannel(ctx, err),
+    };
+    try passkey.sayTouch(ctx, null);
     const pin = ctx.environ.get("TERMANCY_FIDO_PIN") orelse "";
     return passkey.withPin(ctx, pin, keys.SecurityKey.sign, .{ key, gpa, &channel, data });
 }

@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ctap = @import("ctap.zig");
 const Report = ctap.Report;
@@ -43,6 +44,8 @@ failed: bool,
 /// Above the 129 reports of CTAPHID's longest message, all of which one pass of the run
 /// loop may deliver.
 const queue_len = 256;
+/// Of more keys than this, some are not seen.
+const max_keys = 16;
 
 pub const OpenError = error{
     /// Not macOS, or IOKit cannot be loaded.
@@ -66,7 +69,40 @@ pub fn open(hid: *IoHid, io: Io) OpenError!void {
 fn openWith(hid: *IoHid, io: Io, api: Api) OpenError!void {
     const found: Found = try .init(&api);
     errdefer found.deinit(&api);
-    const key = found.firstKey(&api) orelse return error.NoDevice;
+    var buffer: [max_keys]Ref = undefined;
+    const keys = found.keys(&api, &buffer);
+    if (keys.len == 0) return error.NoDevice;
+    return hid.openOne(io, api, found, keys[0]);
+}
+
+/// Opens every FIDO key plugged in that will open, in `arena`, where they must stay until each
+/// is closed. Fails as `open` does when none will.
+pub fn openAll(arena: Allocator, io: Io) (OpenError || Allocator.Error)![]IoHid {
+    return openAllWith(arena, io, Api.load() orelse return error.Unavailable);
+}
+
+fn openAllWith(arena: Allocator, io: Io, api: Api) (OpenError || Allocator.Error)![]IoHid {
+    const found: Found = try .init(&api);
+    defer found.deinit(&api);
+    var buffer: [max_keys]Ref = undefined;
+    const keys = found.keys(&api, &buffer);
+    const all = try arena.alloc(IoHid, keys.len);
+    var n: usize = 0;
+    var failure: OpenError = error.NoDevice;
+    for (keys) |key| {
+        const own = found.retain(&api);
+        if (all[n].openOne(io, api, own, key)) {
+            n += 1;
+        } else |err| {
+            own.deinit(&api);
+            failure = err;
+        }
+    }
+    return if (n > 0) all[0..n] else failure;
+}
+
+/// Opens `key`, one of `found`, which is then for `close` to let go.
+fn openOne(hid: *IoHid, io: Io, api: Api, found: Found, key: Ref) OpenError!void {
     const mode = api.CFStringCreateWithCString(null, "termancy.ctap", utf8) orelse
         return error.OpenFailed;
     errdefer api.CFRelease(mode);
@@ -192,25 +228,32 @@ const Found = struct {
         api.CFRelease(found.manager);
     }
 
-    fn firstKey(found: Found, api: *const Api) ?Ref {
+    fn retain(found: Found, api: *const Api) Found {
+        return .{
+            .manager = api.CFRetain(found.manager),
+            .devices = api.CFRetain(found.devices),
+        };
+    }
+
+    /// The FIDO keys among them, in `buffer`.
+    fn keys(found: Found, api: *const Api, buffer: *[max_keys]Ref) []Ref {
         const page = api.CFStringCreateWithCString(null, "PrimaryUsagePage", utf8) orelse
-            return null;
+            return &.{};
         defer api.CFRelease(page);
-        var search: Search = .{ .api = api, .page = page };
+        var search: Search = .{ .api = api, .page = page, .keys = .initBuffer(buffer) };
         api.CFSetApplyFunction(found.devices, Search.visit, &search);
-        return search.key;
+        return search.keys.items;
     }
 
     const Search = struct {
         api: *const Api,
         /// `kIOHIDPrimaryUsagePageKey`
         page: Ref,
-        key: ?Ref = null,
+        keys: std.ArrayList(Ref),
 
         fn visit(value: ?*const anyopaque, context: ?*anyopaque) callconv(.c) void {
             const search: *Search = @ptrCast(@alignCast(context.?));
             const candidate: Ref = @constCast(value orelse return);
-            if (search.key != null) return;
             // A property, and not `IOHIDDeviceConformsTo`, which connects to each device
             // and so has macOS ask the user to let the program watch the keyboard.
             const api = search.api;
@@ -218,7 +261,8 @@ const Found = struct {
             if (api.CFGetTypeID(value_ref) != api.CFNumberGetTypeID()) return;
             var page: i32 = 0;
             if (api.CFNumberGetValue(value_ref, number_sint32, &page) == 0) return;
-            if (page == 0xf1d0) search.key = candidate; // FIDO's, as in `ctap.isFido`.
+            // FIDO's, as in `ctap.isFido`.
+            if (page == 0xf1d0) search.keys.appendBounded(candidate) catch {};
         }
     };
 };
@@ -264,6 +308,7 @@ const SetApplier = *const fn (value: ?*const anyopaque, context: ?*anyopaque) ca
 const Api = struct {
     // CFBase.h, CFNumber.h, CFString.h, CFSet.h, CFRunLoop.h; `CFTypeID` is `unsigned long`.
     CFRelease: *const fn (object: Ref) callconv(.c) void,
+    CFRetain: *const fn (object: Ref) callconv(.c) Ref,
     CFGetTypeID: *const fn (object: Ref) callconv(.c) usize,
     CFNumberGetTypeID: *const fn () callconv(.c) usize,
     CFNumberGetValue: *const fn (number: Ref, kind: CFIndex, value: *i32) callconv(.c) u8,
@@ -355,6 +400,8 @@ const Fake = struct {
     page: ?i32 = 0xf1d0,
     /// Answers CTAPHID_INIT.
     answers: bool = false,
+    /// Another device beside it.
+    next: ?*Fake = null,
     reply: [report_len]u8 = undefined,
 
     // What the code under test did.
@@ -382,11 +429,16 @@ const Fake = struct {
     fn release(ref: Ref) callconv(.c) void {
         of(ref).references -= 1;
     }
+    fn retain(ref: Ref) callconv(.c) Ref {
+        of(ref).references += 1;
+        return ref;
+    }
     fn string(_: ?Ref, _: [*:0]const u8, _: u32) callconv(.c) ?Ref {
         return retained();
     }
     fn apply(set: Ref, applier: SetApplier, context: ?*anyopaque) callconv(.c) void {
-        applier(set, context);
+        var each: ?*Fake = of(set);
+        while (each) |d| : (each = d.next) applier(d, context);
     }
     fn currentLoop() callconv(.c) Ref {
         return current;
@@ -490,6 +542,7 @@ const Fake = struct {
 
     const api: Api = .{
         .CFRelease = release,
+        .CFRetain = retain,
         .CFStringCreateWithCString = string,
         .CFSetApplyFunction = apply,
         .CFRunLoopGetCurrent = currentLoop,
@@ -543,6 +596,32 @@ test "a key that does not open leaves nothing behind" {
         try testing.expectError(expected, fake.open(&hid));
         try testing.expectEqual(0, fake.references);
     }
+}
+
+test "every key that opens is opened, and each closes alone" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var last: Fake = .{};
+    var refused: Fake = .{ .open_result = 0xe00002c5, .next = &last };
+    var keyboard: Fake = .{ .page = 1, .next = &refused };
+    var first: Fake = .{ .next = &keyboard };
+    Fake.current = &first;
+    const all = try openAllWith(arena.allocator(), testing.io, Fake.api);
+    try testing.expectEqual(2, all.len);
+    all[0].close();
+    try testing.expect(!first.opened and last.opened and first.references > 0);
+    all[1].close();
+    try testing.expect(!last.opened and !keyboard.opened);
+    try testing.expectEqual(0, first.references);
+
+    Fake.current = &refused;
+    refused.next = null;
+    const none = openAllWith(arena.allocator(), testing.io, Fake.api);
+    try testing.expectError(error.DeviceBusy, none);
+    refused.page = 1;
+    const no_key = openAllWith(arena.allocator(), testing.io, Fake.api);
+    try testing.expectError(error.NoDevice, no_key);
+    try testing.expectEqual(0, refused.references);
 }
 
 test "read: reports in order, whole ones only, then a timeout" {
@@ -605,5 +684,6 @@ test "macOS has every symbol, and lists its HID devices" {
     // No device is opened, a key that happens to be plugged in included.
     const found = Found.init(&api) catch return;
     defer found.deinit(&api);
-    _ = found.firstKey(&api);
+    var buffer: [max_keys]Ref = undefined;
+    _ = found.keys(&api, &buffer);
 }

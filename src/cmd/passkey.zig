@@ -103,9 +103,9 @@ fn runGet(ctx: *cli.Context, flags: GetFlags) !void {
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
         .linux, .macos => get: {
-            var key: SecurityKey = undefined;
-            var channel = try openKey(ctx, &key, options.rp_id);
-            defer key.close();
+            const devices = try openKeys(ctx);
+            defer for (devices) |*key| key.close();
+            var channel = try firstChannel(ctx, devices, options.rp_id);
             break :get try withPin(ctx, flags.pin, ctap.assert, .{
                 ctx.arena, &channel, options, flags.origin,
             });
@@ -125,9 +125,9 @@ fn runCreate(ctx: *cli.Context, flags: CreateFlags) !void {
             .attachment = attachmentOf(flags.authenticator),
         }) catch |err| return helloFailed(ctx, err),
         .linux, .macos => create: {
-            var key: SecurityKey = undefined;
-            var channel = try openKey(ctx, &key, options.rp.id);
-            defer key.close();
+            const devices = try openKeys(ctx);
+            defer for (devices) |*key| key.close();
+            var channel = try firstChannel(ctx, devices, options.rp.id);
             break :create try withPin(ctx, flags.pin, ctap.register, .{
                 ctx.arena, &channel, options, flags.origin,
             });
@@ -179,41 +179,59 @@ fn helloFailed(ctx: *cli.Context, err: windows_hello.Error) error{ CommandFailed
 
 pub const SecurityKey = if (builtin.os.tag == .macos) ctap.IoHid else ctap.Hidraw;
 
-/// Opens the first security key into `key`, which the caller closes, and says on standard
-/// error when to touch it.
-pub fn openKey(
-    ctx: *cli.Context,
-    key: *SecurityKey,
-    rp_id: ?[]const u8,
-) !ctap.Channel {
-    try plugIn(ctx, key);
-    errdefer key.close();
-    const channel = ctap.Channel.open(ctx.io, key.device()) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        else => return ctx.fail("the security key does not answer as a FIDO key: {t}", .{err}),
-    };
-    try webauthn.writePresencePrompt(ctx.err, rp_id);
-    try ctx.err.flush();
+/// A channel to the first of `devices`, which is about to ask for a touch.
+fn firstChannel(ctx: *cli.Context, devices: []SecurityKey, rp_id: ?[]const u8) !ctap.Channel {
+    const channel = ctap.Channel.open(ctx.io, devices[0].device()) catch |err|
+        return noChannel(ctx, err);
+    try sayTouch(ctx, rp_id);
     return channel;
 }
 
-fn plugIn(ctx: *cli.Context, key: *SecurityKey) !void {
-    if (builtin.os.tag == .macos) return key.open(ctx.io) catch |err| switch (err) {
-        error.NoDevice => ctx.fail("no FIDO security key found", .{}),
-        error.AccessDenied => ctx.fail("macOS does not let termancy open the security key", .{}),
-        error.DeviceBusy => ctx.fail(busy, .{}),
-        else => ctx.fail("cannot open the security key: {t}", .{err}),
+pub fn noChannel(ctx: *cli.Context, err: anyerror) error{ CommandFailed, OutOfMemory, Canceled } {
+    return switch (err) {
+        error.Canceled, error.OutOfMemory => |e| e,
+        else => ctx.fail("the security key does not answer as a FIDO key: {t}", .{err}),
     };
+}
+
+/// Says on standard error when to touch the security key.
+pub fn sayTouch(ctx: *cli.Context, rp_id: ?[]const u8) !void {
+    try webauthn.writePresencePrompt(ctx.err, rp_id);
+    try ctx.err.flush();
+}
+
+/// The security keys plugged in that can be opened, at least one, for the caller to close.
+pub fn openKeys(ctx: *cli.Context) ![]SecurityKey {
+    if (builtin.os.tag == .macos) return SecurityKey.openAll(ctx.arena, ctx.io) catch |err|
+        switch (err) {
+            error.OutOfMemory => |e| e,
+            error.NoDevice => ctx.fail("no FIDO security key found", .{}),
+            error.AccessDenied => ctx.fail(
+                "macOS does not let termancy open the security key",
+                .{},
+            ),
+            error.DeviceBusy => ctx.fail(busy, .{}),
+            else => ctx.fail("cannot open the security key: {t}", .{err}),
+        };
     const paths = try SecurityKey.list(ctx.arena, ctx.io);
     if (paths.len == 0) return ctx.fail("no FIDO security key found (in /dev/hidraw*)", .{});
-    key.* = SecurityKey.open(ctx.io, paths[0]) catch |err| return switch (err) {
-        error.Canceled => |e| e,
+    var devices: std.ArrayList(SecurityKey) = try .initCapacity(ctx.arena, paths.len);
+    errdefer for (devices.items) |*key| key.close();
+    var failure: SecurityKey.OpenError = undefined;
+    for (paths) |path| devices.appendAssumeCapacity(SecurityKey.open(ctx.io, path) catch |err| {
+        if (err == error.Canceled) return error.Canceled;
+        failure = err;
+        continue;
+    });
+    if (devices.items.len > 0) return devices.items;
+    const names = try std.mem.join(ctx.arena, ", ", paths);
+    return switch (failure) {
         error.AccessDenied, error.PermissionDenied => ctx.fail(
             "{s}: not allowed to open the security key: a udev rule must let you " ++
                 "(docs/sys/security.md has one)",
-            .{paths[0]},
+            .{names},
         ),
-        else => ctx.fail("{s}: cannot open: {t}", .{ paths[0], err }),
+        else => ctx.fail("{s}: cannot open: {t}", .{ names, failure }),
     };
 }
 
@@ -240,7 +258,7 @@ pub fn withPin(
     };
 }
 
-fn keyFailed(
+pub fn keyFailed(
     ctx: *cli.Context,
     err: anyerror,
 ) error{ CommandFailed, OutOfMemory, Canceled } {
@@ -270,6 +288,8 @@ fn keyMessage(err: anyerror) ?[]const u8 {
             "required: verify the user, without a PIN set, or keep a discoverable credential",
         error.UnsupportedAlgorithm => "the security key has none of the algorithms the " ++
             "relying party accepts",
+        error.Undecided => "several security keys are plugged in, and which one holds this key " ++
+            "shows only with its PIN (verify-required): leave only that one plugged in",
         error.UnsupportedKey => "the key file is not of a key made for SSH",
         error.KeyStoreFull => "the security key has no room for another discoverable credential",
         error.OperationDenied => "the security key refused",
