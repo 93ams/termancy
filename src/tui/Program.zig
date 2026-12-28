@@ -92,6 +92,7 @@ const Terminal = @import("term").Terminal;
 const term = @import("term");
 const Theme = @import("Theme.zig");
 const Messages = @import("Messages.zig");
+const model_zig = @import("model.zig");
 const Selection = @import("Selection.zig");
 
 /// A size in cells.
@@ -579,10 +580,7 @@ const resize_poll: Io.Duration = .fromMilliseconds(200);
 /// Read `model`, `options`, `size`, and `interrupted`; the other fields are the runner's
 /// own and may change in any release.
 pub fn Program(comptime Model: type) type {
-    comptime {
-        if (!@hasDecl(Model, "update")) @compileError(@typeName(Model) ++ " has no update");
-        if (!@hasDecl(Model, "view")) @compileError(@typeName(Model) ++ " has no view");
-    }
+    comptime model_zig.check(Model, Message(if (@hasDecl(Model, "Message")) Model.Message else void), 0);
     return struct {
         gpa: Allocator,
         /// The caller's model (see `init`).

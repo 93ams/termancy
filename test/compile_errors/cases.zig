@@ -127,6 +127,30 @@ const cases = [_]Case{
             "fn (*driver_deinit_signature.Model, std.mem.Allocator) void, " ++
             "found fn (*driver_deinit_signature.Model, u8) void",
     },
+    .{
+        .name = "model_no_view",
+        .message = "model_no_view.Model has no view; a model needs",
+    },
+    .{
+        .name = "model_view_signature",
+        .message = "pub fn view(model: *const Model, w: *std.Io.Writer) std.Io.Writer.Error!void",
+    },
+    .{
+        .name = "model_update_returns",
+        .message = "model_update_returns.Model.update: it returns void; a model has it as",
+    },
+    .{
+        .name = "model_message_undeclared",
+        .message = "for messages of its own, the model declares `pub const Message = T;`",
+    },
+    .{
+        .name = "model_misnamed_hook",
+        .message = "model_misnamed_hook.Model.onStart is never called; the program calls start",
+    },
+    .{
+        .name = "stack_screen_signature",
+        .message = "stack_screen_signature.Model.view: it is fn (*const stack_screen_signature.Model)",
+    },
 };
 
 /// Adds one `zig build-obj` run per case to `step`.

@@ -66,6 +66,7 @@ const ansi = @import("term").ansi;
 const zone = @import("term").zone;
 const Theme = @import("Theme.zig");
 const Messages = @import("Messages.zig");
+const model = @import("model.zig");
 const keymap = @import("keymap.zig");
 
 /// A program of the screens in `Screens`, a `union(enum)` of models.
@@ -320,6 +321,7 @@ pub fn Stack(comptime Screens: type) type {
             out: *Cmd,
         ) void {
             const S = @TypeOf(s.*);
+            comptime model.check(S, program.Message(MessageOf(S)), 1);
             const event = if (@hasDecl(S, "filter")) s.filter(msg) orelse return else msg;
             const takes_stack = @typeInfo(@TypeOf(S.update)).@"fn".param_types.len == 3;
             stack.adopt(entry, if (takes_stack) s.update(event, stack) else s.update(event), out);
