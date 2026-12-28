@@ -389,8 +389,16 @@ pub const Area = struct {
             .at = .{ .line = line },
         }) catch return .none;
         defer gpa.free(text);
-        model.area.setValue(std.mem.trimEnd(u8, text, "\r\n")) catch {};
+        model.setText(std.mem.trimEnd(u8, text, "\r\n")) catch {};
         return .none;
+    }
+
+    /// Replaces the text, its line breaks as `\n`: what a script reads has no others.
+    fn setText(model: *Area, text: []const u8) std.mem.Allocator.Error!void {
+        const gpa = model.area.gpa;
+        const lines = try std.mem.replaceOwned(u8, gpa, text, "\r\n", "\n");
+        defer gpa.free(lines);
+        try model.area.setValue(lines);
     }
 
     pub fn view(model: *const Area, w: *Io.Writer) Io.Writer.Error!void {
@@ -469,7 +477,7 @@ pub fn buildArea(
         .environ = environ,
     };
     errdefer model.deinit();
-    try model.area.setValue(value);
+    try model.setText(value);
     return model;
 }
 

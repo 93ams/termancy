@@ -13,9 +13,9 @@
 //!
 //! Keys are the textarea's (ctrl+d submits, esc cancels), and (`keys`): enter starts a new
 //! line indented as the one before, a level more after an opening bracket; tab inserts
-//! spaces to the next multiple of `indent`'s width. The editor's own text is the
-//! textarea's (`area`), so it edits, undoes, and searches as the textarea does; it only
-//! draws over it (`Textarea.viewWith`) and adds keys.
+//! spaces to the next multiple of `indent`'s width, or with an `indent` of a tab, a tab. The
+//! editor's own text is the textarea's (`area`), so it edits, undoes, and searches as the
+//! textarea does; it only draws over it (`Textarea.viewWith`) and adds keys.
 //!
 //! Highlighting is redone after each change, from what changed on: the text as last
 //! highlighted is kept to find the first and last bytes that differ. A built-in language
@@ -44,10 +44,8 @@ area: Textarea,
 syntax: ?highlight.Syntax = null,
 /// The colors of the code.
 code_theme: highlight.Theme = .charm,
-/// One level of indent: what tab inserts (spaces to its width) and enter adds after an
-/// opening bracket.
-// shortcut: the textarea writes a tab as four spaces, so an indent of tabs becomes
-// spaces; draw tabs in the textarea before offering hard tabs.
+/// One level of indent, spaces or a tab: what tab inserts (spaces to its width) and enter adds
+/// after an opening bracket.
 indent: []const u8 = "    ",
 /// Marks the program puts on lines; borrowed.
 diagnostics: []const Diagnostic = &.{},
@@ -153,8 +151,8 @@ pub fn value(ed: *const Editor) []const u8 {
     return ed.area.value();
 }
 
-/// Replaces the text, as one step undo takes back, and highlights it. Its tabs become four
-/// spaces: see `Textarea.setValue` before writing `value` back to a file.
+/// Replaces the text, as one step undo takes back, and highlights it. It keeps its
+/// tabs and line breaks: see `Textarea.setValue` before writing `value` back to a file.
 pub fn setValue(ed: *Editor, text: []const u8) Allocator.Error!void {
     try ed.area.setValue(text);
     ed.refresh();
@@ -710,6 +708,33 @@ test "enter keeps the indent, and adds one after an opening bracket; tab to the 
     try testing.expectEqualStrings("fn f() {\n  a\n  b   ", d.model().value());
     try d.press("ctrl+z");
     try testing.expectEqualStrings("fn f() {\n  a\n  b ", d.model().value());
+}
+
+test "a file's tabs and line breaks stay, and an indent of a tab is one" {
+    const source = "all:\r\n\tcc a.c\r\n\r\nf() {\r\n\tx  \t// y\r\n}\r\n";
+    var ed: Editor = .init(testing.allocator);
+    ed.indent = "\t";
+    ed.signs = false;
+    ed.area.line_numbers = false;
+    ed.setSyntax(.{ .language = highlight.language("c").? });
+    try ed.setValue(source);
+    var d: Driver = try .init(testing.allocator, ed, .{});
+    defer d.deinit();
+    try testing.expectEqualStrings(source, d.model().value());
+    try d.expectScreen("all:\n    cc a.c\n\nf() {\n    x      // y\n}");
+    for (0..3) |_| try d.press("up");
+    try d.press("end");
+    try d.press("enter"); // a level more
+    try d.typeText("a");
+    try d.press("tab");
+    try d.press("shift+tab"); // the textarea has no such key
+    try d.typeText("b");
+    try d.press("enter"); // the same level
+    try d.typeText("c");
+    const added = "all:\r\n\tcc a.c\r\n\r\nf() {\r\n\ta\tb\r\n\tc\r\n\tx  \t// y\r\n}\r\n";
+    try testing.expectEqualStrings(added, d.model().value());
+    while (d.model().area.undo()) if (std.mem.eql(u8, source, d.model().value())) break;
+    try testing.expectEqualStrings(source, d.model().value());
 }
 
 test "signs for diagnostics; the cursor's line's message under the text" {

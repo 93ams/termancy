@@ -1023,9 +1023,9 @@ const pty_cases = [_]PtyCase{
     .{
         // Enter submits.
         .name = "write: the value from standard input, enter submits",
-        .command = "printf 'line one\\r\\nline two\\n' | \"$TERMANCY\" ui write",
+        .command = "printf 'line\\tone\\r\\nline two\\n' | \"$TERMANCY\" ui write",
         .keys = "\\r",
-        .stdout = "line one\nline two\n",
+        .stdout = "line\tone\nline two\n",
     },
     .{
         .name = "write: ctrl+e edits the text in $EDITOR",

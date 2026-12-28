@@ -13,9 +13,9 @@
 //! character, alt+left/alt+right by word, up/down by line (keeping the column), home/end
 //! (ctrl+a/ctrl+e) to the ends of the line; backspace and delete erase; ctrl+w erases the
 //! word before the cursor, ctrl+u the line before it, ctrl+k the line after it. Ctrl+d
-//! submits; esc cancels. A paste inserts its text with `\r\n` and `\r` as line breaks;
-//! ctrl+v, when the terminal lets it through instead of pasting, reads the clipboard
-//! (`tui.Cmd.paste`).
+//! submits; esc cancels. A paste inserts its text, with the line breaks the text has: `\r\n`
+//! where `setValue` gave it that, or else `\n`; ctrl+v, when the terminal lets it through
+//! instead of pasting, reads the clipboard (`tui.Cmd.paste`).
 //!
 //! Ctrl+z undoes the last edit and ctrl+y (or ctrl+shift+z) redoes it, cursor included.
 //! Typing joins one undo step per word (a line break ends a word), and so does a run of
@@ -171,11 +171,12 @@ pub fn value(area: *const Textarea) []const u8 {
 }
 
 /// Replaces the text (cut to `char_limit`) and puts the cursor at its end, as one
-/// step ctrl+z takes back. It is kept as it can be typed: a tab as four spaces, `\r\n` as
-/// `\n`, no other control character. So before writing `value` back to where the text came
-/// from (a makefile, say), compare the two here, and warn or refuse when they differ.
+/// step ctrl+z takes back. Its tabs and its line breaks, `\n` or `\r\n`, stay as they are; a
+/// `\r` alone becomes `\n`, and other control characters and escapes are dropped. So before
+/// writing `value` back to where the text came from, compare the two here, and warn or refuse
+/// when they differ.
 pub fn setValue(area: *Textarea, text: []const u8) Allocator.Error!void {
-    var clean = try area.cleaned(text, "");
+    var clean = try area.cleaned(text, "", null);
     defer clean.deinit(area.gpa);
     try area.splice(0, area.text.items.len, clean.items, .other);
     area.offset = 0;
@@ -193,25 +194,31 @@ pub fn askPlainly(area: *Textarea, lines: *tui.plain.Lines) !bool {
 }
 
 /// Inserts `text` at the cursor, as much as `char_limit` allows. `\r\n` and `\r` become
-/// line breaks, a tab four spaces; other control characters and escapes are dropped.
+/// line breaks as the text has them (`\r\n` where its first is one); other control characters
+/// but the tab, and escapes, are dropped.
 pub fn insert(area: *Textarea, text: []const u8) Allocator.Error!void {
     return area.insertAs(text, .other);
 }
 
 /// `insert`, recorded for undo as `kind`.
 fn insertAs(area: *Textarea, text: []const u8, kind: Edit) Allocator.Error!void {
-    var clean = try area.cleaned(text, area.value());
+    const held = area.value();
+    const first_break = std.mem.indexOfScalar(u8, held, '\n') orelse 0;
+    const crlf = std.mem.endsWith(u8, held[0..first_break], "\r");
+    var clean = try area.cleaned(text, held, if (crlf) "\r\n" else "\n");
     defer clean.deinit(area.gpa);
     if (clean.items.len > 0) try area.splice(area.cursor, area.cursor, clean.items, kind);
     area.goal = null;
     area.scroll();
 }
 
-/// `text` as it can be typed, as much as the limits allow beside `held`.
+/// `text` as it can be typed, as much as the limits allow beside `held`, its line breaks
+/// `line_break`, or as they are.
 fn cleaned(
     area: *const Textarea,
     text: []const u8,
     held: []const u8,
+    line_break: ?[]const u8,
 ) Allocator.Error!std.ArrayList(u8) {
     var clean: std.ArrayList(u8) = .empty;
     errdefer clean.deinit(area.gpa);
@@ -223,15 +230,19 @@ fn cleaned(
         if (room) |left| {
             if (left == 0) break;
         }
-        // The `\r` of a `\r\n`: the `\n` that follows is the line break.
+        // The `\r` of a `\r\n`: written with the `\n` that follows.
         if (cluster.bytes[0] == '\r' and std.mem.startsWith(u8, text[it.index..], "\n")) {
             continue;
         }
-        const bytes = sanitize(cluster) orelse continue;
-        if (bytes[0] == '\n') if (breaks) |*left| {
-            if (left.* == 0) break;
-            left.* -= 1;
-        };
+        var bytes = sanitize(cluster) orelse continue;
+        if (bytes[0] == '\n') {
+            if (breaks) |*left| {
+                if (left.* == 0) break;
+                left.* -= 1;
+            }
+            const crlf = std.mem.endsWith(u8, text[0..it.index], "\r\n");
+            bytes = line_break orelse if (crlf) "\r\n" else "\n";
+        }
         try clean.appendSlice(area.gpa, bytes);
         if (room) |*left| left.* -= 1;
     }
@@ -340,7 +351,6 @@ fn sanitize(cluster: tui.width.Cluster) ?[]const u8 {
     if (cluster.escape) return null;
     return switch (cluster.bytes[0]) {
         '\n', '\r' => "\n",
-        '\t' => "    ",
         0...0x08, 0x0b, 0x0c, 0x0e...0x1f, 0x7f => null,
         else => cluster.bytes,
     };
@@ -524,7 +534,8 @@ pub const Rows = struct {
         if (it.done) return null;
         const text = it.text;
         const start = it.index;
-        const line_end = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+        const break_at = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+        const line_end = lineOf(text, start).end;
         const end = rowEnd(text[0..line_end], start, it.columns);
         const row: Row = .{
             .start = start,
@@ -532,8 +543,8 @@ pub const Rows = struct {
             .first = start == 0 or text[start - 1] == '\n',
             .last = end == line_end,
         };
-        it.done = row.last and line_end == text.len;
-        it.index = if (row.last) line_end + 1 else end;
+        it.done = row.last and break_at == text.len;
+        it.index = if (row.last) break_at + 1 else end;
         return row;
     }
 };
@@ -805,7 +816,11 @@ fn searchKey(area: *Textarea, key: tui.input.Key) bool {
 fn searchEvent(area: *Textarea, event: Search.Event) void {
     const search = &area.search.?;
     switch (event) {
-        .moved => area.cursor = search.currentMatch().?.start,
+        .moved => {
+            // Not between the `\r` and `\n` of a line break.
+            const start = search.currentMatch().?.start;
+            area.cursor = @min(start, lineOf(area.value(), start).end);
+        },
         .replace => {
             const at = search.current.?;
             if (!area.replaceRanges(search.matches.items[at .. at + 1])) return;
@@ -854,14 +869,15 @@ fn replaceRanges(area: *Textarea, ranges: []const Search.Match) bool {
     return true;
 }
 
-/// The bounds of the line holding `index`: its first byte and its `\n` (or the end).
+/// The bounds of the line holding `index`: its first byte and its `\n` or `\r\n` (or the end).
 pub const Line = struct { start: usize, end: usize };
 
 /// The line `index` is on.
 pub fn lineOf(text: []const u8, index: usize) Line {
     const start = if (std.mem.lastIndexOfScalar(u8, text[0..index], '\n')) |i| i + 1 else 0;
     const end = std.mem.indexOfScalarPos(u8, text, index, '\n') orelse text.len;
-    return .{ .start = start, .end = end };
+    const crlf = end < text.len and end > start and text[end - 1] == '\r';
+    return .{ .start = start, .end = if (crlf) end - 1 else end };
 }
 
 /// The byte offset in `line` of the last cluster boundary at or before display `column`.
@@ -877,12 +893,12 @@ pub fn offsetAtColumn(line: []const u8, column: usize) usize {
     return offset;
 }
 
-/// The number of grapheme clusters in `text`.
+/// The number of grapheme clusters in `text`, a line break being one.
 pub fn clusterCount(text: []const u8) usize {
     var count: usize = 0;
     var it: tui.width.Iterator = .init(text);
     while (it.next()) |_| count += 1;
-    return count;
+    return count - std.mem.count(u8, text, "\r\n");
 }
 
 /// The cluster boundary before `index`, or 0.
@@ -893,18 +909,19 @@ pub fn previousBoundary(text: []const u8, index: usize) usize {
         last = it.index;
         _ = it.next() orelse break;
     }
-    return last;
+    return if (last > 0 and std.mem.startsWith(u8, text[last - 1 ..], "\r\n")) last - 1 else last;
 }
 
 /// The cluster boundary after `index`, or the end of `text`.
 pub fn nextBoundary(text: []const u8, index: usize) usize {
     var it: tui.width.Iterator = .{ .bytes = text, .index = index };
+    if (std.mem.startsWith(u8, text[index..], "\r\n")) return index + 2;
     _ = it.next();
     return it.index;
 }
 
 fn isSpace(c: u8) bool {
-    return c == ' ' or c == '\n';
+    return std.ascii.isWhitespace(c);
 }
 
 /// The start of the word before `index`: back over spaces, then over the word.
@@ -940,7 +957,7 @@ test "a text is kept as it can be typed" {
     var area: Textarea = .{ .gpa = testing.allocator };
     defer area.deinit();
     try area.setValue("a\tb\r\nc\x07\x1b[31md");
-    try testing.expectEqualStrings("a    b\ncd", area.value());
+    try testing.expectEqualStrings("a\tb\r\ncd", area.value());
 }
 
 test "asked plainly: lines until an empty line twice" {
@@ -1008,7 +1025,7 @@ test "a paste keeps line breaks and normalizes them" {
     try startArea(&d, .{ .gpa = testing.allocator });
     defer finish(&d);
     try d.paste("a\r\nb\rc\td");
-    try testing.expectEqualStrings("a\nb\nc    d", d.model().value());
+    try testing.expectEqualStrings("a\nb\nc\td", d.model().value());
 }
 
 test "height scrolls to the cursor's line" {
@@ -1216,6 +1233,48 @@ test "undo_limit bounds the textarea's history" {
     try testing.expectEqualStrings("a\nb", area.value());
 }
 
+test "a text of \\r\\n is edited as one of \\n is, and drawn the same" {
+    const text = "\tone two\r\n\r\nthree\tfour and more\r\n";
+    try testing.expectEqual(4, clusterCount("a\r\n\tb"));
+    const names = [_][]const u8{
+        "x",      "space",  "enter",    "backspace", "delete", "left", "right",
+        "up",     "down",   "alt+left", "alt+right", "home",   "end",  "ctrl+w",
+        "ctrl+u", "ctrl+k", "ctrl+z",   "ctrl+y",
+    };
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..rounds) |_| {
+        var areas: [2]Textarea = undefined;
+        for (&areas, [_]bool{ false, true }) |*area, crlf| {
+            area.* = .{ .gpa = testing.allocator, .width = 12, .height = 4 };
+            const plain = try std.mem.replaceOwned(u8, testing.allocator, text, "\r", "");
+            defer testing.allocator.free(plain);
+            try area.setValue(if (crlf) text else plain);
+            area.undo_limit = 5;
+        }
+        defer for (&areas) |*area| area.deinit();
+        try testing.expectEqualStrings(text, areas[1].value());
+        for (0..60) |_| {
+            const key: tui.input.Key = try .parse(names[random.uintLessThan(usize, names.len)]);
+            const paste = random.uintLessThan(u8, 10) == 0;
+            var frames: [2]std.Io.Writer.Allocating = undefined;
+            for (&frames, &areas) |*frame, *area| {
+                if (paste) try area.insert("p\nq\r\nr\r") else _ = area.handleKey(key);
+                frame.* = .init(testing.allocator);
+                try area.view(&frame.writer);
+            }
+            defer for (&frames) |*frame| frame.deinit();
+            try testing.expectEqualStrings(frames[0].written(), frames[1].written());
+            if (std.mem.indexOfScalar(u8, areas[1].value(), '\n') == null) break; // `\n` next
+            const size = std.mem.replacementSize(u8, areas[0].value(), "\n", "\r\n");
+            const expected = try testing.allocator.alloc(u8, size);
+            defer testing.allocator.free(expected);
+            _ = std.mem.replace(u8, areas[0].value(), "\n", "\r\n", expected);
+            try testing.expectEqualStrings(expected, areas[1].value());
+        }
+    }
+}
+
 test "undo and redo give the texts and cursors that whole copies would" {
     const gpa = testing.allocator;
     const Copy = struct { text: []const u8, cursor: usize };
@@ -1246,7 +1305,7 @@ test "undo and redo give the texts and cursors that whole copies would" {
             var way: ?*std.ArrayList(Copy) = null;
             var records = true;
             switch (random.uintLessThan(u8, 24)) {
-                0 => try area.setValue(if (random.boolean()) "one two\nthree" else ""),
+                0 => try area.setValue(if (random.boolean()) "one\ttwo\r\nthree" else ""),
                 1 => try area.insert("x\r\n\x07y\tz"),
                 2 => {
                     var search: Search = .init(gpa);
