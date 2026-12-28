@@ -294,7 +294,7 @@ fn note(context: ?*anyopaque, _: Io, entry: *const ssh.Server.Audit.Entry) void 
             served.log("{f} connected from {f}, for sftp", .{ user, entry.remote }),
         .ended => |what| if (what.sftp)
             served.log("{f} from {f} left (sftp)", .{ user, entry.remote }),
-        .refused, .accepted => {},
+        .refused, .stepped, .accepted => {},
     }
 }
 

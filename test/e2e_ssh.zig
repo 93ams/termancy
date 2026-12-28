@@ -12,6 +12,7 @@
 //! - OpenSSH's `ssh -L` and `ssh -R` against `sys.ssh.Server` with forwarding
 //!   allowed, each tunnel carrying our client back to the server itself, and `ssh -W` as
 //!   our client's ProxyCommand (this file's `main`). Skipped without `ssh`.
+//! - OpenSSH's `ssh` with a key, then a code `sys.ssh.Server` asks for (`main` too).
 //!
 //! All are skipped on systems without pseudo-terminals.
 
@@ -405,9 +406,10 @@ pub fn addCases(
         }),
     });
     const tunnels = b.addRunArtifact(forwarding);
-    tunnels.setName("e2e: ssh -L, -R, and -W through sys.ssh.Server");
+    tunnels.setName("e2e: ssh -L, -R, and -W through sys.ssh.Server, and a key with codes");
     tunnels.expectStdOutEqual("-L: through -L 0\n-R: through -R 0\n" ++
-        "ProxyCommand: through -W 0\n");
+        "ProxyCommand: through -W 0\n" ++
+        "key and codes: in 0\nkey and codes:  255\n");
     tunnels.expectExitCode(0);
     step.dependOn(&tunnels.step);
 }
@@ -526,7 +528,86 @@ pub fn main(init: std.process.Init) !void {
     const result = try client.run(gpa, "through -W");
     defer result.deinit(gpa);
     try out.print("ProxyCommand: {s} {d}\n", .{ result.stdout, result.status orelse 255 });
+    try withCode(init, out);
     try out.flush();
+}
+
+fn isAlice(_: ?*anyopaque, user: []const u8, key: @import("sys").ssh.keys.PublicKey) bool {
+    return std.mem.eql(u8, user, "alice") and std.mem.eql(u8, key.blob, &host_blob);
+}
+
+fn checkCode(_: ?*anyopaque, c: *@import("sys").ssh.Server.Conversation) anyerror!bool {
+    const first = try c.ask("Two steps", "One code, then another", &.{.{ .text = "First code: " }});
+    if (!std.mem.eql(u8, first[0], "one\\ \"$1\"")) return false;
+    const more = try c.ask("", "", &.{
+        .{ .text = "Second code: " },
+        .{ .text = "Third code: ", .echo = true },
+    });
+    return std.mem.eql(u8, more[0], "") and std.mem.eql(u8, more[1], "3");
+}
+
+/// `ssh` logs in to a server that wants a key and codes, which a program gives it.
+fn withCode(init: std.process.Init, out: *Io.Writer) !void {
+    const sys = @import("sys");
+    const io = init.io;
+    const gpa = init.gpa;
+    const arena = init.arena.allocator();
+    const parent = try sys.dirs.tempDir(arena, init.environ_map, sys.dirs.native);
+    const temp: sys.files.TempDir = try .make(io, arena, parent, "e2e-ssh-");
+    defer temp.remove(io) catch {};
+    var dir = try Io.Dir.cwd().openDir(io, temp.path, .{});
+    defer dir.close(io);
+
+    const key: sys.ssh.keys.KeyPair = .generate(io);
+    host_blob = key.publicBlob();
+    var text: Io.Writer.Allocating = .init(arena);
+    try key.writePrivate(gpa, io, &text.writer, "", "", 0);
+    const private: sys.files.WriteOptions = .{ .permissions = sys.files.private_file };
+    try sys.files.create(io, dir, "key", text.written(), private);
+    const script = "#!/bin/sh\ncase $1 in\n" ++
+        "*First*) printf '%s\\n' 'one\\ \"$1\"' ;;\n*Second*) echo ;;\n*) echo \"$THIRD\" ;;\nesac\n";
+    const program: sys.files.WriteOptions = .{ .permissions = sys.files.private_dir };
+    try sys.files.create(io, dir, "askpass", script, program);
+
+    const config: sys.ssh.Server.Config = .{
+        .host_key = key,
+        .handler = handler,
+        .public_key = isAlice,
+        .interactive = .{ .check = checkCode, .second = true },
+    };
+    const loopback = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try loopback.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    var serving = try io.concurrent(sys.ssh.Server.serve, .{ gpa, io, &listener, &config });
+    defer _ = serving.cancel(io) catch {};
+    const port = try std.fmt.allocPrint(arena, "{d}", .{listener.socket.address.getPort()});
+    for ([_][]const u8{ "3", "4" }) |third| {
+        var environ: std.process.Environ.Map = .init(arena);
+        if (init.environ_map.get("PATH")) |path| try environ.put("PATH", path);
+        try environ.put("SSH_ASKPASS", try std.fs.path.join(arena, &.{ temp.path, "askpass" }));
+        try environ.put("SSH_ASKPASS_REQUIRE", "force");
+        try environ.put("THIRD", third);
+        const result = try std.process.run(gpa, io, .{
+            .argv = &.{
+                "ssh",                          "-F",
+                "/dev/null",                    "-i",
+                "key",                          "-o",
+                "LogLevel=ERROR",               "-o",
+                "IdentityAgent=none",           "-o",
+                "IdentitiesOnly=yes",           "-o",
+                "StrictHostKeyChecking=no",     "-o",
+                "UserKnownHostsFile=/dev/null", "-o",
+                "NumberOfPasswordPrompts=1",    "-p",
+                port,                           "alice@127.0.0.1",
+                "in",
+            },
+            .cwd = .{ .dir = dir },
+            .environ_map = &environ,
+        });
+        defer gpa.free(result.stdout);
+        defer gpa.free(result.stderr);
+        try out.print("key and codes: {s} {d}\n", .{ result.stdout, result.term.exited });
+    }
 }
 
 fn connectThrough(

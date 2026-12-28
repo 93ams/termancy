@@ -32,6 +32,7 @@ const config = @import("ssh/config.zig");
 const socks = @import("ssh/socks.zig");
 const forwarding = @import("ssh/forwarding.zig");
 const Client = @import("ssh/Client.zig");
+const Server = @import("ssh/Server.zig");
 const SftpClient = @import("ssh/SftpClient.zig");
 const sftp = @import("ssh/sftp.zig");
 const delta = @import("distribution/delta.zig");
@@ -438,6 +439,27 @@ test "fuzz: keyboard-interactive questions" {
     try b.string("Token: ");
     try b.boolean(true);
     try fuzzWith(fuzzChallenge, &.{b.bytes()});
+}
+
+/// As many answers as were asked for, inside their message, and nothing else in it.
+fn fuzzAnswers(_: void, smith: *testing.Smith) anyerror!void {
+    const bytes = try take(smith);
+    defer testing.allocator.free(bytes);
+    if (bytes.len == 0) return;
+    var buffer: [3][]const u8 = undefined;
+    const out = buffer[0 .. bytes[0] % 4];
+    Server.Conversation.parseAnswers(bytes, out) catch return;
+    var total: usize = 1 + 4;
+    for (out) |answer| total += 4 + answer.len;
+    try testing.expectEqual(bytes.len, total);
+}
+
+test "fuzz: keyboard-interactive answers" {
+    try fuzzWith(fuzzAnswers, &.{
+        // The first byte asks for two.
+        "\x3e\x00\x00\x00\x02\x00\x00\x00\x06123456\x00\x00\x00\x00",
+        "\x3c\x00\x00\x00\x00",
+    });
 }
 
 /// A plaintext packet carrying `payload`.

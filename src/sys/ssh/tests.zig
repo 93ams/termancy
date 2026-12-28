@@ -1964,6 +1964,302 @@ test "a key, then the server's questions: several rounds, a wrong code tried aga
     try testing.expectEqual("hello".len * 2 + "welcome".len, answering.said);
 }
 
+/// An app that asks for a code, then says something, for a user whose code it is.
+const Asks = struct {
+    /// What `check` saw: rounds answered, and whether a key came first.
+    rounds: std.atomic.Value(u32) = .init(0),
+    keyed: std.atomic.Value(bool) = .init(false),
+    /// Makes nothing of a failed `ask`.
+    careless: bool = false,
+
+    fn check(context: ?*anyopaque, c: *Server.Conversation) anyerror!bool {
+        const a: *Asks = @ptrCast(@alignCast(context.?));
+        a.keyed.store(c.public_key != null, .monotonic);
+        const answers = c.ask("Code", "hello", &.{
+            .{ .text = "who", .echo = true },
+            .{ .text = "code" },
+        }) catch |err| {
+            if (a.careless) return true;
+            return err;
+        };
+        _ = a.rounds.fetchAdd(1, .monotonic);
+        // Before the next question, which takes them away.
+        const right = std.mem.eql(u8, answers[0], "who") and
+            std.mem.eql(u8, answers[1], "123") and std.mem.eql(u8, c.user, "ann");
+        if (!right) return false;
+        try testing.expectEqual(0, (try c.ask("", "welcome", &.{})).len);
+        _ = a.rounds.fetchAdd(1, .monotonic);
+        return true;
+    }
+};
+
+test "the server's own questions: alone, and as the second step" {
+    var told: Told = .{};
+    defer told.text.deinit(testing.allocator);
+    var asks: Asks = .{};
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .interactive = .{ .context = &asks, .check = Asks.check },
+            .audit = .{ .context = &told, .record = Told.record },
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    var answering: Answering = .{};
+    var config: Client.Config = .{
+        .user = "ann",
+        .verify_host_key = trust,
+        .interactive = .{ .context = &answering, .answer = Answering.answer },
+    };
+    try expectLogin(&f, config, true);
+    try testing.expectEqual(2, asks.rounds.load(.monotonic));
+    try testing.expect(!asks.keyed.load(.monotonic));
+    try told.waitFor("accepted ann keyboard-interactive;");
+    // Another's name is asked the same, and refused.
+    config.user = "bob";
+    try expectLogin(&f, config, false);
+    config.user = "ann";
+    answering.code = "124";
+    try expectLogin(&f, config, false);
+    // Nothing asked for is ever told.
+    try testing.expect(std.mem.indexOf(u8, told.text.items, "12") == null);
+
+    f.config.interactive.?.second = true;
+    f.config.public_key = allowAll;
+    f.config.password = onlyAnn;
+    answering.code = "123";
+    // The code alone is no way in, nor is what comes first.
+    try expectLogin(&f, config, false);
+    config.identity = .{ .ed25519 = agentKey(1) };
+    config.interactive = null;
+    try expectLogin(&f, config, false);
+    config.password = "right";
+    try expectLogin(&f, config, false);
+    config.password = "";
+    config.interactive = .{ .context = &answering, .answer = Answering.answer };
+    answering.code = "124";
+    try expectLogin(&f, config, false);
+    answering.code = "123";
+    try expectLogin(&f, config, true);
+    try testing.expect(asks.keyed.load(.monotonic));
+    try told.waitFor("stepped ann publickey;accepted ann keyboard-interactive;");
+    config.identity = null;
+    config.password = "right";
+    try expectLogin(&f, config, true);
+    try testing.expect(!asks.keyed.load(.monotonic));
+    try told.waitFor("stepped ann password;accepted ann keyboard-interactive;");
+}
+
+/// A client that says what a test has it say.
+const Raw = struct {
+    stream: Io.net.Stream,
+    in_buffer: [4096]u8 = undefined,
+    out_buffer: [4096]u8 = undefined,
+    r: Io.net.Stream.Reader = undefined,
+    w: Io.net.Stream.Writer = undefined,
+    t: transport.Transport = undefined,
+
+    fn start(c: *Raw, f: *const Fixture) !void {
+        const address = try Io.net.IpAddress.parse("127.0.0.1", f.port());
+        c.* = .{ .stream = try address.connect(testing.io, .{ .mode = .stream }) };
+        c.r = c.stream.reader(testing.io, &c.in_buffer);
+        c.w = c.stream.writer(testing.io, &c.out_buffer);
+        const r = &c.r.interface;
+        const w = &c.w.interface;
+        c.t = .initClient(testing.allocator, testing.io, r, w, "SSH-2.0-raw");
+        try c.t.handshake();
+        try c.say(.{ transport.msg.service_request, "ssh-userauth" });
+        try testing.expectEqual(transport.msg.service_accept, (try c.t.read())[0]);
+    }
+
+    fn stop(c: *Raw) void {
+        c.t.deinit();
+        c.stream.close(testing.io);
+    }
+
+    fn say(c: *Raw, values: anytype) !void {
+        return Scripted.say(&c.t, values);
+    }
+
+    fn ask(c: *Raw, user: []const u8, method: []const u8, rest: anytype) !void {
+        try c.say(.{ transport.msg.userauth_request, user, "ssh-connection", method } ++ rest);
+    }
+
+    /// The server refuses, and says that `methods` are left.
+    fn expectFailure(c: *Raw, methods: []const u8, step: bool) !void {
+        const reply = try c.t.read();
+        try testing.expectEqual(transport.msg.userauth_failure, reply[0]);
+        var r: wire.Reader = .init(reply[1..]);
+        try testing.expectEqualStrings(methods, try r.string());
+        try testing.expectEqual(step, try r.boolean());
+    }
+
+    fn expect(c: *Raw, number: u8) !void {
+        try testing.expectEqual(number, (try c.t.read())[0]);
+    }
+
+    fn expectEnd(c: *Raw) !void {
+        try testing.expect(std.meta.isError(c.t.read()));
+    }
+};
+
+test "answers that do not fit the questions, and clients that change their minds" {
+    const msg = transport.msg;
+    const by = "keyboard-interactive";
+    var asks: Asks = .{};
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .password = onlyAnn,
+            .interactive = .{ .context = &asks, .check = Asks.check },
+            .max_auth_tries = 3,
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    // Whatever the app makes of the failed questions, nobody gets in.
+    for ([_]bool{ false, true }) |careless| {
+        asks.careless = careless;
+        {
+            var c: Raw = undefined;
+            try c.start(&f);
+            defer c.stop();
+            // Too few, too many, and none, each of them a try: hung up on after the third.
+            const offered = by ++ ",password";
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.say(.{ msg.userauth_info_response, 1, "123" });
+            try c.expectFailure(offered, false);
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.say(.{ msg.userauth_info_response, 3, "who", "123", "123" });
+            try c.expectFailure(offered, false);
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.say(.{ msg.userauth_info_response, 0 });
+            try c.expectEnd();
+        }
+        // Not answers at all: more than was said, less, something else, an answer unasked for.
+        inline for (.{
+            .{ msg.userauth_info_response, 2, "who", "123", "x" },
+            .{ msg.userauth_info_response, 2, "who" },
+            .{ msg.userauth_info_response, 4_000_000_000 },
+            .{ msg.channel_open, "session", 1, 1, 1 },
+        }, 0..) |lie, i| {
+            var c: Raw = undefined;
+            try c.start(&f);
+            defer c.stop();
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.say(lie);
+            if (i == 2) try c.expectFailure(by ++ ",password", false) else try c.expectEnd();
+        }
+        {
+            var c: Raw = undefined;
+            try c.start(&f);
+            defer c.stop();
+            try c.say(.{ msg.userauth_info_response, 2, "who", "123" });
+            try c.expectEnd();
+        }
+        // Another request in place of answers: only that one is answered, and both are tries.
+        {
+            var c: Raw = undefined;
+            try c.start(&f);
+            defer c.stop();
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.ask("ann", "password", .{ false, "wrong" });
+            try c.expectEnd();
+        }
+        {
+            var c: Raw = undefined;
+            try c.start(&f);
+            defer c.stop();
+            try c.ask("ann", by, .{ "", "" });
+            try c.expect(msg.userauth_info_request);
+            try c.ask("ann", "password", .{ false, "right" });
+            try c.expect(msg.userauth_success);
+        }
+    }
+    try testing.expectEqual(0, asks.rounds.load(.monotonic));
+
+    f.config.interactive.?.second = true;
+    asks.careless = false;
+    // The questions do not come first.
+    {
+        var c: Raw = undefined;
+        try c.start(&f);
+        defer c.stop();
+        try c.ask("ann", by, .{ "", "" });
+        try c.expectFailure("password", false);
+        try c.ask("ann", "password", .{ false, "right" });
+        try c.expectFailure(by, true);
+        // The first step again is no second one.
+        try c.ask("ann", "password", .{ false, "right" });
+        try c.expectFailure(by, false);
+        try c.ask("ann", by, .{ "", "" });
+        try c.expect(msg.userauth_info_request);
+        try c.say(.{ msg.userauth_info_response, 2, "who", "123" });
+        try c.expect(msg.userauth_info_request);
+        try c.say(.{ msg.userauth_info_response, 0 });
+        try c.expect(msg.userauth_success);
+    }
+    // Bob's password, then Ann's code.
+    inline for (.{ by, "none" }) |method| {
+        var c: Raw = undefined;
+        try c.start(&f);
+        defer c.stop();
+        f.config.password = struct {
+            fn any(_: ?*anyopaque, _: []const u8, _: []const u8) bool {
+                return true;
+            }
+        }.any;
+        try c.ask("bob", "password", .{ false, "his" });
+        try c.expectFailure(by, true);
+        try c.ask("ann", method, .{ "", "" });
+        try c.expectEnd();
+    }
+    // `anyone`, with a code.
+    {
+        var c: Raw = undefined;
+        f.config.anyone = true;
+        try c.start(&f);
+        defer c.stop();
+        try c.ask("ann", "none", .{});
+        try c.expectFailure(by, true);
+        try c.ask("ann", "none", .{});
+        try c.expectFailure(by, false);
+    }
+}
+
+test "questions nobody answers end with login_timeout, whatever the app makes of it" {
+    var asks: Asks = .{ .careless = true };
+    var f: Fixture = .{
+        .config = .{
+            .host_key = hostKey(),
+            .handler = handler,
+            .interactive = .{ .context = &asks, .check = Asks.check },
+            .login_timeout = .fromMilliseconds(300),
+        },
+        .listener = undefined,
+    };
+    try f.start();
+    defer f.stop();
+    var c: Raw = undefined;
+    try c.start(&f);
+    defer c.stop();
+    try c.ask("ann", "keyboard-interactive", .{ "", "" });
+    try c.expect(transport.msg.userauth_info_request);
+    try c.expectEnd();
+}
+
 test "host certificates: from an authority on file for the host, across a re-key" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -2294,7 +2590,7 @@ const Told = struct {
         var buffer: [128]u8 = undefined;
         const line = switch (entry.what) {
             .turned_away => "turned_away;",
-            .refused, .accepted => |method| std.fmt.bufPrint(&buffer, "{t} {s} {t};", .{
+            .refused, .stepped, .accepted => |method| std.fmt.bufPrint(&buffer, "{t} {s} {t};", .{
                 entry.what, entry.user, method,
             }) catch unreachable,
             .left => |err| std.fmt.bufPrint(&buffer, "left {s} {t};", .{ entry.user, err }) catch

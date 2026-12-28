@@ -66,6 +66,8 @@ pub const Config = struct {
     ) keys.UserCheck = null,
     /// Whether `user` may log in with `password`; null for no password logins.
     password: ?*const fn (context: ?*anyopaque, user: []const u8, password: []const u8) bool = null,
+    /// Asks whoever logs in for something, such as a one-time code; null for no such logins.
+    interactive: ?Interactive = null,
     /// Whether `user` may have the server connect to `host`:`port` for them (`ssh -L`,
     /// `direct-tcpip`); null refuses every such connection.
     direct_tcpip: ?*const fn (
@@ -122,6 +124,119 @@ pub const Config = struct {
     audit: ?Audit = null,
 };
 
+/// A login by questions and answers (`keyboard-interactive`, RFC 4256).
+pub const Interactive = struct {
+    context: ?*anyopaque = null,
+    /// Whether to let `c.user` in, having asked (`c.ask`) what it takes, in one round or more.
+    /// Called on the connection's task, which is canceled when `login_timeout` is over. An error
+    /// refuses them, as false does. For a wrong answer return false rather than ask again:
+    /// it is then one of `max_auth_tries`. Ask users that do not exist the same questions, or
+    /// anyone can find out which do.
+    check: *const fn (context: ?*anyopaque, c: *Conversation) anyerror!bool,
+    /// Not a way in by itself, but the second step of every other (a key, a password, `anyone`),
+    /// which no longer suffices.
+    second: bool = false,
+};
+
+/// The questions of one login.
+pub const Conversation = struct {
+    /// Whom they log in as.
+    user: []const u8,
+    remote: Io.net.IpAddress,
+    /// The key they have shown to be theirs, when this is the step after it.
+    public_key: ?keys.PublicKey,
+    io: Io,
+    transport: *Transport,
+    arena: std.heap.ArenaAllocator,
+    /// The message with the last answers, overwritten once they are no longer needed.
+    answers: []u8 = &.{},
+    /// Why nothing more can be asked.
+    failed: ?AskError = null,
+    /// What the client sent in place of answers: another login request.
+    instead: ?[]const u8 = null,
+
+    pub const Prompt = struct {
+        /// Shown as it is, so with its own ": "; not empty.
+        text: []const u8,
+        /// Whether what they type is shown.
+        echo: bool = false,
+    };
+
+    pub const AskError = transport.Error || wire.Error || error{
+        /// More or fewer answers than questions.
+        WrongAnswers,
+        /// They try another way in.
+        Abandoned,
+    };
+
+    /// Shows `name` and `instruction` (either may be empty), asks `prompts` (or nothing, if there
+    /// are none), and waits for the answers: one for each, valid until the next `ask` or the end.
+    /// They are whatever the client sent: compare a secret with `secure.eql`. After an error the
+    /// login fails, whatever `check` says.
+    pub fn ask(
+        c: *Conversation,
+        name: []const u8,
+        instruction: []const u8,
+        prompts: []const Prompt,
+    ) AskError![]const []const u8 {
+        if (c.failed) |err| return err;
+        return c.askNow(name, instruction, prompts) catch |err| {
+            c.failed = err;
+            return err;
+        };
+    }
+
+    fn askNow(
+        c: *Conversation,
+        name: []const u8,
+        instruction: []const u8,
+        prompts: []const Prompt,
+    ) AskError![]const []const u8 {
+        c.forget();
+        const arena = c.arena.allocator();
+        {
+            var b: wire.Builder = .init(arena);
+            try b.byte(msg.userauth_info_request);
+            for ([_][]const u8{ name, instruction, "" }) |text| try b.string(text);
+            try b.int(@intCast(prompts.len));
+            for (prompts) |prompt| {
+                std.debug.assert(prompt.text.len > 0);
+                try b.string(prompt.text);
+                try b.boolean(prompt.echo);
+            }
+            try c.transport.send(b.bytes());
+        }
+        const out = try arena.alloc([]const u8, prompts.len);
+        const payload = try c.transport.read();
+        if (payload[0] == msg.userauth_request) {
+            c.instead = payload;
+            return error.Abandoned;
+        }
+        if (payload[0] != msg.userauth_info_response) return error.ProtocolError;
+        // The transport's own buffer, which nobody else looks at until the next `read`.
+        c.answers = @constCast(payload);
+        try parseAnswers(payload, out);
+        return out;
+    }
+
+    /// Reads an `SSH_MSG_USERAUTH_INFO_RESPONSE`, which must have `out.len` answers.
+    pub fn parseAnswers(
+        payload: []const u8,
+        out: [][]const u8,
+    ) (wire.Error || error{WrongAnswers})!void {
+        var r: wire.Reader = .init(payload[1..]);
+        if (try r.int() != out.len) return error.WrongAnswers;
+        for (out) |*answer| answer.* = try r.string();
+        if (!r.done()) return error.Malformed;
+    }
+
+    fn forget(c: *Conversation) void {
+        std.crypto.secureZero(u8, c.answers);
+        c.answers = &.{};
+        _ = c.arena.reset(.retain_capacity);
+    }
+};
+
 /// What becomes of each connection, for a log.
 pub const Audit = struct {
     context: ?*anyopaque = null,
@@ -142,6 +257,8 @@ pub const Audit = struct {
         /// A login that failed; the connection may try others. Clients offer one key after
         /// another, so one of these comes before many a login that is accepted.
         refused: Method,
+        /// The first of two steps (`Interactive.second`): not in yet.
+        stepped: Method,
         accepted: Method,
         /// Gone without having logged in, and why.
         left: anyerror,
@@ -149,7 +266,7 @@ pub const Audit = struct {
         ended: Run,
     };
 
-    pub const Method = enum { none, publickey, password, other };
+    pub const Method = enum { none, publickey, password, @"keyboard-interactive", other };
 
     pub const Run = struct {
         /// Null for a shell.
@@ -419,8 +536,13 @@ const Connection = struct {
         // The first "none" is free: it asks which ways in there are.
         var asked_ways = false;
         var bannered = conn.config.banner.len == 0;
+        // With a second step, whether the first is done: then only the second counts.
+        const second = if (conn.config.interactive) |i| i.second else false;
+        var stepped = false;
+        var unread: ?[]const u8 = null;
         while (true) {
-            const payload = try t.read();
+            const payload = unread orelse try t.read();
+            unread = null;
             if (payload[0] != msg.userauth_request) return error.ProtocolError;
             if (!bannered) {
                 bannered = true;
@@ -432,29 +554,51 @@ const Connection = struct {
                 try t.send(b.bytes());
             }
             var ar: wire.Reader = .init(payload[1..]);
-            const user = try ar.string();
+            var user = try ar.string();
             const service = try ar.string();
             const method = try ar.string();
             if (!std.mem.eql(u8, service, "ssh-connection")) return error.ProtocolError;
             if (!isText(user)) return error.ProtocolError;
+            // The steps are one login's: nobody goes on as someone else.
+            if (stepped and !std.mem.eql(u8, user, conn.user)) return error.ProtocolError;
             const by = std.meta.stringToEnum(Audit.Method, method) orelse .other;
-            const ok = if (std.mem.eql(u8, method, "none"))
-                conn.config.anyone
-            else if (std.mem.eql(u8, method, "publickey"))
-                try conn.publicKeyAuth(user, &ar) orelse continue
-            else if (std.mem.eql(u8, method, "password")) password: {
-                const check = conn.config.password orelse break :password false;
-                _ = try ar.boolean();
-                break :password check(conn.config.context, user, try ar.string());
-            } else false;
-            const first = !asked_ways and std.mem.eql(u8, method, "none");
+            const its_turn = !second or stepped == (by == .@"keyboard-interactive");
+            const ok = its_turn and switch (by) {
+                .none => conn.config.anyone,
+                .publickey => try conn.publicKeyAuth(user, &ar) orelse continue,
+                .password => password: {
+                    const check = conn.config.password orelse break :password false;
+                    _ = try ar.boolean();
+                    break :password check(conn.config.context, user, try ar.string());
+                },
+                .@"keyboard-interactive" => interactive: {
+                    if (conn.config.interactive == null) break :interactive false;
+                    // The request does not outlast the first answer.
+                    conn.user = try conn.arena.dupe(u8, user);
+                    user = conn.user;
+                    break :interactive try conn.interactiveAuth(&unread);
+                },
+                .other => false,
+            };
+            const first = !asked_ways and by == .none;
+            const halfway = ok and second and !stepped;
             if (ok or !first) Audit.tell(conn.config.audit, conn.io, .{
                 .remote = conn.remote,
                 .user = user,
-                .what = if (ok) .{ .accepted = by } else .{ .refused = by },
+                .what = if (halfway)
+                    .{ .stepped = by }
+                else if (ok)
+                    .{ .accepted = by }
+                else
+                    .{ .refused = by },
             });
             // Kept for a login that fails too: whom it was tried as. There are only so many tries.
-            conn.user = try conn.arena.dupe(u8, user);
+            if (user.ptr != conn.user.ptr) conn.user = try conn.arena.dupe(u8, user);
+            if (halfway) {
+                stepped = true;
+                try conn.sendFailure(true, true);
+                continue;
+            }
             if (ok) {
                 try t.send(&.{msg.userauth_success});
                 return;
@@ -464,23 +608,65 @@ const Connection = struct {
                 t.disconnect(.no_more_auth_methods_available, "too many tries");
                 return error.AuthenticationFailed;
             }
-            var b: wire.Builder = .init(conn.gpa);
-            defer b.deinit();
-            try b.byte(msg.userauth_failure);
-            var methods: [2][]const u8 = undefined;
-            var n: usize = 0;
-            if (conn.config.public_key != null or conn.config.trusted_user_cas.len > 0) {
-                methods[n] = "publickey";
-                n += 1;
-            }
-            if (conn.config.password != null) {
-                methods[n] = "password";
-                n += 1;
-            }
-            try b.names(methods[0..n]);
-            try b.boolean(false);
-            try t.send(b.bytes());
+            // A request given up for another gets no answer (RFC 4252 5).
+            if (unread == null) try conn.sendFailure(stepped, false);
         }
+    }
+
+    /// Says which ways in are left, and whether the last one tried was a step.
+    fn sendFailure(conn: *Connection, stepped: bool, step: bool) !void {
+        const config = conn.config;
+        const second = if (config.interactive) |i| i.second else false;
+        const offered = [_]struct { []const u8, bool }{
+            .{
+                "publickey",
+                !stepped and (config.public_key != null or config.trusted_user_cas.len > 0),
+            },
+            .{ "keyboard-interactive", config.interactive != null and stepped == second },
+            .{ "password", !stepped and config.password != null },
+        };
+        var methods: [offered.len][]const u8 = undefined;
+        var n: usize = 0;
+        for (offered) |way| if (way[1]) {
+            methods[n] = way[0];
+            n += 1;
+        };
+        var b: wire.Builder = .init(conn.gpa);
+        defer b.deinit();
+        try b.byte(msg.userauth_failure);
+        try b.names(methods[0..n]);
+        try b.boolean(step);
+        try conn.transport.send(b.bytes());
+    }
+
+    /// Whether the answers to the app's questions let `conn.user` in. In `unread`, the client's
+    /// next request if it sent one instead of answers.
+    fn interactiveAuth(conn: *Connection, unread: *?[]const u8) !bool {
+        const interactive = conn.config.interactive.?;
+        var c: Conversation = .{
+            .user = conn.user,
+            .remote = conn.remote,
+            .public_key = conn.public_key,
+            .io = conn.io,
+            .transport = &conn.transport,
+            .arena = .init(conn.gpa),
+        };
+        defer c.arena.deinit();
+        defer c.forget();
+        const good = interactive.check(interactive.context, &c);
+        // First: `check` may have made something else of it.
+        if (c.failed) |err| switch (err) {
+            error.WrongAnswers => return false,
+            error.Abandoned => {
+                unread.* = c.instead;
+                return false;
+            },
+            else => |e| return e,
+        };
+        return good catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => |e| e,
+            else => false,
+        };
     }
 
     /// A public key login: true or false once proven, null after answering a query (is
