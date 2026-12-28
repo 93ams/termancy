@@ -1214,6 +1214,15 @@ fn openSoon(client: *Client, io: Io, address: Io.net.IpAddress, origin: []const 
     return 503;
 }
 
+/// The next message that is not a ping, which a slow machine may get at any time.
+fn pastPings(client: *Client, pings: *usize) !Client.Message {
+    while (true) {
+        const m = try client.receive();
+        if (m.opcode != .ping) return m;
+        pings.* += 1;
+    }
+}
+
 test "a silent browser is hung up on; one that sends heartbeats is not" {
     const io = testing.io;
     var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
@@ -1236,23 +1245,15 @@ test "a silent browser is hung up on; one that sends heartbeats is not" {
     try testing.expectEqual(101, try lively.open(io, address, "/ws", origin));
     defer lively.close();
     try lively.send(.text, "{\"type\":\"resize\",\"cols\":80,\"rows\":24}");
-    try expectMessage(&lively, .binary, "size 80x24");
+    var pings: usize = 0;
+    try testing.expectEqualStrings("size 80x24", (try pastPings(&lively, &pings)).data);
     // Twice the idle timeout, so only the heartbeats keep it open.
     for (0..20) |_| {
         try io.sleep(.fromMilliseconds(50), .awake);
         try lively.send(.text, "{\"type\":\"heartbeat\"}");
     }
     try lively.send(.binary, "still here");
-    var pings: usize = 0;
-    while (true) {
-        const m = try lively.receive();
-        if (m.opcode == .ping) {
-            pings += 1;
-            continue;
-        }
-        try testing.expectEqualStrings("got still here", m.data);
-        break;
-    }
+    try testing.expectEqualStrings("got still here", (try pastPings(&lively, &pings)).data);
     try testing.expect(pings > 0);
 
     var silent: Client = undefined;
