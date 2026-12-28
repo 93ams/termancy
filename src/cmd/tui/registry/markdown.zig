@@ -88,8 +88,6 @@ pub fn layout(doc: *Markdown, width: usize) Allocator.Error!void {
 }
 
 /// Renders the source, the pictures on paragraphs of their own drawn between its parts.
-// shortcut: each part is rendered alone, so a reference link defined in another part is
-// left as text; render the parts with the whole document's definitions if that matters.
 fn renderWithImages(
     doc: *const Markdown,
     w: *Writer,
@@ -97,6 +95,15 @@ fn renderWithImages(
 ) (Writer.Error || Allocator.Error)!void {
     const images = doc.images orelse
         return tui.term.markdown.render(doc.gpa, w, doc.source, options);
+    // Before each part, the document's definitions: they take no room, and its links use them.
+    var part: std.ArrayList(u8) = .empty;
+    defer part.deinit(doc.gpa);
+    var all = std.mem.splitAny(u8, doc.source, "\r\n");
+    while (all.next()) |line| if (isDefinition(line)) {
+        try part.appendSlice(doc.gpa, std.mem.trim(u8, line, " \t"));
+        try part.append(doc.gpa, '\n');
+    };
+    const definitions = part.items.len;
     var part_start: usize = 0;
     var fenced = false;
     var blank_before = true;
@@ -115,11 +122,24 @@ fn renderWithImages(
         const path = localImage(trimmed) orelse continue;
         var picture = loadImage(doc.gpa, images, path) orelse continue;
         defer picture.deinit(doc.gpa);
-        try tui.term.markdown.render(doc.gpa, w, doc.source[part_start..start], options);
+        try part.appendSlice(doc.gpa, doc.source[part_start..start]);
+        try tui.term.markdown.render(doc.gpa, w, part.items, options);
+        part.shrinkRetainingCapacity(definitions);
         try placeImage(doc.gpa, w, &picture, images, options);
         part_start = start + line.len;
     }
-    try tui.term.markdown.render(doc.gpa, w, doc.source[part_start..], options);
+    try part.appendSlice(doc.gpa, doc.source[part_start..]);
+    try tui.term.markdown.render(doc.gpa, w, part.items, options);
+}
+
+/// Whether `line` is a `[label]: url`, as `tui.term.markdown` reads them.
+fn isDefinition(line: []const u8) bool {
+    const trimmed = std.mem.trim(u8, line, " \t");
+    if (!std.mem.startsWith(u8, trimmed, "[")) return false;
+    const close = std.mem.indexOf(u8, trimmed, "]:") orelse return false;
+    if (close == 1 or std.mem.indexOfScalar(u8, trimmed[0..close], ']') != null) return false;
+    const url = std.mem.trim(u8, trimmed[close + 2 ..], " \t");
+    return url.len > 0 and std.ascii.isPrint(url[0]);
 }
 
 /// The path of `![alt](path)` when that is the whole line and the path a relative one.
@@ -278,6 +298,44 @@ test "a picture on a paragraph of its own, from a local file" {
     // Through the viewport and the renderer, to the terminal, where its cell is.
     try d.advance(.fromMilliseconds(100));
     try testing.expect(std.mem.indexOf(u8, d.outputBytes(), "\x1b7\x1b_Ga=t") != null);
+}
+
+test "a reference link is one whatever part between pictures defines it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var picture: tui.term.image.Image = try .init(testing.allocator, 20, 20);
+    defer picture.deinit(testing.allocator);
+    var png: Writer.Allocating = .init(testing.allocator);
+    defer png.deinit();
+    try tui.term.image.writePng(testing.allocator, &png.writer, &picture);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p.png", .data = png.written() });
+    const top = "[one]: https://one.example\r\n[same]: https://first.example\r\n[x]: \x07\r\n" ++
+        "[]: https://none.example\r\n\r\nSee [a][two] and [same].\r\n\r\n";
+    const bottom = "See [b][one] and [same].\n\n```\n[two]: https://two.example\n```\n\n" ++
+        "[same]: https://second.example\n";
+    var doc: Markdown = .{
+        .gpa = testing.allocator,
+        .source = top ++ "![](p.png)\n\n" ++ bottom,
+        .options = .{ .style = .ascii },
+        .images = .{ .io = testing.io, .dir = tmp.dir, .protocol = .kitty },
+    };
+    defer doc.deinit();
+    try doc.layout(80);
+    // But for the picture, what the document is rendered to whole.
+    var expected: Writer.Allocating = .init(testing.allocator);
+    defer expected.deinit();
+    const whole = top ++ "PICTURE\n\n" ++ bottom;
+    try tui.term.markdown.render(testing.allocator, &expected.writer, whole, .{
+        .style = .ascii,
+        .mark_wraps = true,
+    });
+    var parts = std.mem.splitSequence(u8, expected.written(), "  PICTURE");
+    const before = std.mem.trimEnd(u8, parts.first(), "\n");
+    const after = std.mem.trimStart(u8, parts.rest(), "\n");
+    try testing.expect(std.mem.indexOf(u8, before, "https://two.example") != null);
+    try testing.expect(std.mem.indexOf(u8, after, "https://first.example") != null);
+    try testing.expect(std.mem.startsWith(u8, doc.rendered.items, before));
+    try testing.expect(std.mem.endsWith(u8, doc.rendered.items, after));
 }
 
 test localImage {
