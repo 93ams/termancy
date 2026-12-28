@@ -34,6 +34,8 @@ pub const host_key_algorithms = [_][]const u8{
     "ssh-ed25519" ++ suffix,
     "ecdsa-sha2-nistp256" ++ suffix,
     "ecdsa-sha2-nistp384" ++ suffix,
+    "sk-ssh-ed25519" ++ suffix,
+    "sk-ecdsa-sha2-nistp256" ++ suffix,
     "rsa-sha2-512" ++ suffix,
     "rsa-sha2-256" ++ suffix,
     keys.MldsaEd25519.name ++ short_suffix,

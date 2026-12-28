@@ -96,7 +96,12 @@ pub const client_ciphers = ciphers ++ [_][]const u8{ "aes128-gcm@openssh.com", "
 const mac_algorithm = "hmac-sha2-256-etm@openssh.com";
 /// The host key algorithms a client accepts, in its order of preference.
 pub const host_key_algorithms = [_][]const u8{
-    "ssh-ed25519",  "ecdsa-sha2-nistp256",  "ecdsa-sha2-nistp384", "rsa-sha2-512",
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    keys.SecurityKey.ed25519_name,
+    keys.SecurityKey.ecdsa_name,
+    "rsa-sha2-512",
     "rsa-sha2-256",
     // Last, as OpenSSH has it, so that both know a host by the same key. Unlike what a key
     // exchange protects, a signature is of no use to who breaks it later.
@@ -939,13 +944,24 @@ pub const Transport = struct {
             try hybridSecret(shared, &secret, &x);
         } else try shared.mpint(&x);
         const h = try t.exchangeHash(k, host_blob, q_c.items, q_s, shared.bytes());
-        host.verifyAs(plain, signature, &h) catch return error.KeyExchangeFailed;
+        checkHost(host, plain, signature, &h) catch return error.KeyExchangeFailed;
         if (k.first) {
             try t.peer_host_key.appendSlice(t.gpa, host.blob);
             if (certified) try t.peer_certificate.appendSlice(t.gpa, host_blob);
         } else if (!std.mem.eql(u8, t.peer_host_key.items, host.blob))
             return error.KeyExchangeFailed;
         return h;
+    }
+
+    /// Checks the server's signature over the exchange. That of a security key need not have been
+    /// touched: `sshd` never asks for it, and `ssh` does not look.
+    fn checkHost(
+        host: keys.PublicKey,
+        algorithm: []const u8,
+        signature: []const u8,
+        hash: *const [32]u8,
+    ) keys.Error!void {
+        return host.verifyWith(algorithm, signature, hash, .{ .touch = false });
     }
 
     /// The next packet, which must be `number`; in a strict first exchange nothing else
@@ -1054,6 +1070,7 @@ fn derive(
 }
 
 const testing = std.testing;
+const ctap = @import("../security/ctap.zig");
 
 test "packets round trip under each cipher" {
     var pipe_buffer: [4096]u8 = undefined;
@@ -1279,4 +1296,34 @@ test guessedRight {
     try std.testing.expect(guessedRight(.{ "mlkem,curve", "ssh-ed25519,rsa" }, ours));
     try std.testing.expect(!guessedRight(.{ "curve,mlkem", "ssh-ed25519" }, ours));
     try std.testing.expect(!guessedRight(.{ "mlkem", "rsa,ssh-ed25519" }, ours));
+}
+
+test "a server's key can be a security key's, untouched" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const hash: [32]u8 = @splat(7);
+    const other: [32]u8 = @splat(8);
+    for (keys.SecurityKey.test_keys) |file| {
+        const private: keys.PrivateKey =
+            try .read(testing.allocator, file.private, "pw", null, arena);
+        const key = private.securityKey().?;
+        const host: keys.PublicKey = try .parse(key.blob);
+        const name = host.algorithm();
+        for (host_key_algorithms) |offered| {
+            if (std.mem.eql(u8, offered, name)) break;
+        } else return error.NotOffered;
+        for (certificate.host_key_algorithms) |offered| {
+            if (std.mem.eql(u8, certificate.withoutSuffix(offered) orelse "", name)) break;
+        } else return error.NotOffered;
+        var fake = try key.fakeFor();
+        var channel: ctap.Channel = try .open(testing.io, fake.device());
+        for ([_]u8{ 0, 1 }) |claims| {
+            fake.claims = claims;
+            const signature = try key.sign(arena, &channel, &hash, .{});
+            try Transport.checkHost(host, name, signature, &hash);
+            const wrong = Transport.checkHost(host, name, signature, &other);
+            try testing.expectError(error.BadSignature, wrong);
+        }
+    }
 }
