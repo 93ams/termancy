@@ -1128,8 +1128,7 @@ pub const readWebp = webp.read;
 /// 8), coded with Huffman's codes or arithmetically; lossless, 2 to 16 bits a sample (the
 /// top 8 kept), with Huffman's; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling
 /// factors; restart intervals; turned as its EXIF orientation says. Not read
-/// (`error.UnsupportedImage`): hierarchical JPEG, and lossless that is coded arithmetically or
-/// has subsampled colors.
+/// (`error.UnsupportedImage`): hierarchical JPEG, and lossless that is coded arithmetically.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1421,13 +1420,13 @@ const Jpeg = struct {
         }
         j.mcus_x = (j.width + 8 * @as(usize, j.h_max) - 1) / (8 * @as(usize, j.h_max));
         j.mcus_y = (j.height + 8 * @as(usize, j.v_max) - 1) / (8 * @as(usize, j.v_max));
-        // No encoder at hand writes one to check this against.
-        if (j.lossless and count > 1 and (j.h_max > 1 or j.v_max > 1))
-            return error.UnsupportedImage;
         // Each block, or lossless sample, takes at least a bit: a file too short for its size
         // is not one.
-        var least: usize = if (j.lossless) j.width * j.height * count else 0;
-        for (components[0..count]) |c| least += j.blocksAcross(c) * j.blocksDown(c);
+        var least: usize = 0;
+        for (components[0..count]) |c| least += if (j.lossless)
+            j.samplesAcross(c) * j.samplesDown(c)
+        else
+            j.blocksAcross(c) * j.blocksDown(c);
         // But arithmetically, a picture of one color takes none.
         if (!j.arithmetic and j.data.len * 8 < least) return error.InvalidImage;
         if (j.width * j.height > max_pixels) return error.UnsupportedImage;
@@ -1441,13 +1440,22 @@ const Jpeg = struct {
         }
     }
 
-    /// The blocks across a component that cover the image (an MCU's padding not counted).
+    /// The samples across a component that cover the image (an MCU's padding not counted).
+    fn samplesAcross(j: *const Jpeg, c: Component) usize {
+        return (j.width * c.h + j.h_max - 1) / j.h_max;
+    }
+
+    fn samplesDown(j: *const Jpeg, c: Component) usize {
+        return (j.height * c.v + j.v_max - 1) / j.v_max;
+    }
+
+    /// The same in blocks.
     fn blocksAcross(j: *const Jpeg, c: Component) usize {
-        return ((j.width * c.h + j.h_max - 1) / j.h_max + 7) / 8;
+        return (j.samplesAcross(c) + 7) / 8;
     }
 
     fn blocksDown(j: *const Jpeg, c: Component) usize {
-        return ((j.height * c.v + j.v_max - 1) / j.v_max + 7) / 8;
+        return (j.samplesDown(c) + 7) / 8;
     }
 
     fn huffman(j: *Jpeg, body: []const u8) DecodeError!void {
@@ -1628,36 +1636,51 @@ const Jpeg = struct {
         in_scan: []const *Component,
         predictor: u8,
     ) DecodeError!void {
+        // One component's MCU is a sample, and only those that show are coded; that of several
+        // is a rectangle of each.
+        const one = in_scan.len == 1;
+        const across = if (one)
+            j.samplesAcross(in_scan[0].*)
+        else
+            (j.width + j.h_max - 1) / j.h_max;
+        const down = if (one) j.samplesDown(in_scan[0].*) else (j.height + j.v_max - 1) / j.v_max;
         // An interval is whole rows (T.81, H.1.1), the first of which has none above it.
-        const interval = j.restart_interval / j.width;
-        if (j.restart_interval % j.width != 0) return error.InvalidImage;
-        for (0..j.height) |y| {
-            const first = y == 0 or interval != 0 and y % interval == 0;
-            if (first and y > 0) bits.restart();
-            for (0..j.width) |x| for (in_scan) |comp| {
-                // As in `decodeBlock`: what is missing stays blank.
-                if (bits.exhausted()) return;
-                const size = try bits.symbol(&j.dc[comp.dc_table]);
-                if (size > 16) return error.InvalidImage;
-                const difference: i32 = if (size == 16) 1 << 15 else bits.signed(@intCast(size));
-                const stride = comp.blocks_w * 8;
-                const all: []u16 = @ptrCast(comp.coefs);
-                const at = y * stride + x;
-                const a: i32 = if (x > 0) all[at - 1] else 0;
-                const b: i32 = if (!first) all[at - stride] else 0;
-                const c: i32 = if (x > 0 and !first) all[at - stride - 1] else 0;
-                const predicted = if (first and x == 0)
-                    (@as(i32, 1) << @intCast(j.precision - 1)) >> comp.shift
-                else if (first) a else if (x == 0) b else switch (predictor) {
-                    1 => a,
-                    2 => b,
-                    3 => c,
-                    4 => a + b - c,
-                    5 => a + ((b - c) >> 1),
-                    6 => b + ((a - c) >> 1),
-                    else => (a + b) >> 1,
+        const interval = j.restart_interval / across;
+        if (j.restart_interval % across != 0) return error.InvalidImage;
+        for (0..down) |my| {
+            const start = my == 0 or interval != 0 and my % interval == 0;
+            if (start and my > 0) bits.restart();
+            for (0..across) |mx| for (in_scan) |comp| {
+                const h = if (one) 1 else comp.h;
+                const v = if (one) 1 else comp.v;
+                for (0..v) |dy| for (0..h) |dx| {
+                    // As in `decodeBlock`: what is missing stays blank.
+                    if (bits.exhausted()) return;
+                    const x = mx * h + dx;
+                    const first = start and dy == 0;
+                    const size = try bits.symbol(&j.dc[comp.dc_table]);
+                    if (size > 16) return error.InvalidImage;
+                    const difference: i32 =
+                        if (size == 16) 1 << 15 else bits.signed(@intCast(size));
+                    const stride = comp.blocks_w * 8;
+                    const all: []u16 = @ptrCast(comp.coefs);
+                    const at = (my * v + dy) * stride + x;
+                    const a: i32 = if (x > 0) all[at - 1] else 0;
+                    const b: i32 = if (!first) all[at - stride] else 0;
+                    const c: i32 = if (x > 0 and !first) all[at - stride - 1] else 0;
+                    const predicted = if (first and x == 0)
+                        (@as(i32, 1) << @intCast(j.precision - 1)) >> comp.shift
+                    else if (first) a else if (x == 0) b else switch (predictor) {
+                        1 => a,
+                        2 => b,
+                        3 => c,
+                        4 => a + b - c,
+                        5 => a + ((b - c) >> 1),
+                        6 => b + ((a - c) >> 1),
+                        else => (a + b) >> 1,
+                    };
+                    all[at] = @truncate(@as(u32, @bitCast(predicted + difference)));
                 };
-                all[at] = @truncate(@as(u32, @bitCast(predicted + difference)));
             };
         }
     }
@@ -1864,8 +1887,8 @@ const Jpeg = struct {
         // libjpeg interpolates only halved chroma; other factors it repeats.
         if (j.h_max > 2 * c.h or j.v_max > 2 * c.v or j.h_max % c.h != 0 or j.v_max % c.v != 0)
             return plane[y * c.v / j.v_max * stride + x * c.h / j.h_max];
-        const cw = (j.width * c.h + j.h_max - 1) / j.h_max;
-        const ch = (j.height * c.v + j.v_max - 1) / j.v_max;
+        const cw = j.samplesAcross(c.*);
+        const ch = j.samplesDown(c.*);
         const fx = (@as(f32, @floatFromInt(x)) + 0.5) * @as(f32, @floatFromInt(c.h)) /
             @as(f32, @floatFromInt(j.h_max)) - 0.5;
         const fy = (@as(f32, @floatFromInt(y)) + 0.5) * @as(f32, @floatFromInt(c.v)) /
@@ -2224,6 +2247,11 @@ test "JPEG: lossless is exact, with every predictor and depth" {
     try expectJpegIn("jpeg_rare", "lossless_16bit_33x17", 33, 17, 0);
 }
 
+test "JPEG: lossless with subsampled colors" {
+    try expectJpegIn("jpeg_rare", "lossless_33x18_420", 33, 18, 25);
+    try expectJpegIn("jpeg_rare", "lossless_rst_33x18_422", 33, 18, 25);
+}
+
 test "JPEG: a height left to a DNL marker" {
     try expectJpegIn("jpeg_rare", "dnl_33x17_444", 33, 17, 50);
     try expectJpegIn("jpeg_rare", "dnl_lossless_33x17", 33, 17, 0);
@@ -2266,7 +2294,7 @@ test "JPEG: cut short or corrupted, an error or an image, never a crash" {
         "jpeg/prog_rst_33x17_444",            "jpeg/rst_33x17_420",
         "jpeg_rare/lossless_9x7_4",           "jpeg_rare/lossless_rst_33x17",
         "jpeg_rare/arithmetic_rst_33x17_420", "jpeg_rare/arithmetic_prog_33x17_420",
-        "jpeg_rare/dnl_33x17_444",
+        "jpeg_rare/dnl_33x17_444",            "jpeg_rare/lossless_rst_33x18_422",
     }) |name| {
         const original = @embedFile("testdata/" ++ name ++ ".jpg");
         for (0..original.len) |n| {

@@ -11,13 +11,16 @@ import os, subprocess, tempfile, numpy as np
 here = os.path.dirname(os.path.abspath(__file__))
 
 
-def pattern(w, h, maximum):
+def pattern(w, h, maximum, smooth):
     y, x = np.mgrid[0:h, 0:w].astype(np.float64)
     r = x / max(1, w - 1)
     g = y / max(1, h - 1)
     b = 0.5 + 0.4 * np.sin(x / 3) * np.cos(y / 4)
     disc = (x - w * 0.6) ** 2 + (y - h * 0.4) ** 2 < (min(w, h) * 0.3) ** 2
-    r[disc], g[disc], b[disc] = 0.9, 0.16, 0.78
+    if smooth:
+        b = 1 - r / 2
+    else:
+        r[disc], g[disc], b[disc] = 0.9, 0.16, 0.78
     return np.round(np.stack([r, g, b], -1) * maximum).astype(np.int64)
 
 
@@ -45,9 +48,10 @@ def header(data):
     return fields + [data[at:]]
 
 
-def make(name, w, h, *args, bits=8, gray=False, flat=False, reduce=None, iso=False):
+def make(name, w, h, *args, bits=8, gray=False, flat=False, reduce=None, iso=False,
+         smooth=False):
     maximum = (1 << bits) - 1
-    img = pattern(w, h, maximum)
+    img = pattern(w, h, maximum, smooth)
     if flat:
         img[:] = img[0, 0]
     if gray:
@@ -98,3 +102,8 @@ make("arithmetic_deep_prog_33x17_444", 33, 17, "-quality", "95", "-arithmetic", 
 make("arithmetic_flat_200x120", 200, 120, "-arithmetic", flat=True)
 make("dnl_33x17_444", 33, 17, "-q", "90", "-h", "-n", iso=True)
 make("dnl_lossless_33x17", 33, 17, "-p", "-c", "-n", iso=True)
+# Heights of whole MCUs: the reference software's own decoder gets the last row wrong else.
+# Smooth: at edges the two programs' ways to interpolate halved colors differ by more.
+make("lossless_33x18_420", 33, 18, "-p", "-c", "-s", "1x1,2x2,2x2", iso=True, smooth=True)
+make("lossless_rst_33x18_422", 33, 18, "-p", "-c", "-z", "34", "-s", "1x1,2x1,2x1", iso=True,
+     smooth=True)
