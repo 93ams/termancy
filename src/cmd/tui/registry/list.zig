@@ -21,8 +21,9 @@
 //!
 //! Reordering, with `reorderable`: alt+up and alt+down move the highlighted item, and a row
 //! dragged onto another drops there (the target row shows `drop_prefix` meanwhile; Escape
-//! cancels). The items are the caller's, so `reorder` returns the move for the model to
-//! apply (`Reorder.apply`):
+//! cancels). Dragged to the first or last row shown, or past it, the list scrolls a row for
+//! each movement of the pointer; the wheel scrolls it too. The items are the caller's, so
+//! `reorder` returns the move for the model to apply (`Reorder.apply`):
 //!
 //! ```zig
 //! _ = list.update(msg);
@@ -126,8 +127,8 @@ pub fn handleKey(list: *List, key: tui.input.Key) bool {
 pub fn handleMouse(list: *List, mouse: tui.input.Mouse) ?usize {
     _ = list.hover.feed(mouse, list.zone);
     switch (mouse.button) {
-        .wheel_up => list.moveBy(-1),
-        .wheel_down => list.moveBy(1),
+        .wheel_up => if (list.drag.dragging()) list.scrollDrag(-1) else list.moveBy(-1),
+        .wheel_down => if (list.drag.dragging()) list.scrollDrag(1) else list.moveBy(1),
         .left => if (mouse.action == .press) {
             const hit = mouse.inZone(list.zone) orelse return null;
             if (hit.index < list.items.len) {
@@ -162,6 +163,7 @@ pub fn reorder(list: *List, msg: tui.Msg) ?Reorder {
             if (list.drag.dragging() and key.matches("esc")) {
                 list.drag.cancel();
                 list.drop = null;
+                list.scroll();
                 return null;
             }
             const from = list.cursor;
@@ -175,20 +177,27 @@ pub fn reorder(list: *List, msg: tui.Msg) ?Reorder {
             return .{ .from = from, .to = to };
         },
         .mouse => |mouse| {
-            // shortcut: the window does not scroll while dragging, so a drop lands on a
-            // row on screen; scroll at the edges when long lists need it.
             const event = list.drag.feed(mouse, list.zone) orelse {
                 if (!list.drag.dragging()) list.drop = null;
                 return null;
             };
-            if (event.over) |over| {
-                if (over.index < list.items.len) list.drop = over.index;
-            }
-            if (event.phase != .drop) return null;
-            const to = list.drop orelse return null;
-            list.drop = null;
             const from = event.from.index;
-            if (from >= list.items.len or to == from) return null;
+            const over = if (event.over) |hit| hit.index else list.items.len;
+            const to = if (over < list.items.len) over else list.drop orelse from;
+            if (event.phase != .drop) {
+                list.drop = to;
+                // shortcut: a row a movement, so holding still scrolls nothing; a tick would,
+                // once `reorder` can return a command.
+                const shown = list.window();
+                if (event.dy < 0 and to == shown.start) list.scrollDrag(-1);
+                if (event.dy > 0 and to + 1 == shown.end) list.scrollDrag(1);
+                return null;
+            }
+            list.drop = null;
+            if (from >= list.items.len or to >= list.items.len or to == from) {
+                list.scroll();
+                return null;
+            }
             list.moveTo(to);
             return .{ .from = from, .to = to };
         },
@@ -222,10 +231,21 @@ pub fn moveTo(list: *List, index: usize) void {
     list.scroll();
 }
 
-/// Replaces the items, keeping the cursor in range and on screen.
+/// Replaces the items, keeping the cursor in range and, unless a row is dragged, on screen.
 pub fn setItems(list: *List, items: []const []const u8) void {
+    const offset = list.offset;
     list.items = items;
     list.moveTo(list.cursor);
+    if (list.drag.dragging()) list.offset = @min(offset, items.len -| @max(list.height, 1));
+}
+
+/// Scrolls the window by `delta` rows, the row a dragged item would drop on with it: the
+/// pointer stays where it is.
+fn scrollDrag(list: *List, delta: isize) void {
+    const before = list.offset;
+    const last = list.items.len -| @max(list.height, 1);
+    list.offset = @min(if (delta < 0) before -| @abs(delta) else before + @abs(delta), last);
+    if (list.drop) |*drop| drop.* = (drop.* + list.offset) -| before;
 }
 
 /// Adjusts `offset` so the cursor is inside the window.
@@ -295,6 +315,8 @@ pub fn writeRow(
 }
 
 const testing = std.testing;
+/// The rounds of the test with random events.
+const rounds = 50;
 const fruits = [_][]const u8{ "apple", "banana", "cherry", "damson", "elder", "fig", "grape" };
 
 /// What `view` shows, without its zone marks.
@@ -509,6 +531,83 @@ test "reorderable: alt+up and alt+down move the item, a drag drops it on another
     try d.press("esc");
     try d.mouse(from.x, from.y + 3, .left, .release);
     try d.expectFrame("  d\n> b\n  c\n  a");
+}
+
+test "a drag to the first or last row shown scrolls, and drops on the row under the pointer" {
+    const Long = struct {
+        order: [100]u8 = undefined,
+        names: [100][]const u8 = undefined,
+        list: List = .{ .items = &.{}, .reorderable = true, .height = 5 },
+        move: ?Reorder = null,
+
+        pub fn update(m: *@This(), msg: tui.Msg) tui.Cmd {
+            for (&m.names, m.order) |*name, i| name.* = labels[i];
+            m.list.setItems(&m.names); // on every message, as a model may
+            _ = m.list.update(msg);
+            m.move = m.list.reorder(msg);
+            if (m.move) |move| move.apply([]const u8, &m.names);
+            if (m.move) |move| move.apply(u8, &m.order);
+            return .none;
+        }
+
+        pub fn view(m: *const @This(), w: *std.Io.Writer) std.Io.Writer.Error!void {
+            var list = m.list;
+            list.items = &m.names;
+            try list.view(w);
+        }
+
+        const labels = blk: {
+            @setEvalBranchQuota(20_000);
+            var all: [100][]const u8 = undefined;
+            for (&all, 0..) |*name, i| name.* = std.fmt.comptimePrint("{d}", .{i});
+            break :blk all;
+        };
+    };
+    var long: Long = .{};
+    for (&long.order, 0..) |*o, i| o.* = @intCast(i);
+    var d: tui.testing.Driver(Long) = try .init(testing.allocator, long, .{});
+    defer d.deinit();
+    try d.send(.{ .focus = true });
+    const list = &d.model().list;
+    try d.mouse(2, 1, .left, .press);
+    try d.mouse(2, 4, .left, .motion);
+    try d.expectFrame("> 1\n  2\n  3\n  4\n» 5");
+    try d.mouse(3, 4, .left, .motion);
+    try d.mouse(3, 5, .left, .motion); // past the last row
+    try d.mouse(3, 5, .wheel_down, .press);
+    try d.expectFrame("  4\n  5\n  6\n  7\n» 8");
+    try d.mouse(3, 4, .left, .release);
+    try testing.expectEqual(Reorder{ .from = 1, .to = 8 }, d.model().move.?);
+    try d.expectFrame("  5\n  6\n  7\n  8\n> 1");
+    // Escape cancels, and the highlighted row is in view again.
+    try d.mouse(2, 2, .left, .press);
+    for (0..9) |i| try d.mouse(@intCast(i), 0, .left, .motion);
+    try testing.expectEqual(0, list.offset);
+    try d.press("esc");
+    try testing.expectEqual(2, list.offset);
+    try d.mouse(2, 0, .left, .release);
+
+    // Wherever a drag goes, it drops on the row it is released over; a click moves nothing.
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..rounds) |_| {
+        const from = list.offset + 2;
+        try d.mouse(2, 2, .left, .press);
+        for (0..random.uintLessThan(usize, 12)) |_| {
+            const x = random.uintLessThan(u16, 2);
+            try d.mouse(x, random.uintLessThan(u16, 5), .left, .motion);
+        }
+        const y = random.uintLessThan(u16, 5);
+        if (list.drag.dragging()) try testing.expect(list.drop.? < 100);
+        const dragged = list.drag.dragging();
+        const to = list.offset + y;
+        try d.mouse(0, y, .left, .release);
+        const moved = dragged and to != from;
+        const expected: ?Reorder = if (moved) .{ .from = from, .to = to } else null;
+        try testing.expectEqual(expected, d.model().move);
+        const shown = list.window();
+        try testing.expect(shown.start <= list.cursor and list.cursor < shown.end);
+    }
 }
 
 test "not reorderable: alt+arrows and drags move nothing" {
