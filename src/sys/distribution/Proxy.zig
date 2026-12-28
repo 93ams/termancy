@@ -984,7 +984,8 @@ const TestServer = struct {
                 }
                 const answer = s.answers[next];
                 next += 1;
-                out.interface.writeAll(answer) catch {};
+                out.interface.writeAll(answer) catch
+                    if (out.err.? == error.Canceled) return error.Canceled;
                 if (answer.len == 0) {
                     _ = reader.interface.discardRemaining() catch {};
                     if (reader.err) |err| if (err == error.Canceled) return error.Canceled;
@@ -996,6 +997,7 @@ const TestServer = struct {
                         const record = reader.interface.take(5 + @as(usize, len)) catch "";
                         s.seen.writeAll(record) catch {};
                     } else s.seen.writeAll(reader.interface.buffered()) catch {};
+                    if (reader.err) |err| if (err == error.Canceled) return error.Canceled;
                     break;
                 }
             }

@@ -69,6 +69,7 @@ pub fn serve(c: *Collector, io: Io) void {
                 // A task sees its cancel once: `accept` would then block for good.
                 if (err == error.Canceled) return;
                 if (reader.err) |e| if (e == error.Canceled) return;
+                if (writer.err) |e| if (e == error.Canceled) return;
                 break;
             };
         }

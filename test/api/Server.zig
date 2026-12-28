@@ -78,18 +78,22 @@ fn serve(s: *Server) void {
     while (true) {
         const stream = s.listener.accept(testing.io) catch return;
         defer stream.close(testing.io);
-        // A client that goes away is the test's to notice.
-        s.converse(stream) catch |err| if (err == error.Canceled) return;
+        var in: [8192]u8 = undefined;
+        var out: [1024]u8 = undefined;
+        var reader = stream.reader(testing.io, &in);
+        var writer = stream.writer(testing.io, &out);
+        // A client that goes away is the test's to notice. A task sees its cancel once, though,
+        // here as a failed read or write: `accept` would then block for good.
+        s.converse(&reader.interface, &writer.interface) catch {
+            if (reader.err) |err| if (err == error.Canceled) return;
+            if (writer.err) |err| if (err == error.Canceled) return;
+        };
     }
 }
 
-fn converse(s: *Server, stream: Io.net.Stream) !void {
-    var in: [8192]u8 = undefined;
-    var out: [1024]u8 = undefined;
-    var reader = stream.reader(testing.io, &in);
-    var writer = stream.writer(testing.io, &out);
-    var server: http.Server = .init(&reader.interface, &writer.interface);
-    var request = server.receiveHead() catch return reader.err orelse error.ReadFailed;
+fn converse(s: *Server, in: *Io.Reader, out: *Io.Writer) !void {
+    var server: http.Server = .init(in, out);
+    var request = try server.receiveHead();
     const arena = s.arena.allocator();
     const head = try arena.dupe(u8, request.head_buffer);
     const body = if (request.head.content_length) |len|
