@@ -25,6 +25,15 @@ global: Index,
 local: Index,
 fonts: Index = .{},
 select: ?usize = null,
+/// Where the glyphs' names are; 0 is the ISOAdobe set, which numbers them as names are.
+charset: usize = 0,
+
+/// The standard encoding: runs of character codes, a first and how many, whose names are the
+/// standard strings from 1 on.
+const standard_encoding = [_][2]u8{
+    .{ 32, 95 }, .{ 161, 15 }, .{ 177, 4 }, .{ 182, 8 }, .{ 191, 1 }, .{ 193, 8 }, .{ 202, 2 },
+    .{ 205, 4 }, .{ 225, 1 },  .{ 227, 1 }, .{ 232, 4 }, .{ 241, 1 }, .{ 245, 1 }, .{ 248, 4 },
+};
 
 /// Operators a glyph may take, its subroutines' included: over ten times what the largest
 /// ideographs do.
@@ -58,6 +67,7 @@ pub fn init(data: []const u8) Error!Cff {
         cff.select = try offset(top, 0x0c25) orelse return error.InvalidFont;
     } else {
         cff.local = try cff.subroutines(top);
+        cff.charset = try offset(top, 15) orelse 0;
     }
     return cff;
 }
@@ -96,6 +106,31 @@ fn localOf(cff: *const Cff, glyph: u16) Error!Index {
     return cff.subroutines(cff.fonts.get(font) orelse return error.InvalidFont);
 }
 
+/// The glyph with the name the standard encoding gives character `code`, if there is one.
+fn standardGlyph(cff: *const Cff, code: f32) Error!?usize {
+    var run_name: usize = 1;
+    const name = for (standard_encoding) |run| {
+        const past = code - @as(f32, @floatFromInt(run[0]));
+        if (past >= 0 and past < @as(f32, @floatFromInt(run[1])))
+            break run_name + @as(usize, @intFromFloat(past));
+        run_name += run[1];
+    } else return null;
+    // 1 and 2 are the expert sets, without letters or accents.
+    if (cff.charset <= 2) return if (cff.charset == 0) name else null;
+    // The names of the glyphs after the first: each, or ranges of a first and how many follow.
+    const format = try byte(cff.data, cff.charset);
+    if (format > 2) return error.InvalidFont;
+    var at = cff.charset + 1;
+    var glyph: usize = 1;
+    while (glyph < cff.charstrings.count) : (at += 2 + @as(usize, format)) {
+        const first = try number(cff.data, at, 2);
+        const more = if (format == 0) 0 else try number(cff.data, at + 2, format);
+        if (name >= first and name - first <= more) return glyph + (name - first);
+        glyph += more + 1;
+    }
+    return null;
+}
+
 /// Appends the outline of `glyph` to `out`.
 pub fn appendGlyph(
     cff: *const Cff,
@@ -109,6 +144,7 @@ pub fn appendGlyph(
         .out = out,
         .global = cff.global,
         .local = try cff.localOf(glyph),
+        .cff = if (cff.select == null) cff else null,
     };
     _ = try machine.run(code, 0);
     try machine.close();
@@ -241,6 +277,8 @@ const Machine = struct {
     out: *Outline,
     global: Index,
     local: Index,
+    /// The font, where a glyph may be made of two others; they may not be in turn.
+    cff: ?*const Cff = null,
     stack: [max_operands]f32 = undefined,
     count: usize = 0,
     /// `put` and `get`'s array.
@@ -345,10 +383,10 @@ const Machine = struct {
                     if (!try m.run(called, depth + 1)) return false;
                 },
                 11 => return true,
-                // shortcut: endchar's four operands, an accented letter made of two others
-                // (seac, long deprecated), draw nothing; look the two up by the standard
-                // encoding and the charset if a font that does so turns up.
-                14 => return false,
+                14 => {
+                    try m.accented();
+                    return false;
+                },
                 12 => {
                     const second = try byte(code, i);
                     i += 1;
@@ -358,6 +396,29 @@ const Machine = struct {
             }
         }
         return true;
+    }
+
+    /// endchar's four operands (Type 1's seac, long deprecated): an accent, how far it is from
+    /// where it is drawn alone, on a letter, both by the standard encoding.
+    fn accented(m: *Machine) (Error || Allocator.Error)!void {
+        const cff = m.cff orelse return;
+        if (m.count < 4) return;
+        const dx, const dy, const letter, const accent = try m.takeExactly(4);
+        try m.close();
+        m.cff = null;
+        const parts = [_]struct { f32, Point }{
+            .{ accent, .{ .x = dx, .y = dy } },
+            .{ letter, .{ .x = 0, .y = 0 } },
+        };
+        for (parts) |part| {
+            const glyph = try cff.standardGlyph(part[0]) orelse continue;
+            const code = cff.charstrings.get(glyph) orelse continue;
+            m.at = part[1];
+            m.count = 0;
+            m.hints = 0;
+            _ = try m.run(code, 0);
+            try m.close();
+        }
     }
 
     fn push(m: *Machine, value: f32) Error!void {
@@ -572,6 +633,43 @@ test "outlines are FreeType's: every operator, subroutines, and CID-keyed fonts"
     try expectOutlines("name", "name");
     try expectOutlines("cid", "cid");
     try expectOutlines("cid0", "cid");
+    try expectOutlines("seac", "seac");
+}
+
+test "a glyph is found by its name in the standard encoding, in each kind of charset" {
+    // acute (194) is name 125, A (65) name 34, germandbls (251) the last, 149.
+    const cases = [_]struct { usize, []const u8, [3]?usize }{
+        .{ 0, "", .{ 125, 34, 149 } },
+        .{ 1, "", .{ null, null, null } },
+        .{ 3, "\xff\xff\xff\x00\x00\x7d\x00\x01\x00\x22", .{ 1, 3, null } },
+        .{ 3, "\xff\xff\xff\x01\x00\x20\x05\x00\x7c\xc8", .{ 8, 3, 32 } },
+        .{ 3, "\xff\xff\xff\x02\x00\x01\x01\x00", .{ 125, 34, 149 } },
+    };
+    for (cases) |case| {
+        const cff: Cff = .{
+            .data = case[1],
+            .charset = case[0],
+            .charstrings = .{ .count = if (case[2][1] == 3 and case[2][2] == null) 4 else 200 },
+            .global = .{},
+            .local = .{},
+        };
+        for ([_]f32{ 194, 65, 251 }, case[2]) |code, glyph| {
+            try testing.expectEqual(glyph, try cff.standardGlyph(code));
+        }
+        for ([_]f32{ 0, 31.5, 127, 176, 255, 1e9, -1, std.math.nan(f32) }) |code| {
+            try testing.expectEqual(null, try cff.standardGlyph(code));
+        }
+    }
+    var cut: Cff = .{
+        .data = "\xff\xff\xff\x01\x00",
+        .charset = 3,
+        .charstrings = .{ .count = 9 },
+        .global = .{},
+        .local = .{},
+    };
+    try testing.expectError(error.InvalidFont, cut.standardGlyph(65));
+    cut.data = "\xff\xff\xff\x03\x00\x22\x00\x22\x00\x22";
+    try testing.expectError(error.InvalidFont, cut.standardGlyph(65));
 }
 
 test "a glyph is found by its character, and drawn" {
@@ -627,6 +725,16 @@ test "a charstring cannot run away, whatever it says" {
     try testing.expectError(invalid, runCode("\x8b\x8b\x8b\x0c\x0c\x15", null));
     try testing.expectError(invalid, runCode(comptime repeat("\x1c\x7f\xff", 6) ++ "\x05", null));
     try testing.expectEqual(2, runCode("\x8c\x8c\x05\x8c\x06", null));
+    // A glyph (named `space`, code 32) made of itself twice.
+    const itself: Cff = .{
+        .data = "",
+        .charstrings = try .read("\x00\x02\x01\x01\x02\x07\x0e\x8b\x8b\xab\xab\x0e", 0),
+        .global = .{},
+        .local = .{},
+    };
+    var nothing: Outline = .{};
+    try itself.appendGlyph(testing.allocator, &nothing, 1);
+    try testing.expectEqual(0, nothing.segments.items.len);
     // roll moves the top three of four: 1 2 3 4 becomes 1 3 4 2.
     var out: Outline = .{};
     defer out.deinit(testing.allocator);

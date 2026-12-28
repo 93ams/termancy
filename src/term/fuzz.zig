@@ -433,6 +433,7 @@ test "fuzz: truetype" {
         @embedFile("testdata/cff/name.otf"),
         @embedFile("testdata/cff/cid.otf"),
         @embedFile("testdata/cff/cid0.otf"),
+        @embedFile("testdata/cff/seac.otf"),
     };
     try fuzzWith(fuzzFont, &([_][]const u8{&tiny_font} ++ cff_fonts ++ font_regressions));
 }

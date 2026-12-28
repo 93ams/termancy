@@ -3,6 +3,7 @@
 # `name.otf` has a glyph for each kind of operator, with a width before the first or not,
 # and local and global subroutines; `cid.otf` is CID-keyed, its two fonts' local subroutines
 # drawing differently, chosen by an FDSelect of ranges (`cid0.otf`: the same, of an array).
+# `seac.otf` has letters made of a letter and an accent by endchar's four operands.
 # `<font>.txt`: `G<glyph>`, then a segment a line, its points in font units.
 import os
 import freetype as ft
@@ -134,6 +135,22 @@ cff = font["CFF "].cff
 cff.GlobalSubrs.items = [charstring(t) for t in gsubrs]
 local(cff.topDictIndex[0].Private, subrs)
 save(font, "name")
+
+# Named out of the encoding's order; `Aacute` with a width, `adieresis` calling subroutines.
+parts = {
+    ".notdef": box + "endchar",
+    "acute": "0 5 hstem 100 500 rmoveto 40 80 -20 10 rlineto endchar",
+    "Aacute": "650 70 -30 65 194 endchar",
+    "A": "10 0 rmoveto 100 400 100 -400 rlineto endchar",
+    "a": "20 0 rmoveto -107 callsubr 80 vlineto endchar",
+    "adieresis": "-15 25.5 97 200 endchar",
+    "dieresis": "30 520 rmoveto -107 callsubr 30 vlineto 60 0 rmoveto 30 40 hlineto endchar",
+    "germandbls": "40 hmoveto 30 40 50 hlineto endchar",
+    "moved": "5 6 251 65 endchar",
+}
+font = build(list(parts), {n: charstring(t) for n, t in parts.items()})
+local(font["CFF "].cff.topDictIndex[0].Private, ["50 hlineto return"])
+save(font, "seac")
 
 for name, form in (("cid", 3), ("cid0", 0)):
     names = [".notdef"] + ["cid%05d" % i for i in range(1, 5)]
