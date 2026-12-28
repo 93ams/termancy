@@ -324,9 +324,14 @@ const Guarded = struct {
 /// programs in its `PATH`.
 fn withLogin(arena: std.mem.Allocator, io: Io, dir: []const u8, termancy: []const u8) !void {
     if (builtin.os.tag != .linux) return;
-    const bin = try std.fs.path.join(arena, &.{ dir, "bin" });
-    const place = try Io.Dir.cwd().createDirPathOpen(io, bin, .{});
+    const place = try Io.Dir.cwd().createDirPathOpen(
+        io,
+        try std.fs.path.join(arena, &.{ dir, "bin" }),
+        .{},
+    );
     defer place.close(io);
+    // Absolute, as HOME has to be; `dir` may not be.
+    const bin = try place.realPathFileAlloc(io, ".", arena);
     for ([_][]const u8{ "opened", "secrets/none" }) |name|
         place.deleteFile(io, name) catch {};
     try place.deleteTree(io, "secrets");

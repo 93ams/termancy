@@ -360,10 +360,10 @@ test "OpenSSL agrees on the best group that both have" {
     const port = listener.socket.address.getPort();
     const address = try std.fmt.bufPrint(&buffer, "127.0.0.1:{d}", .{port});
     for ([_][2][]const u8{
-        .{ "X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768\n" },
+        .{ "X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768" },
         .{ "X25519", "Peer Temp Key: X25519," },
         // `*` marks what it sends a share of: asked again, for the better one.
-        .{ "*X25519:X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768\n" },
+        .{ "*X25519:X25519MLKEM768", "Negotiated TLS1.3 group: X25519MLKEM768" },
         .{ "*P-256:X25519", "Peer Temp Key: X25519," },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});

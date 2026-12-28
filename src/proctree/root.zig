@@ -333,11 +333,13 @@ test "stop ends what the child started in the background" {
     defer out.close(testing.io);
     errdefer tree.stop(testing.io);
     try expectNext(out, "ready");
+    // Far more than `grace`: under kcov, this process can stand still for seconds.
+    const limit: Io.Duration = .fromSeconds(60);
     const begun: Io.Timestamp = .now(testing.io, .awake);
-    tree.stop(testing.io);
+    tree.stopWithin(testing.io, limit);
     tree.stop(testing.io); // nothing left to do
     try expectEnd(out);
-    try testing.expect(elapsedSince(begun) < grace.toMilliseconds());
+    try testing.expect(elapsedSince(begun) < limit.toMilliseconds());
 }
 
 test "stop reaches a descendant whose parent, the child, has already ended" {
