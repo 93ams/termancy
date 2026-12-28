@@ -549,6 +549,7 @@ test "a tape records golden text" {
     defer testing.allocator.free(dir);
     const text_path = try std.fmt.allocPrint(testing.allocator, "{s}/out.txt", .{dir});
     defer testing.allocator.free(text_path);
+    // Waits for the output and the next prompt: `hi` alone is on the screen once it is typed.
     const source = try std.fmt.allocPrint(testing.allocator,
         \\Output {s}
         \\Set Shell {s}
@@ -557,7 +558,7 @@ test "a tape records golden text" {
         \\Set TypingSpeed 1ms
         \\Type "echo hi"
         \\Enter
-        \\Wait+Screen /hi/
+        \\Wait+Screen /^hi\n+>/
     , .{ text_path, shell });
     defer testing.allocator.free(source);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "t.tape", .data = source });
