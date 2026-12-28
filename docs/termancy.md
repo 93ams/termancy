@@ -546,7 +546,8 @@ None of this has met a real security key yet: it is tested against simulated one
 against a stand-in for `webauthn.dll`, made after what Win32-OpenSSH and libfido2 do
 ([how to try one](development.md#trying-a-security-key)).
 
-A server's own host key can be one too, as `sshd` allows.
+Servers whose own host key is one, as `sshd` allows, are accepted; `termancy serve` cannot have
+one.
 
 ### Forwarding ports
 

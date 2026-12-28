@@ -38,8 +38,9 @@ pub fn listen(io: Io, address: IpAddress) IpAddress.ListenError!Io.net.Server {
             stream.close(io);
             return err;
         } else |refused| switch (refused) {
-            // Or IPv6 is turned off, though `::` can be listened on.
-            error.ConnectionRefused, error.AddressUnavailable, error.NetworkUnreachable => {},
+            error.ConnectionRefused => {},
+            // IPv6 may be turned off, though `::` can be listened on.
+            error.AddressUnavailable, error.NetworkUnreachable => if (asked.len == 1) return err,
             error.Canceled => return error.Canceled,
             else => return err,
         };

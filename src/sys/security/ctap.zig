@@ -1389,7 +1389,8 @@ pub const FakeKey = struct {
                 if (uv and key.uv != true) return w.writeByte(0x2c);
                 const verified_user = param != null or uv;
                 if (key.hides and !verified_user) return w.writeByte(0x2e);
-                if (key.pin != null and !verified_user) return w.writeByte(0x36);
+                // Not without a touch: CTAP 2.1 6.2.2 has it so even with `alwaysUv`.
+                if (key.pin != null and !verified_user and up) return w.writeByte(0x36);
                 if (param) |given| {
                     var expected: [HmacSha256.mac_length]u8 = undefined;
                     const want = pinAuthenticate(protocol, &key.token, hash, &expected);

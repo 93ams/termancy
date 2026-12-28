@@ -97,6 +97,7 @@ pub fn find(
         };
         return channel;
     }
+    // shortcut: a hidden key among several is not found; ask for a touch on all, as `ssh` does.
     return if (key.flags & verify != 0) error.Undecided else error.NoCredentials;
 }
 
@@ -403,10 +404,12 @@ test "of several security keys, the one that holds the key signs, and only it is
 
         try testing.expectError(error.NoCredentials, key.find(gpa, testing.io, all[0..3]));
         try testing.expectError(error.NoCredentials, key.find(gpa, testing.io, &.{}));
+        // One with a PIN says so without it, unless the key was made to hide.
+        holder.pin = "1234";
+        _ = try key.find(gpa, testing.io, all[1..]);
         // Hidden without the PIN: one alone is taken, of several none.
         key.flags |= verify;
         holder.hides = true;
-        holder.pin = "1234";
         try testing.expectError(error.Undecided, key.find(gpa, testing.io, all[2..]));
         var channel = try key.find(gpa, testing.io, all[3..]);
         const signature = try key.sign(arena, &channel, "data", .{ .pin = "1234" });
