@@ -543,6 +543,9 @@ pub const Rows = struct {
 /// stays on the row, in the column kept for the cursor, unless it ends the line: the
 /// cursor has no column after it then, so it goes to the next row.
 fn rowEnd(line: []const u8, start: usize, columns: usize) usize {
+    // Only a tab takes more columns than bytes: most lines need no measuring.
+    const rest = line[start..];
+    if (rest.len <= columns and std.mem.indexOfScalar(u8, rest, '\t') == null) return line.len;
     var it: tui.width.Iterator = .{ .bytes = line, .index = start };
     var used: usize = 0;
     var end = start;
@@ -1395,6 +1398,26 @@ test "without a width, lines wrap at the terminal's, the prompt and numbers givi
     try d.resize(.{ .width = 8, .height = 8 });
     try d.expectFrame("a loone \na lotwo \na lothr\na loee ");
     try testing.expectEqual(Position{ .row = 3, .column = 6 }, d.model().cursorPosition());
+}
+
+test "a row with no more bytes than columns fits, but for a tab" {
+    for ([_][]const u8{
+        "a",
+        "é",
+        "\u{a9}\u{fe0f}",
+        "a\u{fe0f}",
+        "日",
+        "👨\u{200d}👩",
+        "🇩🇪",
+        "\u{ad}",
+        "\xff",
+        "\x07",
+        "\u{1100}\u{1160}",
+    }) |cluster| {
+        try testing.expect(tui.width.of(cluster) <= cluster.len);
+        try testing.expectEqual(cluster.len, rowEnd(cluster, 0, cluster.len));
+    }
+    try testing.expectEqual(1, rowEnd("\t\t", 0, 4));
 }
 
 test "a space at the edge that ends the line goes to the next row, with the cursor" {
