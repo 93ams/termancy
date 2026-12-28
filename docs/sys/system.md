@@ -38,7 +38,7 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
     ([cookbook](../cookbook.md#fast-completion-of-slow-values))
 - **`daemon`**: a background process of your own, with a PID file
 - **`service`**: a per-user background service: systemd user unit, launchd agent, or Windows logon
-  task (a `.cmd` script for its variables, log, and restarts); written, started, stopped, queried,
+  task (a `.cmd` script for its variables and log, started without a console window); written, started, stopped, queried,
   removed without administrator rights. With `Service.schedule`, a program run at times instead
   ([below](#schedules))
 - **`proctitle`**: hide secret arguments from `ps`, Task Manager included
@@ -64,7 +64,19 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
   Windows change notifications on each file's directory (so a rename over the file is seen;
   `"src/."` is what is made and removed in `src`), polling on WASI, network file systems, or when
   the kernel refuses; cancelable through `Io`. Its own module (`src/watch`), which `cfg.Watch`,
-  `.watch` of `cli`, and `tui.sources.follow` use too
+  `.watch` of `cli`, and `tui.sources.follow` use too. `watch.Tree` watches whole directories,
+  subdirectories made later included, without what git ignores (`Options.ignore`):
+
+  ```zig
+  var tree: sys.watch.Tree = try .init(io, gpa, &.{ "src", "build.zig" }, .{});
+  defer tree.deinit(io);
+  while (true) {
+      if (try tree.wait(io, .fromSeconds(60))) try rebuild(); // `.zero` looks without waiting
+  }
+  ```
+
+  It says that something changed, not what, and only when contents did: saving a file as it was
+  is no change. A burst of writes is one change
 
 ## Schedules
 

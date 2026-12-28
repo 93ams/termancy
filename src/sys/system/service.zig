@@ -12,7 +12,9 @@
 //!   program to answer the service control manager; a logon task needs none of that. Task
 //!   Scheduler has no environment or output redirection, so the task runs a `.cmd`
 //!   script, kept in the state directory, which sets the variables, appends the output to
-//!   the log, and restarts the program as the restart policy says.
+//!   the log, and restarts the program as the restart policy says. So that no console window
+//!   shows, Windows Script Host, which has none, starts that script from a small one beside it,
+//!   unless a policy turned it off. Stopping ends the program and what it started, at once.
 //!
 //! With `Service.schedule` the program runs at times instead, and is not kept running: a
 //! systemd timer beside the unit, launchd's `StartCalendarInterval`, or a time trigger of the
@@ -203,6 +205,12 @@ pub fn scriptPath(gpa: Allocator, definition: []const u8) Allocator.Error![]u8 {
     return std.fmt.allocPrint(gpa, "{s}.cmd", .{stem});
 }
 
+/// The script that starts the `.cmd` one without a window, beside `definition`. Caller owns it.
+pub fn launcherPath(gpa: Allocator, definition: []const u8) Allocator.Error![]u8 {
+    const stem = definition[0 .. definition.len - ".xml".len];
+    return std.fmt.allocPrint(gpa, "{s}.js", .{stem});
+}
+
 /// What the definition file says beyond `Service`, per OS.
 pub const Target = struct {
     os: Os,
@@ -210,6 +218,9 @@ pub const Target = struct {
     user: []const u8 = "",
     /// Windows: the `.cmd` script the task runs (`scriptPath`).
     script: []const u8 = "",
+    /// Windows: what starts `script` without a console window (`launcherPath`); empty: the
+    /// task runs `script` itself, and a window shows as long as the program runs.
+    launcher: []const u8 = "",
     /// Windows, with a schedule: seconds since the epoch by the local clock, after which
     /// the triggers start.
     now: i64 = 0,
@@ -368,17 +379,25 @@ fn writeTask(service: Service, target: Target, w: *Io.Writer) Io.Writer.Error!vo
     }
     try w.writeAll(
         \\    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+        \\    <Priority>5</Priority>
         \\    <Enabled>true</Enabled>
         \\  </Settings>
         \\  <Actions Context="Author">
         \\    <Exec>
-        \\      <Command>cmd.exe</Command>
-        \\      <Arguments>/d /s /c ""
+        \\      <Command>
     );
-    // Two pairs of quotes, of which `/s` takes the outer: with one, `&` in a path ends it.
-    try writeXml(w, target.script);
+    if (target.launcher.len > 0) {
+        try w.writeAll("wscript.exe</Command>\n      <Arguments>//B //Nologo //E:JScript \"");
+        try writeXml(w, target.launcher);
+        try w.writeAll("\"");
+    } else {
+        // Two pairs of quotes, of which `/s` takes the outer: with one, `&` in a path ends it.
+        try w.writeAll("cmd.exe</Command>\n      <Arguments>/d /s /c \"\"");
+        try writeXml(w, target.script);
+        try w.writeAll("\"\"");
+    }
     try w.writeAll(
-        \\""</Arguments>
+        \\</Arguments>
         \\    </Exec>
         \\  </Actions>
         \\</Task>
@@ -391,9 +410,6 @@ fn writeTask(service: Service, target: Target, w: *Io.Writer) Io.Writer.Error!vo
 /// stay literal; `%` is doubled, as batch files expand it even inside quotes. Call
 /// `validate` (which refuses `"`) first.
 pub fn writeScript(service: Service, w: *Io.Writer) Io.Writer.Error!void {
-    // shortcut: the task runs cmd.exe with the user's token, so a console window shows at
-    // logon, or while a scheduled run lasts; hide it with a GUI-subsystem launcher if users mind
-    // (`conhost --headless` loses the exit status, and leaves the program when the task is ended).
     try w.writeAll("@echo off\r\n");
     for (service.environment) |variable| {
         try w.writeAll("set \"");
@@ -419,6 +435,9 @@ pub fn writeScript(service: Service, w: *Io.Writer) Io.Writer.Error!void {
         try w.writeAll(" 2>&1");
     } else try w.writeAll(" > NUL 2>&1");
     try w.writeAll("\r\n");
+    // The launcher starts it again itself: this script would go on after the task was ended.
+    // The status is named, as `cmd /c` ends with 0 after an `exit /b` alone.
+    if (service.restarts() != .never) try w.writeAll("if \"%~1\"==\"once\" exit /b %errorlevel%\r\n");
     // `timeout` refuses to run without a console input; `ping` waits anywhere.
     const wait = "ping -n {d} 127.0.0.1 > NUL & goto run\r\n";
     switch (service.restarts()) {
@@ -428,6 +447,23 @@ pub fn writeScript(service: Service, w: *Io.Writer) Io.Writer.Error!void {
         }),
         .always => try w.print(wait, .{service.restart_delay + 1}),
     }
+}
+
+/// Writes the launcher: JScript for Windows Script Host, which runs the `.cmd` script beside it
+/// in a hidden window, over again as the restart policy says, and ends with its exit status.
+pub fn writeLauncher(service: Service, w: *Io.Writer) Io.Writer.Error!void {
+    try w.writeAll("var shell = new ActiveXObject(\"WScript.Shell\");\r\n" ++
+        "var script = WScript.ScriptFullName.replace(/js$/i, \"cmd\");\r\n" ++
+        "var run = 'cmd.exe /d /s /c \"\"' + script + '\" once\"';\r\n" ++
+        "var status = shell.Run(run, 0, true);\r\n");
+    if (service.restarts() != .never) try w.print(
+        "while ({s}) {{\r\n    WScript.Sleep({d});\r\n    status = shell.Run(run, 0, true);\r\n}}\r\n",
+        .{
+            if (service.restarts() == .always) "true" else "status != 0",
+            @as(u64, service.restart_delay) * std.time.ms_per_s,
+        },
+    );
+    try w.writeAll("WScript.Quit(status);\r\n");
 }
 
 /// One quoted word, as `CommandLineToArgvW` splits it: backslashes before the closing
@@ -556,6 +592,25 @@ pub fn commands(arena: Allocator, os: Os, op: Op, names: Names) ![]const Command
         },
         .schtasks => {
             const st = "schtasks";
+            // Ending a task ends only the process it started, not the program, which would then
+            // run on beside the next one.
+            switch (op) {
+                .install, .uninstall, .stop => {
+                    const stem = names.definition[0 .. names.definition.len - ".xml".len];
+                    try list.append(arena, .mayFail(try dupe(arena, &.{
+                        "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        try std.fmt.allocPrint(arena, "$s='{s}.'; " ++
+                            "Get-CimInstance Win32_Process " ++
+                            "-Filter \"Name='wscript.exe' OR Name='cmd.exe'\" | " ++
+                            "Where-Object {{ $_.CommandLine -and $_.CommandLine.IndexOf($s, " ++
+                            "[StringComparison]::OrdinalIgnoreCase) -ge 0 }} | " ++
+                            "ForEach-Object {{ taskkill /F /T /PID $_.ProcessId }}", .{
+                            try std.mem.replaceOwned(u8, arena, stem, "'", "''"),
+                        }),
+                    })));
+                },
+                else => {},
+            }
             switch (op) {
                 .install => {
                     try list.append(arena, .of(try dupe(arena, &.{
@@ -798,6 +853,12 @@ pub const Manager = struct {
                 .make_path = true,
             });
             text.clearRetainingCapacity();
+            if (!try m.scriptHostIsOff(arena)) {
+                target.launcher = try launcherPath(arena, definition);
+                try writeLauncher(service, &text.writer);
+                try files.writeAtomic(m.io, .cwd(), target.launcher, text.written(), .{});
+                text.clearRetainingCapacity();
+            }
         }
         try write(service, target, &text.writer);
         const bytes = if (os == .windows) try utf16File(arena, text.written()) else text.written();
@@ -822,8 +883,22 @@ pub const Manager = struct {
         try m.runAll(arena, .uninstall, name, definition, scheduled);
         try deleteIfThere(m.io, definition);
         if (os == .linux) try deleteIfThere(m.io, try timerPath(arena, definition));
-        if (os == .windows) try deleteIfThere(m.io, try scriptPath(arena, definition));
+        if (os == .windows) for ([_][]const u8{
+            try scriptPath(arena, definition), try launcherPath(arena, definition),
+        }) |script| try deleteIfThere(m.io, script);
         if (os == .linux) _ = try m.run(arena, .of(&.{ "systemctl", "--user", "daemon-reload" }));
+    }
+
+    /// Whether Windows Script Host is turned off, as some companies do.
+    fn scriptHostIsOff(m: *Manager, arena: Allocator) Error!bool {
+        for ([_][]const u8{ "HKLM", "HKCU" }) |hive| {
+            const key = "\\Software\\Microsoft\\Windows Script Host\\Settings";
+            const output = try m.run(arena, .mayFail(&.{
+                "reg", "query", try std.mem.concat(arena, u8, &.{ hive, key }), "/v", "Enabled",
+            }));
+            if (output.success() and saysOff(output.stdout)) return true;
+        }
+        return false;
     }
 
     /// Starts the service; a scheduled one runs once, now, and at its times as before.
@@ -925,6 +1000,14 @@ pub const Manager = struct {
         return error.CommandFailed;
     }
 };
+
+/// Whether the value `reg query` printed, a number or a text, is 0.
+fn saysOff(printed: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, printed, " \t\r\n");
+    var last: []const u8 = "";
+    while (words.next()) |word| last = word;
+    return std.mem.eql(u8, last, "0x0") or std.mem.eql(u8, last, "0");
+}
 
 /// Whether a plist, or a task's XML as stored (UTF-16), has the times of a schedule.
 fn isScheduled(text: []const u8) bool {
@@ -1111,6 +1194,7 @@ test "Windows task and its script" {
         \\    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
         \\    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
         \\    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+        \\    <Priority>5</Priority>
         \\    <Enabled>true</Enabled>
         \\  </Settings>
         \\  <Actions Context="Author">
@@ -1131,7 +1215,21 @@ test "Windows task and its script" {
         "\"C:\\Program Files\\termancy\\termancy.exe\" \"serve\" \"x&y\" \"100%%\" " ++
         "\"C:\\dir\\\\\" >> \"C:\\Users\\ann\\AppData\\Local\\termancy\\state\\service.log\"" ++
         " 2>&1\r\n" ++
+        "if \"%~1\"==\"once\" exit /b %errorlevel%\r\n" ++
         "if errorlevel 1 (ping -n 6 127.0.0.1 > NUL & goto run)\r\n", out.written());
+
+    out.clearRetainingCapacity();
+    try write(service, .{ .os = .windows, .launcher = "C:\\a & b\\service.js" }, &out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(),
+        \\      <Command>wscript.exe</Command>
+        \\      <Arguments>//B //Nologo //E:JScript "C:\a &amp; b\service.js"</Arguments>
+    ) != null);
+
+    out.clearRetainingCapacity();
+    try writeLauncher(service, &out.writer);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "while (status != 0) {\r\n" ++
+        "    WScript.Sleep(5000);\r\n    status = shell.Run(run, 0, true);\r\n}\r\n" ++
+        "WScript.Quit(status);\r\n"));
 }
 
 test validate {
@@ -1189,15 +1287,21 @@ fn expectScheduled(os: Os, op: Op, want: []const []const u8) !void {
     return expectCommandsOf(os, op, true, want);
 }
 
+/// On Windows, `want` is what follows the command that ends the program.
 fn expectCommandsOf(os: Os, op: Op, scheduled: bool, want: []const []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    const list = try commands(arena_state.allocator(), os, op, .{
+    var list = try commands(arena_state.allocator(), os, op, .{
         .name = "app",
         .definition = "/d/app.def",
         .uid = 501,
         .scheduled = scheduled,
     });
+    if (os == .windows and (op == .install or op == .uninstall or op == .stop)) {
+        const ends = list[0].argv[list[0].argv.len - 1];
+        try testing.expect(list[0].may_fail and std.mem.startsWith(u8, ends, "$s='/d/app.'; "));
+        list = list[1..];
+    }
     try testing.expectEqual(want.len, list.len);
     for (list, want) |command, line| {
         const joined = try std.mem.join(arena_state.allocator(), " ", command.argv);
@@ -1236,7 +1340,16 @@ test commands {
         "schtasks /End /TN app || true",
         "schtasks /Delete /TN app /F || true",
     });
+    try expectCommands(.windows, .stop, &.{"schtasks /End /TN app"});
     try expectCommands(.windows, .status, &.{"schtasks /Query /TN app /FO CSV /NH || true"});
+}
+
+test saysOff {
+    const key = "\r\nHKEY_LOCAL_MACHINE\\Software\r\n    Enabled    REG_";
+    try testing.expect(saysOff(key ++ "DWORD    0x0\r\n\r\n"));
+    try testing.expect(saysOff(key ++ "SZ    0\r\n"));
+    try testing.expect(!saysOff(key ++ "DWORD    0x1\r\n"));
+    try testing.expect(!saysOff(""));
 }
 
 test parseStatus {

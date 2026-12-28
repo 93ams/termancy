@@ -269,6 +269,7 @@ fn print(
         const definition = service.definitionPath(ctx.arena, environ, os, s.name) catch
             "service.xml";
         target.script = try service.scriptPath(ctx.arena, definition);
+        target.launcher = try service.launcherPath(ctx.arena, definition);
     }
     try service.write(s, target, ctx.out);
     if (os == .linux and s.schedule != null) {
@@ -280,6 +281,8 @@ fn print(
     if (os == .windows) {
         try ctx.out.print("\n{s}:\n", .{target.script});
         try service.writeScript(s, ctx.out);
+        try ctx.out.print("\n{s}:\n", .{target.launcher});
+        try service.writeLauncher(s, ctx.out);
     }
 }
 
