@@ -415,8 +415,9 @@ test "the environment, the directory, and the size are what was asked for" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "here", .data = "" });
     const t = try shell(
+        \\trap 'stty size' WINCH
         \\echo "$TERM $PORT ${HOME-none}"; ls; stty size
-        \\trap 'stty size' WINCH; while :; do sleep 0.05; done
+        \\while :; do sleep 0.05; done
     , .{
         .env = &.{.{ "PORT", "9" }},
         .cwd = tmp.dir,
