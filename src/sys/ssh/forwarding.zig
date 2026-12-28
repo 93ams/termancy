@@ -23,13 +23,14 @@ pub const Listen = struct {
         };
     }
 
-    fn everywhere(l: Listen) bool {
+    /// Whether it is every address, IPv4 and IPv6, for `sys.listenEverywhere`.
+    pub fn everywhere(l: Listen) bool {
         const bind = l.bind orelse return false;
         return bind.len == 0 or std.mem.eql(u8, bind, "*");
     }
 
     /// The address to listen on here, the loopback unless told otherwise; null if it is none.
-    // shortcut: every address is every IPv4 one; a second listener on `::` if IPv6 is wanted.
+    /// Of `everywhere`, only the IPv4 half.
     pub fn address(l: Listen) ?Io.net.IpAddress {
         if (l.everywhere()) return .{ .ip4 = .unspecified(l.port) };
         const bind = l.bind orelse "localhost";
@@ -123,6 +124,7 @@ test Forward {
         try t.expectEqualStrings("", all.listen.remoteAddress());
         const everywhere: Io.net.IpAddress = .{ .ip4 = .unspecified(1) };
         try t.expectEqualDeep(everywhere, all.listen.address().?);
+        try t.expect(all.listen.everywhere() and !six.listen.everywhere());
     }
     try t.expectEqual(null, (try Forward.parse("example.com:1:h:2")).listen.address());
     for ([_][]const u8{

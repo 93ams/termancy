@@ -25,19 +25,69 @@ pub fn listen(io: Io, address: IpAddress) IpAddress.ListenError!Io.net.Server {
     } else |err| {
         if (err != error.AddressInUse) return err;
         // Taken, or only waiting for the last connections of a server that is gone.
-        const all = std.meta.eql(address, .{ .ip4 = .unspecified(address.getPort()) });
-        const loopback: IpAddress = .{ .ip4 = .loopback(address.getPort()) };
-        const asked = if (all) loopback else address;
-        if (asked.connect(io, .{ .mode = .stream })) |stream| {
+        const port = address.getPort();
+        const loopbacks = [_]IpAddress{ .{ .ip4 = .loopback(port) }, .{ .ip6 = .loopback(port) } };
+        // `::` can hold the IPv4 port too.
+        const asked: []const IpAddress = if (std.meta.eql(address, .{ .ip4 = .unspecified(port) }))
+            loopbacks[0..1]
+        else if (std.meta.eql(address, .{ .ip6 = .unspecified(port) }))
+            &loopbacks
+        else
+            &.{address};
+        for (asked) |one| if (one.connect(io, .{ .mode = .stream })) |stream| {
             stream.close(io);
             return err;
         } else |refused| switch (refused) {
-            error.ConnectionRefused => {},
+            // Or IPv6 is turned off, though `::` can be listened on.
+            error.ConnectionRefused, error.AddressUnavailable, error.NetworkUnreachable => {},
             error.Canceled => return error.Canceled,
             else => return err,
-        }
+        };
     }
     return address.listen(io, .{ .reuse_address = true });
+}
+
+/// Listens on `port` on every address, IPv4 and IPv6, with one listener or two as the system has
+/// it, in `out`. Only on IPv4 where there is no IPv6. Fails as `listen` does, whichever is taken.
+pub fn listenEverywhere(
+    io: Io,
+    port: u16,
+    out: *[2]Io.net.Server,
+) IpAddress.ListenError![]Io.net.Server {
+    var n: usize = 0;
+    errdefer if (n > 0) out[0].deinit(io);
+    if (listen(io, .{ .ip6 = .unspecified(port) })) |six| {
+        out[0] = six;
+        n = 1;
+        if (hearsIp4(six.socket.handle)) return out[0..1];
+    } else |err| switch (err) {
+        error.AddressFamilyUnsupported,
+        error.ProtocolUnsupportedByAddressFamily,
+        error.ProtocolUnsupportedBySystem,
+        error.AddressUnavailable,
+        => {},
+        else => return err,
+    }
+    const same = if (n > 0) out[0].socket.address.getPort() else port;
+    out[n] = try listen(io, .{ .ip4 = .unspecified(same) });
+    return out[0 .. n + 1];
+}
+
+/// Whether a socket on `::` takes IPv4 connections too, as Linux and macOS have it unless told
+/// otherwise, and Windows and most BSDs do not. std has no way to say which is wanted.
+fn hearsIp4(handle: Io.net.Socket.Handle) bool {
+    if (builtin.os.tag == .windows) return false;
+    const posix = std.posix;
+    var only: c_int = 1;
+    var len: posix.socklen_t = @sizeOf(c_int);
+    const rc = posix.system.getsockopt(
+        handle,
+        posix.IPPROTO.IPV6,
+        posix.IPV6.V6ONLY,
+        @ptrCast(&only),
+        &len,
+    );
+    return posix.errno(rc) == .SUCCESS and only == 0;
 }
 
 /// Who a client counts as where each may have so much: an IPv4 address, or the first half of an
@@ -136,4 +186,46 @@ test "a port in use is refused, and one whose server ended is not" {
         try testing.expectEqual(address.getPort(), second.socket.address.getPort());
         try testing.expectError(error.AddressInUse, listen(io, address));
     }
+}
+
+test "every address: IPv4 and IPv6, on one port that nobody else has" {
+    // Windows asks whoever is there about a program that listens beyond the loopback.
+    if (builtin.os.tag == .windows) {
+        const ci = testing.environ.getAlloc(testing.allocator, "CI") catch return error.SkipZigTest;
+        testing.allocator.free(ci);
+    }
+    const io = testing.io;
+    const probe: IpAddress = .{ .ip6 = .loopback(0) };
+    const has_ip6 = if (probe.listen(io, .{})) |free| has: {
+        var one = free;
+        one.deinit(io);
+        break :has true;
+    } else |_| false;
+    var chosen: [2]Io.net.Server = undefined;
+    const any = try listenEverywhere(io, 0, &chosen);
+    const port = any[0].socket.address.getPort();
+    try testing.expectEqual(port, any[any.len - 1].socket.address.getPort());
+    for (any) |*l| l.deinit(io);
+    // The second time on the port of the first, whose connections still wait to end.
+    for (0..2) |_| {
+        var buffer: [2]Io.net.Server = undefined;
+        const listeners = try listenEverywhere(io, port, &buffer);
+        defer for (listeners) |*l| l.deinit(io);
+        for ([_]IpAddress{ .{ .ip4 = .loopback(port) }, .{ .ip6 = .loopback(port) } }) |address| {
+            if (address == .ip6 and !has_ip6) continue;
+            const client = try address.connect(io, .{ .mode = .stream });
+            defer client.close(io);
+            const last = &listeners[listeners.len - 1];
+            const served = try (if (address == .ip4) last else &listeners[0]).accept(io);
+            served.close(io);
+        }
+        var more: [2]Io.net.Server = undefined;
+        try testing.expectError(error.AddressInUse, listenEverywhere(io, port, &more));
+    }
+    // Taken for IPv4 alone is taken.
+    var four = try listen(io, .{ .ip4 = .unspecified(0) });
+    defer four.deinit(io);
+    var more: [2]Io.net.Server = undefined;
+    const taken = listenEverywhere(io, four.socket.address.getPort(), &more);
+    try testing.expectError(error.AddressInUse, taken);
 }

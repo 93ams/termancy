@@ -1265,7 +1265,11 @@ const Tunnel = struct {
     writing: Io.Mutex = .init,
 
     /// `to` is null for a SOCKS proxy.
-    const Local = struct { to: ?forwarding.Forward, listener: Io.net.Server };
+    const Local = struct {
+        listen: forwarding.Listen,
+        to: ?forwarding.Forward,
+        listener: Io.net.Server,
+    };
 
     fn run(t: *Tunnel) anyerror!void {
         const io = t.ctx.io;
@@ -1321,11 +1325,30 @@ const Tunnel = struct {
     };
 };
 
+fn listenOn(
+    io: Io,
+    listen: forwarding.Listen,
+    address: Io.net.IpAddress,
+    out: *[2]Io.net.Server,
+) ![]Io.net.Server {
+    if (listen.everywhere()) return sys.listenEverywhere(io, listen.port, out);
+    out[0] = try sys.listen(io, address);
+    return out[0..1];
+}
+
 /// Listens where `-L` or `-D` (`flag`) says, before connecting: a port in use is known at once.
-fn listenFor(ctx: *cli.Context, flag: []const u8, listen: forwarding.Listen) !Io.net.Server {
+/// `to` is as in `Tunnel.Local`.
+fn listenFor(
+    ctx: *cli.Context,
+    flag: []const u8,
+    listen: forwarding.Listen,
+    to: ?forwarding.Forward,
+    locals: *std.ArrayList(Tunnel.Local),
+) !void {
     const address = listen.address() orelse
         return ctx.usageError("{s} {s}: not an address to listen on", .{ flag, listen.bind.? });
-    return sys.listen(ctx.io, address) catch |err| switch (err) {
+    var buffer: [2]Io.net.Server = undefined;
+    const listeners = listenOn(ctx.io, listen, address, &buffer) catch |err| return switch (err) {
         error.Canceled => |e| e,
         error.AddressInUse => ctx.fail("{f}: the port is in use", .{address}),
         error.AccessDenied => ctx.fail(
@@ -1335,6 +1358,8 @@ fn listenFor(ctx: *cli.Context, flag: []const u8, listen: forwarding.Listen) !Io
         error.AddressUnavailable => ctx.fail("{f}: not an address of this machine", .{address}),
         else => ctx.fail("{f}: cannot listen: {t}", .{ address, err }),
     };
+    for (listeners) |listener|
+        locals.appendAssumeCapacity(.{ .listen = listen, .to = to, .listener = listener });
 }
 
 fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
@@ -1349,15 +1374,10 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
     const remote_command = try std.mem.join(ctx.arena, " ", ctx.passthrough);
     var locals: std.ArrayList(Tunnel.Local) = .empty;
     defer for (locals.items) |*local| local.listener.deinit(ctx.io);
-    try locals.ensureTotalCapacity(ctx.arena, here);
-    for (flags.local_forward) |forward| locals.appendAssumeCapacity(.{
-        .to = forward,
-        .listener = try listenFor(ctx, "-L", forward.listen),
-    });
-    for (flags.dynamic_forward) |listen| locals.appendAssumeCapacity(.{
-        .to = null,
-        .listener = try listenFor(ctx, "-D", listen),
-    });
+    // Two each at most: IPv4 and IPv6.
+    try locals.ensureTotalCapacity(ctx.arena, 2 * here);
+    for (flags.local_forward) |forward| try listenFor(ctx, "-L", forward.listen, forward, &locals);
+    for (flags.dynamic_forward) |listen| try listenFor(ctx, "-D", listen, null, &locals);
     var tunnel: Tunnel = .{
         .ctx = ctx,
         .remote = undefined,
@@ -1374,12 +1394,8 @@ fn runRemote(ctx: *cli.Context, flags: RunFlags) !void {
         return runCommand(ctx, &remote, remote_command, &tunnel.writing);
     }
     const alone = ctx.passthrough.len == 0;
-    for (locals.items, 0..) |local, i| {
-        const listen = if (local.to) |to|
-            to.listen
-        else
-            flags.dynamic_forward[i - flags.local_forward.len];
-        if (!alone and listen.port != 0) continue;
+    for (locals.items) |local| {
+        if (!alone and local.listen.port != 0) continue;
         const at = local.listener.socket.address;
         if (local.to) |to|
             try ctx.err.print("listening on {f} for {f} from {s}\n", .{ at, to, remote.host })
@@ -1659,11 +1675,10 @@ fn greeted(address: Io.net.IpAddress) !void {
     try std.testing.expectEqualStrings("hello\n", line);
 }
 
-/// Connects to `port` until it is answered with a greeting, then stops `server`, or without
+/// Connects to `address` until it is answered with a greeting, then stops `server`, or without
 /// one interrupts the program.
-fn endAfterGreeting(port: u16, server: ?*TunnelFixture) anyerror!void {
+fn endAfterGreeting(address: Io.net.IpAddress, server: ?*TunnelFixture) anyerror!void {
     const io = std.testing.io;
-    const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
     defer if (server) |f| f.serving.cancel(io) catch {} else cli.interrupt.request();
     for (0..1000) |_| {
         // Tried again while nobody listens, or only to see whether the port is free.
@@ -1690,7 +1705,8 @@ test "ssh run without a command forwards until it is interrupted, or the server 
             port, target_port,
         });
         const remote = try std.fmt.bufPrint(&buffers[1], "0:localhost:{d}", .{target_port});
-        var ending = try t.io.concurrent(endAfterGreeting, .{ port, server });
+        const here: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+        var ending = try t.io.concurrent(endAfterGreeting, .{ here, server });
         const r = try f.run(&.{ "-L", local, "-R", remote });
         defer r.deinit();
         errdefer std.debug.print("{s}", .{r.err});
@@ -1705,6 +1721,40 @@ test "ssh run without a command forwards until it is interrupted, or the server 
         );
         try t.expect(std.mem.indexOf(u8, r.err, listening) != null);
         try t.expect(std.mem.indexOf(u8, r.err, "port 0 ") == null);
+    }
+}
+
+test "ssh run: a forward on every address is there over IPv4 and IPv6" {
+    const t = std.testing;
+    // Windows asks whoever is there about a program that listens beyond the loopback.
+    if (builtin.os.tag == .windows) {
+        const ci = t.environ.getAlloc(t.allocator, "CI") catch return error.SkipZigTest;
+        t.allocator.free(ci);
+    }
+    var f: TunnelFixture = .init(.{});
+    try f.start();
+    defer f.stop();
+    var target = try TunnelFixture.loopback.listen(t.io, .{});
+    defer target.deinit(t.io);
+    for ([_]Io.net.IpAddress{ .{ .ip4 = .loopback(0) }, .{ .ip6 = .loopback(0) } }) |loopback| {
+        var probe = loopback.listen(t.io, .{}) catch |err| {
+            if (loopback == .ip6) continue; // Not every machine has it.
+            return err;
+        };
+        const at = probe.socket.address;
+        probe.deinit(t.io);
+        var greeting = try t.io.concurrent(TunnelFixture.greet, .{&target});
+        defer greeting.cancel(t.io);
+        var buffer: [64]u8 = undefined;
+        const spec = try std.fmt.bufPrint(&buffer, "*:{d}:localhost:{d}", .{
+            at.getPort(), target.socket.address.getPort(),
+        });
+        var ending = try t.io.concurrent(endAfterGreeting, .{ at, null });
+        const r = try f.run(&.{ "-L", spec });
+        defer r.deinit();
+        errdefer std.debug.print("{s}", .{r.err});
+        try ending.await(t.io);
+        try t.expectEqual(130, r.status);
     }
 }
 

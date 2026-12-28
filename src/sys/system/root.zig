@@ -18,6 +18,7 @@ pub const process = @import("process.zig");
 pub const exe = @import("exe.zig");
 /// Listens on a port that no other program has, on every OS.
 pub const listen = @import("listen.zig").listen;
+pub const listenEverywhere = @import("listen.zig").listenEverywhere;
 /// CI detection, `DO_NOT_TRACK`, elevated privileges, host name, user name, shell.
 pub const env = @import("env.zig");
 /// Ctrl-C and termination requests (and opt-in hangup and quit) as a polled flag; exit

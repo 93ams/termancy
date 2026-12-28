@@ -16,6 +16,7 @@ pub const system = @import("system/root.zig");
 pub const dirs = system.dirs;
 pub const exe = system.exe;
 pub const listen = system.listen;
+pub const listenEverywhere = system.listenEverywhere;
 pub const env = system.env;
 /// Somebody else's text, made fit for a terminal (`term.plain`).
 pub const plain = @import("plain");
