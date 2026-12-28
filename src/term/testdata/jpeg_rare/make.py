@@ -107,3 +107,8 @@ make("dnl_lossless_33x17", 33, 17, "-p", "-c", "-n", iso=True)
 make("lossless_33x18_420", 33, 18, "-p", "-c", "-s", "1x1,2x2,2x2", iso=True, smooth=True)
 make("lossless_rst_33x18_422", 33, 18, "-p", "-c", "-z", "34", "-s", "1x1,2x1,2x1", iso=True,
      smooth=True)
+for name, *args in ("", "-s", "1x1,2x2,2x2"), ("rst_", "-z", "33"):
+    make("lossless_arithmetic_%s33x18" % name, 33, 18, "-p", "-c", "-a", *args, iso=True,
+         smooth=not name)
+make("lossless_arithmetic_16bit_33x18", 33, 18, "-p", "-c", "-a", bits=16, iso=True,
+     reduce=lambda v: v >> 8)

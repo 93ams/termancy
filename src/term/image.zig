@@ -1125,10 +1125,10 @@ pub fn decode(gpa: Allocator, data: []const u8) DecodeError!Image {
 pub const readWebp = webp.read;
 
 /// Reads a JPEG: baseline, extended, and progressive DCT, 8 bits a sample or 12 (rounded to
-/// 8), coded with Huffman's codes or arithmetically; lossless, 2 to 16 bits a sample (the
-/// top 8 kept), with Huffman's; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling
-/// factors; restart intervals; turned as its EXIF orientation says. Not read
-/// (`error.UnsupportedImage`): hierarchical JPEG, and lossless that is coded arithmetically.
+/// 8); lossless, 2 to 16 bits a sample (the top 8 kept); coded with Huffman's codes or
+/// arithmetically; grayscale, YCbCr, RGB, and Adobe CMYK and YCCK; any sampling factors;
+/// restart intervals; turned as its EXIF orientation says. Not read
+/// (`error.UnsupportedImage`): hierarchical JPEG.
 pub fn readJpeg(gpa: Allocator, data: []const u8) DecodeError!Image {
     if (data.len < 4 or data[0] != 0xff or data[1] != 0xd8) return error.InvalidImage;
     var jpeg: Jpeg = .{ .gpa = gpa, .data = data };
@@ -1287,6 +1287,8 @@ const Component = struct {
     context: u8 = 0,
     /// How far down a lossless scan's samples were shifted.
     shift: u4 = 0,
+    /// Whether a scan had it already, of which a lossless image has but one.
+    coded: bool = false,
     dc_table: u8 = 0,
     ac_table: u8 = 0,
 
@@ -1358,8 +1360,8 @@ const Jpeg = struct {
         while (try j.segment(&at)) |next| {
             const body = next.body;
             switch (next.marker) {
-                0xc0...0xc3, 0xc9, 0xca => try j.frame(body, next.marker, at),
-                0xc5...0xc7, 0xcb, 0xcd...0xcf => return error.UnsupportedImage,
+                0xc0...0xc3, 0xc9...0xcb => try j.frame(body, next.marker, at),
+                0xc5...0xc7, 0xcd...0xcf => return error.UnsupportedImage,
                 0xc4 => try j.huffman(body),
                 0xcc => try j.condition(body),
                 0xdb => try j.quantization(body),
@@ -1398,7 +1400,7 @@ const Jpeg = struct {
         j.precision = body[0];
         j.progressive = marker == 0xc2 or marker == 0xca;
         j.arithmetic = marker >= 0xc9;
-        j.lossless = marker == 0xc3;
+        j.lossless = marker == 0xc3 or marker == 0xcb;
         if (if (j.lossless) j.precision < 2 or j.precision > 16 else j.precision != 8 and
             j.precision != 12) return error.UnsupportedImage;
         j.height = std.mem.readInt(u16, body[1..3], .big);
@@ -1570,6 +1572,8 @@ const Jpeg = struct {
                 if (!j.lossless and se > 0 and !j.ac[c.ac_table].defined)
                     return error.InvalidImage;
             }
+            if (j.lossless and c.coded) return error.InvalidImage;
+            c.coded = true;
             c.shift = @intCast(al);
             c.dc = 0;
             c.context = 0;
@@ -1647,27 +1651,46 @@ const Jpeg = struct {
         // An interval is whole rows (T.81, H.1.1), the first of which has none above it.
         const interval = j.restart_interval / across;
         if (j.restart_interval % across != 0) return error.InvalidImage;
+        // What the differences of the last five rows were like, for arithmetic coding: as many
+        // as an MCU's, and the one above.
+        const stride = j.mcus_x * 8 * j.h_max;
+        const contexts = try j.gpa.alloc(u8, if (j.arithmetic) in_scan.len * 5 * stride else 0);
+        defer j.gpa.free(contexts);
         for (0..down) |my| {
             const start = my == 0 or interval != 0 and my % interval == 0;
-            if (start and my > 0) bits.restart();
-            for (0..across) |mx| for (in_scan) |comp| {
+            if (start and my > 0) {
+                bits.restart();
+                if (j.arithmetic) j.qm = .init(bits);
+            }
+            for (0..across) |mx| for (in_scan, 0..) |comp, i| {
                 const h = if (one) 1 else comp.h;
                 const v = if (one) 1 else comp.v;
                 for (0..v) |dy| for (0..h) |dx| {
-                    // As in `decodeBlock`: what is missing stays blank.
-                    if (bits.exhausted()) return;
                     const x = mx * h + dx;
+                    const y = my * v + dy;
                     const first = start and dy == 0;
-                    const size = try bits.symbol(&j.dc[comp.dc_table]);
-                    if (size > 16) return error.InvalidImage;
-                    const difference: i32 =
-                        if (size == 16) 1 << 15 else bits.signed(@intCast(size));
-                    const stride = comp.blocks_w * 8;
+                    const difference = if (j.arithmetic) arithmetic: {
+                        const row = contexts[(i * 5 + y % 5) * stride ..];
+                        const last = contexts[(i * 5 + (y + 4) % 5) * stride ..];
+                        const above = if (first) 0 else last[x];
+                        const left = if (x == 0) 0 else row[x - 1];
+                        const magnitudes: u8 = if (above >= 12) 129 else 100;
+                        row[x] = 5 * left + above;
+                        break :arithmetic try j.qm
+                            .difference(bits, comp.dc_table, &j.conditioning, &row[x], magnitudes);
+                    } else huffman: {
+                        // As in `decodeBlock`: what is missing stays blank.
+                        if (bits.exhausted()) return;
+                        const size = try bits.symbol(&j.dc[comp.dc_table]);
+                        if (size > 16) return error.InvalidImage;
+                        break :huffman if (size == 16) 1 << 15 else bits.signed(@intCast(size));
+                    };
                     const all: []u16 = @ptrCast(comp.coefs);
-                    const at = (my * v + dy) * stride + x;
+                    const width = comp.blocks_w * 8;
+                    const at = y * width + x;
                     const a: i32 = if (x > 0) all[at - 1] else 0;
-                    const b: i32 = if (!first) all[at - stride] else 0;
-                    const c: i32 = if (x > 0 and !first) all[at - stride - 1] else 0;
+                    const b: i32 = if (!first) all[at - width] else 0;
+                    const c: i32 = if (x > 0 and !first) all[at - width - 1] else 0;
                     const predicted = if (first and x == 0)
                         (@as(i32, 1) << @intCast(j.precision - 1)) >> comp.shift
                     else if (first) a else if (x == 0) b else switch (predictor) {
@@ -1792,7 +1815,7 @@ const Jpeg = struct {
         const shift: u4 = @intCast(s.al);
         if (s.ss == 0) {
             if (s.ah == 0) {
-                c.dc +%= try d.difference(bits, c.dc_table, &j.conditioning, &c.context);
+                c.dc +%= try d.difference(bits, c.dc_table, &j.conditioning, &c.context, 20);
                 b[0] = @truncate(c.dc << shift);
             } else if (d.refineDc(bits)) b[0] |= @as(i16, 1) << shift;
             if (s.se == 0) return;
@@ -2252,6 +2275,23 @@ test "JPEG: lossless with subsampled colors" {
     try expectJpegIn("jpeg_rare", "lossless_rst_33x18_422", 33, 18, 25);
 }
 
+test "JPEG: lossless coded arithmetically" {
+    try expectJpegIn("jpeg_rare", "lossless_arithmetic_33x18", 33, 18, 25); // halved colors
+    try expectJpegIn("jpeg_rare", "lossless_arithmetic_rst_33x18", 33, 18, 0);
+    try expectJpegIn("jpeg_rare", "lossless_arithmetic_16bit_33x18", 33, 18, 0);
+}
+
+test "JPEG: a lossless component is in one scan only" {
+    const gpa = testing.allocator;
+    // 8 by 8 in grayscale and no data, which arithmetic coding may leave out.
+    const sof = "\xff\xd8\xff\xcb\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00";
+    const sos = "\xff\xda\x00\x08\x01\x01\x00\x01\x00\x00";
+    var img = try readJpeg(gpa, sof ++ sos ++ "\xff\xd9");
+    img.deinit(gpa);
+    // Each scan would decode every sample from nothing again.
+    try testing.expectError(error.InvalidImage, readJpeg(gpa, sof ++ sos ++ sos ++ "\xff\xd9"));
+}
+
 test "JPEG: a height left to a DNL marker" {
     try expectJpegIn("jpeg_rare", "dnl_33x17_444", 33, 17, 50);
     try expectJpegIn("jpeg_rare", "dnl_lossless_33x17", 33, 17, 0);
@@ -2291,10 +2331,11 @@ test "JPEG: extended is baseline's; hierarchical, 10-bit, and garbage are refuse
 test "JPEG: cut short or corrupted, an error or an image, never a crash" {
     const gpa = testing.allocator;
     inline for (.{
-        "jpeg/prog_rst_33x17_444",            "jpeg/rst_33x17_420",
-        "jpeg_rare/lossless_9x7_4",           "jpeg_rare/lossless_rst_33x17",
-        "jpeg_rare/arithmetic_rst_33x17_420", "jpeg_rare/arithmetic_prog_33x17_420",
-        "jpeg_rare/dnl_33x17_444",            "jpeg_rare/lossless_rst_33x18_422",
+        "jpeg/prog_rst_33x17_444",             "jpeg/rst_33x17_420",
+        "jpeg_rare/lossless_9x7_4",            "jpeg_rare/lossless_rst_33x17",
+        "jpeg_rare/arithmetic_rst_33x17_420",  "jpeg_rare/arithmetic_prog_33x17_420",
+        "jpeg_rare/dnl_33x17_444",             "jpeg_rare/lossless_rst_33x18_422",
+        "jpeg_rare/lossless_arithmetic_33x18", "jpeg_rare/lossless_arithmetic_rst_33x18",
     }) |name| {
         const original = @embedFile("testdata/" ++ name ++ ".jpg");
         for (0..original.len) |n| {

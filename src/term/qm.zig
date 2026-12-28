@@ -1,6 +1,6 @@
 //! JPEG's arithmetic decoder (the QM-coder of ITU-T T.81, annex D) and what a block's
-//! coefficients are made of in it (F.2.4 and G.2.3). Which blocks those are, and what
-//! becomes of them, is `image.readJpeg`'s.
+//! coefficients (F.2.4 and G.2.3), or a lossless image's samples (H.1.2.3), are made of in it.
+//! Which those are, and what becomes of them, is `image.readJpeg`'s.
 
 const std = @import("std");
 
@@ -41,7 +41,8 @@ pub const Decoder = struct {
     c: u32 = 0,
     /// Bits left in the byte last read.
     left: u4 = 0,
-    dc: [4][64]Bin = @splat(@splat(0)),
+    /// Of which only lossless images use more than the first 49.
+    dc: [4][158]Bin = @splat(@splat(0)),
     ac: [4][256]Bin = @splat(@splat(0)),
 
     /// Conditioning a file may set (DAC), and its defaults.
@@ -111,14 +112,16 @@ pub const Decoder = struct {
         return .{ .value = value, .highest = highest };
     }
 
-    /// A DC coefficient's difference from the block before; `context` is the component's,
-    /// from its difference before that.
+    /// A DC coefficient's difference from the block before, or a lossless sample's from its
+    /// prediction (H.1.2.3): the bins begin at `context`, which becomes what this difference
+    /// was like, and those of its magnitude at `magnitudes`.
     pub fn difference(
         d: *Decoder,
         source: anytype,
         table: u8,
         conditioning: *const Conditioning,
         context: *u8,
+        magnitudes: u8,
     ) Error!i32 {
         const bins = &d.dc[table];
         const at = context.*;
@@ -128,7 +131,7 @@ pub const Decoder = struct {
         var value: i32 = 0;
         var highest: u16 = 0;
         if (d.bit(source, &bins[at + 2 + @as(usize, @intFromBool(negative))])) {
-            const m = try d.magnitude(source, bins, 20, 1);
+            const m = try d.magnitude(source, bins, magnitudes, 1);
             value = m.value;
             highest = m.highest;
         }
