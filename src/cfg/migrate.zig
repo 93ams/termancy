@@ -60,6 +60,7 @@ pub const Step = union(enum) {
     /// `rename` with the value `with` makes of the old one: seconds to milliseconds, a
     /// flag to a choice. `to` may be `from`, but a new name is safer: someone who writes a
     /// new file and leaves its version out has written version 1.
+    /// Experimental: see docs/stability.md.
     change: struct {
         from: []const u8,
         to: []const u8,
@@ -86,15 +87,20 @@ pub const Options = struct {
     version_key: []const u8 = "schema_version",
     /// New and old names of keys, renamed whatever the version: `plan` gives those the
     /// settings type marks `.renamed_from`.
+    /// Experimental: see docs/stability.md.
     renamed: []const [2][]const u8 = &.{},
     /// The table whose tables are profiles, each upgraded as the document is. Null: none;
     /// for the files of a `Config`, the one it reads profiles from.
+    /// Experimental: see docs/stability.md.
     profiles_key: ?[]const u8 = null,
     /// The document is laid over others, so what it does not set, another may: no `set`.
+    /// Experimental: see docs/stability.md.
     partial: bool = false,
     /// Values that were dropped because the new key was set too, by their old key.
+    /// Experimental: see docs/stability.md.
     warnings: ?*std.ArrayList(Diagnostic) = null,
     /// Says more about an error.
+    /// Experimental: see docs/stability.md.
     diag: ?*Diagnostic = null,
 };
 

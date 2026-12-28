@@ -98,12 +98,14 @@ pub fn write(
 }
 
 /// What source is highlighted by: a built-in language or a loaded grammar.
+/// Experimental: see docs/stability.md.
 pub const Syntax = union(enum) {
     language: *const Language,
     grammar: *const Grammar,
 };
 
 /// `write` for either kind of syntax; a grammar needs `gpa` for its state.
+/// Experimental: see docs/stability.md.
 pub fn writeSyntax(
     gpa: std.mem.Allocator,
     w: *Writer,
@@ -118,12 +120,14 @@ pub fn writeSyntax(
 }
 
 /// One token.
+/// Experimental: see docs/stability.md.
 pub const Token = struct {
     kind: Kind,
     text: []const u8,
 };
 
 /// Splits source into tokens.
+/// Experimental: see docs/stability.md.
 pub const Lexer = struct {
     source: []const u8,
     language: *const Language,
@@ -384,6 +388,7 @@ pub fn language(name: []const u8) ?*const Language {
 }
 
 /// The language of a file, from its name: its extension, or the whole name (`Makefile`).
+/// Experimental: see docs/stability.md.
 pub fn languageOfPath(path: []const u8) ?*const Language {
     const base = std.fs.path.basename(path);
     if (language(base)) |lang| return lang;
@@ -399,6 +404,7 @@ const c_like_types = [_][]const u8{
 };
 
 /// Every language this module knows.
+/// Experimental: see docs/stability.md.
 pub const languages = [_]Language{
     .{
         .name = "zig",

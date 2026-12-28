@@ -373,6 +373,7 @@ pub fn render(
 }
 
 /// `render` into memory the caller owns.
+/// Experimental: see docs/stability.md.
 pub fn renderAlloc(
     gpa: Allocator,
     source: []const u8,
@@ -1840,12 +1841,14 @@ fn entity(rest: []const u8) ?Entity {
 }
 
 /// The emoji for a shortcode's name (`rocket`, `+1`), or null.
+/// Experimental: see docs/stability.md.
 pub fn emoji(name: []const u8) ?[]const u8 {
     for (emoji_table) |pair| if (std.mem.eql(u8, pair[0], name)) return pair[1];
     return null;
 }
 
 /// Writes `text` with its `:shortcodes:` replaced by emoji.
+/// Experimental: see docs/stability.md.
 pub fn writeEmoji(w: *Writer, text: []const u8) Writer.Error!void {
     var i: usize = 0;
     var start: usize = 0;

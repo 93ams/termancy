@@ -114,6 +114,7 @@ pub const runSession = run_zig.runSession;
 pub const RunOptions = run_zig.RunOptions;
 pub const interrupted_status = run_zig.interrupted_status;
 
+/// Experimental: see docs/stability.md.
 pub const term = @import("term");
 pub const Terminal = term.Terminal;
 pub const Size = term.Size;
@@ -124,7 +125,9 @@ pub const ansi = term.ansi;
 /// Experimental: see docs/stability.md.
 pub const capability = term.capability;
 pub const input = term.input;
+/// Experimental: see docs/stability.md.
 pub const layout = term.layout;
+/// Experimental: see docs/stability.md.
 pub const width = term.width;
 /// Experimental: see docs/stability.md.
 pub const zone = term.zone;

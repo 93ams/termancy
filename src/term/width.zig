@@ -263,7 +263,6 @@ pub fn truncate(
 }
 
 /// One row of wrapped text: a slice of the line and its width.
-/// Experimental: see docs/stability.md.
 pub const Row = struct {
     bytes: []const u8,
     width: usize,
@@ -274,6 +273,7 @@ pub const Row = struct {
 
     /// Writes the row's text with the marks (`wrap_mark`) that let a selection copy the
     /// line whole.
+    /// Experimental: see docs/stability.md.
     pub fn writeMarked(row: Row, w: *Writer) Writer.Error!void {
         if (row.continues) try wrap_mark.start(w);
         try w.writeAll(row.bytes);

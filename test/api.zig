@@ -189,6 +189,19 @@ fn isFormatHelper(path: []const u8, name: []const u8) bool {
     return std.mem.eql(u8, parts.next() orelse "", name);
 }
 
+/// The compiler numbers the types that have no name (`Step__struct_1351`), otherwise each time.
+fn withoutNumbers(arena: Allocator, text: []u8) ![]const u8 {
+    var out: std.ArrayList(u8) = try .initCapacity(arena, text.len);
+    var rest: []const u8 = text;
+    while (std.mem.indexOf(u8, rest, "__")) |at| {
+        const word = std.mem.indexOfNonePos(u8, rest, at, "_abcdefghijklmnopqrstuvwxyz") orelse rest.len;
+        out.appendSliceAssumeCapacity(rest[0..word]);
+        rest = rest[std.mem.indexOfNonePos(u8, rest, word, "0123456789") orelse rest.len ..];
+    }
+    out.appendSliceAssumeCapacity(rest);
+    return out.items;
+}
+
 fn idOf(comptime T: type) *const u8 {
     const Of = struct {
         const Type = T;
@@ -216,7 +229,7 @@ test "what is covered is as it was, and what is experimental is there" {
     }
     if (@import("builtin").os.tag == .linux) {
         std.mem.sort([]const u8, walk.lines.items, {}, lessThan);
-        const text = try std.mem.join(arena, "\n", walk.lines.items);
+        const text = try withoutNumbers(arena, try std.mem.join(arena, "\n", walk.lines.items));
         try term.golden.expect(testing.io, "test/api/covered.txt", text, .{});
     }
     var missing = false;

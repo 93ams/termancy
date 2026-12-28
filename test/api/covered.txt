@@ -256,7 +256,7 @@ cfg.dotenv.parseWith: fn (mem.Allocator, []const u8, ?*Diagnostic, dotenv.ParseO
 cfg.dotenv.write: fn (*Io.Writer, value.Value, dotenv.WriteOptions) !void
 cfg.dotenv: struct
 cfg.edit.Change = cfg.edit.Edit
-cfg.edit.Edit.set: edit.Edit__struct_13474
+cfg.edit.Edit.set: edit.Edit__struct_
 cfg.edit.Edit.unset: []const u8
 cfg.edit.Edit: union
 cfg.edit.apply: fn (mem.Allocator, format.Format, []const u8, edit.Edit) !?[]const u8
@@ -332,21 +332,15 @@ cfg.migrate.Error: error set
 cfg.migrate.Migration.steps: []const migrate.Step
 cfg.migrate.Migration.to: u32
 cfg.migrate.Migration: struct
-cfg.migrate.Options.diag: ?*Diagnostic (has a default)
-cfg.migrate.Options.partial: bool (has a default)
-cfg.migrate.Options.profiles_key: ?[]const u8 (has a default)
-cfg.migrate.Options.renamed: []const [2][]const u8 (has a default)
 cfg.migrate.Options.version_key: []const u8 (has a default)
-cfg.migrate.Options.warnings: ?*array_list.Aligned(Diagnostic,null) (has a default)
 cfg.migrate.Options: struct
 cfg.migrate.Result.from: u32
 cfg.migrate.Result.to: u32
 cfg.migrate.Result: struct
-cfg.migrate.Step.change: migrate.Step__struct_13510
 cfg.migrate.Step.custom: *const fn (mem.Allocator, *value.Value) anyerror!void
 cfg.migrate.Step.remove: []const u8
-cfg.migrate.Step.rename: migrate.Step__struct_13508
-cfg.migrate.Step.set: migrate.Step__struct_13509
+cfg.migrate.Step.rename: migrate.Step__struct_
+cfg.migrate.Step.set: migrate.Step__struct_
 cfg.migrate.Step: union
 cfg.migrate.run: fn (mem.Allocator, *value.Value, []const migrate.Migration, migrate.Options) !migrate.Result
 cfg.migrate: struct
@@ -374,7 +368,7 @@ cfg.schema.validate: fn (mem.Allocator, value.Value, value.Value, schema.Validat
 cfg.schema.write: fn (type, mem.Allocator, *Io.Writer) !void
 cfg.schema: struct
 cfg.settings: fn (type, type, anytype) type
-cfg.sourcesOf: fn (type, settings.sourcesOf__struct_13311) []const [2][]const u8
+cfg.sourcesOf: fn (type, settings.sourcesOf__struct_) []const [2][]const u8
 cfg.toml.Error: error set
 cfg.toml.WriteError: error set
 cfg.toml.WriteOptions.array_sections: bool (has a default)
@@ -1305,7 +1299,7 @@ sys.env.Ci: enum
 sys.env.HostnameError: error set
 sys.env.Os = sys.dirs.Os
 sys.env.ci: fn (*const process.Environ.Map) ?system.env.Ci
-sys.env.ci_markers: [12]system.env.ci_markers__struct_10576
+sys.env.ci_markers: [12]system.env.ci_markers__struct_
 sys.env.doNotTrack: fn (*const process.Environ.Map) bool
 sys.env.hostname: fn (*[64]u8) ![]u8
 sys.env.isCi: fn (*const process.Environ.Map) bool
@@ -1496,9 +1490,9 @@ sys.oauth.ErrorResponse.description: ?[]const u8 (has a default)
 sys.oauth.ErrorResponse.kind: fn (security.oauth.ErrorResponse) security.oauth.ErrorCode
 sys.oauth.ErrorResponse.uri: ?[]const u8 (has a default)
 sys.oauth.ErrorResponse: struct
-sys.oauth.Grant.authorization_code: security.oauth.Grant__struct_9474
+sys.oauth.Grant.authorization_code: security.oauth.Grant__struct_
 sys.oauth.Grant.device_code: []const u8
-sys.oauth.Grant.refresh_token: security.oauth.Grant__struct_9475
+sys.oauth.Grant.refresh_token: security.oauth.Grant__struct_
 sys.oauth.Grant.writeBody: fn (security.oauth.Grant, *Io.Writer, []const u8) !void
 sys.oauth.Grant: union
 sys.oauth.Nonce.entropy_len: comptime_int = 32
@@ -1622,7 +1616,7 @@ sys.timezone.Offset.utc: system.timezone.Offset
 sys.timezone.Offset: struct
 sys.timezone.Rule.Date.day: u16
 sys.timezone.Rule.Date.julian: u16
-sys.timezone.Rule.Date.month: system.timezone.Rule.Date__struct_5183
+sys.timezone.Rule.Date.month: system.timezone.Rule.Date__struct_
 sys.timezone.Rule.Date: union
 sys.timezone.Rule.Dst.end: system.timezone.Rule.Date
 sys.timezone.Rule.Dst.end_time: i32 (has a default)
@@ -1660,7 +1654,7 @@ sys.timezone.daysFromCivil: fn (i64, u8, u8) i64
 sys.timezone.daysInMonth: fn (i64, u8) i64
 sys.timezone.local: fn (mem.Allocator, Io, ?[]const u8) system.timezone.Zone
 sys.timezone: struct
-sys.update.Applied.by: distribution.update.Applied__enum_4416
+sys.update.Applied.by: distribution.update.Applied__enum_
 sys.update.Applied.patch_failed: ?error{ChecksumMismatch,ChecksumMissing,Corrupt,ExecutableUnreadable,FetchFailed,InvalidPublicKey,NotAPatch,NotFound,OldMismatch,OutOfMemory,SignatureInvalid,SignatureMissing,SizeMismatch,Timeout,TooLarge} (has a default)
 sys.update.Applied: struct
 sys.update.ApplyError: error set
@@ -1876,13 +1870,13 @@ term.Style.width: ?usize (has a default)
 term.Style.writeSgr: fn (Style, *Io.Writer) !void
 term.Style: struct
 term.Terminal.Echo.cc: [19]u8
-term.Terminal.Echo.cflag: os.linux.tc_cflag_t__struct_2043
-term.Terminal.Echo.iflag: os.linux.tc_iflag_t__struct_2041
-term.Terminal.Echo.ispeed: os.linux.speed_t__enum_2045
-term.Terminal.Echo.lflag: os.linux.tc_lflag_t__struct_2044
+term.Terminal.Echo.cflag: os.linux.tc_cflag_t__struct_
+term.Terminal.Echo.iflag: os.linux.tc_iflag_t__struct_
+term.Terminal.Echo.ispeed: os.linux.speed_t__enum_
+term.Terminal.Echo.lflag: os.linux.tc_lflag_t__struct_
 term.Terminal.Echo.line: u8
-term.Terminal.Echo.oflag: os.linux.tc_oflag_t__struct_2042
-term.Terminal.Echo.ospeed: os.linux.speed_t__enum_2045
+term.Terminal.Echo.oflag: os.linux.tc_oflag_t__struct_
+term.Terminal.Echo.ospeed: os.linux.speed_t__enum_
 term.Terminal.Echo: struct
 term.Terminal.Modes.alt_screen: bool (has a default)
 term.Terminal.Modes.bracketed_paste: bool (has a default)
@@ -1905,8 +1899,8 @@ term.Terminal.Wake.set: fn (Terminal.Wake) void
 term.Terminal.Wake: struct
 term.Terminal.capabilityIn: fn (*const Terminal, *const process.Environ.Map) capability.Capability
 term.Terminal.close: fn (*Terminal) void
-term.Terminal.echoOff: fn (Io, Io.File) ?os.linux.termios__struct_2040
-term.Terminal.echoRestore: fn (Io, Io.File, os.linux.termios__struct_2040) void
+term.Terminal.echoOff: fn (Io, Io.File) ?os.linux.termios__struct_
+term.Terminal.echoRestore: fn (Io, Io.File, os.linux.termios__struct_) void
 term.Terminal.enterRaw: fn (*Terminal) !void
 term.Terminal.file_writer: Io.File.Writer
 term.Terminal.input: Io.File
@@ -1921,7 +1915,7 @@ term.Terminal.pending_len: usize (has a default)
 term.Terminal.recordModes: fn (*Terminal, Terminal.Modes) void
 term.Terminal.restore: fn (*Terminal) void
 term.Terminal.restoreOnPanic: fn () void
-term.Terminal.saved: ?os.linux.termios__struct_2040 (has a default)
+term.Terminal.saved: ?os.linux.termios__struct_ (has a default)
 term.Terminal.size: fn (*const Terminal) !Terminal.Size
 term.Terminal.sizeOf: fn (Io, Io.File) !Terminal.Size
 term.Terminal.takePending: fn (*Terminal) []const u8
@@ -2027,16 +2021,6 @@ term.highlight.Language.quotes: []const u8 (has a default)
 term.highlight.Language.special: highlight.Language.Special (has a default)
 term.highlight.Language.types: []const []const u8 (has a default)
 term.highlight.Language: struct
-term.highlight.Lexer.at_line_start: bool (has a default)
-term.highlight.Lexer.in_block: bool (has a default)
-term.highlight.Lexer.index: usize (has a default)
-term.highlight.Lexer.language: *const highlight.Language
-term.highlight.Lexer.next: fn (*highlight.Lexer) ?highlight.Token
-term.highlight.Lexer.source: []const u8
-term.highlight.Lexer: struct
-term.highlight.Syntax.grammar: *const Grammar
-term.highlight.Syntax.language: *const highlight.Language
-term.highlight.Syntax: union
 term.highlight.Theme.ansi: highlight.Theme
 term.highlight.Theme.attribute: Style (has a default)
 term.highlight.Theme.background: ansi.Color (has a default)
@@ -2064,14 +2048,8 @@ term.highlight.Theme.text: Style (has a default)
 term.highlight.Theme.tokyo_night: highlight.Theme
 term.highlight.Theme.type: Style (has a default)
 term.highlight.Theme: struct
-term.highlight.Token.kind: highlight.Kind
-term.highlight.Token.text: []const u8
-term.highlight.Token: struct
 term.highlight.language: fn ([]const u8) ?*const highlight.Language
-term.highlight.languageOfPath: fn ([]const u8) ?*const highlight.Language
-term.highlight.languages: [30]highlight.Language
 term.highlight.write: fn (*Io.Writer, []const u8, *const highlight.Language, highlight.Theme) !void
-term.highlight.writeSyntax: fn (mem.Allocator, *Io.Writer, []const u8, highlight.Syntax, highlight.Theme) !void
 term.highlight: struct
 term.input.Decoder.buffer: array_list.Aligned(u8,null) (has a default)
 term.input.Decoder.deinit: fn (*input.Decoder) void
@@ -2160,11 +2138,11 @@ term.input.Report.ModeStatus.unknown
 term.input.Report.ModeStatus: enum
 term.input.Report.background: ansi.Color.Rgb
 term.input.Report.clipboard: []const u8
-term.input.Report.cursor: input.Report__struct_11477
+term.input.Report.cursor: input.Report__struct_
 term.input.Report.device_attributes: void
 term.input.Report.foreground: ansi.Color.Rgb
 term.input.Report.kitty_keyboard: u8
-term.input.Report.mode: input.Report__struct_11476
+term.input.Report.mode: input.Report__struct_
 term.input.Report: union
 term.input.encode: fn (*Io.Writer, input.Event) !void
 term.input: struct
@@ -2362,30 +2340,6 @@ term.live.Text.style: Style (has a default)
 term.live.Text.text: []const u8 (has a default)
 term.live.Text.writeLine: fn (*const live.Text, *Io.Writer, live.Frame) !void
 term.live.Text: struct
-term.live.frames.arc: [6][]const u8
-term.live.frames.arrow: [8][]const u8
-term.live.frames.bounce: [4][]const u8
-term.live.frames.bouncing_bar: [12][]const u8
-term.live.frames.circle: [4][]const u8
-term.live.frames.dot: [8][]const u8
-term.live.frames.dots: [10][]const u8
-term.live.frames.ellipsis: [4][]const u8
-term.live.frames.globe: [3][]const u8
-term.live.frames.hamburger: [4][]const u8
-term.live.frames.jump: [7][]const u8
-term.live.frames.line: [4][]const u8
-term.live.frames.meter: [7][]const u8
-term.live.frames.mini_dot: [8][]const u8
-term.live.frames.monkey: [3][]const u8
-term.live.frames.moon: [8][]const u8
-term.live.frames.points: [4][]const u8
-term.live.frames.pulse: [4][]const u8
-term.live.frames: struct
-term.live.restoreOnPanic: fn () void
-term.live.taskbar: fn ([]const live.Item) ansi.Progress
-term.live.writeCells: fn (*Io.Writer, f64, usize, live.Cells, live.Fill) !void
-term.live.writeElapsed: fn (*Io.Writer, Io.Duration) !void
-term.live.writeEta: fn (*Io.Writer, Io.Duration) !void
 term.live: struct
 term.markdown.Element.prefix: []const u8 (has a default)
 term.markdown.Element.style: Style (has a default)
@@ -2444,10 +2398,7 @@ term.markdown.StyleSheet.task_done: []const u8 (has a default)
 term.markdown.StyleSheet.task_open: []const u8 (has a default)
 term.markdown.StyleSheet.tokyo_night: markdown.StyleSheet
 term.markdown.StyleSheet: struct
-term.markdown.emoji: fn ([]const u8) ?[]const u8
 term.markdown.render: fn (mem.Allocator, *Io.Writer, []const u8, markdown.Options) !void
-term.markdown.renderAlloc: fn (mem.Allocator, []const u8, markdown.Options) ![]u8
-term.markdown.writeEmoji: fn (*Io.Writer, []const u8) !void
 term.markdown: struct
 term.width.Break.control
 term.width.Break.cr
@@ -2493,9 +2444,14 @@ term.width.Properties.extended_pictographic: bool
 term.width.Properties.grapheme_break: width.Break
 term.width.Properties.width: u2
 term.width.Properties: struct
+term.width.Row.bytes: []const u8
+term.width.Row.continues: bool (has a default)
+term.width.Row.width: usize
+term.width.Row.wraps: ?usize (has a default)
+term.width.Row: struct
 term.width.Segmenter.breaksBefore: fn (*width.Segmenter, width.Properties) bool
-term.width.Segmenter.conjunct: width.Segmenter__enum_1752 (has a default)
-term.width.Segmenter.emoji: width.Segmenter__enum_1751 (has a default)
+term.width.Segmenter.conjunct: width.Segmenter__enum_ (has a default)
+term.width.Segmenter.emoji: width.Segmenter__enum_ (has a default)
 term.width.Segmenter.odd_indicators: bool (has a default)
 term.width.Segmenter.previous: ?width.Properties (has a default)
 term.width.Segmenter: struct
@@ -2766,14 +2722,11 @@ tui.keymap.labelOf: fn ([]u8, []const []const u8) []const u8
 tui.keymap.parseOverrides: fn (mem.Allocator, []const u8, *array_list.Aligned(keymap.Problem,null)) ![]keymap.Override
 tui.keymap.useKeys: fn (anytype, mem.Allocator, []const keymap.Override) !void
 tui.keymap: struct
-tui.layout = term.layout
 tui.messages.all: [1]struct { []const u8, *const Messages }
 tui.messages.german: Messages
 tui.messages: struct
 tui.run: fn (mem.Allocator, Io, anytype, run.RunOptions) !u8
 tui.runSession: fn (mem.Allocator, Io, anytype, anytype, Program.Options) !u8
-tui.term = term
 tui.testing.Driver: fn (type) type
 tui.testing: struct
-tui.width = term.width
 tui: struct

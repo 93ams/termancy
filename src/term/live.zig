@@ -60,6 +60,7 @@ const Duration = Io.Duration;
 const Timestamp = Io.Timestamp;
 
 /// Spinner frame sets.
+/// Experimental: see docs/stability.md.
 pub const frames = struct {
     pub const dots = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
     /// Braille dots, one missing.
@@ -255,6 +256,7 @@ pub const Fill = struct {
 
 /// Writes `columns` cells of a bar `fraction` (0 to 1) full: whole cells, then one partial
 /// cell, then empty ones.
+/// Experimental: see docs/stability.md.
 pub fn writeCells(
     w: *Writer,
     fraction: f64,
@@ -585,6 +587,7 @@ pub const Item = union(enum) {
 /// What a taskbar shows of `items`: the share the bars and step lists have done (an error
 /// once one failed), busy while only spinners and bars of unknown size run, nothing when
 /// all have finished.
+/// Experimental: see docs/stability.md.
 pub fn taskbar(items: []const Item) ansi.Progress {
     var done: f64 = 0;
     var counted: usize = 0;
@@ -921,6 +924,7 @@ pub const Live = struct {
 /// Shows the cursor an animating `Live` hid, for a panic handler, which skips `finish`:
 /// ends the synchronized update, resets the style, clears the taskbar, and leaves the
 /// line, written straight to the terminal. Does nothing when no `Live` is animating.
+/// Experimental: see docs/stability.md.
 pub fn restoreOnPanic() void {
     const out = restore.toWrite();
     if (comptime builtin.os.tag == .windows) {
@@ -1050,6 +1054,7 @@ const restore = struct {
 };
 
 /// Writes a time left as `1h02m`, `3m05s`, or `12s`, rounded up to the second.
+/// Experimental: see docs/stability.md.
 pub fn writeEta(w: *Writer, duration: Duration) Writer.Error!void {
     const ns = duration.toNanoseconds();
     const second_ns = std.time.ns_per_s;
@@ -1060,6 +1065,7 @@ pub fn writeEta(w: *Writer, duration: Duration) Writer.Error!void {
 }
 
 /// Writes a time taken as people read it: `1h02m03s`, `2m05s`, `7s`, `0.25s`.
+/// Experimental: see docs/stability.md.
 pub fn writeElapsed(w: *Writer, duration: Duration) Writer.Error!void {
     const ns = @max(duration.nanoseconds, 0);
     const total_ms: u64 = @intCast(@divTrunc(ns, std.time.ns_per_ms));
