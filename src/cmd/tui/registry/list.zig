@@ -68,6 +68,7 @@ edge: isize = 0,
 /// The row under the pointer.
 hover: tui.Hover = .{},
 /// Keep the last column of `width` for a scrollbar, drawn when there is something to scroll to.
+/// Text selected with the mouse (`tui.Selection`) has it too, unless alt selects a rectangle.
 scrollbar: bool = false,
 styles: Styles = .{},
 
@@ -355,7 +356,7 @@ pub fn writeRow(
     const written = tui.width.of(text);
     // Cut, it may end a column early: before a wide character that did not fit.
     try w.splatByteAll(' ', room.? -| if (written > room.?) cutWidth(text, room.?) else written);
-    try list.styles.scrollbar.paint(w, drawn.glyph(index - drawn.offset));
+    try list.styles.scrollbar.paint(w, drawn.glyph(index -| drawn.offset));
 }
 
 /// The width `tui.width.truncate` leaves of `text`, which is wider than `room`.

@@ -36,6 +36,10 @@ const commands: []const []const []const u8 = switch (builtin.os.tag) {
     },
 };
 
+/// How long all the tools may take to copy, in the background: PowerShell is slow to start on a
+/// busy machine. A program that quits waits this long at most.
+const copy_timeout: Io.Duration = .fromSeconds(5);
+
 /// Reads the text as the UTF-8 it is, whatever the console's code page.
 const windows_copy = "Set-Clipboard -Value ([IO.StreamReader]::new(" ++
     "[Console]::OpenStandardInput(),[Text.Encoding]::UTF8).ReadToEnd())";
@@ -71,16 +75,19 @@ pub fn write(io: Io, text: []const u8) bool {
 
 /// Gives `text` to the first of `tools` that succeeds.
 fn writeWith(io: Io, text: []const u8, tools: []const []const []const u8) bool {
+    const begun: Io.Timestamp = .now(io, .awake);
     for (tools) |argv| {
         const Race = union(enum) { copied: bool, late: Io.Cancelable!void };
         var slots: [2]Race = undefined;
         var race: Io.Select(Race) = .init(io, &slots);
         defer race.cancelDiscard();
         race.concurrent(.copied, copyWith, .{ io, text, argv }) catch return false;
-        race.concurrent(.late, Io.sleep, .{ io, timeout, .awake }) catch return false;
+        const spent = begun.untilNow(io, .awake).nanoseconds;
+        const left: Io.Duration = .fromNanoseconds(@max(copy_timeout.nanoseconds - spent, 0));
+        race.concurrent(.late, Io.sleep, .{ io, left, .awake }) catch return false;
         switch (race.await() catch return false) {
             .copied => |copied| if (copied) return true,
-            .late => {},
+            .late => return false,
         }
     }
     return false;
@@ -166,7 +173,7 @@ test "copying is canceled with its tool" {
     } });
     try io.sleep(.fromMilliseconds(50), .awake);
     try std.testing.expect(!copying.cancel(io));
-    try std.testing.expect(begun.untilNow(io, .awake).toSeconds() < 2);
+    try std.testing.expect(begun.untilNow(io, .awake).toSeconds() < 4);
 }
 
 test writerFor {

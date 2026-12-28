@@ -48,7 +48,8 @@ x_step: usize = 4,
 smooth: bool = false,
 /// The row drawn first while gliding.
 scroll: tui.motion.Animation = .{ .id = 0x5649_4557 }, // "VIEW"
-/// Keep the last column for a scrollbar, drawn when there is something to scroll to.
+/// Keep the last column for a scrollbar, drawn when there is something to scroll to. Text
+/// selected with the mouse (`tui.Selection`) has it too, unless alt selects a rectangle.
 scrollbar: bool = false,
 scrollbar_style: tui.Style = .{ .fg = .{ .indexed = 238 } },
 

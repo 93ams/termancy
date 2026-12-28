@@ -629,10 +629,10 @@ const PtyCase = struct {
     hides: []const u8 = "",
 };
 
-/// `md` with a clipboard tool of the test's own first on `PATH`, a slow one; prints what it was
-/// given. Never the user's clipboard: it succeeds, so none after it is tried.
+/// `md` with clipboard tools of the test's own first on `PATH`, slow ones; prints what they were
+/// given. All that `tui.clipboard` knows, so that none can reach the user's clipboard.
 const md_copy =
-    "(d=$(mktemp -d); for t in wl-copy pbcopy; do " ++
+    "(d=$(mktemp -d); for t in wl-copy xclip xsel powershell.exe pbcopy; do " ++
     "printf '#!/bin/sh\\nsleep 0.3; cat > \"%s/copied\"\\n' \"$d\" > \"$d/$t\"; " ++
     "chmod +x \"$d/$t\"; done; echo '# Hi' > \"$d/a.md\"; " ++
     "PATH=\"$d:$PATH\" TERMANCY_NO_SYSTEM_CLIPBOARD= \"$TERMANCY\" md \"$d/a.md\" > /dev/tty; s=$?; " ++

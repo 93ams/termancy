@@ -794,6 +794,12 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
         fn filter(a: std.mem.Allocator) !Filter {
             return .init(a, &fruits);
         }
+        fn barredFilter(a: std.mem.Allocator) !Filter {
+            var barred = try filter(a);
+            barred.list.height = 2;
+            barred.list.scrollbar = true;
+            return barred;
+        }
         fn combobox(a: std.mem.Allocator) !Combobox {
             var box: Combobox = try .init(a, &fruits);
             box.filter.query.prompt = "Which of the fruits? "; // wider than some terminals
@@ -893,6 +899,7 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
     try drive.run(Select, barred_select, S.options(Select));
     try drive.run(MultiSelect, S.multiselect, S.options(MultiSelect));
     try drive.run(Filter, S.filter, S.options(Filter));
+    try drive.run(Filter, S.barredFilter, S.options(Filter));
     try drive.run(Combobox, S.combobox, S.options(Combobox));
     try drive.run(Spinner, Spinner{ .title = S.fruits[1] }, S.options(Spinner));
     try drive.run(Stopwatch, Stopwatch{}, S.options(Stopwatch));
