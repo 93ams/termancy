@@ -21,6 +21,7 @@ message: []const u8 = "",
 /// The dotted key path a decode error is about; empty for parse errors.
 key: []const u8 = "",
 /// What of `key` it is about, for pointing at it in a text.
+/// Experimental: see docs/stability.md.
 about: enum {
     /// Its value.
     value,

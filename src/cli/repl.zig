@@ -65,6 +65,7 @@ pub const Options = struct {
     /// The editor's keys: readline's, or vi's (see `LineEditor`). Null: vi's when the
     /// environment variable `<APP>_EDITING_MODE` (the app's name in SCREAMING_SNAKE) is
     /// `vi`, else readline's.
+    /// Experimental: see docs/stability.md.
     editing_mode: ?EditingMode = null,
     /// Mark prompts and command output for the terminal (OSC 133, see the top of the
     /// file). Null marks them where the default reader edits lines at a terminal that takes
@@ -73,6 +74,7 @@ pub const Options = struct {
 };
 
 /// The keys the line editor takes.
+/// Experimental: see docs/stability.md.
 pub const EditingMode = enum { emacs, vi };
 
 /// The editing mode `options` asks for, or the environment.

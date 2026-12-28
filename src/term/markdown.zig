@@ -40,6 +40,7 @@ pub const Options = struct {
     code: ?Highlighter = null,
     /// Mark where paragraphs are broken to fit (`wrap_mark`), so that text selected in a
     /// frame is copied as the lines it was; not for output to a terminal.
+    /// Experimental: see docs/stability.md.
     mark_wraps: bool = false,
 };
 
@@ -404,6 +405,7 @@ pub fn renderAlloc(
 // shortcut: the last block is parsed and rendered whole again for each piece of it (of a
 // code block, only the lines still open are rendered), so one list, quote, or table of
 // megabytes is quadratic; keep its finished items if those are streamed.
+/// Experimental: see docs/stability.md.
 pub const Stream = struct {
     gpa: Allocator,
     options: Options,

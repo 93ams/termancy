@@ -702,6 +702,18 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run termancy").dependOn(&run.step);
 
     const unit = b.step("unit", "Run the unit tests");
+    const api_module = b.createModule(.{
+        .root_source_file = b.path("test/api.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (libraries, host.libs) |name, lib| api_module.addImport(name, lib);
+    const api_run = b.addRunArtifact(b.addTest(.{ .root_module = api_module }));
+    api_run.setCwd(b.path("."));
+    // It reads the sources and docs/stability.md, which the cache does not know of.
+    api_run.has_side_effects = true;
+    b.step("api", "Compare the public declarations with docs/stability.md").dependOn(&api_run.step);
+    unit.dependOn(&api_run.step);
     // kcov runs each test binary and merges the reports; it needs Linux and kcov on PATH.
     const merge = b.addSystemCommand(&.{ "kcov", "--merge" });
     const merged = merge.addOutputDirectoryArg("coverage");

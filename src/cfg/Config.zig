@@ -75,6 +75,7 @@ pub const Origin = struct {
     source: []const u8 = "",
     /// For the `profile` layer: the profile that set the value, the one in use or one it
     /// inherits. Empty otherwise.
+    /// Experimental: see docs/stability.md.
     profile: []const u8 = "",
 
     /// Writes the layer (and the profile), and the file, variable, or flag in parentheses
@@ -754,6 +755,7 @@ pub fn useIncludes(config: *Config, key: []const u8) Allocator.Error!void {
 /// Text and sources (`loadText`, `loadReader`, `loadFrom`) are the program's own and are not
 /// migrated, nor are environment variables and flags: bind an old name to a new key
 /// (`bindEnv`).
+/// Experimental: see docs/stability.md.
 pub fn useMigrations(
     config: *Config,
     migrations: []const migrate.Migration,
@@ -1218,6 +1220,7 @@ pub fn reload(
 // -- Editing files ---------------------------------------------------------------------
 
 /// Where `setInFile` and `unsetInFile` write, and what they may do.
+/// Experimental: see docs/stability.md.
 pub const FileEditOptions = struct {
     /// The file to change: one loaded (as `loadFile` was given its path), or another path,
     /// relative to the working directory, which is created (with its directories) and
@@ -1232,6 +1235,7 @@ pub const FileEditOptions = struct {
 
 /// What `setInFile` and `unsetInFile` can fail with. `diag` says more for each of the
 /// first three.
+/// Experimental: see docs/stability.md.
 pub const FileEditError = error{
     /// The settings type refuses the value, or the file without the key.
     InvalidValue,
@@ -1258,6 +1262,7 @@ pub const FileEditError = error{
 ///     else => return err,
 /// };
 /// ```
+/// Experimental: see docs/stability.md.
 pub fn setInFile(
     config: *Config,
     io: Io,
@@ -1276,6 +1281,7 @@ pub fn setInFile(
 
 /// Removes `key_path` from a file, as `setInFile` sets one, so that a lower file or the
 /// default applies again. Returns false, changing nothing, when the file does not set it.
+/// Experimental: see docs/stability.md.
 pub fn unsetInFile(
     config: *Config,
     io: Io,
@@ -1742,6 +1748,7 @@ pub fn registerKeys(config: *Config, key_paths: []const []const u8) Allocator.Er
 }
 
 /// What `unknownEnv` passes over.
+/// Experimental: see docs/stability.md.
 pub const UnknownEnvOptions = struct {
     /// Variables with the prefix that are not settings, such as the one naming the
     /// configuration file: names, or `glob` patterns (`APP_LOG_*`).
@@ -1754,6 +1761,7 @@ pub const UnknownEnvOptions = struct {
 /// the name of a registered key (`register`, `initFor`, `decode`), of a key any layer
 /// sets, or one a key is bound to. Empty without a prefix, an environment, or registered
 /// keys, as then any variable may be meant. In `arena`.
+/// Experimental: see docs/stability.md.
 pub fn unknownEnv(
     config: *Config,
     arena: Allocator,
@@ -2245,6 +2253,7 @@ fn expandSecrets(
 const command_prefix = "secret:cmd:";
 
 /// What `useSecretCommands` allows: the programs, a timeout, and a size cap.
+/// Experimental: see docs/stability.md.
 pub const SecretCommandOptions = secret_command.Options;
 
 /// Turns on `${secret:cmd:<command line>}`: the secret is what the command prints, without
@@ -2257,6 +2266,7 @@ pub const SecretCommandOptions = secret_command.Options;
 /// `options.max_bytes` fails the load with `error.SecretNotFound`, the diagnostic naming
 /// the command and its standard error, never its output. Commands run on every load and
 /// reload. `options.allow` is copied.
+/// Experimental: see docs/stability.md.
 pub fn useSecretCommands(config: *Config, options: SecretCommandOptions) Allocator.Error!void {
     const a = config.arena.allocator();
     const copy = try a.create(SecretCommandOptions);
@@ -2517,6 +2527,7 @@ fn carrySecrets(config: *Config, name: []const u8, selected: Value) Allocator.Er
 
 /// The key in a profile naming the profiles it builds on: `inherits = "base"`, or a list
 /// applied in order. It is not a setting: it stays out of the effective tree.
+/// Experimental: see docs/stability.md.
 pub const inherits_key = "inherits";
 
 /// The profiles to apply for `name`, parents first, each once: what `name` inherits, in
@@ -2588,6 +2599,7 @@ fn withoutInherits(a: Allocator, profile: Value) Allocator.Error!Value {
 /// profile in use inherits one that does not exist, or profiles inherit in a cycle. The
 /// rest of the chain still applies; a profile that does not exist itself is not an error
 /// (`profileNames` lists those that do).
+/// Experimental: see docs/stability.md.
 pub fn checkProfiles(
     config: *Config,
     diag: ?*Diagnostic,
@@ -2626,6 +2638,7 @@ pub fn checkProfiles(
 
 /// The profiles `name` is built from, parents first, ending with `name` itself: what
 /// `inherits` names, each with its own parents before it. For showing a chain to a user.
+/// Experimental: see docs/stability.md.
 pub fn profileChainOf(
     config: *Config,
     arena: Allocator,
@@ -2758,6 +2771,7 @@ pub fn keys(config: *Config) Allocator.Error![]const []const u8 {
 /// The strings of the table at `section`, as `{ key, value }` pairs in its order, copied
 /// into `arena`; values of other kinds are left out. `cli.App.aliases` takes them:
 /// `config.pairs(arena, "alias")` reads `[alias] co = "checkout -b"`, as git's `alias.*`.
+/// Experimental: see docs/stability.md.
 pub fn pairs(
     config: *Config,
     arena: Allocator,
@@ -2777,6 +2791,7 @@ pub fn pairs(
 
 /// For a bug report (`cli.debug`'s sections): the files loaded, then each effective key as
 /// `key = value  # origin`, the values of secrets and of keys under them redacted.
+/// Experimental: see docs/stability.md.
 pub fn writeExplained(config: *Config, w: *Io.Writer) (Allocator.Error || Io.Writer.Error)!void {
     for (config.files.items) |file| try w.print("- file `{s}`\n", .{file.name});
     const keys_ = try config.keys();
@@ -3031,6 +3046,7 @@ pub fn decode(
 /// `decode`, with the result in `arena`, which may outlive the configuration or be freed
 /// before it: for a program that decodes again and again, or hands the settings to another
 /// thread. The messages of `diag` and of the lists in `options` are in `arena` too.
+/// Experimental: see docs/stability.md.
 pub fn decodeInto(
     config: *Config,
     arena: Allocator,

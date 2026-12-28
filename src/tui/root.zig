@@ -103,7 +103,9 @@ pub const Cmd = program.Cmd;
 pub const Sink = program.Sink;
 pub const Options = program.Options;
 pub const Outcome = program.Outcome;
+/// Experimental: see docs/stability.md.
 pub const Notification = program.Notification;
+/// Experimental: see docs/stability.md.
 pub const rowsOf = program.rowsOf;
 
 const run_zig = @import("run.zig");
@@ -117,34 +119,52 @@ pub const Terminal = term.Terminal;
 pub const Size = term.Size;
 pub const Style = term.Style;
 pub const Color = term.Color;
+/// Experimental: see docs/stability.md.
 pub const ansi = term.ansi;
+/// Experimental: see docs/stability.md.
 pub const capability = term.capability;
 pub const input = term.input;
 pub const layout = term.layout;
 pub const width = term.width;
+/// Experimental: see docs/stability.md.
 pub const zone = term.zone;
 
 pub const keymap = @import("keymap.zig");
+/// Experimental: see docs/stability.md.
 pub const focus = @import("focus.zig");
+/// Experimental: see docs/stability.md.
 pub const Drag = @import("Drag.zig");
+/// Experimental: see docs/stability.md.
 pub const Hover = @import("Hover.zig");
+/// Experimental: see docs/stability.md.
 pub const Selection = @import("Selection.zig");
+/// Experimental: see docs/stability.md.
 pub const motion = @import("motion.zig");
+/// Experimental: see docs/stability.md.
 pub const plain = @import("plain.zig");
 pub const Theme = @import("Theme.zig");
 pub const Messages = @import("Messages.zig");
 pub const messages = @import("translations.zig");
+/// Experimental: see docs/stability.md.
 pub const Cursor = program.Cursor;
 pub const Keymap = keymap.Keymap;
 pub const testing = @import("testing.zig");
+/// Experimental: see docs/stability.md.
 pub const sources = @import("sources.zig");
+/// Experimental: see docs/stability.md.
 pub const state = @import("state.zig");
+/// Experimental: see docs/stability.md.
 pub const History = @import("History.zig").History;
+/// Experimental: see docs/stability.md.
 pub const clipboard = @import("clipboard.zig");
+/// Experimental: see docs/stability.md.
 pub const ReadClipboard = program.ReadClipboard;
+/// Experimental: see docs/stability.md.
 pub const WriteClipboard = program.WriteClipboard;
+/// Experimental: see docs/stability.md.
 pub const FrameStats = program.FrameStats;
 const forward = @import("forward.zig");
+/// Experimental: see docs/stability.md.
 pub const Forward = forward.Forward;
 pub const Stack = @import("Stack.zig").Stack;
 

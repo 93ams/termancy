@@ -54,38 +54,57 @@ the stable declarations:
 in [machine-output.md](machine-output.md), its exit statuses, and the completion protocol
 (`__complete2`). A change to any of them is a breaking change.
 
-## What is not covered
+## Experimental
 
-- **The rest of `term`, `tui`, and `sys`** carries the same version number, but its promise does not
-  cover it yet, not even after 1.0: it still changes shape as the components, the protocols, and the
-  operating-system support grow. That is all of SSH, HTTP, gRPC, TLS, MCP, and security keys. A minor
-  release may break it, and lists how in the CHANGELOG under **Breaking**; a patch release does not.
-  A type that a stable declaration takes or returns is stable with it. New there, and so the likeliest to
-  change: `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.process.Tree`, `Reach`, and `waitFor`,
-  `sys.process.Options.reach`, `sys.packages`, `sys.sbom`, `sys.Proxy`, `sys.Cache`, `sys.listen`,
-  `sys.service.Schedule` (`Service.schedule`, `Manager.runs`), `sys.RotatingFile`, `sys.otlp`
-  (`Signal`, `Metrics`, and `LogSink` among it), `sys.http`, `sys.http2`,
-  `sys.grpc`, `sys.protobuf`, `sys.package_owner`,
-  `sys.files.replace`, `hold`, `Replacing`, and `TempDir`, `sys.plain` and `term.plain`,
-  `term.width.tab_width`, `tui.plain.Lines.say`,
-  `sys.secure.scrubbed`, `sys.tls`, `audit` in `sys.ssh.Server.Config` and `sys.web.Server.Config`, `sys.update_notice.Options.wait`,
-  `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
-  `term.Regex.max_nesting`, `term.highlight.Grammar.Tokenizer`,
-  `sys.ssh.config`, `sys.ssh.SftpClient` (`ReadAhead` and `File.stat` among it), `sys.login`,
-  in `sys.ssh.Client` `connectThrough`, `connectCommand`, `connectProxyCommand`, `SecurityKeySigner`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
-  `Interactive`, `max_channels`, `one_task`, and the fields of `Config` for keys and certificates,
-  `sys.ssh.keys.PrivateKey`, `SecurityKey`, `UserCheck`, `PublicKey.verifyWith`, `isSecurityKey`, and
-  `application`, and `Authorized.userCheck`, `sys.ssh.known_hosts.globalPath`, in `sys.ssh.Server`
-  `Interactive`, `Conversation`, `Config.user_check`, and `Audit`'s `stepped`, `sys.ssh.Agent.signAs`, `sys.ssh.certificate`, `sys.ssh.forwarding`,
-  `sys.ssh.socks`, `sys.ssh.known_hosts.checkCertificate` and `Verifier.checkCertificate` and
-  `more_paths` and `hash`, `sys.ssh.keys.MldsaEd25519`, `sys.files.readPrivate`, and every
-  `kex_algorithms` and `post_quantum_host_key` in `sys.ssh` (OpenSSH's own ML-DSA keys follow a
-  draft),
-  `sys.listenEverywhere`, `sys.windows_hello.Api`, `load`, and `FakeDll` (for tests),
-  `sys.ctap.register`, `GetAssertion.user_presence`, `verification`, `FakeKey` (for tests), `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
-  `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
-  a `sys.watch` path that names a directory's contents (`"src/."`), `sys.watch.Tree`, and
-  `sys.walk.Options.exclude`.
+What is listed here is public, documented, and tested, but not promised, not even after 1.0: a
+minor release may break it, and lists how in the CHANGELOG under **Breaking**; a patch release
+does not. Its doc comment says `Experimental`. A name stands for all that is under it, and a type
+that a covered declaration takes or returns is covered with it.
+
+**To be covered at 1.0**, unless using it in the 0.x releases shows that it should be different:
+
+- `cli.When`, `cfg.When`, `field.When`, `field.parseDuration`: times as people write them
+- `cli.Columns`, `cli.Command.columns`, `cli.Context.selection`, `cli.Context.rows`: choosing and streaming the columns of a table
+- `cli.parallel`, `cli.Context.parallel`: several tasks at once, with their progress
+- `cli.problem`, `cli.Problem`, `cli.Context.report`: errors that explain themselves
+- `cli.debug`, `cli.crash`, `cli.Context.version`: what a bug report needs
+- `cli.install`, `cli.complete.installScript`, `cli.docs.ManNames`, `cli.docs.writeManTreeListed`: a program that installs itself
+- `cli.Flag.from_file`, `cli.Flag.file_of`, `cli.Command.reads_stdin`, `cli.App.Environment.stdin`: secrets and data from files and standard input
+- `cli.Command.Watch`, `cli.Command.watch`: `--watch`
+- `cli.Context.resuming`, `cli.Command.resumable`, `cli.repl.EditingMode`, `cli.repl.Options.editing_mode`: resumed flows, and vi keys
+- `cli.testing.Terminal`, `term.TestTerminal`, `tui.testing.Terminal`: tests in a real terminal
+- `cfg.merge`, `cfg.query`, `cfg.csv`, `cfg.plist`, `cfg.watch`, `cfg.Watch`, `cfg.http`: merging, questions, more formats, and reloading
+- `cfg.keychain`, `cfg.secret_command`, `cfg.Config.useSecretCommands`, `cfg.Config.SecretCommandOptions`: secrets from elsewhere
+- `cfg.Config.useMigrations`, `cfg.migrate.document`, `cfg.migrate.Document`, `cfg.migrate.plan`, `cfg.migrate.File`, `cfg.migrate.PlanOptions`, `cfg.migrate.renamedKeys`, `cfg.migrate.Reading`, `cfg.edit.rename`: files of earlier versions
+- `cfg.Config.Origin.profile`, `cfg.hcl.writeLiteral`, `cfg.hcl.isName`, `cfg.Config.unknownEnv`, `cfg.Config.UnknownEnvOptions`, `cfg.Config.decodeInto`, `cfg.Config.setInFile`, `cfg.Config.unsetInFile`, `cfg.Config.FileEditOptions`, `cfg.Config.FileEditError`, `cfg.Config.pairs`, `cfg.Config.writeExplained`, `cfg.Config.checkProfiles`, `cfg.Config.profileChainOf`, `cfg.Config.inherits_key`, `cfg.Diagnostic.about`: additions to `Config`
+- `cfg.schema.ValidateOptions.matches`, `cfg.schema.ValidateOptions.unchecked`, `cfg.schema.reference`, `cfg.schema.writeReference`, `cfg.schema.isReference`, `cfg.schema.reference_key`, `cfg.schema.env_key`, `cfg.schema.writeStarter`, `cfg.schema.StarterOptions`, `cfg.schema.Rules`, `cfg.schema.lint`, `cfg.schema.LintOptions`, `cfg.schema.isSecretName`, `cfg.schema.envExample`, `cfg.schema.writeEnvExample`, `cfg.schema.EnvExampleOptions`: more to do with a schema
+- `term.ansi`, `term.capability`, `term.zone`, `term.golden`, `term.diff`, `term.i18n`, `tui.ansi`, `tui.capability`, `tui.zone`, `tui.focus`, `tui.Drag`, `tui.Hover`, `tui.Selection`, `tui.motion`, `tui.plain`, `tui.state`, `tui.History`, `tui.Forward`, `tui.Cursor`, `tui.Notification`, `tui.rowsOf`, `tui.sources`, `tui.clipboard`, `tui.ReadClipboard`, `tui.WriteClipboard`, `tui.FrameStats`, `tui.testing.Screen`, `tui.testing.monkey`, `tui.testing.MonkeyOptions`, `tui.testing.MonkeyEvent`, `tui.testing.DriverOptions`, `tui.testing.writeTrimmed`: what components are made of. Covered: `term.ansi.strip`, `term.ansi.Color`
+- `term.layout.narrower`, `term.layout.beside`, `term.layout.Flow`, `term.layout.overlayCenter`, `term.layout.Scrollbar`, `term.Style.paintWrapped`, `term.Style.paintCut`, `term.Style.within`, `term.width.tab_width`, `term.width.partialEnd`, `term.width.wrapStyledMarked`, `term.markdown.Options.mark_wraps`, `term.width.Row`, `term.highlight.Grammar`, `term.markdown.Stream`, `tui.Theme.named`, `tui.Theme.Pair.named`, `tui.Options.write_clipboard`: additions to layout, text, and themes
+- `sys.files`, `sys.process`, `sys.plain`, `sys.watch`, `sys.walk`, `sys.gitignore`, `sys.retry`, `sys.event`, `sys.Cache`, `sys.RotatingFile`, `sys.crash`, `sys.trace`, `sys.profiler`: files, processes, and what happened. Covered: `sys.files.join`, `sys.files.Store`, `sys.process.capture`
+
+**For longer:**
+
+- `cli.mcp`, `cli.Command.Mcp`, `cli.Command.mcp`, `cli.Context.progress`, `sys.mcp`: the protocol for AI models, whose revisions may be added and dropped
+- `cli.compat`, `cli.transcript`, `cli.testing.checkTranscript`, `cli.testing.TranscriptOptions`: what counts as a break may be refined
+- `cli.auth`, `sys.login`, `sys.webauthn`, `sys.ctap`, `sys.windows_hello`: logins and security keys
+- `cfg.lsp`: the language server
+- `sys.ssh`, `sys.tls`, `sys.web`, `sys.http`, `sys.http2`, `sys.grpc`, `sys.protobuf`, `sys.remote`, `sys.Proxy`, `sys.listen`, `sys.listenEverywhere`: networks. Not audited by others yet (see [SECURITY.md](../SECURITY.md)); OpenSSH's own ML-DSA keys follow a draft
+- `sys.otlp`, `sys.telemetry`: telemetry, which follows OpenTelemetry
+- `sys.daemon`, `sys.service`, `sys.proctitle`, `sys.dynlib`, `sys.mnemonic`: the operating systems' own ways
+- `sys.delta`, `sys.manifests`, `sys.packages`, `sys.package_owner`, `sys.sbom`, `sys.download`, `sys.update_notice`, `sys.secure.scrubbed`: releases
+- `term.bidi`, `term.Parser`, `term.Pen`, `term.vt`, `term.explain`, `term.Pty`, `term.graphics`, `term.Buffer`, `term.plain`, `term.wrap_mark`, `term.Renderer`, `term.Canvas`, `term.Layer`, `term.Table`, `term.List`, `term.Tree`, `term.TrueType`, `term.image`, `term.raster`, `term.fonts`, `term.Regex`: a terminal, and pictures of one
+- What `termancy cli generate` writes into `src/api/`, `src/api/api.zon` included, which is written
+  again after an upgrade, and what it looks for in `src/client.zig` (`client_id`,
+  `configureLogin`). `--list -o json` has a `version` of its own.
+- `termancy tui dev`, its flags, and its pane, and the `.resumable` flows of `cli` with the file
+  they write.
+
+`test/api.zig` checks this page: every name in this section exists and is marked, nothing else is
+marked, and what is public and not listed here is as `test/api/covered.txt` has it. A change to a
+line of that file breaks somebody's program. `TERMANCY_UPDATE_GOLDEN=1 zig build api` writes it.
+
+## Internal
+
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`, `outline`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,
@@ -102,72 +121,29 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `writeName`, `writeFieldName`, `isPlainKey`, `spans` and `Span`, `toml.isDateTime`,
   `toml.inlineTables`, `json.rootString`, `http.fromMime`, and `dotenv.nestedPath`, `locate.namesMatch`,
   `path.isBare`, and `path.writeSegment`.
-- `Config.useMigrations`, `edit.rename`, and of `migrate` the steps on text and files:
-  `document`, `plan`, `File`, `PlanOptions`, `renamedKeys`, `Reading`, the `change` step, and
-  the fields of `Options` but `version_key`: new. `edit.same`, `edit.asStored`, and
-  `edit.pruneEmptied`, `Config.replaceFile`, and `Config.underSecret` are helpers.
-- `Context.parallel` and `cli.parallel`, `cli.debug`, `cli.crash`, `Context.version`, and
-  `repl.Options.editing_mode` and `repl.EditingMode`: new, they stay outside until they have
-  been used for a release.
+- `edit.same`, `edit.asStored`, and `edit.pruneEmptied`, `Config.replaceFile`, and
+  `Config.underSecret`: helpers.
 - `cli.LineEditor`, the line editing `repl` does at a terminal; `field.writeArg`,
   `field.isString`, and `field.shell` (`cli.internal.shell` is the same), helpers `cli`
   and `cfg` share.
-- `cli.auth`, `cli.install`, `complete.installScript`, `docs.writeManTreeListed` and `docs.ManNames`;
-  `cli.problem`, `cli.Problem`, and `Context.report`; `field.When`, `field.parseDuration`,
-  `cli.When`, and `cfg.When`: new, they stay outside
-  until they have been used for a release.
-- `.columns` (`cli.Columns`, `Command.columns`, `Context.selection`): new, it stays outside until
-  it has been used for a release.
-- `Context.rows` (`cli.internal.output.RowWriter`): new, it stays outside until it has been used
-  for a release.
-- `.resumable`, `Context.resuming`, and `Flow.runResumable`, with the file it writes: new, they
-  stay outside until they have been used for a release.
-- `.watch` and `Command.Watch`: new, they stay outside until they have been used for a release.
-- `.from_file` and `.reads_stdin` (`Flag.from_file`, `Flag.file_of`, `Command.reads_stdin`,
-  `App.Environment.stdin`): new, they stay outside until they have been used for a release.
-- `cli.mcp`, `.mcp`, `Command.Mcp`, `Context.progress`, and `sys.mcp`: new, they stay outside
-  until they have been used for a release. The protocol's own revisions may be added and dropped
-  in any release.
-- `term.TestTerminal` (`cli.testing.Terminal`, `tui.testing.Terminal`): new, it stays outside until
-  it has been used for a release.
-- `cli.compat`, `cli.transcript`, and `cli.testing.checkTranscript` (`TranscriptOptions`): new,
-  they stay outside until they have been used for a release. What counts as breaking may be
-  refined in any release.
-- What `termancy cli generate` writes into `src/api/`, `src/api/api.zon` included: new, it may be
-  different after an upgrade, when it is written again; so may what it looks for in
-  `src/client.zig` (`client_id`, `configureLogin`). `--list -o json` has a `version` of its own.
-  `sys.http.expand`, which it uses: new.
-- `cfg.schema.ValidateOptions.matches` and `unchecked`,
-  `cfg.schema.reference`, `writeReference`, `isReference`, `reference_key`, `writeStarter`, and
-  `StarterOptions`, `Rules`, `lint`, `LintOptions`, `isSecretName`, and `env_key`, `cfg.lsp`, and
-  `Diagnostic.about`: new.
-- `cfg.http`, `cfg.watch` (`cfg.Watch`), `cfg.keychain`, `cfg.secret_command`,
-  `Config.useSecretCommands` and `SecretCommandOptions`, `cfg.merge`, `cfg.query`,
-  `cfg.csv`, `cfg.plist`, `Format`'s `csv`, `tsv`, and `plist`, `Config.unknownEnv`,
-  `Config.decodeInto`, `cfg.csv.spans` and `Record`, `cfg.plist.spans`, `writeElement`,
-  `writeIndented`, `Layout`, and `isDate`, `cfg.hcl.writeLiteral` and `isName`,
-  `cfg.kdl.writeString`,
-  `Config.setInFile`, `Config.unsetInFile`, and their `FileEditOptions` and
-  `FileEditError`, `Config.pairs`, `Config.writeExplained`, `Config.checkProfiles`,
-  `Config.profileChainOf`, `Config.inherits_key`, `Origin.profile`, and `schema.envExample` and
-  `schema.writeEnvExample`: new, they stay outside until they have been used for a release.
-- `term.layout.narrower`, `term.layout.beside`, `term.layout.Flow`, `Style.paintWrapped`,
-  `Style.paintCut`, and `Style.within`: new, they stay outside until they have been used for
-  a release. So are `term.layout.overlayCenter` and `Scrollbar`, `tui.Theme.named` and
-  `Pair.named`, and `tui.Options.write_clipboard`.
-- `term.image.readWebp`: new.
-- `term.markdown.Stream`, `term.markdown.Options.mark_wraps`, `term.wrap_mark`,
-  `term.Buffer.wraps`, `term.width.Row.writeMarked`, `term.width.wrapStyledMarked`, and
-  `term.width.partialEnd`: new, they stay outside until they have been used for a release.
-- `termancy tui dev`, its flags, and its pane: new, they stay outside until they have been used
-  for a release.
 - Anything else whose doc comment says it is internal.
 - Error sets may gain members in a minor release. Switch on them with an `else` arm.
-- The Zig version: each release names the one it builds with (now 0.17.0), and a new Zig
-  can need a new termancy. See [upgrading-zig.md](upgrading-zig.md).
 - Output meant for people (help text, error messages, `-o text`).
 - Components copied by `termancy tui add`, which are the project's own source once copied
   ([0BSD](../LICENSE-COMPONENTS)).
+
+## Before 1.0
+
+The 0.x releases are for finding out. A minor release (0.2.0) may change what is covered, and says
+how to follow under **Breaking**; a patch release (0.1.1) does not. After 1.0, that takes a new
+major version.
+
+## Zig versions
+
+A release builds with one version of Zig, the newest released when it is made. When Zig releases,
+termancy follows with a minor release; fixes for the one before go into a patch release of it
+only if they are for security. A scheduled job builds with Zig's development version, to know early
+what will change. See [upgrading-zig.md](upgrading-zig.md).
 
 ## Deprecation
 

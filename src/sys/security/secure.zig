@@ -195,6 +195,7 @@ pub fn wipe(bytes: []u8) void {
 /// `function(args)`, and then what it and the functions it called left on the stack is
 /// overwritten: a computation with a key leaves parts of it there, copies the compiler made
 /// included, which no `defer` in it reaches. What is returned is the caller's to wipe.
+/// Experimental: see docs/stability.md.
 pub inline fn scrubbed(function: anytype, args: anytype) @TypeOf(@call(.auto, function, args)) {
     defer scrubStack();
     return @call(.never_inline, function, args);

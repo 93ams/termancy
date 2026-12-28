@@ -22,6 +22,7 @@ const Style = @import("Style.zig");
 const Color = @import("ansi.zig").Color;
 
 /// TextMate grammars, loaded from their JSON: `Grammar.load`.
+/// Experimental: see docs/stability.md.
 pub const Grammar = @import("Grammar.zig");
 
 /// What a piece of source is.

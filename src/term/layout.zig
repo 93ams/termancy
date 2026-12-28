@@ -39,12 +39,14 @@ pub fn size(block: []const u8) Size {
 
 /// The narrower of two widths, null being no limit: a width asked for, bounded by the
 /// terminal's once it is known.
+/// Experimental: see docs/stability.md.
 pub fn narrower(a: ?usize, b: ?usize) ?usize {
     return @min(a orelse return b, b orelse return a);
 }
 
 /// Columns for a label or prompt `want` wide in a row of `total` whose rest needs room: all
 /// it wants, but leaving the rest four columns, or half of a row too narrow for that.
+/// Experimental: see docs/stability.md.
 pub fn beside(want: usize, total: usize) usize {
     return @min(want, @max(total -| 4, total / 2));
 }
@@ -58,6 +60,7 @@ pub fn beside(want: usize, total: usize) usize {
 ///     try style.paintCut(w, item, terminal_width);
 /// }
 /// ```
+/// Experimental: see docs/stability.md.
 pub const Flow = struct {
     /// Null: all on one row.
     columns: ?usize,
@@ -590,6 +593,7 @@ pub fn overlay(
 
 /// `overlay` with `block` in the middle of a screen of `room`: a question over what it is
 /// about, say. A block larger than the room starts at its top left.
+/// Experimental: see docs/stability.md.
 pub fn overlayCenter(
     w: *Writer,
     base: []const u8,
@@ -613,6 +617,7 @@ pub fn overlayCenter(
 /// ```
 ///
 /// Every glyph is one column, and the thumb differs from the track by more than its color.
+/// Experimental: see docs/stability.md.
 pub const Scrollbar = struct {
     total: usize,
     /// The rows on screen, which is how high the bar is.

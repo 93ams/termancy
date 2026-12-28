@@ -1,0 +1,2779 @@
+cfg.Array: array_list.Aligned(value.Value,null)
+cfg.ByteSize.bytes: u64
+cfg.ByteSize.format: fn (scalar.ByteSize, *Io.Writer) !void
+cfg.ByteSize.parse: fn ([]const u8) !scalar.ByteSize
+cfg.ByteSize: struct
+cfg.Change.Kind.added
+cfg.Change.Kind.changed
+cfg.Change.Kind.removed
+cfg.Change.Kind: enum
+cfg.Change.key: []const u8
+cfg.Change.kind: fn (diff.Change) diff.Change.Kind
+cfg.Change.new: ?value.Value
+cfg.Change.old: ?value.Value
+cfg.Change: struct
+cfg.Config.AppFile.found: bool
+cfg.Config.AppFile.path: []const u8
+cfg.Config.AppFile: struct
+cfg.Config.AppFileError: error set
+cfg.Config.AppFileOptions.env: ?[]const u8 (has a default)
+cfg.Config.AppFileOptions.format: ?format.Format (has a default)
+cfg.Config.AppFileOptions.name: []const u8 (has a default)
+cfg.Config.AppFileOptions.path: ?[]const u8 (has a default)
+cfg.Config.AppFileOptions: struct
+cfg.Config.Ask.ask: *const fn (*anyopaque, []const u8) ?[]const u8
+cfg.Config.Ask.context: *anyopaque
+cfg.Config.Ask: struct
+cfg.Config.BindOptions.Naming.preserve
+cfg.Config.BindOptions.Naming.snake_case
+cfg.Config.BindOptions.Naming: enum
+cfg.Config.BindOptions.naming: Config.BindOptions.Naming (has a default)
+cfg.Config.BindOptions.prefix: []const u8 (has a default)
+cfg.Config.BindOptions.snake_case: bool (has a default)
+cfg.Config.BindOptions: struct
+cfg.Config.FindOptions.dirs: []const []const u8 (has a default)
+cfg.Config.FindOptions.formats: []const format.Format (has a default)
+cfg.Config.FindOptions.name: []const u8
+cfg.Config.FindOptions.start: ?[]const u8 (has a default)
+cfg.Config.FindOptions.upward: bool (has a default)
+cfg.Config.FindOptions: struct
+cfg.Config.Layer.default
+cfg.Config.Layer.env
+cfg.Config.Layer.file
+cfg.Config.Layer.flag
+cfg.Config.Layer.override
+cfg.Config.Layer.profile
+cfg.Config.Layer: enum
+cfg.Config.LoadError: error set
+cfg.Config.Merge.append
+cfg.Config.Merge.replace
+cfg.Config.Merge: enum
+cfg.Config.Origin.format: fn (Config.Origin, *Io.Writer) !void
+cfg.Config.Origin.layer: Config.Layer
+cfg.Config.Origin.source: []const u8 (has a default)
+cfg.Config.Origin: struct
+cfg.Config.ReferenceProblem.key: []const u8
+cfg.Config.ReferenceProblem.message: []const u8
+cfg.Config.ReferenceProblem: struct
+cfg.Config.ReplaceError: error set
+cfg.Config.SecretProvider.context: ?*anyopaque (has a default)
+cfg.Config.SecretProvider.fetch: *const fn (?*anyopaque, Io, mem.Allocator, []const u8) anyerror!?[]const u8
+cfg.Config.SecretProvider: struct
+cfg.Config.SetError: error set
+cfg.Config.Source.changed: ?*const fn (?*anyopaque, Io) bool (has a default)
+cfg.Config.Source.context: ?*anyopaque (has a default)
+cfg.Config.Source.load: *const fn (?*anyopaque, Io, mem.Allocator, ?*Diagnostic) anyerror!value.Value
+cfg.Config.Source.name: []const u8
+cfg.Config.Source: struct
+cfg.Config.View.config: *Config
+cfg.Config.View.decode: fn (Config.View, type, decode.Options, ?*Diagnostic) what its arguments say
+cfg.Config.View.get: fn (Config.View, []const u8) !?value.Value
+cfg.Config.View.getAs: fn (Config.View, type, []const u8, ?*Diagnostic) what its arguments say
+cfg.Config.View.getBool: fn (Config.View, []const u8) !?bool
+cfg.Config.View.getInt: fn (Config.View, type, []const u8) what its arguments say
+cfg.Config.View.getString: fn (Config.View, []const u8) !?[]const u8
+cfg.Config.View.key: fn (Config.View, []const u8) ![]const u8
+cfg.Config.View.prefix: []const u8
+cfg.Config.View.view: fn (Config.View, []const u8) !Config.View
+cfg.Config.View: struct
+cfg.Config.WriteOptions.layer: ?Config.Layer (has a default)
+cfg.Config.WriteOptions.redact: bool (has a default)
+cfg.Config.WriteOptions: struct
+cfg.Config.addResolver: fn (*Config, []const u8, Config.SecretProvider) !void
+cfg.Config.addSecretProvider: fn (*Config, []const u8, Config.SecretProvider) !void
+cfg.Config.askWith: fn (*Config, anytype) void
+cfg.Config.bindEnv: fn (*Config, []const u8, []const u8) !void
+cfg.Config.bindEnvs: fn (*Config, type) !void
+cfg.Config.bindFlags: fn (*Config, anytype, Config.BindOptions) !void
+cfg.Config.changed: fn (*Config, Io) bool
+cfg.Config.checkReferences: fn (*Config, ?*Diagnostic) !void
+cfg.Config.decode: fn (*Config, type, decode.Options, ?*Diagnostic) what its arguments say
+cfg.Config.deinit: fn (*Config) void
+cfg.Config.explain: fn (*Config, []const u8) !?Config.Origin
+cfg.Config.findFile: fn (*Config, Io, Config.FindOptions) !?[]const u8
+cfg.Config.flagText: fn (*Config, []const u8) !?[]const u8
+cfg.Config.get: fn (*Config, []const u8) !?value.Value
+cfg.Config.getAs: fn (*Config, type, []const u8, ?*Diagnostic) what its arguments say
+cfg.Config.getBool: fn (*Config, []const u8) !?bool
+cfg.Config.getByteSize: fn (*Config, []const u8) !?scalar.ByteSize
+cfg.Config.getDuration: fn (*Config, []const u8) !?scalar.Duration
+cfg.Config.getFloat: fn (*Config, []const u8) !?f64
+cfg.Config.getInt: fn (*Config, type, []const u8) what its arguments say
+cfg.Config.getString: fn (*Config, []const u8) !?[]const u8
+cfg.Config.getStringList: fn (*Config, []const u8) !?[]const []const u8
+cfg.Config.init: fn (mem.Allocator) Config
+cfg.Config.initFor: fn (type, mem.Allocator) !Config
+cfg.Config.isSecret: fn (*const Config, []const u8) bool
+cfg.Config.isSet: fn (*Config, []const u8) !bool
+cfg.Config.keys: fn (*Config) ![]const []const u8
+cfg.Config.layerTree: fn (*Config, Config.Layer) !value.Value
+cfg.Config.loadAppFile: fn (*Config, Io, []const u8, Config.AppFileOptions, ?*Diagnostic) !Config.AppFile
+cfg.Config.loadDir: fn (*Config, Io, Io.Dir, []const u8, ?*Diagnostic) !usize
+cfg.Config.loadFile: fn (*Config, Io, Io.Dir, []const u8, ?format.Format, ?*Diagnostic) !void
+cfg.Config.loadFrom: fn (*Config, Io, Config.Source, ?*Diagnostic) !void
+cfg.Config.loadReader: fn (*Config, []const u8, *Io.Reader, format.Format, ?*Diagnostic) !void
+cfg.Config.loadText: fn (*Config, []const u8, []const u8, format.Format, ?*Diagnostic) !void
+cfg.Config.loadVariants: fn (*Config, Io, Io.Dir, []const u8, []const []const u8, ?format.Format, ?*Diagnostic) !usize
+cfg.Config.locateDiagnostic: fn (*Config, *Diagnostic) void
+cfg.Config.markSecret: fn (*Config, []const u8) !void
+cfg.Config.max_expanded_len: comptime_int = 16777216
+cfg.Config.max_file_size: comptime_int = 16777216
+cfg.Config.nameFlags: fn (*Config, anytype, Config.BindOptions) !void
+cfg.Config.profileNames: fn (*Config) []const []const u8
+cfg.Config.racy_window_ns: i96 = 2000000000
+cfg.Config.redacted: *const [10:0]u8
+cfg.Config.register: fn (*Config, type) !void
+cfg.Config.registerKeys: fn (*Config, []const []const u8) !void
+cfg.Config.reload: fn (*Config, Io, mem.Allocator, ?*Diagnostic) ![]const diff.Change
+cfg.Config.resolve: fn (*Config) !value.Value
+cfg.Config.set: fn (*Config, []const u8, anytype) !void
+cfg.Config.setDefault: fn (*Config, []const u8, anytype) !void
+cfg.Config.setDefaults: fn (*Config, type, anytype) !void
+cfg.Config.setFlag: fn (*Config, []const u8, []const u8) !void
+cfg.Config.setMerge: fn (*Config, []const u8, settings.Merge) !void
+cfg.Config.snapshot: fn (*Config, Config.WriteOptions) !value.Value
+cfg.Config.sourceText: fn (*const Config, []const u8) ?[]const u8
+cfg.Config.unset: fn (*Config, []const u8) bool
+cfg.Config.useCaseInsensitiveKeys: fn (*Config) void
+cfg.Config.useEnv: fn (*Config, *const process.Environ.Map) void
+cfg.Config.useEnvPrefix: fn (*Config, []const u8) !void
+cfg.Config.useIncludes: fn (*Config, []const u8) !void
+cfg.Config.useIni: fn (*Config, ini.ParseOptions) void
+cfg.Config.usePassphrase: fn (*Config, []const u8) void
+cfg.Config.useProfile: fn (*Config, ?[]const u8) !void
+cfg.Config.useReferences: fn (*Config) void
+cfg.Config.variantPath: fn (mem.Allocator, []const u8, []const u8) ![]const u8
+cfg.Config.view: fn (*Config, []const u8) Config.View
+cfg.Config.write: fn (*Config, *Io.Writer, format.Format, Config.WriteOptions) !void
+cfg.Config: struct
+cfg.DateTime.Date.day: u8
+cfg.DateTime.Date.month: u8
+cfg.DateTime.Date.year: u16
+cfg.DateTime.Date: struct
+cfg.DateTime.Time.hour: u8
+cfg.DateTime.Time.minute: u8
+cfg.DateTime.Time.nanosecond: u32 (has a default)
+cfg.DateTime.Time.second: u8
+cfg.DateTime.Time: struct
+cfg.DateTime.date: ?scalar.DateTime.Date (has a default)
+cfg.DateTime.format: fn (scalar.DateTime, *Io.Writer) !void
+cfg.DateTime.offset: ?i16 (has a default)
+cfg.DateTime.parse: fn ([]const u8) !scalar.DateTime
+cfg.DateTime.time: ?scalar.DateTime.Time (has a default)
+cfg.DateTime.unixSeconds: fn (scalar.DateTime) ?i64
+cfg.DateTime: struct
+cfg.DecodeError: error set
+cfg.DecodeOptions.errors: ?*array_list.Aligned(Diagnostic,null) (has a default)
+cfg.DecodeOptions.strict: bool (has a default)
+cfg.DecodeOptions.unknown: decode.Unknown (has a default)
+cfg.DecodeOptions.unknownKeys: fn (decode.Options) decode.Unknown
+cfg.DecodeOptions.warn_unknown: bool (has a default)
+cfg.DecodeOptions.warnings: ?*array_list.Aligned(Diagnostic,null) (has a default)
+cfg.DecodeOptions: struct
+cfg.Diagnostic.column: u32 (has a default)
+cfg.Diagnostic.file: []const u8 (has a default)
+cfg.Diagnostic.format: fn (Diagnostic, *Io.Writer) !void
+cfg.Diagnostic.key: []const u8 (has a default)
+cfg.Diagnostic.line: u32 (has a default)
+cfg.Diagnostic.message: []const u8 (has a default)
+cfg.Diagnostic.report: fn (?*Diagnostic, []const u8, usize, []const u8) void
+cfg.Diagnostic.writeSnippet: fn (Diagnostic, *Io.Writer, []const u8) !void
+cfg.Diagnostic: struct
+cfg.Duration.format: fn (scalar.Duration, *Io.Writer) !void
+cfg.Duration.fromIo: fn (Io.Duration) scalar.Duration
+cfg.Duration.ns: u64
+cfg.Duration.parse: fn ([]const u8) !scalar.Duration
+cfg.Duration.toIo: fn (scalar.Duration) Io.Duration
+cfg.Duration.zero: scalar.Duration
+cfg.Duration: struct
+cfg.Format.csv
+cfg.Format.dotenv
+cfg.Format.extensions: fn (format.Format) []const []const u8
+cfg.Format.fromName: fn ([]const u8) ?format.Format
+cfg.Format.fromPath: fn ([]const u8) ?format.Format
+cfg.Format.hcl
+cfg.Format.ini
+cfg.Format.json
+cfg.Format.jsonc
+cfg.Format.kdl
+cfg.Format.parse: fn (format.Format, mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.Format.plist
+cfg.Format.toml
+cfg.Format.tsv
+cfg.Format.write: fn (format.Format, *Io.Writer, value.Value) !void
+cfg.Format.yaml
+cfg.Format.zon
+cfg.Format: enum
+cfg.Keys: fn (type) type
+cfg.Merge = cfg.Config.Merge
+cfg.Place: fn (type) type
+cfg.Table: array_hash_map.Custom([]const u8,value.Value,array_hash_map.StringContext,true)
+cfg.Value.PutError: error set
+cfg.Value.Tag.array
+cfg.Value.Tag.bool
+cfg.Value.Tag.datetime
+cfg.Value.Tag.float
+cfg.Value.Tag.int
+cfg.Value.Tag.null
+cfg.Value.Tag.string
+cfg.Value.Tag.table
+cfg.Value.Tag: enum
+cfg.Value.array: array_list.Aligned(value.Value,null)
+cfg.Value.bool: bool
+cfg.Value.clone: fn (value.Value, mem.Allocator) !value.Value
+cfg.Value.datetime: []const u8
+cfg.Value.describe: fn (@typeInfo(value.Value).@"union".tag_type.?) []const u8
+cfg.Value.empty_table: value.Value
+cfg.Value.eql: fn (value.Value, value.Value) bool
+cfg.Value.float: f64
+cfg.Value.format: fn (value.Value, *Io.Writer) !void
+cfg.Value.int: i64
+cfg.Value.isLeaf: fn (value.Value) bool
+cfg.Value.leafPaths: fn (value.Value, mem.Allocator, []const u8, *array_list.Aligned([]const u8,null)) !void
+cfg.Value.lookup: fn (value.Value, []const u8) ?value.Value
+cfg.Value.merge: fn (*value.Value, mem.Allocator, value.Value) !void
+cfg.Value.null: void
+cfg.Value.put: fn (*value.Value, mem.Allocator, []const u8, value.Value) !void
+cfg.Value.remove: fn (*value.Value, []const u8) bool
+cfg.Value.sortKeys: fn (*value.Value) void
+cfg.Value.string: []const u8
+cfg.Value.table: array_hash_map.Custom([]const u8,value.Value,array_hash_map.StringContext,true)
+cfg.Value: union
+cfg.decode: fn (type, mem.Allocator, value.Value, decode.Options, ?*Diagnostic) what its arguments say
+cfg.diff: fn (mem.Allocator, value.Value, value.Value) ![]const diff.Change
+cfg.dotenv.Error: error set
+cfg.dotenv.ParseOptions.environ: ?*const process.Environ.Map (has a default)
+cfg.dotenv.ParseOptions.nest: bool (has a default)
+cfg.dotenv.ParseOptions: struct
+cfg.dotenv.WriteError: error set
+cfg.dotenv.WriteOptions.export: bool (has a default)
+cfg.dotenv.WriteOptions.prefix: []const u8 (has a default)
+cfg.dotenv.WriteOptions: struct
+cfg.dotenv.max_depth: comptime_int = 16
+cfg.dotenv.max_expanded_len: comptime_int = 16777216
+cfg.dotenv.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.dotenv.parseWith: fn (mem.Allocator, []const u8, ?*Diagnostic, dotenv.ParseOptions) !value.Value
+cfg.dotenv.write: fn (*Io.Writer, value.Value, dotenv.WriteOptions) !void
+cfg.dotenv: struct
+cfg.edit.Change = cfg.edit.Edit
+cfg.edit.Edit.set: edit.Edit__struct_13474
+cfg.edit.Edit.unset: []const u8
+cfg.edit.Edit: union
+cfg.edit.apply: fn (mem.Allocator, format.Format, []const u8, edit.Edit) !?[]const u8
+cfg.edit.applyAll: fn (mem.Allocator, format.Format, []const u8, []const edit.Edit) !?[]const u8
+cfg.edit.reformat: fn (mem.Allocator, format.Format, []const u8) !?[]const u8
+cfg.edit.sort: fn (mem.Allocator, format.Format, []const u8) !?[]const u8
+cfg.edit: struct
+cfg.encode: fn (mem.Allocator, anytype) !value.Value
+cfg.encodeAs: fn (type, mem.Allocator, anytype) !value.Value
+cfg.encrypted.Decrypted.format: format.Format
+cfg.encrypted.Decrypted.plaintext: []u8
+cfg.encrypted.Decrypted: struct
+cfg.encrypted.Error: error set
+cfg.encrypted.Header.format: format.Format
+cfg.encrypted.Header.params: encrypted.Params
+cfg.encrypted.Header: struct
+cfg.encrypted.Params.m: u32 (has a default)
+cfg.encrypted.Params.p: u24 (has a default)
+cfg.encrypted.Params.t: u32 (has a default)
+cfg.encrypted.Params: struct
+cfg.encrypted.decrypt: fn (Io, mem.Allocator, []const u8, []const u8) !encrypted.Decrypted
+cfg.encrypted.encrypt: fn (Io, mem.Allocator, []const u8, []const u8, format.Format, encrypted.Params) ![]const u8
+cfg.encrypted.isEncrypted: fn ([]const u8) bool
+cfg.encrypted.magic: *const [18:0]u8
+cfg.encrypted.parseHeader: fn ([]const u8) !encrypted.Header
+cfg.encrypted: struct
+cfg.glob: fn ([]const u8, []const u8) bool
+cfg.hcl.Error: error set
+cfg.hcl.WriteError: error set
+cfg.hcl.max_depth: comptime_int = 128
+cfg.hcl.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.hcl: struct
+cfg.infer: fn ([]const u8) value.Value
+cfg.ini.Error: error set
+cfg.ini.ParseOptions.ignore_case: bool (has a default)
+cfg.ini.ParseOptions.ignore_key_case: bool (has a default)
+cfg.ini.ParseOptions.repeated: ini.Repeated (has a default)
+cfg.ini.ParseOptions: struct
+cfg.ini.Repeated.last
+cfg.ini.Repeated.list
+cfg.ini.Repeated: enum
+cfg.ini.WriteError: error set
+cfg.ini.WriteOptions: struct
+cfg.ini.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.ini.parseWith: fn (mem.Allocator, []const u8, ?*Diagnostic, ini.ParseOptions) !value.Value
+cfg.ini.write: fn (*Io.Writer, value.Value, ini.WriteOptions) !void
+cfg.ini: struct
+cfg.json.Error: error set
+cfg.json.WriteError: error set
+cfg.json.WriteOptions.indent: u8 (has a default)
+cfg.json.WriteOptions: struct
+cfg.json.max_depth: comptime_int = 256
+cfg.json.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.json.parseReader: fn (mem.Allocator, *Io.Reader, ?*Diagnostic) !value.Value
+cfg.json.parseWithComments: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.json.write: fn (*Io.Writer, value.Value, json.WriteOptions) !void
+cfg.json: struct
+cfg.kdl.Error: error set
+cfg.kdl.WriteError: error set
+cfg.kdl.WriteOptions: struct
+cfg.kdl.max_depth: comptime_int = 128
+cfg.kdl.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.kdl.write: fn (*Io.Writer, value.Value, kdl.WriteOptions) !void
+cfg.kdl: struct
+cfg.locate.Position.column: u32
+cfg.locate.Position.exact: bool
+cfg.locate.Position.line: u32
+cfg.locate.Position.offset: usize
+cfg.locate.Position: struct
+cfg.locate.locate: fn (mem.Allocator, format.Format, []const u8, []const u8) !?locate.Position
+cfg.locate: struct
+cfg.migrate.Error: error set
+cfg.migrate.Migration.steps: []const migrate.Step
+cfg.migrate.Migration.to: u32
+cfg.migrate.Migration: struct
+cfg.migrate.Options.diag: ?*Diagnostic (has a default)
+cfg.migrate.Options.partial: bool (has a default)
+cfg.migrate.Options.profiles_key: ?[]const u8 (has a default)
+cfg.migrate.Options.renamed: []const [2][]const u8 (has a default)
+cfg.migrate.Options.version_key: []const u8 (has a default)
+cfg.migrate.Options.warnings: ?*array_list.Aligned(Diagnostic,null) (has a default)
+cfg.migrate.Options: struct
+cfg.migrate.Result.from: u32
+cfg.migrate.Result.to: u32
+cfg.migrate.Result: struct
+cfg.migrate.Step.change: migrate.Step__struct_13510
+cfg.migrate.Step.custom: *const fn (mem.Allocator, *value.Value) anyerror!void
+cfg.migrate.Step.remove: []const u8
+cfg.migrate.Step.rename: migrate.Step__struct_13508
+cfg.migrate.Step.set: migrate.Step__struct_13509
+cfg.migrate.Step: union
+cfg.migrate.run: fn (mem.Allocator, *value.Value, []const migrate.Migration, migrate.Options) !migrate.Result
+cfg.migrate: struct
+cfg.path.Error: error set
+cfg.path.Iterator.Segment.quoted: bool
+cfg.path.Iterator.Segment.text: []const u8
+cfg.path.Iterator.Segment: struct
+cfg.path.Iterator.index: usize (has a default)
+cfg.path.Iterator.next: fn (*path.Iterator) !?path.Iterator.Segment
+cfg.path.Iterator.path: []const u8
+cfg.path.Iterator: struct
+cfg.path.iterate: fn ([]const u8) path.Iterator
+cfg.path.join: fn (mem.Allocator, []const u8, []const u8) ![]const u8
+cfg.path.split: fn (mem.Allocator, []const u8) ![]const []const u8
+cfg.path.suggest: fn ([]const u8, []const []const u8) ?[]const u8
+cfg.path.toEnvName: fn (mem.Allocator, []const u8, []const u8) ![]const u8
+cfg.path.unescape: fn (mem.Allocator, path.Iterator.Segment) ![]const u8
+cfg.path: struct
+cfg.schema.ValidateOptions.coerce: bool (has a default)
+cfg.schema.ValidateOptions: struct
+cfg.schema.build: fn (type, mem.Allocator) !value.Value
+cfg.schema.draft: *const [39:0]u8
+cfg.schema.infer: fn (mem.Allocator, value.Value) !value.Value
+cfg.schema.validate: fn (mem.Allocator, value.Value, value.Value, schema.ValidateOptions, *array_list.Aligned(Diagnostic,null)) !bool
+cfg.schema.write: fn (type, mem.Allocator, *Io.Writer) !void
+cfg.schema: struct
+cfg.settings: fn (type, type, anytype) type
+cfg.sourcesOf: fn (type, settings.sourcesOf__struct_13311) []const [2][]const u8
+cfg.toml.Error: error set
+cfg.toml.WriteError: error set
+cfg.toml.WriteOptions.array_sections: bool (has a default)
+cfg.toml.WriteOptions.inline_tables: []const []const u8 (has a default)
+cfg.toml.WriteOptions: struct
+cfg.toml.max_depth: comptime_int = 256
+cfg.toml.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.toml.write: fn (*Io.Writer, value.Value, toml.WriteOptions) !void
+cfg.toml: struct
+cfg.value.Array: array_list.Aligned(value.Value,null)
+cfg.value.Table: array_hash_map.Custom([]const u8,value.Value,array_hash_map.StringContext,true)
+cfg.value.Value = cfg.Value
+cfg.value.writeFloat: fn (*Io.Writer, f64) !void
+cfg.value: struct
+cfg.yaml.Error: error set
+cfg.yaml.ParseOptions.alias_budget: usize (has a default)
+cfg.yaml.ParseOptions.aliases: bool (has a default)
+cfg.yaml.ParseOptions: struct
+cfg.yaml.ReadError: error set
+cfg.yaml.WriteError: error set
+cfg.yaml.WriteOptions.indent: u8 (has a default)
+cfg.yaml.WriteOptions: struct
+cfg.yaml.max_depth: comptime_int = 256
+cfg.yaml.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.yaml.parseReader: fn (mem.Allocator, mem.Allocator, *Io.Reader, usize, ?*Diagnostic) !value.Value
+cfg.yaml.parseWith: fn (mem.Allocator, []const u8, ?*Diagnostic, yaml.ParseOptions) !value.Value
+cfg.yaml.write: fn (*Io.Writer, value.Value, yaml.WriteOptions) !void
+cfg.yaml: struct
+cfg.zon.Error: error set
+cfg.zon.WriteError: error set
+cfg.zon.WriteOptions.indent: u8 (has a default)
+cfg.zon.WriteOptions: struct
+cfg.zon.max_depth: comptime_int = 256
+cfg.zon.parse: fn (mem.Allocator, []const u8, ?*Diagnostic) !value.Value
+cfg.zon.write: fn (*Io.Writer, value.Value, zon.WriteOptions) !void
+cfg.zon: struct
+cfg: struct
+cli.App.Autocorrect.off
+cli.App.Autocorrect.prompt
+cli.App.Autocorrect.run
+cli.App.Autocorrect: enum
+cli.App.Environment.color: capability.Color (has a default)
+cli.App.Environment.columns: u16 (has a default)
+cli.App.Environment.environ: *const process.Environ.Map
+cli.App.Environment.err: *Io.Writer
+cli.App.Environment.err_color: capability.Color (has a default)
+cli.App.Environment.gpa: mem.Allocator
+cli.App.Environment.in: ?*Io.Reader (has a default)
+cli.App.Environment.in_err: ?*const ?error{AccessDenied,Canceled,ConnectionResetByPeer,InputOutput,IsDir,LockViolation,NotOpenForReading,SocketUnconnected,SystemResources,Unexpected,WouldBlock} (has a default)
+cli.App.Environment.interactive: bool (has a default)
+cli.App.Environment.io: Io
+cli.App.Environment.out: *Io.Writer
+cli.App.Environment.rows: ?u16 (has a default)
+cli.App.Environment.terminal: ?Io.File (has a default)
+cli.App.Environment: struct
+cli.App.aliases: []const [2][]const u8 (has a default)
+cli.App.asker: ?flow.Asker (has a default)
+cli.App.autocorrect: App.Autocorrect (has a default)
+cli.App.cancel_on_interrupt: bool (has a default)
+cli.App.color_flag: bool (has a default)
+cli.App.completion_command: bool (has a default)
+cli.App.data: ?*anyopaque (has a default)
+cli.App.defaults: ?parse.Defaults (has a default)
+cli.App.displayName: fn (App) []const u8
+cli.App.error_status: ?*const fn (anyerror) ?u8 (has a default)
+cli.App.execute: fn (App, App.Environment, []const []const u8) u8
+cli.App.executeLine: fn (App, App.Environment, []const u8) u8
+cli.App.executeLineIn: fn (App, App.Environment, []const []const u8, []const u8) u8
+cli.App.exit_broken_pipe: u8 = 141
+cli.App.exit_cannot_run: u8 = 126
+cli.App.exit_config: u8 = 78
+cli.App.exit_failure: u8 = 1
+cli.App.exit_interrupted: u8 = 130
+cli.App.exit_statuses: []const Command.ExitStatus (has a default)
+cli.App.exit_success: u8 = 0
+cli.App.exit_usage: u8 = 2
+cli.App.feature_enabled: ?*const fn ([]const u8, *const process.Environ.Map) bool (has a default)
+cli.App.help_command: bool (has a default)
+cli.App.help_sections: help.Sections (has a default)
+cli.App.locale: ?[]const u8 (has a default)
+cli.App.markdown_help: ?*const fn (*Io.Writer, []const u8, u16, capability.Color) error{WriteFailed}!void (has a default)
+cli.App.messages: *const Messages (has a default)
+cli.App.middleware: []const *const fn (*Context, Context.Next) anyerror!void (has a default)
+cli.App.name: ?[]const u8 (has a default)
+cli.App.pager: bool (has a default)
+cli.App.plugin_prefix: ?[]const u8 (has a default)
+cli.App.prefix_matching: bool (has a default)
+cli.App.prompter: *const fn (prompt.Request) anyerror![]const u8 (has a default)
+cli.App.quiet_flag: bool (has a default)
+cli.App.response_files: bool (has a default)
+cli.App.root: *const Command
+cli.App.run: fn (App, process.Init) u8
+cli.App.shellIn: fn (App, mem.Allocator, App.Environment, []const *const Command) !u8
+cli.App.theme: *const Theme (has a default)
+cli.App.translationFor: fn (App, *const process.Environ.Map) ?*const i18n.Translation
+cli.App.translations: []const i18n.Translation (has a default)
+cli.App.usage_stats: bool (has a default)
+cli.App.version: ?[]const u8 (has a default)
+cli.App: struct
+cli.ArgOptions: fn (type) type
+cli.Candidate = cli.Command.Candidate
+cli.Command.Args.complete: ?*const fn (*Context, []const u8) anyerror![]const Command.Candidate (has a default)
+cli.Command.Args.interspersed: bool (has a default)
+cli.Command.Args.max: ?usize (has a default)
+cli.Command.Args.min: usize (has a default)
+cli.Command.Args.passthrough: bool (has a default)
+cli.Command.Args.positionals: []const Command.Positional (has a default)
+cli.Command.Args.usage: []const u8 (has a default)
+cli.Command.Args: struct
+cli.Command.Candidate.Kind.directories
+cli.Command.Candidate.Kind.files
+cli.Command.Candidate.Kind.value
+cli.Command.Candidate.Kind: enum
+cli.Command.Candidate.any_file: Command.Candidate
+cli.Command.Candidate.description: []const u8 (has a default)
+cli.Command.Candidate.directories: Command.Candidate
+cli.Command.Candidate.files: fn ([]const u8) Command.Candidate
+cli.Command.Candidate.kind: Command.Candidate.Kind (has a default)
+cli.Command.Candidate.value: []const u8 (has a default)
+cli.Command.Candidate: struct
+cli.Command.Completer: *const fn (*Context, []const u8) anyerror![]const Command.Candidate
+cli.Command.Constraints.exclusive: []const []const []const u8 (has a default)
+cli.Command.Constraints.one_required: []const []const []const u8 (has a default)
+cli.Command.Constraints.together: []const []const []const u8 (has a default)
+cli.Command.Constraints: struct
+cli.Command.ExitStatus.code: u8
+cli.Command.ExitStatus.meaning: []const u8
+cli.Command.ExitStatus: struct
+cli.Command.Handler: *const fn (*Context) anyerror!void
+cli.Command.Positional.choices: []const []const u8 (has a default)
+cli.Command.Positional.help: []const u8 (has a default)
+cli.Command.Positional.name: []const u8
+cli.Command.Positional.prompt: ?[]const u8 (has a default)
+cli.Command.Positional.repeatable: bool (has a default)
+cli.Command.Positional.required: bool
+cli.Command.Positional.value_name: []const u8 (has a default)
+cli.Command.Positional.value_type: Flag.ValueType
+cli.Command.Positional: struct
+cli.Command.about: fn (*const Command) []const u8
+cli.Command.aliases: []const []const u8 (has a default)
+cli.Command.args: Command.Args (has a default)
+cli.Command.cleanup: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.confirm: ?[]const u8 (has a default)
+cli.Command.constraints: Command.Constraints (has a default)
+cli.Command.deprecated: ?[]const u8 (has a default)
+cli.Command.description: []const u8 (has a default)
+cli.Command.dry_run: bool (has a default)
+cli.Command.examples: []const u8 (has a default)
+cli.Command.exit_statuses: []const Command.ExitStatus (has a default)
+cli.Command.feature: ?[]const u8 (has a default)
+cli.Command.findSubcommand: fn (*const Command, []const u8) ?*const Command
+cli.Command.flags: []const Flag (has a default)
+cli.Command.group: []const u8 (has a default)
+cli.Command.hidden: bool (has a default)
+cli.Command.matches: fn (*const Command, []const u8) bool
+cli.Command.name: []const u8
+cli.Command.output: bool (has a default)
+cli.Command.persistent_flags: []const Flag (has a default)
+cli.Command.persistent_post_run: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.persistent_pre_run: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.post_run: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.pre_run: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.repl: bool (has a default)
+cli.Command.run: ?*const fn (*Context) anyerror!void (has a default)
+cli.Command.startsWith: fn (*const Command, []const u8) bool
+cli.Command.subcommands: []const Command (has a default)
+cli.Command.summary: []const u8 (has a default)
+cli.Command.topic: bool (has a default)
+cli.Command: struct
+cli.Complete.call: *const fn (*Context, []const u8) anyerror![]const Command.Candidate
+cli.Complete.from: fn (anytype) sets.Complete
+cli.Complete.settings: fn (type, type) sets.Complete
+cli.Complete: struct
+cli.Context.ConfigFailure: error set
+cli.Context.ConfirmError: error set
+cli.Context.Exit: error set
+cli.Context.Failure: error set
+cli.Context.FlagRecord.key: ?[]const u8 (has a default)
+cli.Context.FlagRecord.name: []const u8
+cli.Context.FlagRecord.value: []const u8
+cli.Context.FlagRecord: struct
+cli.Context.FlagsError: error set
+cli.Context.LockOptions.wait: bool (has a default)
+cli.Context.LockOptions: struct
+cli.Context.LogLevel.debug
+cli.Context.LogLevel.error
+cli.Context.LogLevel.info
+cli.Context.LogLevel.trace
+cli.Context.LogLevel.warn
+cli.Context.LogLevel: enum
+cli.Context.Middleware: *const fn (*Context, Context.Next) anyerror!void
+cli.Context.Next.ctx: *Context
+cli.Context.Next.handlers: *const fn (*Context) anyerror!void
+cli.Context.Next.rest: []const *const fn (*Context, Context.Next) anyerror!void
+cli.Context.Next.run: fn (Context.Next) !void
+cli.Context.Next: struct
+cli.Context.OutputFormat.json
+cli.Context.OutputFormat.jsonl
+cli.Context.OutputFormat.text
+cli.Context.OutputFormat.yaml
+cli.Context.OutputFormat: enum
+cli.Context.ReadError: error set
+cli.Context.SettingsAsker.ask: *const fn (*anyopaque, []const u8) ?[]const u8
+cli.Context.SettingsAsker.context: *anyopaque
+cli.Context.SettingsAsker: struct
+cli.Context.UsageFailure: error set
+cli.Context.app_name: []const u8
+cli.Context.arena: mem.Allocator
+cli.Context.args: []const []const u8
+cli.Context.asker: ?flow.Asker (has a default)
+cli.Context.changedFlags: fn (*Context) ![]const Context.FlagRecord
+cli.Context.color: capability.Color (has a default)
+cli.Context.command: fn (*const Context) *const Command
+cli.Context.configError: fn (*Context, []const u8, anytype) error{ConfigFailed}
+cli.Context.confirm: fn (*Context, []const u8, anytype) !void
+cli.Context.data: fn (*const Context, type) what its arguments say
+cli.Context.dry_run: bool (has a default)
+cli.Context.environ: *const process.Environ.Map
+cli.Context.err: *Io.Writer
+cli.Context.err_color: capability.Color (has a default)
+cli.Context.exit: fn (*Context, u8) error{Exit}
+cli.Context.exit_status: u8 (has a default)
+cli.Context.exit_statuses: []const Command.ExitStatus (has a default)
+cli.Context.fail: fn (*Context, []const u8, anytype) error{CommandFailed}
+cli.Context.flagKeys: fn (*Context) ![]const Context.FlagRecord
+cli.Context.flags: fn (*Context, type) what its arguments say
+cli.Context.gpa: mem.Allocator
+cli.Context.in: ?*Io.Reader (has a default)
+cli.Context.interactive: bool (has a default)
+cli.Context.invalid: fn (*Context, []const u8, anytype) void
+cli.Context.io: Io
+cli.Context.isSet: fn (*const Context, []const u8) bool
+cli.Context.live: fn (*Context, []const live.Item) live.Live
+cli.Context.lock: fn (*Context, []const u8, Context.LockOptions) !void
+cli.Context.log: fn (*Context, spec.LogLevel, []const u8, anytype) void
+cli.Context.log_level: spec.LogLevel (has a default)
+cli.Context.logs: fn (*const Context, spec.LogLevel) bool
+cli.Context.messages: *const Messages (has a default)
+cli.Context.middleware: []const *const fn (*Context, Context.Next) anyerror!void (has a default)
+cli.Context.out: *Io.Writer
+cli.Context.output: spec.Output (has a default)
+cli.Context.paint: fn (*Context, Style, []const u8) !void
+cli.Context.passthrough: []const []const u8 (has a default)
+cli.Context.path: []const *const Command
+cli.Context.plugins: bool (has a default)
+cli.Context.plural: fn (*const Context, u64, []const u8, []const u8, anytype) ![]const u8
+cli.Context.positionals: fn (*Context, type) what its arguments say
+cli.Context.quiet: bool (has a default)
+cli.Context.readInput: fn (*Context, []const u8, usize) ![]u8
+cli.Context.readPiped: fn (*Context, usize) !?[]u8
+cli.Context.releaseLocks: fn (*Context) void
+cli.Context.render: fn (*Context, anytype) !void
+cli.Context.secretValues: fn (*const Context) ![]const []const u8
+cli.Context.settingsAsker: fn (*Context) Context.SettingsAsker
+cli.Context.terminal: ?Io.File (has a default)
+cli.Context.theme: *const Theme (has a default)
+cli.Context.tr: fn (*const Context, []const u8, anytype) ![]const u8
+cli.Context.translate: fn (*const Context, []const u8) []const u8
+cli.Context.translation: ?*const i18n.Translation (has a default)
+cli.Context.usageError: fn (*Context, []const u8, anytype) error{UsageFailed}
+cli.Context.usageFailed: fn (*Context) error{UsageFailed}
+cli.Context.user_data: ?*anyopaque (has a default)
+cli.Context.warn: fn (*Context, []const u8, anytype) void
+cli.Context.writeJsonError: fn (*Context, []const u8, ?[]const u8) void
+cli.Context.yes: bool (has a default)
+cli.Context: struct
+cli.Defaults.context: ?*anyopaque (has a default)
+cli.Defaults.from: fn (anytype, defaults.Options) parse.Defaults
+cli.Defaults.lookup: *const fn (?*anyopaque, []const *const Command, *const Flag) ?[]const u8
+cli.Defaults.name: []const u8 (has a default)
+cli.Defaults: struct
+cli.Flag.Kind.bool
+cli.Flag.Kind.count
+cli.Flag.Kind.value
+cli.Flag.Kind: enum
+cli.Flag.ValueType.bool
+cli.Flag.ValueType.custom
+cli.Flag.ValueType.enum
+cli.Flag.ValueType.float
+cli.Flag.ValueType.int
+cli.Flag.ValueType.string
+cli.Flag.ValueType: enum
+cli.Flag.about: []const check.About (has a default)
+cli.Flag.accepts: *const fn ([]const u8) bool
+cli.Flag.aliases: []const []const u8 (has a default)
+cli.Flag.also: []const u8 (has a default)
+cli.Flag.choice: ?[]const u8 (has a default)
+cli.Flag.choices: []const []const u8 (has a default)
+cli.Flag.complete: ?*const fn (*Context, []const u8) anyerror![]const Command.Candidate (has a default)
+cli.Flag.deprecated: ?[]const u8 (has a default)
+cli.Flag.env: ?[]const u8 (has a default)
+cli.Flag.feature: ?[]const u8 (has a default)
+cli.Flag.field: []const u8
+cli.Flag.help: []const u8 (has a default)
+cli.Flag.hidden: bool (has a default)
+cli.Flag.key: ?[]const u8 (has a default)
+cli.Flag.kind: Flag.Kind
+cli.Flag.matches: fn (Flag, []const u8) bool
+cli.Flag.maximum: fn (Flag) ?check.Bound
+cli.Flag.minimum: fn (Flag) ?check.Bound
+cli.Flag.name: []const u8
+cli.Flag.owner: []const u8 (has a default)
+cli.Flag.parseBool: fn ([]const u8) ?bool
+cli.Flag.prompt: ?[]const u8 (has a default)
+cli.Flag.redacted: *const [10:0]u8
+cli.Flag.repeatable: bool (has a default)
+cli.Flag.required: bool (has a default)
+cli.Flag.requires: []const []const u8 (has a default)
+cli.Flag.secret: bool (has a default)
+cli.Flag.short: ?u8 (has a default)
+cli.Flag.shownValue: fn (Flag, []const u8) []const u8
+cli.Flag.split: ?u8 (has a default)
+cli.Flag.takesValue: fn (Flag) bool
+cli.Flag.value_name: []const u8 (has a default)
+cli.Flag.value_type: Flag.ValueType (has a default)
+cli.Flag.variant: []const u8 (has a default)
+cli.Flag.writeDefault: fn (Flag, *Io.Writer) !void
+cli.Flag.writeSpelling: fn (Flag, *Io.Writer) !void
+cli.Flag.write_default: ?*const fn (*Io.Writer) error{WriteFailed}!void (has a default)
+cli.Flag: struct
+cli.FlagOptions: fn (type) type
+cli.Flow: fn (type, type) type
+cli.GroupPlace: fn (type) type
+cli.Messages.alias_loop: []const u8 (has a default)
+cli.Messages.alias_shadowed: []const u8 (has a default)
+cli.Messages.also_set: []const u8 (has a default)
+cli.Messages.ambiguous_command: []const u8 (has a default)
+cli.Messages.at_least: []const u8 (has a default)
+cli.Messages.at_most: []const u8 (has a default)
+cli.Messages.auth_denied: []const u8 (has a default)
+cli.Messages.auth_enter_code: []const u8 (has a default)
+cli.Messages.auth_expired: []const u8 (has a default)
+cli.Messages.auth_failed: []const u8 (has a default)
+cli.Messages.auth_logged_in: []const u8 (has a default)
+cli.Messages.auth_logged_in_as: []const u8 (has a default)
+cli.Messages.auth_logged_out: []const u8 (has a default)
+cli.Messages.auth_no_device: []const u8 (has a default)
+cli.Messages.auth_no_keychain: []const u8 (has a default)
+cli.Messages.auth_not_logged_in: []const u8 (has a default)
+cli.Messages.auth_not_revoked: []const u8 (has a default)
+cli.Messages.auth_open_url: []const u8 (has a default)
+cli.Messages.auth_timed_out: []const u8 (has a default)
+cli.Messages.auth_unreachable: []const u8 (has a default)
+cli.Messages.autocorrect_prompt: []const u8 (has a default)
+cli.Messages.autocorrect_running: []const u8 (has a default)
+cli.Messages.color_flag: []const u8 (has a default)
+cli.Messages.columns_no_rows: []const u8 (has a default)
+cli.Messages.confirm_declined: []const u8 (has a default)
+cli.Messages.confirm_needed: []const u8 (has a default)
+cli.Messages.confirm_prompt: []const u8 (has a default)
+cli.Messages.confirm_yes: []const u8 (has a default)
+cli.Messages.crash_issues: []const u8 (has a default)
+cli.Messages.crash_no_report: []const u8 (has a default)
+cli.Messages.crash_report: []const u8 (has a default)
+cli.Messages.crashed: []const u8 (has a default)
+cli.Messages.default_value: []const u8 (has a default)
+cli.Messages.deprecated_command: []const u8 (has a default)
+cli.Messages.deprecated_flag: []const u8 (has a default)
+cli.Messages.did_you_mean: []const u8 (has a default)
+cli.Messages.did_you_mean_flag: []const u8 (has a default)
+cli.Messages.dry_run_flag: []const u8 (has a default)
+cli.Messages.english: Messages
+cli.Messages.env_variable: []const u8 (has a default)
+cli.Messages.exclusive_flags: []const u8 (has a default)
+cli.Messages.expected_bool: []const u8 (has a default)
+cli.Messages.expected_count: []const u8 (has a default)
+cli.Messages.expected_one_of: []const u8 (has a default)
+cli.Messages.expected_type: []const u8 (has a default)
+cli.Messages.fields_flag: []const u8 (has a default)
+cli.Messages.file_flag: []const u8 (has a default)
+cli.Messages.flow_canceled: []const u8 (has a default)
+cli.Messages.flow_dry_run: []const u8 (has a default)
+cli.Messages.flow_failed: []const u8 (has a default)
+cli.Messages.flow_nothing_saved: []const u8 (has a default)
+cli.Messages.flow_rejected: []const u8 (has a default)
+cli.Messages.flow_saved: []const u8 (has a default)
+cli.Messages.flow_saved_differs: []const u8 (has a default)
+cli.Messages.flow_skipped: []const u8 (has a default)
+cli.Messages.flow_unanswered: []const u8 (has a default)
+cli.Messages.flow_undo_failed: []const u8 (has a default)
+cli.Messages.flow_undone: []const u8 (has a default)
+cli.Messages.flow_unsaved: []const u8 (has a default)
+cli.Messages.from_config: []const u8 (has a default)
+cli.Messages.from_env: []const u8 (has a default)
+cli.Messages.heading_additional: []const u8 (has a default)
+cli.Messages.heading_aliases: []const u8 (has a default)
+cli.Messages.heading_arguments: []const u8 (has a default)
+cli.Messages.heading_commands: []const u8 (has a default)
+cli.Messages.heading_examples: []const u8 (has a default)
+cli.Messages.heading_flags: []const u8 (has a default)
+cli.Messages.heading_global_flags: []const u8 (has a default)
+cli.Messages.heading_plugins: []const u8 (has a default)
+cli.Messages.heading_topics: []const u8 (has a default)
+cli.Messages.heading_usage: []const u8 (has a default)
+cli.Messages.help_command: []const u8 (has a default)
+cli.Messages.help_flag: []const u8 (has a default)
+cli.Messages.install_add_line: []const u8 (has a default)
+cli.Messages.install_added_line: []const u8 (has a default)
+cli.Messages.install_ask_add: []const u8 (has a default)
+cli.Messages.install_copied: []const u8 (has a default)
+cli.Messages.install_no_executable: []const u8 (has a default)
+cli.Messages.install_no_home: []const u8 (has a default)
+cli.Messages.install_no_man: []const u8 (has a default)
+cli.Messages.install_no_shell: []const u8 (has a default)
+cli.Messages.install_not_on_path: []const u8 (has a default)
+cli.Messages.install_would_copy: []const u8 (has a default)
+cli.Messages.install_would_write_man: []const u8 (has a default)
+cli.Messages.install_wrote_man: []const u8 (has a default)
+cli.Messages.invalid_positional: []const u8 (has a default)
+cli.Messages.invalid_value: []const u8 (has a default)
+cli.Messages.lock_failed: []const u8 (has a default)
+cli.Messages.lock_held: []const u8 (has a default)
+cli.Messages.lock_held_by: []const u8 (has a default)
+cli.Messages.log_level_flag: []const u8 (has a default)
+cli.Messages.maximum: []const u8 (has a default)
+cli.Messages.minimum: []const u8 (has a default)
+cli.Messages.more_information: []const u8 (has a default)
+cli.Messages.must_match: []const u8 (has a default)
+cli.Messages.needs_argument: []const u8 (has a default)
+cli.Messages.no_value_allowed: []const u8 (has a default)
+cli.Messages.not_valid_for: []const u8 (has a default)
+cli.Messages.nth_value: []const u8 (has a default)
+cli.Messages.one_required_flag: []const u8 (has a default)
+cli.Messages.out_of_memory: []const u8 (has a default)
+cli.Messages.output_flag: []const u8 (has a default)
+cli.Messages.problem_code: []const u8 (has a default)
+cli.Messages.problem_docs: []const u8 (has a default)
+cli.Messages.problem_hint: []const u8 (has a default)
+cli.Messages.problem_unknown_code: []const u8 (has a default)
+cli.Messages.quiet_flag: []const u8 (has a default)
+cli.Messages.range: []const u8 (has a default)
+cli.Messages.render: fn (*Io.Writer, []const u8, []const []const u8) !void
+cli.Messages.required: []const u8 (has a default)
+cli.Messages.required_flag: []const u8 (has a default)
+cli.Messages.required_flag_env: []const u8 (has a default)
+cli.Messages.requires_flag: []const u8 (has a default)
+cli.Messages.response_file: []const u8 (has a default)
+cli.Messages.resume_flag: []const u8 (has a default)
+cli.Messages.run_help: []const u8 (has a default)
+cli.Messages.search_none: []const u8 (has a default)
+cli.Messages.secret_empty: []const u8 (has a default)
+cli.Messages.secret_nul: []const u8 (has a default)
+cli.Messages.secret_too_long: []const u8 (has a default)
+cli.Messages.secret_unread: []const u8 (has a default)
+cli.Messages.show_help: []const u8 (has a default)
+cli.Messages.sort_flag: []const u8 (has a default)
+cli.Messages.status_cannot_run: []const u8 (has a default)
+cli.Messages.status_failure: []const u8 (has a default)
+cli.Messages.status_interrupted: []const u8 (has a default)
+cli.Messages.status_success: []const u8 (has a default)
+cli.Messages.status_usage: []const u8 (has a default)
+cli.Messages.stdin_name: []const u8 (has a default)
+cli.Messages.stdin_terminal: []const u8 (has a default)
+cli.Messages.stdin_twice: []const u8 (has a default)
+cli.Messages.task_canceled: []const u8 (has a default)
+cli.Messages.text: fn (mem.Allocator, []const u8, []const []const u8) ![]const u8
+cli.Messages.together_flags: []const u8 (has a default)
+cli.Messages.too_deep: []const u8 (has a default)
+cli.Messages.too_few_argument: []const u8 (has a default)
+cli.Messages.too_few_arguments: []const u8 (has a default)
+cli.Messages.too_long: []const u8 (has a default)
+cli.Messages.too_short: []const u8 (has a default)
+cli.Messages.trailing_backslash: []const u8 (has a default)
+cli.Messages.unexpected_argument: []const u8 (has a default)
+cli.Messages.uninstall_nothing: []const u8 (has a default)
+cli.Messages.uninstall_removed: []const u8 (has a default)
+cli.Messages.uninstall_removed_line: []const u8 (has a default)
+cli.Messages.uninstall_running: []const u8 (has a default)
+cli.Messages.uninstall_would_remove: []const u8 (has a default)
+cli.Messages.uninstall_would_remove_line: []const u8 (has a default)
+cli.Messages.unknown_command: []const u8 (has a default)
+cli.Messages.unknown_flag: []const u8 (has a default)
+cli.Messages.unknown_short: []const u8 (has a default)
+cli.Messages.unterminated_quote: []const u8 (has a default)
+cli.Messages.usage_args: []const u8 (has a default)
+cli.Messages.usage_command: []const u8 (has a default)
+cli.Messages.usage_flags: []const u8 (has a default)
+cli.Messages.value_at_least: []const u8 (has a default)
+cli.Messages.value_at_most: []const u8 (has a default)
+cli.Messages.value_must_match: []const u8 (has a default)
+cli.Messages.value_one_of: []const u8 (has a default)
+cli.Messages.value_too_long: []const u8 (has a default)
+cli.Messages.value_too_short: []const u8 (has a default)
+cli.Messages.verbose_flag: []const u8 (has a default)
+cli.Messages.version_flag: []const u8 (has a default)
+cli.Messages.warning: []const u8 (has a default)
+cli.Messages.watch_failed: []const u8 (has a default)
+cli.Messages.watch_flag: []const u8 (has a default)
+cli.Messages.watch_unsupported: []const u8 (has a default)
+cli.Messages.watch_waiting: []const u8 (has a default)
+cli.Messages.wrong_variant: []const u8 (has a default)
+cli.Messages.yes_flag: []const u8 (has a default)
+cli.Messages: struct
+cli.Theme.Kind.error
+cli.Theme.Kind.plain
+cli.Theme.Kind.warning
+cli.Theme.Kind: enum
+cli.Theme.accent: Style (has a default)
+cli.Theme.bold: Theme
+cli.Theme.command: Style (has a default)
+cli.Theme.comment: Style (has a default)
+cli.Theme.default: Theme
+cli.Theme.error: Style (has a default)
+cli.Theme.flag: Style (has a default)
+cli.Theme.heading: Style (has a default)
+cli.Theme.hint: Style (has a default)
+cli.Theme.note: Style (has a default)
+cli.Theme.paint: fn (*Io.Writer, capability.Color, Style, []const u8) !void
+cli.Theme.placeholder: Style (has a default)
+cli.Theme.program: Style (has a default)
+cli.Theme.warning: Style (has a default)
+cli.Theme.writePrefix: fn (*const Theme, *Io.Writer, capability.Color, []const u8, Theme.Kind) !void
+cli.Theme: struct
+cli.args: fn (type, type, anytype) type
+cli.command: fn (anytype) Command
+cli.complete.Options.directives: bool (has a default)
+cli.complete.Options.help_command: bool (has a default)
+cli.complete.Options.messages: *const Messages (has a default)
+cli.complete.Options.prefix_matching: bool (has a default)
+cli.complete.Options.quiet: bool (has a default)
+cli.complete.Options.runtime: ?complete.Runtime (has a default)
+cli.complete.Options.translation: ?*const i18n.Translation (has a default)
+cli.complete.Options: struct
+cli.complete.Runtime.app_name: []const u8
+cli.complete.Runtime.arena: mem.Allocator
+cli.complete.Runtime.environ: *const process.Environ.Map
+cli.complete.Runtime.gpa: mem.Allocator
+cli.complete.Runtime.io: Io
+cli.complete.Runtime.parse: parse.Options (has a default)
+cli.complete.Runtime.user_data: ?*anyopaque (has a default)
+cli.complete.Runtime: struct
+cli.complete.Shell.bash
+cli.complete.Shell.fish
+cli.complete.Shell.fromName: fn ([]const u8) ?complete.Shell
+cli.complete.Shell.nushell
+cli.complete.Shell.powershell
+cli.complete.Shell.zsh
+cli.complete.Shell: enum
+cli.complete.candidates: fn (*Io.Writer, *const Command, []const []const u8, complete.Options) !void
+cli.complete.command: Command
+cli.complete.script: fn (*Io.Writer, complete.Shell, []const u8, []const u8) !void
+cli.complete: struct
+cli.defaults.Options.name: []const u8 (has a default)
+cli.defaults.Options.prefix: []const u8 (has a default)
+cli.defaults.Options: struct
+cli.defaults.from: fn (anytype, defaults.Options) parse.Defaults
+cli.defaults.keyOf: fn ([]u8, []const u8, []const *const Command, *const Flag) ?[]const u8
+cli.defaults.max_key: comptime_int = 256
+cli.defaults: struct
+cli.docs.ExitStatus = cli.Command.ExitStatus
+cli.docs.Format.html
+cli.docs.Format.json
+cli.docs.Format.man
+cli.docs.Format.markdown
+cli.docs.Format: enum
+cli.docs.Options.exit_statuses: []const Command.ExitStatus (has a default)
+cli.docs.Options.stylesheet: ?[]const u8 (has a default)
+cli.docs.Options: struct
+cli.docs.command: Command
+cli.docs.exitStatuses: fn (*const Context) ![]const Command.ExitStatus
+cli.docs.write: fn (*Io.Writer, *const Command, docs.Format, docs.Options) !void
+cli.docs.writeManPage: fn (*Io.Writer, []const *const Command) !void
+cli.docs.writeManTree: fn (Io, Io.Dir, *const Command, docs.Options) !void
+cli.docs: struct
+cli.flags: fn (type, type, anytype) type
+cli.flagsOf: fn (type) []const Flag
+cli.flow.Asker.confirm: *const fn (?*anyopaque, []const u8, bool) anyerror!?bool
+cli.flow.Asker.context: ?*anyopaque (has a default)
+cli.flow.Asker.form: ?*const fn (?*anyopaque, mem.Allocator, []const u8, []flow.Question) anyerror!bool (has a default)
+cli.flow.Asker.reject: ?*const fn (?*anyopaque, []const u8, []const u8) anyerror!void (has a default)
+cli.flow.Asker.select: *const fn (?*anyopaque, []const u8, []const []const u8, usize) anyerror!?usize
+cli.flow.Asker.text: *const fn (?*anyopaque, mem.Allocator, []const u8, []const u8, bool) anyerror!?[]const u8
+cli.flow.Asker: struct
+cli.flow.Flow: fn (type, type) type
+cli.flow.Question.Answer.confirm: bool
+cli.flow.Question.Answer.select: usize
+cli.flow.Question.Answer.text: []const u8
+cli.flow.Question.Answer: union
+cli.flow.Question.accepts: ?*const fn ([]const u8) bool (has a default)
+cli.flow.Question.answer: flow.Question.Answer
+cli.flow.Question.choices: []const []const u8 (has a default)
+cli.flow.Question.expected: []const u8 (has a default)
+cli.flow.Question.label: []const u8
+cli.flow.Question.secret: bool (has a default)
+cli.flow.Question: struct
+cli.flow.Script.answers: []const []const u8
+cli.flow.Script.asker: fn (*flow.Script) flow.Asker
+cli.flow.Script.forms: usize (has a default)
+cli.flow.Script.next: usize (has a default)
+cli.flow.Script: struct
+cli.flow.askOne: fn (flow.Asker, mem.Allocator, *flow.Question) !bool
+cli.flow.lineAsker: fn (*Context) flow.Asker
+cli.flow.max_steps: comptime_int = 10000
+cli.flow.writeMermaid: fn (anytype, *Io.Writer) !void
+cli.flow: struct
+cli.help.Options.aliases: []const [2][]const u8 (has a default)
+cli.help.Options.color: capability.Color (has a default)
+cli.help.Options.help_command: bool (has a default)
+cli.help.Options.messages: *const Messages (has a default)
+cli.help.Options.plugins: []const []const u8 (has a default)
+cli.help.Options.quiet: bool (has a default)
+cli.help.Options.render_text: ?*const fn (*Io.Writer, []const u8, u16, capability.Color) error{WriteFailed}!void (has a default)
+cli.help.Options.sections: help.Sections (has a default)
+cli.help.Options.theme: *const Theme (has a default)
+cli.help.Options.translation: ?*const i18n.Translation (has a default)
+cli.help.Options.version: bool (has a default)
+cli.help.Options.width: u16 (has a default)
+cli.help.Options: struct
+cli.help.Section: *const fn (*Io.Writer, []const *const Command) error{WriteFailed}!void
+cli.help.Sections.footer: ?*const fn (*Io.Writer, []const *const Command) error{WriteFailed}!void (has a default)
+cli.help.Sections.header: ?*const fn (*Io.Writer, []const *const Command) error{WriteFailed}!void (has a default)
+cli.help.Sections.usage: ?*const fn (*Io.Writer, []const *const Command) error{WriteFailed}!void (has a default)
+cli.help.Sections: struct
+cli.help.TextRenderer: *const fn (*Io.Writer, []const u8, u16, capability.Color) error{WriteFailed}!void
+cli.help.default_width: comptime_int = 100
+cli.help.help_command: struct { comptime *const [4:0]u8 = "help", comptime *const [22:0]u8 = "Help about any command" }
+cli.help.markdown: fn (*Io.Writer, []const u8, u16, capability.Color) !void
+cli.help.search: fn (mem.Allocator, *Io.Writer, *const Command, []const u8, help.Options) !usize
+cli.help.write: fn (*Io.Writer, []const *const Command, help.Options) !void
+cli.help.writePath: fn (*Io.Writer, []const *const Command) !void
+cli.help.writeUsage: fn (*Io.Writer, []const *const Command) !void
+cli.help: struct
+cli.i18n.Entry.0: []const u8
+cli.i18n.Entry.1: []const u8
+cli.i18n.Entry: struct
+cli.i18n.Locale.eql: fn (i18n.Locale, i18n.Locale) bool
+cli.i18n.Locale.language: []const u8
+cli.i18n.Locale.parse: fn ([]const u8) i18n.Locale
+cli.i18n.Locale.sameLanguage: fn (i18n.Locale, i18n.Locale) bool
+cli.i18n.Locale.territory: []const u8 (has a default)
+cli.i18n.Locale: struct
+cli.i18n.PluralRule: *const fn (u64) usize
+cli.i18n.Translation.locale: []const u8
+cli.i18n.Translation.messages: ?*const Messages (has a default)
+cli.i18n.Translation.plural: fn (*const i18n.Translation, u64, []const u8, []const u8) []const u8
+cli.i18n.Translation.plural_rule: ?*const fn (u64) usize (has a default)
+cli.i18n.Translation.strings: []const struct { []const u8, []const u8 } (has a default)
+cli.i18n.Translation.text: fn (*const i18n.Translation, []const u8) []const u8
+cli.i18n.Translation: struct
+cli.i18n.detect: fn (*const process.Environ.Map) ?i18n.Locale
+cli.i18n.messages.all: [4]struct { []const u8, *const Messages }
+cli.i18n.messages.french: Messages
+cli.i18n.messages.german: Messages
+cli.i18n.messages.portuguese: Messages
+cli.i18n.messages.spanish: Messages
+cli.i18n.messages: struct
+cli.i18n.pluralRuleFor: fn ([]const u8) *const fn (u64) usize
+cli.i18n.plural_rules.czech: fn (u64) usize
+cli.i18n.plural_rules.eastSlavic: fn (u64) usize
+cli.i18n.plural_rules.none: fn (u64) usize
+cli.i18n.plural_rules.oneOther: fn (u64) usize
+cli.i18n.plural_rules.polish: fn (u64) usize
+cli.i18n.plural_rules.zeroOneOther: fn (u64) usize
+cli.i18n.plural_rules: struct
+cli.i18n.reasonIn: fn (?*const i18n.Translation, mem.Allocator, *const check.Reason) ![]const u8
+cli.i18n.select: fn ([]const i18n.Translation, i18n.Locale) ?*const i18n.Translation
+cli.i18n.textIn: fn (?*const i18n.Translation, []const u8) []const u8
+cli.i18n: struct
+cli.interrupt.Termination.catches: bool
+cli.interrupt.Termination.install: fn () interrupt.Termination
+cli.interrupt.Termination.previous: [3]os.linux.Sigaction
+cli.interrupt.Termination.received: fn () bool
+cli.interrupt.Termination.status: fn () u8
+cli.interrupt.Termination.uninstall: fn (*const interrupt.Termination) void
+cli.interrupt.Termination: struct
+cli.interrupt.install: fn () void
+cli.interrupt.interrupted: fn () bool
+cli.interrupt.request: fn () void
+cli.interrupt.runUntil: fn (Io, anytype, anytype, *const fn () bool) !void
+cli.interrupt.supported: bool
+cli.interrupt.uninstall: fn () void
+cli.interrupt: struct
+cli.json.isShadowed: fn ([]const *const Command, *const Flag) bool
+cli.json.schemaType: fn (*const Flag) []const u8
+cli.json.valueType: fn (Flag.ValueType) []const u8
+cli.json.write: fn (*Io.Writer, *const Command) !void
+cli.json: struct
+cli.pager.command: fn (mem.Allocator, *const process.Environ.Map) !?[]const []const u8
+cli.pager.page: fn (Io, mem.Allocator, *const process.Environ.Map, []const u8) !bool
+cli.pager: struct
+cli.plugins.find: fn (mem.Allocator, Io, *const process.Environ.Map, []const u8, []const u8) !?[]const u8
+cli.plugins.list: fn (mem.Allocator, Io, *const process.Environ.Map, []const u8) ![]const []const u8
+cli.plugins.run: fn (Io, []const u8, []const []const u8, *const process.Environ.Map, mem.Allocator) !u8
+cli.plugins: struct
+cli.prompt.Prompter: *const fn (prompt.Request) anyerror![]const u8
+cli.prompt.Request.arena: mem.Allocator
+cli.prompt.Request.flag: *const Flag
+cli.prompt.Request.in: *Io.Reader
+cli.prompt.Request.io: Io
+cli.prompt.Request.label: []const u8
+cli.prompt.Request.out: *Io.Writer
+cli.prompt.Request.positional: ?*const Command.Positional (has a default)
+cli.prompt.Request.problem: ?[]const u8 (has a default)
+cli.prompt.Request.terminal: ?Io.File (has a default)
+cli.prompt.Request: struct
+cli.prompt.line: fn (prompt.Request) ![]const u8
+cli.prompt: struct
+cli.repl.Options.continuation_prompt: []const u8 (has a default)
+cli.repl.Options.continues: ?*const fn ([]const u8) bool (has a default)
+cli.repl.Options.exit_words: []const []const u8 (has a default)
+cli.repl.Options.hints: bool (has a default)
+cli.repl.Options.history_limit: usize (has a default)
+cli.repl.Options.history_path: ?[]const u8 (has a default)
+cli.repl.Options.path: []const []const u8 (has a default)
+cli.repl.Options.prompt: []const u8 (has a default)
+cli.repl.Options.read_line: ?*const fn (*repl.Repl) anyerror!?[]const u8 (has a default)
+cli.repl.Options.shell_integration: ?bool (has a default)
+cli.repl.Options: struct
+cli.repl.Repl.app: App
+cli.repl.Repl.complete: fn (*repl.Repl, mem.Allocator, []const u8) ![]const []const u8
+cli.repl.Repl.editor: ?LineEditor (has a default)
+cli.repl.Repl.env: App.Environment
+cli.repl.Repl.fresh: usize (has a default)
+cli.repl.Repl.history: array_list.Aligned([]const u8,null) (has a default)
+cli.repl.Repl.joined: array_list.Aligned(u8,null) (has a default)
+cli.repl.Repl.marked_prompt: array_list.Aligned(u8,null) (has a default)
+cli.repl.Repl.options: repl.Options
+cli.repl.Repl.prompt: []const u8 (has a default)
+cli.repl.Repl.status: u8 (has a default)
+cli.repl.Repl.terminal: ?Terminal (has a default)
+cli.repl.Repl.terminal_buffer: [1024]u8 (has a default)
+cli.repl.Repl: struct
+cli.repl.opensQuote: fn ([]const u8) bool
+cli.repl.run: fn (App, App.Environment, repl.Options) u8
+cli.repl: struct
+cli.terminal.CodePages.input: u32
+cli.terminal.CodePages.output: u32
+cli.terminal.CodePages: struct
+cli.terminal.colorLevel: fn (*const process.Environ.Map, bool) capability.Color
+cli.terminal.colorWanted: fn (*const process.Environ.Map, bool) bool
+cli.terminal.height: fn (Io, Io.File) ?u16
+cli.terminal.helpWidth: fn (?u16, *const process.Environ.Map, u16) u16
+cli.terminal.interactive: fn (*const process.Environ.Map, bool, bool) bool
+cli.terminal.restoreCodePages: fn (?terminal.CodePages) void
+cli.terminal.standardStream: fn (Io.File) Io.File
+cli.terminal.useUtf8: fn () ?terminal.CodePages
+cli.terminal.width: fn (Io, Io.File) ?u16
+cli.terminal: struct
+cli.testing.Options.cwd: ?Io.Dir (has a default)
+cli.testing.Options.env: []const [2][]const u8 (has a default)
+cli.testing.Options.stdin: ?[]const u8 (has a default)
+cli.testing.Options: struct
+cli.testing.Run.deinit: fn (testing.Run) void
+cli.testing.Run.err: []u8
+cli.testing.Run.expect: fn (testing.Run, u8, []const u8, []const u8) !void
+cli.testing.Run.out: []u8
+cli.testing.Run.status: u8
+cli.testing.Run: struct
+cli.testing.checkExamples: fn (App) !void
+cli.testing.run: fn (App, []const []const u8, testing.Options) !testing.Run
+cli.testing: struct
+cli.version.Build.commit: ?[]const u8 (has a default)
+cli.version.Build.date: ?[]const u8 (has a default)
+cli.version.Build.version: []const u8
+cli.version.Build: struct
+cli.version.string: fn (version.Build) []const u8
+cli.version: struct
+cli: struct
+field.About.glob: []const u8
+field.About.max: check.Bound
+field.About.max_len: usize
+field.About.min: check.Bound
+field.About.min_len: usize
+field.About.one_of: []const []const u8
+field.About: union
+field.Bound.number: ?f64 (has a default)
+field.Bound.text: []const u8
+field.Bound: struct
+field.Check: fn (type) type
+field.Error: error set
+field.Field: fn (type) type
+field.Fields: fn (type) type
+field.PathType: fn (type, []const u8) type
+field.Reason.arg_count: usize (has a default)
+field.Reason.arg_ends: [8]usize (has a default)
+field.Reason.arg_text: [256]u8 (has a default)
+field.Reason.args: fn (*const check.Reason, *[8][]const u8) []const []const u8
+field.Reason.init: fn ([]u8) check.Reason
+field.Reason.template: ?[]const u8 (has a default)
+field.Reason.text: fn (*const check.Reason) []const u8
+field.Reason.writer: Io.Writer
+field.Reason: struct
+field.Scope.every
+field.Scope.whole
+field.Scope: enum
+field.Segment.field: []const u8
+field.Segment.index: usize
+field.Segment: union
+field.Set: fn (anytype) type
+field.Spec: fn (type) type
+field.Unwrap: fn (type) type
+field.checkOne: fn (type, type, []const u8, anytype, *Io.Writer) !?check.About
+field.editDistance: fn ([]const u8, []const u8) ?usize
+field.fail: fn (*Io.Writer, []const u8, anytype) error{Invalid,WriteFailed}
+field.fieldNames: fn (type) []const [:0]const u8
+field.fieldTypes: fn (type) []const type
+field.getAt: fn (type, []const u8, anytype) what its arguments say
+field.glob: fn ([]const u8, []const u8) bool
+field.hasParse: fn (type) bool
+field.initDefaults: fn (type) what its arguments say
+field.initVariant: fn (type, []const u8) what its arguments say
+field.isChoice: fn (type) bool
+field.isGroup: fn (type) bool
+field.isList: fn (type) bool
+field.isRequired: fn (type, []const u8) bool
+field.isSpecSet: fn (type) bool
+field.join: fn ([]const []const u8, []const u8) []const u8
+field.kebab: fn ([]const u8) []const u8
+field.max_args: comptime_int = 8
+field.max_depth: comptime_int = 32
+field.max_name_len: comptime_int = 64
+field.none.is_spec_set: bool
+field.none.of: fn (type) what its arguments say
+field.none: struct
+field.ptrAt: fn (type, []const u8, anytype) what its arguments say
+field.render: fn (*Io.Writer, []const u8, []const []const u8) !void
+field.sameName: fn ([]const u8, []const u8) bool
+field.specAt: fn (type, type, []const u8) what its arguments say
+field.suggest: fn ([]const u8, []const []const u8) ?[]const u8
+field.validate: fn (type, type, anytype, anytype) !usize
+field.validateExcept: fn (type, type, spec.Scope, anytype, anytype, []const []const u8) !usize
+field: struct
+sys.Version.ParseError: error set
+sys.Version.build: []const u8 (has a default)
+sys.Version.format: fn (distribution.version, *Io.Writer) !void
+sys.Version.isPrerelease: fn (distribution.version) bool
+sys.Version.major: u64
+sys.Version.minor: u64
+sys.Version.newerThan: fn (distribution.version, distribution.version) bool
+sys.Version.order: fn (distribution.version, distribution.version) math.Order
+sys.Version.parse: fn ([]const u8) !distribution.version
+sys.Version.patch: u64
+sys.Version.pre: []const u8 (has a default)
+sys.Version: struct
+sys.dirs.Error: error set
+sys.dirs.Kind.cache
+sys.dirs.Kind.config
+sys.dirs.Kind.data
+sys.dirs.Kind.runtime
+sys.dirs.Kind.state
+sys.dirs.Kind: enum
+sys.dirs.Os.3ds
+sys.dirs.Os.amdhsa
+sys.dirs.Os.amdpal
+sys.dirs.Os.ashetos
+sys.dirs.Os.contiki
+sys.dirs.Os.cuda
+sys.dirs.Os.defaultVersionRange: fn (Target.Os.Tag, Target.Cpu.Arch, Target.Abi) Target.Os
+sys.dirs.Os.dragonfly
+sys.dirs.Os.driverkit
+sys.dirs.Os.dynamicLibSuffix: fn (Target.Os.Tag) [:0]const u8
+sys.dirs.Os.emscripten
+sys.dirs.Os.exeFileExt: fn (Target.Os.Tag, Target.Cpu.Arch) [:0]const u8
+sys.dirs.Os.freebsd
+sys.dirs.Os.freestanding
+sys.dirs.Os.fuchsia
+sys.dirs.Os.gba
+sys.dirs.Os.haiku
+sys.dirs.Os.hermit
+sys.dirs.Os.hurd
+sys.dirs.Os.illumos
+sys.dirs.Os.ios
+sys.dirs.Os.isBSD: fn (Target.Os.Tag) bool
+sys.dirs.Os.isDarwin: fn (Target.Os.Tag) bool
+sys.dirs.Os.libPrefix: fn (Target.Os.Tag, Target.Abi) [:0]const u8
+sys.dirs.Os.linux
+sys.dirs.Os.maccatalyst
+sys.dirs.Os.macos
+sys.dirs.Os.managarm
+sys.dirs.Os.mesa3d
+sys.dirs.Os.netbsd
+sys.dirs.Os.nvcl
+sys.dirs.Os.openbsd
+sys.dirs.Os.opencl
+sys.dirs.Os.opengl
+sys.dirs.Os.other
+sys.dirs.Os.plan9
+sys.dirs.Os.ps3
+sys.dirs.Os.ps4
+sys.dirs.Os.ps5
+sys.dirs.Os.psp
+sys.dirs.Os.psx
+sys.dirs.Os.rtems
+sys.dirs.Os.serenity
+sys.dirs.Os.staticLibSuffix: fn (Target.Os.Tag, Target.Abi) [:0]const u8
+sys.dirs.Os.switch
+sys.dirs.Os.tios
+sys.dirs.Os.tvos
+sys.dirs.Os.uefi
+sys.dirs.Os.versionRangeTag: fn (Target.Os.Tag) @typeInfo(Target.Os.TaggedVersionRange).@"union".tag_type.?
+sys.dirs.Os.visionos
+sys.dirs.Os.vita
+sys.dirs.Os.vulkan
+sys.dirs.Os.wasi
+sys.dirs.Os.watchos
+sys.dirs.Os.wiiu
+sys.dirs.Os.windows
+sys.dirs.Os: enum
+sys.dirs.SearchPath.deinit: fn (root.SearchPath, mem.Allocator) void
+sys.dirs.SearchPath.dirs: []const []u8
+sys.dirs.SearchPath: struct
+sys.dirs.binDir: fn (mem.Allocator, *const process.Environ.Map, Target.Os.Tag) ![]u8
+sys.dirs.configSearchPath: fn (mem.Allocator, *const process.Environ.Map, Target.Os.Tag, []const u8) !root.SearchPath
+sys.dirs.homeDir: fn (*const process.Environ.Map, Target.Os.Tag) ![]const u8
+sys.dirs.isAbsolute: fn (Target.Os.Tag, []const u8) bool
+sys.dirs.isWindowsReserved: fn ([]const u8) bool
+sys.dirs.join: fn (mem.Allocator, Target.Os.Tag, []const []const u8) ![]u8
+sys.dirs.native: Target.Os.Tag
+sys.dirs.nativePath: fn (mem.Allocator, *const process.Environ.Map, root.Kind, []const u8) ![]u8
+sys.dirs.path: fn (mem.Allocator, *const process.Environ.Map, Target.Os.Tag, root.Kind, []const u8) ![]u8
+sys.dirs.separator: fn (Target.Os.Tag) u8
+sys.dirs.tempDir: fn (mem.Allocator, *const process.Environ.Map, Target.Os.Tag) ![]u8
+sys.dirs: struct
+sys.env.Ci.appveyor
+sys.env.Ci.azure_pipelines
+sys.env.Ci.bitbucket
+sys.env.Ci.buildkite
+sys.env.Ci.circleci
+sys.env.Ci.codebuild
+sys.env.Ci.drone
+sys.env.Ci.generic
+sys.env.Ci.github_actions
+sys.env.Ci.gitlab
+sys.env.Ci.jenkins
+sys.env.Ci.teamcity
+sys.env.Ci.travis
+sys.env.Ci: enum
+sys.env.HostnameError: error set
+sys.env.Os = sys.dirs.Os
+sys.env.ci: fn (*const process.Environ.Map) ?system.env.Ci
+sys.env.ci_markers: [12]system.env.ci_markers__struct_10576
+sys.env.doNotTrack: fn (*const process.Environ.Map) bool
+sys.env.hostname: fn (*[64]u8) ![]u8
+sys.env.isCi: fn (*const process.Environ.Map) bool
+sys.env.isElevated: fn () bool
+sys.env.isTruthy: fn ([]const u8) bool
+sys.env.max_hostname_bytes: comptime_int = 64
+sys.env.native: Target.Os.Tag
+sys.env.shell: fn (*const process.Environ.Map, Target.Os.Tag) ?[]const u8
+sys.env.username: fn (*const process.Environ.Map, Target.Os.Tag) ?[]const u8
+sys.env: struct
+sys.exe.AllocError: error set
+sys.exe.Error: error set
+sys.exe.dir: fn (Io, []u8) ![]u8
+sys.exe.dirAlloc: fn (Io, mem.Allocator) ![]u8
+sys.exe.max_path_bytes: comptime_int = 4096
+sys.exe.path: fn (Io, []u8) ![]u8
+sys.exe.pathAlloc: fn (Io, mem.Allocator) ![]u8
+sys.exe: struct
+sys.files.Store.DeleteError: error set
+sys.files.Store.OpenError: error set
+sys.files.Store.ReadError: error set
+sys.files.Store.WriteError: error set
+sys.files.Store.close: fn (system.files.Store, Io) void
+sys.files.Store.delete: fn (system.files.Store, Io, []const u8) !void
+sys.files.Store.dir: Io.Dir
+sys.files.Store.isValidName: fn ([]const u8) bool
+sys.files.Store.open: fn (Io, Io.Dir, []const u8) !system.files.Store
+sys.files.Store.read: fn (system.files.Store, Io, mem.Allocator, []const u8, Io.Limit) !?[]u8
+sys.files.Store.write: fn (system.files.Store, Io, []const u8, []const u8) !void
+sys.files.Store: struct
+sys.files.join: fn (mem.Allocator, []const u8, []const u8) ![]u8
+sys.log.Clock.fixed: Io.Timestamp
+sys.log.Clock.io: Io
+sys.log.Clock.none: void
+sys.log.Clock.now: fn (observability.log.Clock) ?Io.Timestamp
+sys.log.Clock: union
+sys.log.Field.Value.boolean: bool
+sys.log.Field.Value.float: f64
+sys.log.Field.Value.int: i64
+sys.log.Field.Value.string: []const u8
+sys.log.Field.Value: union
+sys.log.Field.key: []const u8
+sys.log.Field.value: observability.log.Field.Value
+sys.log.Field: struct
+sys.log.Format.json
+sys.log.Format.logfmt
+sys.log.Format.text
+sys.log.Format: enum
+sys.log.Level.charmColor: fn (observability.log.Level) u8
+sys.log.Level.debug
+sys.log.Level.err
+sys.log.Level.fatal
+sys.log.Level.fromStd: fn (log.Level) observability.log.Level
+sys.log.Level.info
+sys.log.Level.label: fn (observability.log.Level) []const u8
+sys.log.Level.name: fn (observability.log.Level) []const u8
+sys.log.Level.none
+sys.log.Level.parse: fn ([]const u8) !observability.log.Level
+sys.log.Level.short: fn (observability.log.Level) []const u8
+sys.log.Level.trace
+sys.log.Level.warn
+sys.log.Level: enum
+sys.log.Logger.clock: observability.log.Clock (has a default)
+sys.log.Logger.color: bool (has a default)
+sys.log.Logger.debug: fn (*const observability.log.Logger, []const u8, anytype) void
+sys.log.Logger.enabled: fn (*const observability.log.Logger, observability.log.Level) bool
+sys.log.Logger.err: fn (*const observability.log.Logger, []const u8, anytype) void
+sys.log.Logger.fatal: fn (*const observability.log.Logger, []const u8, anytype) noreturn
+sys.log.Logger.fields: []const observability.log.Field (has a default)
+sys.log.Logger.flush: bool (has a default)
+sys.log.Logger.format: observability.log.Format (has a default)
+sys.log.Logger.info: fn (*const observability.log.Logger, []const u8, anytype) void
+sys.log.Logger.isRedacted: fn (*const observability.log.Logger, []const u8) bool
+sys.log.Logger.level: observability.log.Level (has a default)
+sys.log.Logger.log: fn (*const observability.log.Logger, observability.log.Level, []const u8, anytype) !void
+sys.log.Logger.logAt: fn (*const observability.log.Logger, ?lang.SourceLocation, observability.log.Level, []const u8, anytype) !void
+sys.log.Logger.prefix: []const u8 (has a default)
+sys.log.Logger.redact: []const []const u8 (has a default)
+sys.log.Logger.scope: []const u8 (has a default)
+sys.log.Logger.scoped: fn (observability.log.Logger, []const u8) observability.log.Logger
+sys.log.Logger.secrets: []const []const u8 (has a default)
+sys.log.Logger.style: observability.log.Style (has a default)
+sys.log.Logger.styles: observability.log.Styles (has a default)
+sys.log.Logger.time_format: observability.log.TimeFormat (has a default)
+sys.log.Logger.trace: fn (*const observability.log.Logger, []const u8, anytype) void
+sys.log.Logger.warn: fn (*const observability.log.Logger, []const u8, anytype) void
+sys.log.Logger.with: fn (observability.log.Logger, []const observability.log.Field) observability.log.Logger
+sys.log.Logger.withPrefix: fn (observability.log.Logger, []const u8) observability.log.Logger
+sys.log.Logger.writer: *Io.Writer
+sys.log.Logger.zone: system.timezone.Zone (has a default)
+sys.log.Logger: struct
+sys.log.ParseError: error set
+sys.log.Scrubber.Piece.clear: []const u8
+sys.log.Scrubber.Piece.hit: bool
+sys.log.Scrubber.Piece: struct
+sys.log.Scrubber.next: fn (*observability.log.Scrubber) ?observability.log.Scrubber.Piece
+sys.log.Scrubber.pos: usize (has a default)
+sys.log.Scrubber.secrets: []const []const u8
+sys.log.Scrubber.text: []const u8
+sys.log.Scrubber: struct
+sys.log.StdLogFn: fn (comptime log.Level, comptime @EnumLiteral(), comptime []const u8, anytype) void
+sys.log.Style.charm
+sys.log.Style.plain
+sys.log.Style: enum
+sys.log.Styles.key: []const u8 (has a default)
+sys.log.Styles.level: []const u8 (has a default)
+sys.log.Styles.message: []const u8 (has a default)
+sys.log.Styles.prefix: []const u8 (has a default)
+sys.log.Styles.separator: []const u8 (has a default)
+sys.log.Styles.short_levels: bool (has a default)
+sys.log.Styles.time: []const u8 (has a default)
+sys.log.Styles.value: []const u8 (has a default)
+sys.log.Styles: struct
+sys.log.TimeFormat.ansic
+sys.log.TimeFormat.date_time
+sys.log.TimeFormat.dateonly
+sys.log.TimeFormat.datetime
+sys.log.TimeFormat.goLayout: fn (observability.log.TimeFormat) []const u8
+sys.log.TimeFormat.kitchen
+sys.log.TimeFormat.layout
+sys.log.TimeFormat.rfc1123
+sys.log.TimeFormat.rfc1123z
+sys.log.TimeFormat.rfc3339
+sys.log.TimeFormat.rfc3339nano
+sys.log.TimeFormat.rfc822
+sys.log.TimeFormat.rfc822z
+sys.log.TimeFormat.rfc850
+sys.log.TimeFormat.rubydate
+sys.log.TimeFormat.stamp
+sys.log.TimeFormat.stampmicro
+sys.log.TimeFormat.stampmilli
+sys.log.TimeFormat.stampnano
+sys.log.TimeFormat.time
+sys.log.TimeFormat.timeonly
+sys.log.TimeFormat.unixdate
+sys.log.TimeFormat: enum
+sys.log.default_redact: []const []const u8
+sys.log.parseLevel: fn ([]const u8) !observability.log.Level
+sys.log.redacted: *const [10:0]u8
+sys.log.stdLogFn: fn (fn () ?*const observability.log.Logger) fn (comptime log.Level, comptime @EnumLiteral(), comptime []const u8, anytype) void
+sys.log.std_message_max: comptime_int = 1024
+sys.log.writeTimeAs: fn (*Io.Writer, Io.Timestamp, observability.log.TimeFormat, system.timezone.Offset) !void
+sys.log.writeTimestamp: fn (*Io.Writer, Io.Timestamp) !void
+sys.log: struct
+sys.oauth.AuthorizationRequest.allocUrl: fn (security.oauth.AuthorizationRequest, mem.Allocator) ![]u8
+sys.oauth.AuthorizationRequest.client_id: []const u8
+sys.oauth.AuthorizationRequest.code_challenge: []const u8
+sys.oauth.AuthorizationRequest.endpoint: []const u8
+sys.oauth.AuthorizationRequest.extra: []const security.oauth.Param (has a default)
+sys.oauth.AuthorizationRequest.redirect_uri: ?[]const u8 (has a default)
+sys.oauth.AuthorizationRequest.scopes: []const []const u8 (has a default)
+sys.oauth.AuthorizationRequest.state: []const u8
+sys.oauth.AuthorizationRequest.writeUrl: fn (security.oauth.AuthorizationRequest, *Io.Writer) !void
+sys.oauth.AuthorizationRequest: struct
+sys.oauth.DeviceAuthorization.device_code: []const u8
+sys.oauth.DeviceAuthorization.expires_in: u32
+sys.oauth.DeviceAuthorization.interval: u32 (has a default)
+sys.oauth.DeviceAuthorization.user_code: []const u8
+sys.oauth.DeviceAuthorization.verification_uri: []const u8
+sys.oauth.DeviceAuthorization.verification_uri_complete: ?[]const u8 (has a default)
+sys.oauth.DeviceAuthorization: struct
+sys.oauth.DevicePoll.Decision.denied: void
+sys.oauth.DevicePoll.Decision.done: security.oauth.Token
+sys.oauth.DevicePoll.Decision.expired: void
+sys.oauth.DevicePoll.Decision.failed: security.oauth.ErrorResponse
+sys.oauth.DevicePoll.Decision.wait: u32
+sys.oauth.DevicePoll.Decision: union
+sys.oauth.DevicePoll.deadline: i64
+sys.oauth.DevicePoll.init: fn (security.oauth.DeviceAuthorization, i64) security.oauth.DevicePoll
+sys.oauth.DevicePoll.interval: u32
+sys.oauth.DevicePoll.next: fn (*security.oauth.DevicePoll, security.oauth.TokenResponse, i64) security.oauth.DevicePoll.Decision
+sys.oauth.DevicePoll.slow_down_step: comptime_int = 5
+sys.oauth.DevicePoll: struct
+sys.oauth.ErrorCode.access_denied
+sys.oauth.ErrorCode.authorization_pending
+sys.oauth.ErrorCode.expired_token
+sys.oauth.ErrorCode.invalid_client
+sys.oauth.ErrorCode.invalid_grant
+sys.oauth.ErrorCode.invalid_request
+sys.oauth.ErrorCode.invalid_scope
+sys.oauth.ErrorCode.other
+sys.oauth.ErrorCode.slow_down
+sys.oauth.ErrorCode.unauthorized_client
+sys.oauth.ErrorCode.unsupported_grant_type
+sys.oauth.ErrorCode: enum
+sys.oauth.ErrorResponse.code: []const u8
+sys.oauth.ErrorResponse.description: ?[]const u8 (has a default)
+sys.oauth.ErrorResponse.kind: fn (security.oauth.ErrorResponse) security.oauth.ErrorCode
+sys.oauth.ErrorResponse.uri: ?[]const u8 (has a default)
+sys.oauth.ErrorResponse: struct
+sys.oauth.Grant.authorization_code: security.oauth.Grant__struct_9474
+sys.oauth.Grant.device_code: []const u8
+sys.oauth.Grant.refresh_token: security.oauth.Grant__struct_9475
+sys.oauth.Grant.writeBody: fn (security.oauth.Grant, *Io.Writer, []const u8) !void
+sys.oauth.Grant: union
+sys.oauth.Nonce.entropy_len: comptime_int = 32
+sys.oauth.Nonce.fromEntropy: fn ([32]u8) security.oauth.Nonce
+sys.oauth.Nonce.generate: fn (Io) security.oauth.Nonce
+sys.oauth.Nonce.len: usize = 43
+sys.oauth.Nonce.slice: fn (*const security.oauth.Nonce) []const u8
+sys.oauth.Nonce.text: [43]u8
+sys.oauth.Nonce: struct
+sys.oauth.Param.name: []const u8
+sys.oauth.Param.value: []const u8
+sys.oauth.Param: struct
+sys.oauth.PostError: error set
+sys.oauth.Token.access_token: []const u8
+sys.oauth.Token.expires_at: ?i64 (has a default)
+sys.oauth.Token.format: fn (security.oauth.Token, *Io.Writer) !void
+sys.oauth.Token.id_token: ?[]const u8 (has a default)
+sys.oauth.Token.isExpired: fn (security.oauth.Token, i64, u32) bool
+sys.oauth.Token.refresh_token: ?[]const u8 (has a default)
+sys.oauth.Token.scope: ?[]const u8 (has a default)
+sys.oauth.Token.token_type: []const u8
+sys.oauth.Token: struct
+sys.oauth.TokenResponse.failure: security.oauth.ErrorResponse
+sys.oauth.TokenResponse.token: security.oauth.Token
+sys.oauth.TokenResponse: union
+sys.oauth.challengeS256: fn ([]const u8) [43]u8
+sys.oauth.challenge_len: usize = 43
+sys.oauth.checkState: fn ([]const u8, []const u8) !void
+sys.oauth.device_grant_type: *const [44:0]u8
+sys.oauth.parseDeviceAuthorization: fn (mem.Allocator, []const u8) !security.oauth.DeviceAuthorization
+sys.oauth.parseTokenResponse: fn (mem.Allocator, []const u8, i64) !security.oauth.TokenResponse
+sys.oauth.post: fn (*http.Client, []const u8, []const u8, *Io.Writer) !http.Status
+sys.oauth.requestDeviceAuthorization: fn (*http.Client, mem.Allocator, []const u8, []const u8, []const []const u8, *Io.Writer) !http.Status
+sys.oauth.requestToken: fn (*http.Client, mem.Allocator, []const u8, []const u8, security.oauth.Grant, *Io.Writer) !http.Status
+sys.oauth.writeDeviceAuthorizationForm: fn (*Io.Writer, []const u8, []const []const u8) !void
+sys.oauth.writeForm: fn (*Io.Writer, []const security.oauth.Param) !void
+sys.oauth.writePercentEncoded: fn (*Io.Writer, []const u8) !void
+sys.oauth: struct
+sys.process.capture: fn (mem.Allocator, Io, []const []const u8, system.process.Options) !system.process.Output
+sys.sandbox.Error: error set
+sys.sandbox.LexicalError: error set
+sys.sandbox.Policy.check: fn (security.sandbox.Policy, Io, Io.Dir, []const u8) !void
+sys.sandbox.Policy.checkLexical: fn (security.sandbox.Policy, []const u8) !void
+sys.sandbox.Policy.roots: []const []const u8
+sys.sandbox.Policy.style: security.sandbox.Style (has a default)
+sys.sandbox.Policy: struct
+sys.sandbox.Style.native: security.sandbox.Style
+sys.sandbox.Style.posix
+sys.sandbox.Style.windows
+sys.sandbox.Style: enum
+sys.sandbox.canonical: fn (Io, Io.Dir, []const u8, *[4096]u8) ![]u8
+sys.sandbox.max_path_bytes: comptime_int = 4096
+sys.sandbox.normalize: fn (security.sandbox.Style, []const u8, []u8) ![]u8
+sys.sandbox: struct
+sys.secure.LockPolicy.best_effort
+sys.secure.LockPolicy.required
+sys.secure.LockPolicy: enum
+sys.secure.Options.os: security.secure.Os (has a default)
+sys.secure.Options.policy: security.secure.LockPolicy (has a default)
+sys.secure.Options: struct
+sys.secure.Os.exclude_from_dump: *const fn ([]align(4096) u8) void
+sys.secure.Os.lock: *const fn ([]align(4096) u8) bool
+sys.secure.Os.native: security.secure.Os
+sys.secure.Os.unlock: *const fn ([]align(4096) u8) void
+sys.secure.Os: struct
+sys.secure.Pages: []align(4096) u8
+sys.secure.Secret.bytes: []u8
+sys.secure.Secret.deinit: fn (*security.secure.Secret) void
+sys.secure.Secret.eql: fn (security.secure.Secret, []const u8) bool
+sys.secure.Secret.expose: fn (security.secure.Secret) []const u8
+sys.secure.Secret.format: fn (security.secure.Secret, *Io.Writer) !void
+sys.secure.Secret.gpa: mem.Allocator
+sys.secure.Secret.init: fn (mem.Allocator, []const u8) !security.secure.Secret
+sys.secure.Secret.redacted: *const [10:0]u8
+sys.secure.Secret: struct
+sys.secure.SecureAllocator.allocator: fn (*security.secure.SecureAllocator) mem.Allocator
+sys.secure.SecureAllocator.backing: mem.Allocator
+sys.secure.SecureAllocator.init: fn (mem.Allocator, security.secure.Options) security.secure.SecureAllocator
+sys.secure.SecureAllocator.lockFailures: fn (*const security.secure.SecureAllocator) usize
+sys.secure.SecureAllocator.lock_failures: atomic.Value(usize) (has a default)
+sys.secure.SecureAllocator.os: security.secure.Os
+sys.secure.SecureAllocator.policy: security.secure.LockPolicy
+sys.secure.SecureAllocator: struct
+sys.secure.allocator: fn () mem.Allocator
+sys.secure.eql: fn ([]const u8, []const u8) bool
+sys.secure.wipe: fn ([]u8) void
+sys.secure: struct
+sys.signal.Error: error set
+sys.signal.Set.hangup: bool (has a default)
+sys.signal.Set.interrupt: bool (has a default)
+sys.signal.Set.quit: bool (has a default)
+sys.signal.Set.terminate: bool (has a default)
+sys.signal.Set: struct
+sys.signal.Signal.exitStatus: fn (system.signal.Signal) u8
+sys.signal.Signal.hangup
+sys.signal.Signal.interrupt
+sys.signal.Signal.quit
+sys.signal.Signal.terminate
+sys.signal.Signal: enum
+sys.signal.check: fn () !void
+sys.signal.exit_status: u8 = 130
+sys.signal.install: fn () void
+sys.signal.installWith: fn (system.signal.Set) void
+sys.signal.interrupted: fn () bool
+sys.signal.received: fn () ?system.signal.Signal
+sys.signal.record: fn (system.signal.Signal) void
+sys.signal.reset: fn () void
+sys.signal.termination_wait_ms: comptime_int = 10000
+sys.signal.uninstall: fn () void
+sys.signal: struct
+sys.timezone.Name.bytes: [15]u8 (has a default)
+sys.timezone.Name.init: fn ([]const u8) system.timezone.Name
+sys.timezone.Name.len: u8 (has a default)
+sys.timezone.Name.numeric: fn (i32) system.timezone.Name
+sys.timezone.Name.slice: fn (*const system.timezone.Name) []const u8
+sys.timezone.Name: struct
+sys.timezone.Offset.dst: bool (has a default)
+sys.timezone.Offset.name: system.timezone.Name (has a default)
+sys.timezone.Offset.seconds: i32 (has a default)
+sys.timezone.Offset.utc: system.timezone.Offset
+sys.timezone.Offset: struct
+sys.timezone.Rule.Date.day: u16
+sys.timezone.Rule.Date.julian: u16
+sys.timezone.Rule.Date.month: system.timezone.Rule.Date__struct_5183
+sys.timezone.Rule.Date: union
+sys.timezone.Rule.Dst.end: system.timezone.Rule.Date
+sys.timezone.Rule.Dst.end_time: i32 (has a default)
+sys.timezone.Rule.Dst.name: system.timezone.Name
+sys.timezone.Rule.Dst.offset: i32
+sys.timezone.Rule.Dst.start: system.timezone.Rule.Date
+sys.timezone.Rule.Dst.start_time: i32 (has a default)
+sys.timezone.Rule.Dst: struct
+sys.timezone.Rule.ParseError: error set
+sys.timezone.Rule.at: fn (*const system.timezone.Rule, i64) system.timezone.Offset
+sys.timezone.Rule.dst: ?system.timezone.Rule.Dst (has a default)
+sys.timezone.Rule.parse: fn ([]const u8) !system.timezone.Rule
+sys.timezone.Rule.std_name: system.timezone.Name
+sys.timezone.Rule.std_offset: i32
+sys.timezone.Rule: struct
+sys.timezone.Tzif.ParseError: error set
+sys.timezone.Tzif.Type.dst: bool
+sys.timezone.Tzif.Type.name: system.timezone.Name
+sys.timezone.Tzif.Type.offset: i32
+sys.timezone.Tzif.Type: struct
+sys.timezone.Tzif.at: fn (*const system.timezone.Tzif, i64) system.timezone.Offset
+sys.timezone.Tzif.footer: ?system.timezone.Rule
+sys.timezone.Tzif.indexes: []const u8
+sys.timezone.Tzif.parse: fn (mem.Allocator, []const u8) !system.timezone.Tzif
+sys.timezone.Tzif.transitions: []const i64
+sys.timezone.Tzif.types: []const system.timezone.Tzif.Type
+sys.timezone.Tzif: struct
+sys.timezone.Zone.at: fn (*const system.timezone.Zone, i64) system.timezone.Offset
+sys.timezone.Zone.rule: system.timezone.Rule
+sys.timezone.Zone.tzif: system.timezone.Tzif
+sys.timezone.Zone.utc: void
+sys.timezone.Zone.windows: system.timezone.windows.DynamicInfo
+sys.timezone.Zone: union
+sys.timezone.daysFromCivil: fn (i64, u8, u8) i64
+sys.timezone.daysInMonth: fn (i64, u8) i64
+sys.timezone.local: fn (mem.Allocator, Io, ?[]const u8) system.timezone.Zone
+sys.timezone: struct
+sys.update.Applied.by: distribution.update.Applied__enum_4416
+sys.update.Applied.patch_failed: ?error{ChecksumMismatch,ChecksumMissing,Corrupt,ExecutableUnreadable,FetchFailed,InvalidPublicKey,NotAPatch,NotFound,OldMismatch,OutOfMemory,SignatureInvalid,SignatureMissing,SizeMismatch,Timeout,TooLarge} (has a default)
+sys.update.Applied: struct
+sys.update.ApplyError: error set
+sys.update.ArchNames.arch: Target.Cpu.Arch
+sys.update.ArchNames.names: []const []const u8
+sys.update.ArchNames: struct
+sys.update.Asset.name: []const u8
+sys.update.Asset.size: u64 (has a default)
+sys.update.Asset.url: []const u8
+sys.update.Asset: struct
+sys.update.Check.available: distribution.update.Plan
+sys.update.Check.up_to_date: distribution.version
+sys.update.Check: union
+sys.update.CheckError: error set
+sys.update.ChecksumError: error set
+sys.update.DecideError: error set
+sys.update.Digest: [32]u8
+sys.update.Discover.allow_prerelease: bool (has a default)
+sys.update.Discover.limit: usize (has a default)
+sys.update.Discover: struct
+sys.update.ExtractError: error set
+sys.update.Hook.context: ?*anyopaque (has a default)
+sys.update.Hook.run: *const fn (?*anyopaque, Io, Io.Dir, []const u8) error{Rejected}!void
+sys.update.Hook: struct
+sys.update.HttpTransport.client: *http.Client
+sys.update.HttpTransport.fetch: fn (*distribution.update.HttpTransport, mem.Allocator, []const u8, usize) ![]u8
+sys.update.HttpTransport.max_redirects: u16 (has a default)
+sys.update.HttpTransport.timeout: ?Io.Duration (has a default)
+sys.update.HttpTransport.transport: fn (*distribution.update.HttpTransport) distribution.update.Transport
+sys.update.HttpTransport.user_agent: []const u8 (has a default)
+sys.update.HttpTransport: struct
+sys.update.InstallError: error set
+sys.update.InstallOptions.accept: ?distribution.update.Hook (has a default)
+sys.update.InstallOptions.strategy: distribution.update.Strategy (has a default)
+sys.update.InstallOptions: struct
+sys.update.LatestError: error set
+sys.update.Limits.binary: usize (has a default)
+sys.update.Limits.metadata: usize (has a default)
+sys.update.Limits.sidecar: usize (has a default)
+sys.update.Limits: struct
+sys.update.Naming.arch: []const distribution.update.ArchNames (has a default)
+sys.update.Naming.default_arch_names: [5]distribution.update.ArchNames
+sys.update.Naming.default_os_names: [4]distribution.update.OsNames
+sys.update.Naming.os: []const distribution.update.OsNames (has a default)
+sys.update.Naming.suffix: ?[]const u8 (has a default)
+sys.update.Naming: struct
+sys.update.Options.allow_prerelease: bool (has a default)
+sys.update.Options.checksum_files: []const []const u8 (has a default)
+sys.update.Options.current: distribution.version
+sys.update.Options.executable_name: ?[]const u8 (has a default)
+sys.update.Options.install: distribution.update.InstallOptions (has a default)
+sys.update.Options.limits: distribution.update.Limits (has a default)
+sys.update.Options.naming: distribution.update.Naming (has a default)
+sys.update.Options.public_key: ?[32]u8 (has a default)
+sys.update.Options.replace_packaged: bool (has a default)
+sys.update.Options.source: distribution.update.Source
+sys.update.Options.target: distribution.update.Target (has a default)
+sys.update.Options: struct
+sys.update.OsNames.names: []const []const u8
+sys.update.OsNames.os: Target.Os.Tag
+sys.update.OsNames: struct
+sys.update.Packaging.bare
+sys.update.Packaging.tar_gz
+sys.update.Packaging.zip
+sys.update.Packaging: enum
+sys.update.ParseError: error set
+sys.update.PatchError: error set
+sys.update.Plan.binary: distribution.update.Asset
+sys.update.Plan.checksum: distribution.update.Asset
+sys.update.Plan.current: distribution.version
+sys.update.Plan.latest: distribution.version
+sys.update.Plan.patch: ?distribution.update.Asset (has a default)
+sys.update.Plan.patch_signature: ?distribution.update.Asset (has a default)
+sys.update.Plan.signature: ?distribution.update.Asset
+sys.update.Plan.tag: []const u8
+sys.update.Plan: struct
+sys.update.Release.assets: []const distribution.update.Asset
+sys.update.Release.draft: bool (has a default)
+sys.update.Release.find: fn (distribution.update.Release, []const u8) ?distribution.update.Asset
+sys.update.Release.prerelease: bool (has a default)
+sys.update.Release.tag: []const u8
+sys.update.Release.version: distribution.version
+sys.update.Release: struct
+sys.update.SelectError: error set
+sys.update.SignatureError: error set
+sys.update.Source.api_base: []const u8 (has a default)
+sys.update.Source.owner: []const u8
+sys.update.Source.repo: []const u8
+sys.update.Source: struct
+sys.update.Strategy.move_aside
+sys.update.Strategy.native: distribution.update.Strategy
+sys.update.Strategy.rename_over
+sys.update.Strategy: enum
+sys.update.Target.arch: Target.Cpu.Arch
+sys.update.Target.native: distribution.update.Target
+sys.update.Target.os: Target.Os.Tag
+sys.update.Target: struct
+sys.update.Transport.Error: error set
+sys.update.Transport.context: *anyopaque
+sys.update.Transport.get: fn (distribution.update.Transport, mem.Allocator, []const u8, usize) ![]u8
+sys.update.Transport.getFn: *const fn (*anyopaque, mem.Allocator, []const u8, usize) error{FetchFailed,NotFound,OutOfMemory,Timeout,TooLarge}![]u8
+sys.update.Transport: struct
+sys.update.apply: fn (mem.Allocator, Io, distribution.update.Transport, distribution.update.Plan, distribution.update.Options, Io.Dir, []const u8) !distribution.update.Applied
+sys.update.check: fn (mem.Allocator, distribution.update.Transport, distribution.update.Options) !distribution.update.Check
+sys.update.decide: fn (mem.Allocator, distribution.update.Release, distribution.update.Options) !distribution.update.Check
+sys.update.default_checksum_files: [3][]const u8
+sys.update.extractExecutable: fn (mem.Allocator, Io, Io.Dir, []const u8, []const u8, distribution.update.Packaging, []const u8) ![]u8
+sys.update.findChecksum: fn ([]const u8, []const u8) ![32]u8
+sys.update.install: fn (Io, Io.Dir, []const u8, []const u8, distribution.update.InstallOptions) !void
+sys.update.isSidecar: fn ([]const u8) bool
+sys.update.latest: fn (mem.Allocator, distribution.update.Transport, distribution.update.Source, distribution.update.Discover) !?distribution.update.Release
+sys.update.latestReleaseUrl: fn (mem.Allocator, distribution.update.Source) ![]const u8
+sys.update.newest: fn ([]const distribution.update.Release, bool) ?distribution.update.Release
+sys.update.packagingOf: fn ([]const u8) distribution.update.Packaging
+sys.update.parseRelease: fn (mem.Allocator, []const u8) !distribution.update.Release
+sys.update.parseReleases: fn (mem.Allocator, []const u8) ![]const distribution.update.Release
+sys.update.patchName: fn (mem.Allocator, []const u8, distribution.version) ![]u8
+sys.update.releasesUrl: fn (mem.Allocator, distribution.update.Source) ![]const u8
+sys.update.removeLeftovers: fn (Io, Io.Dir, []const u8) !void
+sys.update.selectAsset: fn (distribution.update.Release, distribution.update.Target, distribution.update.Naming) !distribution.update.Asset
+sys.update.unpackedName: fn (mem.Allocator, []const u8) ![]const u8
+sys.update.verifyChecksum: fn ([]const u8, [32]u8) !void
+sys.update.verifySignature: fn ([32]u8, ?[]const u8, []const u8) !void
+sys.update: struct
+sys: struct
+term.Color = term.ansi.Color
+term.Size = term.Terminal.Size
+term.Style.Border.ascii: Style.Border
+term.Style.Border.block: Style.Border
+term.Style.Border.bottom: []const u8
+term.Style.Border.bottom_left: []const u8
+term.Style.Border.bottom_right: []const u8
+term.Style.Border.double: Style.Border
+term.Style.Border.hidden: Style.Border
+term.Style.Border.inner_half_block: Style.Border
+term.Style.Border.left: []const u8
+term.Style.Border.markdown: Style.Border
+term.Style.Border.normal: Style.Border
+term.Style.Border.outer_half_block: Style.Border
+term.Style.Border.right: []const u8
+term.Style.Border.rounded: Style.Border
+term.Style.Border.thick: Style.Border
+term.Style.Border.top: []const u8
+term.Style.Border.top_left: []const u8
+term.Style.Border.top_right: []const u8
+term.Style.Border: struct
+term.Style.BorderSides.bottom: bool (has a default)
+term.Style.BorderSides.horizontal: Style.BorderSides
+term.Style.BorderSides.left: bool (has a default)
+term.Style.BorderSides.right: bool (has a default)
+term.Style.BorderSides.top: bool (has a default)
+term.Style.BorderSides.vertical: Style.BorderSides
+term.Style.BorderSides: struct
+term.Style.Color = term.ansi.Color
+term.Style.Position = term.layout.Position
+term.Style.SideColors.bottom: ansi.Color (has a default)
+term.Style.SideColors.left: ansi.Color (has a default)
+term.Style.SideColors.right: ansi.Color (has a default)
+term.Style.SideColors.top: ansi.Color (has a default)
+term.Style.SideColors: struct
+term.Style.Sides.all: fn (usize) Style.Sides
+term.Style.Sides.bottom: usize (has a default)
+term.Style.Sides.left: usize (has a default)
+term.Style.Sides.right: usize (has a default)
+term.Style.Sides.symmetric: fn (usize, usize) Style.Sides
+term.Style.Sides.top: usize (has a default)
+term.Style.Sides: struct
+term.Style.Underline.curly
+term.Style.Underline.dashed
+term.Style.Underline.dotted
+term.Style.Underline.double
+term.Style.Underline.single
+term.Style.Underline: enum
+term.Style.align: layout.Position (has a default)
+term.Style.bg: ansi.Color (has a default)
+term.Style.blink: bool (has a default)
+term.Style.bold: bool (has a default)
+term.Style.border: ?Style.Border (has a default)
+term.Style.border_bg: ansi.Color (has a default)
+term.Style.border_blend: []const ansi.Color (has a default)
+term.Style.border_fg: ansi.Color (has a default)
+term.Style.border_side_fg: Style.SideColors (has a default)
+term.Style.border_sides: Style.BorderSides (has a default)
+term.Style.border_title: []const u8 (has a default)
+term.Style.border_title_align: layout.Position (has a default)
+term.Style.dim: bool (has a default)
+term.Style.fg: ansi.Color (has a default)
+term.Style.hasSgr: fn (Style) bool
+term.Style.height: ?usize (has a default)
+term.Style.hyperlink: []const u8 (has a default)
+term.Style.inline: bool (has a default)
+term.Style.italic: bool (has a default)
+term.Style.lowered: fn (Style, capability.Color) Style
+term.Style.margin: Style.Sides (has a default)
+term.Style.margin_bg: ansi.Color (has a default)
+term.Style.max_height: ?usize (has a default)
+term.Style.max_width: ?usize (has a default)
+term.Style.padding: Style.Sides (has a default)
+term.Style.paint: fn (Style, *Io.Writer, []const u8) !void
+term.Style.paintRunes: fn (*Io.Writer, []const u8, []const usize, Style, Style) !void
+term.Style.render: fn (Style, *Io.Writer, []const u8) !void
+term.Style.renderFor: fn (Style, *Io.Writer, capability.Color, []const u8) !void
+term.Style.reverse: bool (has a default)
+term.Style.size: fn (Style, []const u8) layout.Size
+term.Style.strikethrough: bool (has a default)
+term.Style.tab_width: ?u8 (has a default)
+term.Style.transform: ?*const fn ([]const u8, *Io.Writer) error{WriteFailed}!void (has a default)
+term.Style.underline: bool (has a default)
+term.Style.underline_color: ansi.Color (has a default)
+term.Style.underline_style: Style.Underline (has a default)
+term.Style.valign: layout.Position (has a default)
+term.Style.width: ?usize (has a default)
+term.Style.writeSgr: fn (Style, *Io.Writer) !void
+term.Style: struct
+term.Terminal.Echo.cc: [19]u8
+term.Terminal.Echo.cflag: os.linux.tc_cflag_t__struct_2043
+term.Terminal.Echo.iflag: os.linux.tc_iflag_t__struct_2041
+term.Terminal.Echo.ispeed: os.linux.speed_t__enum_2045
+term.Terminal.Echo.lflag: os.linux.tc_lflag_t__struct_2044
+term.Terminal.Echo.line: u8
+term.Terminal.Echo.oflag: os.linux.tc_oflag_t__struct_2042
+term.Terminal.Echo.ospeed: os.linux.speed_t__enum_2045
+term.Terminal.Echo: struct
+term.Terminal.Modes.alt_screen: bool (has a default)
+term.Terminal.Modes.bracketed_paste: bool (has a default)
+term.Terminal.Modes.focus_events: bool (has a default)
+term.Terminal.Modes.hidden_cursor: bool (has a default)
+term.Terminal.Modes.kitty_keyboard: bool (has a default)
+term.Terminal.Modes.mouse: bool (has a default)
+term.Terminal.Modes.writeOff: fn (Terminal.Modes, *Io.Writer) !void
+term.Terminal.Modes: struct
+term.Terminal.OpenError: error set
+term.Terminal.RawError: error set
+term.Terminal.Size.height: u16
+term.Terminal.Size.width: u16
+term.Terminal.Size: struct
+term.Terminal.SizeError: error set
+term.Terminal.Wake.deinit: fn (Terminal.Wake) void
+term.Terminal.Wake.handle: *anyopaque
+term.Terminal.Wake.init: fn () ?Terminal.Wake
+term.Terminal.Wake.set: fn (Terminal.Wake) void
+term.Terminal.Wake: struct
+term.Terminal.capabilityIn: fn (*const Terminal, *const process.Environ.Map) capability.Capability
+term.Terminal.close: fn (*Terminal) void
+term.Terminal.echoOff: fn (Io, Io.File) ?os.linux.termios__struct_2040
+term.Terminal.echoRestore: fn (Io, Io.File, os.linux.termios__struct_2040) void
+term.Terminal.enterRaw: fn (*Terminal) !void
+term.Terminal.file_writer: Io.File.Writer
+term.Terminal.input: Io.File
+term.Terminal.io: Io
+term.Terminal.modes: Terminal.Modes (has a default)
+term.Terminal.open: fn (Io, []u8) !Terminal
+term.Terminal.output: Io.File
+term.Terminal.owns_input: bool
+term.Terminal.owns_output: bool
+term.Terminal.pending: [256]u8 (has a default)
+term.Terminal.pending_len: usize (has a default)
+term.Terminal.recordModes: fn (*Terminal, Terminal.Modes) void
+term.Terminal.restore: fn (*Terminal) void
+term.Terminal.restoreOnPanic: fn () void
+term.Terminal.saved: ?os.linux.termios__struct_2040 (has a default)
+term.Terminal.size: fn (*const Terminal) !Terminal.Size
+term.Terminal.sizeOf: fn (Io, Io.File) !Terminal.Size
+term.Terminal.takePending: fn (*Terminal) []const u8
+term.Terminal.unread: fn (*Terminal, []const u8) void
+term.Terminal.waitInput: fn (*Terminal, Io.Timestamp) !bool
+term.Terminal.wake: ?Terminal.Wake (has a default)
+term.Terminal.writer: fn (*Terminal) *Io.Writer
+term.Terminal: struct
+term.ansi.Color.Layer.bg
+term.ansi.Color.Layer.fg
+term.ansi.Color.Layer.underline
+term.ansi.Color.Layer: enum
+term.ansi.Color.ParseError: error set
+term.ansi.Color.Rgb.Oklab.a: f32
+term.ansi.Color.Rgb.Oklab.b: f32
+term.ansi.Color.Rgb.Oklab.l: f32
+term.ansi.Color.Rgb.Oklab: struct
+term.ansi.Color.Rgb.b: u8
+term.ansi.Color.Rgb.blend: fn (ansi.Color.Rgb, ansi.Color.Rgb, f32) ansi.Color.Rgb
+term.ansi.Color.Rgb.complementary: fn (ansi.Color.Rgb) ansi.Color.Rgb
+term.ansi.Color.Rgb.contrast: fn (ansi.Color.Rgb, ansi.Color.Rgb) f32
+term.ansi.Color.Rgb.darken: fn (ansi.Color.Rgb, f32) ansi.Color.Rgb
+term.ansi.Color.Rgb.fromOklab: fn (ansi.Color.Rgb.Oklab) ansi.Color.Rgb
+term.ansi.Color.Rgb.g: u8
+term.ansi.Color.Rgb.isDark: fn (ansi.Color.Rgb) bool
+term.ansi.Color.Rgb.lighten: fn (ansi.Color.Rgb, f32) ansi.Color.Rgb
+term.ansi.Color.Rgb.luminance: fn (ansi.Color.Rgb) f32
+term.ansi.Color.Rgb.oklab: fn (ansi.Color.Rgb) ansi.Color.Rgb.Oklab
+term.ansi.Color.Rgb.over: fn (ansi.Color.Rgb, ansi.Color.Rgb, f32) ansi.Color.Rgb
+term.ansi.Color.Rgb.r: u8
+term.ansi.Color.Rgb: struct
+term.ansi.Color.along: fn ([]const ansi.Color, f32) ansi.Color
+term.ansi.Color.around: fn ([]const ansi.Color, f32) ansi.Color
+term.ansi.Color.basic: u4
+term.ansi.Color.black: ansi.Color
+term.ansi.Color.blue: ansi.Color
+term.ansi.Color.bright_black: ansi.Color
+term.ansi.Color.bright_blue: ansi.Color
+term.ansi.Color.bright_cyan: ansi.Color
+term.ansi.Color.bright_green: ansi.Color
+term.ansi.Color.bright_magenta: ansi.Color
+term.ansi.Color.bright_red: ansi.Color
+term.ansi.Color.bright_white: ansi.Color
+term.ansi.Color.bright_yellow: ansi.Color
+term.ansi.Color.cyan: ansi.Color
+term.ansi.Color.default: void
+term.ansi.Color.downsample: fn (ansi.Color, capability.Color) ansi.Color
+term.ansi.Color.gradient2d: fn ([]ansi.Color, usize, usize, f32, []const ansi.Color) void
+term.ansi.Color.gradient: fn ([]ansi.Color, []const ansi.Color) void
+term.ansi.Color.green: ansi.Color
+term.ansi.Color.hex: fn (u24) ansi.Color
+term.ansi.Color.indexed: u8
+term.ansi.Color.lightDark: fn (bool, ansi.Color, ansi.Color) ansi.Color
+term.ansi.Color.magenta: ansi.Color
+term.ansi.Color.parse: fn ([]const u8) !ansi.Color
+term.ansi.Color.red: ansi.Color
+term.ansi.Color.rgb: ansi.Color.Rgb
+term.ansi.Color.toRgb: fn (ansi.Color, ansi.Color.Rgb) ansi.Color.Rgb
+term.ansi.Color.white: ansi.Color
+term.ansi.Color.writeParams: fn (ansi.Color, *Io.Writer, ansi.Color.Layer) !void
+term.ansi.Color.yellow: ansi.Color
+term.ansi.Color: union
+term.ansi.strip: fn (*Io.Writer, []const u8) !void
+term.highlight.Kind.attribute
+term.highlight.Kind.builtin
+term.highlight.Kind.comment
+term.highlight.Kind.constant
+term.highlight.Kind.deleted
+term.highlight.Kind.escape
+term.highlight.Kind.function
+term.highlight.Kind.heading
+term.highlight.Kind.inserted
+term.highlight.Kind.keyword
+term.highlight.Kind.number
+term.highlight.Kind.operator
+term.highlight.Kind.punctuation
+term.highlight.Kind.string
+term.highlight.Kind.tag
+term.highlight.Kind.text
+term.highlight.Kind.type
+term.highlight.Kind: enum
+term.highlight.Language.Special.data_keys
+term.highlight.Language.Special.diff
+term.highlight.Language.Special.ini
+term.highlight.Language.Special.markdown
+term.highlight.Language.Special.markup
+term.highlight.Language.Special.none
+term.highlight.Language.Special.starlark
+term.highlight.Language.Special: enum
+term.highlight.Language.aliases: []const []const u8
+term.highlight.Language.block_comment: ?[2][]const u8 (has a default)
+term.highlight.Language.builtin_prefix: ?u8 (has a default)
+term.highlight.Language.builtins: []const []const u8 (has a default)
+term.highlight.Language.calls: bool (has a default)
+term.highlight.Language.constants: []const []const u8 (has a default)
+term.highlight.Language.ignore_case: bool (has a default)
+term.highlight.Language.keywords: []const []const u8 (has a default)
+term.highlight.Language.line_comments: []const []const u8 (has a default)
+term.highlight.Language.line_string: ?[]const u8 (has a default)
+term.highlight.Language.literal_single_quotes: bool (has a default)
+term.highlight.Language.name: []const u8
+term.highlight.Language.quotes: []const u8 (has a default)
+term.highlight.Language.special: highlight.Language.Special (has a default)
+term.highlight.Language.types: []const []const u8 (has a default)
+term.highlight.Language: struct
+term.highlight.Lexer.at_line_start: bool (has a default)
+term.highlight.Lexer.in_block: bool (has a default)
+term.highlight.Lexer.index: usize (has a default)
+term.highlight.Lexer.language: *const highlight.Language
+term.highlight.Lexer.next: fn (*highlight.Lexer) ?highlight.Token
+term.highlight.Lexer.source: []const u8
+term.highlight.Lexer: struct
+term.highlight.Syntax.grammar: *const Grammar
+term.highlight.Syntax.language: *const highlight.Language
+term.highlight.Syntax: union
+term.highlight.Theme.ansi: highlight.Theme
+term.highlight.Theme.attribute: Style (has a default)
+term.highlight.Theme.background: ansi.Color (has a default)
+term.highlight.Theme.builtin: Style (has a default)
+term.highlight.Theme.charm: highlight.Theme
+term.highlight.Theme.comment: Style (has a default)
+term.highlight.Theme.constant: Style (has a default)
+term.highlight.Theme.deleted: Style (has a default)
+term.highlight.Theme.dracula: highlight.Theme
+term.highlight.Theme.escape: Style (has a default)
+term.highlight.Theme.function: Style (has a default)
+term.highlight.Theme.github: highlight.Theme
+term.highlight.Theme.heading: Style (has a default)
+term.highlight.Theme.inserted: Style (has a default)
+term.highlight.Theme.keyword: Style (has a default)
+term.highlight.Theme.monokai: highlight.Theme
+term.highlight.Theme.named: fn ([]const u8) ?highlight.Theme
+term.highlight.Theme.number: Style (has a default)
+term.highlight.Theme.operator: Style (has a default)
+term.highlight.Theme.punctuation: Style (has a default)
+term.highlight.Theme.string: Style (has a default)
+term.highlight.Theme.styleOf: fn (highlight.Theme, highlight.Kind) Style
+term.highlight.Theme.tag: Style (has a default)
+term.highlight.Theme.text: Style (has a default)
+term.highlight.Theme.tokyo_night: highlight.Theme
+term.highlight.Theme.type: Style (has a default)
+term.highlight.Theme: struct
+term.highlight.Token.kind: highlight.Kind
+term.highlight.Token.text: []const u8
+term.highlight.Token: struct
+term.highlight.language: fn ([]const u8) ?*const highlight.Language
+term.highlight.languageOfPath: fn ([]const u8) ?*const highlight.Language
+term.highlight.languages: [30]highlight.Language
+term.highlight.write: fn (*Io.Writer, []const u8, *const highlight.Language, highlight.Theme) !void
+term.highlight.writeSyntax: fn (mem.Allocator, *Io.Writer, []const u8, highlight.Syntax, highlight.Theme) !void
+term.highlight: struct
+term.input.Decoder.buffer: array_list.Aligned(u8,null) (has a default)
+term.input.Decoder.deinit: fn (*input.Decoder) void
+term.input.Decoder.discarding: bool (has a default)
+term.input.Decoder.feed: fn (*input.Decoder, []const u8) !void
+term.input.Decoder.flush: fn (*input.Decoder) ?input.Event
+term.input.Decoder.gpa: mem.Allocator
+term.input.Decoder.hasPending: fn (*const input.Decoder) bool
+term.input.Decoder.init: fn (mem.Allocator) input.Decoder
+term.input.Decoder.next: fn (*input.Decoder) ?input.Event
+term.input.Decoder.paste_scanned: usize (has a default)
+term.input.Decoder.pasting: bool (has a default)
+term.input.Decoder.receiving: fn (*const input.Decoder) bool
+term.input.Decoder.start: usize (has a default)
+term.input.Decoder: struct
+term.input.Event.focus_in: void
+term.input.Event.focus_out: void
+term.input.Event.key: input.Key
+term.input.Event.mouse: input.Mouse
+term.input.Event.paste: []const u8
+term.input.Event.report: input.Report
+term.input.Event: union
+term.input.Key.Code.backspace: void
+term.input.Key.Code.char: u21
+term.input.Key.Code.delete: void
+term.input.Key.Code.down: void
+term.input.Key.Code.end: void
+term.input.Key.Code.enter: void
+term.input.Key.Code.escape: void
+term.input.Key.Code.function: u8
+term.input.Key.Code.home: void
+term.input.Key.Code.insert: void
+term.input.Key.Code.left: void
+term.input.Key.Code.page_down: void
+term.input.Key.Code.page_up: void
+term.input.Key.Code.right: void
+term.input.Key.Code.tab: void
+term.input.Key.Code.up: void
+term.input.Key.Code: union
+term.input.Key.ParseError: error set
+term.input.Key.code: input.Key.Code
+term.input.Key.eql: fn (input.Key, input.Key) bool
+term.input.Key.format: fn (input.Key, *Io.Writer) !void
+term.input.Key.matches: fn (input.Key, []const u8) bool
+term.input.Key.mods: input.Mods (has a default)
+term.input.Key.parse: fn ([]const u8) !input.Key
+term.input.Key.printable: fn (input.Key) ?u21
+term.input.Key: struct
+term.input.Mods.alt: bool (has a default)
+term.input.Mods.ctrl: bool (has a default)
+term.input.Mods.fromParam: fn (u32) input.Mods
+term.input.Mods.isEmpty: fn (input.Mods) bool
+term.input.Mods.shift: bool (has a default)
+term.input.Mods.super: bool (has a default)
+term.input.Mods.toParam: fn (input.Mods) u8
+term.input.Mods: struct
+term.input.Mouse.Action.motion
+term.input.Mouse.Action.press
+term.input.Mouse.Action.release
+term.input.Mouse.Action: enum
+term.input.Mouse.Button.back
+term.input.Mouse.Button.forward
+term.input.Mouse.Button.left
+term.input.Mouse.Button.middle
+term.input.Mouse.Button.none
+term.input.Mouse.Button.right
+term.input.Mouse.Button.wheel_down
+term.input.Mouse.Button.wheel_left
+term.input.Mouse.Button.wheel_right
+term.input.Mouse.Button.wheel_up
+term.input.Mouse.Button: enum
+term.input.Mouse.action: input.Mouse.Action
+term.input.Mouse.button: input.Mouse.Button
+term.input.Mouse.inZone: fn (input.Mouse, u32) ?zone.Hit
+term.input.Mouse.mods: input.Mods (has a default)
+term.input.Mouse.x: u16
+term.input.Mouse.y: u16
+term.input.Mouse.zones: ?*const zone.Map (has a default)
+term.input.Mouse: struct
+term.input.Report.ModeStatus.always_reset
+term.input.Report.ModeStatus.always_set
+term.input.Report.ModeStatus.reset
+term.input.Report.ModeStatus.set
+term.input.Report.ModeStatus.supported: fn (input.Report.ModeStatus) bool
+term.input.Report.ModeStatus.unknown
+term.input.Report.ModeStatus: enum
+term.input.Report.background: ansi.Color.Rgb
+term.input.Report.clipboard: []const u8
+term.input.Report.cursor: input.Report__struct_11477
+term.input.Report.device_attributes: void
+term.input.Report.foreground: ansi.Color.Rgb
+term.input.Report.kitty_keyboard: u8
+term.input.Report.mode: input.Report__struct_11476
+term.input.Report: union
+term.input.encode: fn (*Io.Writer, input.Event) !void
+term.input: struct
+term.layout.Constraint.fill: u16
+term.layout.Constraint.length: usize
+term.layout.Constraint.max: usize
+term.layout.Constraint.min: usize
+term.layout.Constraint.percent: u8
+term.layout.Constraint: union
+term.layout.Flex.Alignment.center
+term.layout.Flex.Alignment.end
+term.layout.Flex.Alignment.start
+term.layout.Flex.Alignment.stretch
+term.layout.Flex.Alignment: enum
+term.layout.Flex.Direction.column
+term.layout.Flex.Direction.row
+term.layout.Flex.Direction: enum
+term.layout.Flex.Justify.center
+term.layout.Flex.Justify.end
+term.layout.Flex.Justify.space_around
+term.layout.Flex.Justify.space_between
+term.layout.Flex.Justify.space_evenly
+term.layout.Flex.Justify.start
+term.layout.Flex.Justify: enum
+term.layout.Flex.Padding.bottom: usize (has a default)
+term.layout.Flex.Padding.left: usize (has a default)
+term.layout.Flex.Padding.right: usize (has a default)
+term.layout.Flex.Padding.top: usize (has a default)
+term.layout.Flex.Padding: struct
+term.layout.Flex.alignment: layout.Flex.Alignment (has a default)
+term.layout.Flex.direction: layout.Flex.Direction (has a default)
+term.layout.Flex.gap: usize (has a default)
+term.layout.Flex.justify: layout.Flex.Justify (has a default)
+term.layout.Flex.padding: layout.Flex.Padding (has a default)
+term.layout.Flex.wrap: bool (has a default)
+term.layout.Flex: struct
+term.layout.FlexItem.alignment: ?layout.Flex.Alignment (has a default)
+term.layout.FlexItem.basis: usize (has a default)
+term.layout.FlexItem.cross: ?usize (has a default)
+term.layout.FlexItem.grow: u16 (has a default)
+term.layout.FlexItem.max: ?usize (has a default)
+term.layout.FlexItem.min: usize (has a default)
+term.layout.FlexItem.shrink: u16 (has a default)
+term.layout.FlexItem: struct
+term.layout.Position.center
+term.layout.Position.end
+term.layout.Position.offset: fn (layout.Position, usize, usize) usize
+term.layout.Position.start
+term.layout.Position: enum
+term.layout.Rect.height: usize (has a default)
+term.layout.Rect.width: usize (has a default)
+term.layout.Rect.x: usize (has a default)
+term.layout.Rect.y: usize (has a default)
+term.layout.Rect: struct
+term.layout.Size.height: usize
+term.layout.Size.width: usize
+term.layout.Size: struct
+term.layout.compose: fn (*Io.Writer, layout.Size, []const layout.Rect, []const []const u8) !void
+term.layout.flex: fn (layout.Flex, layout.Size, []const layout.FlexItem, []layout.Rect) void
+term.layout.joinHorizontal: fn (*Io.Writer, layout.Position, []const []const u8) !void
+term.layout.joinVertical: fn (*Io.Writer, layout.Position, []const []const u8) !void
+term.layout.overlay: fn (*Io.Writer, []const u8, []const u8, usize, usize) !void
+term.layout.place: fn (*Io.Writer, usize, usize, layout.Position, layout.Position, []const u8) !void
+term.layout.size: fn ([]const u8) layout.Size
+term.layout.split: fn (usize, []const layout.Constraint, usize, []usize) void
+term.layout.writePadded: fn (*Io.Writer, []const u8, usize, layout.Position) !void
+term.layout: struct
+term.live.Bar.Units.bytes
+term.live.Bar.Units.items
+term.live.Bar.Units: enum
+term.live.Bar.add: fn (*live.Bar, u64) void
+term.live.Bar.cells: live.Cells (has a default)
+term.live.Bar.current: u64 (has a default)
+term.live.Bar.empty_style: Style (has a default)
+term.live.Bar.ended: ?Io.Timestamp (has a default)
+term.live.Bar.eta: fn (*const live.Bar, Io.Duration) ?Io.Duration
+term.live.Bar.finish: fn (*live.Bar, live.Status) void
+term.live.Bar.fraction: fn (*const live.Bar) ?f64
+term.live.Bar.gradient: []const ansi.Color (has a default)
+term.live.Bar.label: []const u8 (has a default)
+term.live.Bar.logged: u64 (has a default)
+term.live.Bar.outcome: ?live.Status (has a default)
+term.live.Bar.set: fn (*live.Bar, u64) void
+term.live.Bar.show_count: bool (has a default)
+term.live.Bar.show_elapsed: bool (has a default)
+term.live.Bar.show_eta: bool (has a default)
+term.live.Bar.show_percent: bool (has a default)
+term.live.Bar.show_rate: bool (has a default)
+term.live.Bar.started: ?Io.Timestamp (has a default)
+term.live.Bar.style: Style (has a default)
+term.live.Bar.text_style: Style (has a default)
+term.live.Bar.total: ?u64 (has a default)
+term.live.Bar.units: live.Bar.Units (has a default)
+term.live.Bar.width: ?usize (has a default)
+term.live.Bar.writeLine: fn (*live.Bar, *Io.Writer, live.Frame) !void
+term.live.Bar: struct
+term.live.Cells.ascii: live.Cells
+term.live.Cells.block: live.Cells
+term.live.Cells.blocks: live.Cells
+term.live.Cells.empty: []const u8 (has a default)
+term.live.Cells.full: []const u8 (has a default)
+term.live.Cells.partial: []const []const u8 (has a default)
+term.live.Cells.thin: live.Cells
+term.live.Cells: struct
+term.live.Fill.empty: Style (has a default)
+term.live.Fill.full: Style (has a default)
+term.live.Fill.gradient: []const ansi.Color (has a default)
+term.live.Fill.level: capability.Color (has a default)
+term.live.Fill.scale_gradient: bool (has a default)
+term.live.Fill: struct
+term.live.Frame.animate: bool (has a default)
+term.live.Frame.ascii: bool (has a default)
+term.live.Frame.color: capability.Color (has a default)
+term.live.Frame.columns: usize (has a default)
+term.live.Frame.now: Io.Timestamp
+term.live.Frame: struct
+term.live.Item.bar: *live.Bar
+term.live.Item.spinner: *live.Spinner
+term.live.Item.steps: *live.Steps
+term.live.Item.text: *live.Text
+term.live.Item: union
+term.live.Live.animate: bool
+term.live.Live.ascii: bool (has a default)
+term.live.Live.clear: fn (*live.Live) !void
+term.live.Live.color: capability.Color (has a default)
+term.live.Live.columns: u16 (has a default)
+term.live.Live.cursor_hidden: bool (has a default)
+term.live.Live.detect: fn (Io, *const process.Environ.Map, Io.File, *Io.Writer, []const live.Item) live.Live
+term.live.Live.draw: fn (*live.Live, Io.Timestamp) !void
+term.live.Live.drawn: usize (has a default)
+term.live.Live.file: ?Io.File (has a default)
+term.live.Live.finish: fn (*live.Live, Io.Timestamp) !void
+term.live.Live.init: fn (*Io.Writer, capability.Capability, []const live.Item) live.Live
+term.live.Live.interval: Io.Duration (has a default)
+term.live.Live.io: ?Io (has a default)
+term.live.Live.items: []const live.Item
+term.live.Live.last: ?Io.Timestamp (has a default)
+term.live.Live.lock: fn (*live.Live) void
+term.live.Live.mutex: Io.Mutex (has a default)
+term.live.Live.out: *Io.Writer
+term.live.Live.print: fn (*live.Live, []const u8, anytype) !void
+term.live.Live.progress: bool (has a default)
+term.live.Live.progress_shown: ?ansi.Progress (has a default)
+term.live.Live.reflows: bool (has a default)
+term.live.Live.restore_armed: bool (has a default)
+term.live.Live.rows: u16 (has a default)
+term.live.Live.start: fn (*live.Live, Io) !void
+term.live.Live.task: ?Io.Future(error{Canceled}!void) (has a default)
+term.live.Live.tick: fn (*live.Live, Io.Timestamp) !void
+term.live.Live.unlock: fn (*live.Live) void
+term.live.Live.update: fn (*live.Live, Io, anytype, anytype) !void
+term.live.Live.widths: [256]u16 (has a default)
+term.live.Live: struct
+term.live.Spinner.ended: ?Io.Timestamp (has a default)
+term.live.Spinner.finish: fn (*live.Spinner, live.Status, ?[]const u8) void
+term.live.Spinner.frameAt: fn (*const live.Spinner, Io.Timestamp, bool) []const u8
+term.live.Spinner.frames: []const []const u8 (has a default)
+term.live.Spinner.interval: Io.Duration (has a default)
+term.live.Spinner.logged: u64 (has a default)
+term.live.Spinner.outcome: ?live.Status (has a default)
+term.live.Spinner.show_elapsed: bool (has a default)
+term.live.Spinner.started: ?Io.Timestamp (has a default)
+term.live.Spinner.style: Style (has a default)
+term.live.Spinner.suffix: []const u8 (has a default)
+term.live.Spinner.title: []const u8 (has a default)
+term.live.Spinner.title_style: Style (has a default)
+term.live.Spinner.writeLine: fn (*live.Spinner, *Io.Writer, live.Frame) !void
+term.live.Spinner: struct
+term.live.Status.failure
+term.live.Status.info
+term.live.Status.style: fn (live.Status) Style
+term.live.Status.success
+term.live.Status.symbol: fn (live.Status, bool) []const u8
+term.live.Status.warning
+term.live.Status: enum
+term.live.Steps.State.done
+term.live.Steps.State.failed
+term.live.Steps.State.pending
+term.live.Steps.State.running
+term.live.Steps.State.skipped
+term.live.Steps.State: enum
+term.live.Steps.Step.logged: ?live.Steps.State (has a default)
+term.live.Steps.Step.name: []const u8
+term.live.Steps.Step.note: []const u8 (has a default)
+term.live.Steps.Step.state: live.Steps.State (has a default)
+term.live.Steps.Step: struct
+term.live.Steps.items: []live.Steps.Step
+term.live.Steps.note_style: Style (has a default)
+term.live.Steps.pending_style: Style (has a default)
+term.live.Steps.spinner: live.Spinner (has a default)
+term.live.Steps.writeStep: fn (*live.Steps, *Io.Writer, live.Frame, usize) !void
+term.live.Steps: struct
+term.live.Text.logged: u64 (has a default)
+term.live.Text.style: Style (has a default)
+term.live.Text.text: []const u8 (has a default)
+term.live.Text.writeLine: fn (*const live.Text, *Io.Writer, live.Frame) !void
+term.live.Text: struct
+term.live.frames.arc: [6][]const u8
+term.live.frames.arrow: [8][]const u8
+term.live.frames.bounce: [4][]const u8
+term.live.frames.bouncing_bar: [12][]const u8
+term.live.frames.circle: [4][]const u8
+term.live.frames.dot: [8][]const u8
+term.live.frames.dots: [10][]const u8
+term.live.frames.ellipsis: [4][]const u8
+term.live.frames.globe: [3][]const u8
+term.live.frames.hamburger: [4][]const u8
+term.live.frames.jump: [7][]const u8
+term.live.frames.line: [4][]const u8
+term.live.frames.meter: [7][]const u8
+term.live.frames.mini_dot: [8][]const u8
+term.live.frames.monkey: [3][]const u8
+term.live.frames.moon: [8][]const u8
+term.live.frames.points: [4][]const u8
+term.live.frames.pulse: [4][]const u8
+term.live.frames: struct
+term.live.restoreOnPanic: fn () void
+term.live.taskbar: fn ([]const live.Item) ansi.Progress
+term.live.writeCells: fn (*Io.Writer, f64, usize, live.Cells, live.Fill) !void
+term.live.writeElapsed: fn (*Io.Writer, Io.Duration) !void
+term.live.writeEta: fn (*Io.Writer, Io.Duration) !void
+term.live: struct
+term.markdown.Element.prefix: []const u8 (has a default)
+term.markdown.Element.style: Style (has a default)
+term.markdown.Element.suffix: []const u8 (has a default)
+term.markdown.Element: struct
+term.markdown.Highlighter.context: *const anyopaque
+term.markdown.Highlighter.write: *const fn (*const anyopaque, mem.Allocator, *Io.Writer, []const u8, []const u8, highlight.Theme) error{OutOfMemory,WriteFailed}!bool
+term.markdown.Highlighter: struct
+term.markdown.Options.base_url: []const u8 (has a default)
+term.markdown.Options.code: ?markdown.Highlighter (has a default)
+term.markdown.Options.emoji: bool (has a default)
+term.markdown.Options.hyperlinks: bool (has a default)
+term.markdown.Options.preserve_newlines: bool (has a default)
+term.markdown.Options.style: markdown.StyleSheet (has a default)
+term.markdown.Options.width: usize (has a default)
+term.markdown.Options: struct
+term.markdown.StyleSheet.ascii: markdown.StyleSheet
+term.markdown.StyleSheet.block_quote: markdown.Element (has a default)
+term.markdown.StyleSheet.bullet: []const u8 (has a default)
+term.markdown.StyleSheet.code: markdown.Element (has a default)
+term.markdown.StyleSheet.code_block: markdown.Element (has a default)
+term.markdown.StyleSheet.code_theme: ?highlight.Theme (has a default)
+term.markdown.StyleSheet.dark: markdown.StyleSheet
+term.markdown.StyleSheet.document: markdown.Element (has a default)
+term.markdown.StyleSheet.dracula: markdown.StyleSheet
+term.markdown.StyleSheet.emph: Style (has a default)
+term.markdown.StyleSheet.enumeration: markdown.Element (has a default)
+term.markdown.StyleSheet.h1: markdown.Element (has a default)
+term.markdown.StyleSheet.h2: markdown.Element (has a default)
+term.markdown.StyleSheet.h3: markdown.Element (has a default)
+term.markdown.StyleSheet.h4: markdown.Element (has a default)
+term.markdown.StyleSheet.h5: markdown.Element (has a default)
+term.markdown.StyleSheet.h6: markdown.Element (has a default)
+term.markdown.StyleSheet.heading: markdown.Element (has a default)
+term.markdown.StyleSheet.hr: markdown.Element (has a default)
+term.markdown.StyleSheet.html: Style (has a default)
+term.markdown.StyleSheet.image: Style (has a default)
+term.markdown.StyleSheet.image_text: Style (has a default)
+term.markdown.StyleSheet.item: markdown.Element (has a default)
+term.markdown.StyleSheet.light: markdown.StyleSheet
+term.markdown.StyleSheet.link: Style (has a default)
+term.markdown.StyleSheet.link_text: Style (has a default)
+term.markdown.StyleSheet.margin: usize (has a default)
+term.markdown.StyleSheet.named: fn ([]const u8) ?markdown.StyleSheet
+term.markdown.StyleSheet.notty: markdown.StyleSheet
+term.markdown.StyleSheet.paragraph: markdown.Element (has a default)
+term.markdown.StyleSheet.parse: fn (mem.Allocator, []const u8, markdown.StyleSheet) !markdown.StyleSheet
+term.markdown.StyleSheet.pink: markdown.StyleSheet
+term.markdown.StyleSheet.quote_bar: []const u8 (has a default)
+term.markdown.StyleSheet.rule: []const u8 (has a default)
+term.markdown.StyleSheet.strikethrough: Style (has a default)
+term.markdown.StyleSheet.strong: Style (has a default)
+term.markdown.StyleSheet.table: markdown.Element (has a default)
+term.markdown.StyleSheet.table_border: Style.Border (has a default)
+term.markdown.StyleSheet.task_done: []const u8 (has a default)
+term.markdown.StyleSheet.task_open: []const u8 (has a default)
+term.markdown.StyleSheet.tokyo_night: markdown.StyleSheet
+term.markdown.StyleSheet: struct
+term.markdown.emoji: fn ([]const u8) ?[]const u8
+term.markdown.render: fn (mem.Allocator, *Io.Writer, []const u8, markdown.Options) !void
+term.markdown.renderAlloc: fn (mem.Allocator, []const u8, markdown.Options) ![]u8
+term.markdown.writeEmoji: fn (*Io.Writer, []const u8) !void
+term.markdown: struct
+term.width.Break.control
+term.width.Break.cr
+term.width.Break.extend
+term.width.Break.l
+term.width.Break.lf
+term.width.Break.lv
+term.width.Break.lvt
+term.width.Break.other
+term.width.Break.prepend
+term.width.Break.regional_indicator
+term.width.Break.spacing_mark
+term.width.Break.t
+term.width.Break.v
+term.width.Break.zwj
+term.width.Break: enum
+term.width.Carry.close: fn (*const width.Carry, *Io.Writer) !void
+term.width.Carry.csi: fn (*width.Carry, Parser.Csi) void
+term.width.Carry.feed: fn (*width.Carry, []const u8) void
+term.width.Carry.link: [512]u8 (has a default)
+term.width.Carry.link_len: usize (has a default)
+term.width.Carry.max_link: comptime_int = 512
+term.width.Carry.open: fn (*const width.Carry, *Io.Writer) !void
+term.width.Carry.osc: fn (*width.Carry, []const u8) void
+term.width.Carry.pen: Pen (has a default)
+term.width.Carry: struct
+term.width.Cluster.bytes: []const u8
+term.width.Cluster.escape: bool (has a default)
+term.width.Cluster.width: u3
+term.width.Cluster: struct
+term.width.ConjunctBreak.consonant
+term.width.ConjunctBreak.extend
+term.width.ConjunctBreak.linker
+term.width.ConjunctBreak.none
+term.width.ConjunctBreak: enum
+term.width.Iterator.bytes: []const u8
+term.width.Iterator.index: usize (has a default)
+term.width.Iterator.init: fn ([]const u8) width.Iterator
+term.width.Iterator.next: fn (*width.Iterator) ?width.Cluster
+term.width.Iterator: struct
+term.width.Properties.conjunct_break: width.ConjunctBreak
+term.width.Properties.extended_pictographic: bool
+term.width.Properties.grapheme_break: width.Break
+term.width.Properties.width: u2
+term.width.Properties: struct
+term.width.Segmenter.breaksBefore: fn (*width.Segmenter, width.Properties) bool
+term.width.Segmenter.conjunct: width.Segmenter__enum_1752 (has a default)
+term.width.Segmenter.emoji: width.Segmenter__enum_1751 (has a default)
+term.width.Segmenter.odd_indicators: bool (has a default)
+term.width.Segmenter.previous: ?width.Properties (has a default)
+term.width.Segmenter: struct
+term.width.Wrapper.index: usize (has a default)
+term.width.Wrapper.init: fn ([]const u8, usize) width.Wrapper
+term.width.Wrapper.limit: usize
+term.width.Wrapper.line: []const u8
+term.width.Wrapper.next: fn (*width.Wrapper) ?width.Row
+term.width.Wrapper.started: bool (has a default)
+term.width.Wrapper: struct
+term.width.cut: fn (*Io.Writer, []const u8, usize, usize) !void
+term.width.of: fn ([]const u8) usize
+term.width.ofCodepoint: fn (u21) u2
+term.width.properties: fn (u21) width.Properties
+term.width.truncate: fn (*Io.Writer, []const u8, usize, []const u8) !void
+term.width.truncateLeft: fn (*Io.Writer, []const u8, usize, []const u8) !void
+term.width.unicode_version: *const [6:0]u8
+term.width.wrap: fn (*Io.Writer, []const u8, usize) !void
+term.width.wrapStyled: fn (*Io.Writer, []const u8, ?usize) !void
+term.width: struct
+term: struct
+tui.Cmd.Ids.first: u32
+tui.Cmd.Ids.has: fn (Program.Cmd.Ids, u32) bool
+tui.Cmd.Ids.last: u32
+tui.Cmd.Ids.one: fn (u32) Program.Cmd.Ids
+tui.Cmd.Ids: struct
+tui.Cmd.Item.alt_screen: bool
+tui.Cmd.Item.bell: void
+tui.Cmd.Item.cancel: Program.Cmd.Ids
+tui.Cmd.Item.cancel_timer: Program.Cmd.Ids
+tui.Cmd.Item.clipboard: void
+tui.Cmd.Item.every: Program.Cmd.Tick
+tui.Cmd.Item.handoff: u32
+tui.Cmd.Item.mouse: Program.Cmd.Mouse
+tui.Cmd.Item.notify: void
+tui.Cmd.Item.paste: void
+tui.Cmd.Item.quit: void
+tui.Cmd.Item.stream: Program.Cmd.Work
+tui.Cmd.Item.suspend_process: void
+tui.Cmd.Item.tick: Program.Cmd.Tick
+tui.Cmd.Item.window_size: void
+tui.Cmd.Item.work: Program.Cmd.Work
+tui.Cmd.Item: union
+tui.Cmd.Mouse.motion
+tui.Cmd.Mouse.off
+tui.Cmd.Mouse.on
+tui.Cmd.Mouse: enum
+tui.Cmd.Tick.after: Io.Duration
+tui.Cmd.Tick.id: u32
+tui.Cmd.Tick.latest: bool (has a default)
+tui.Cmd.Tick: struct
+tui.Cmd.Work.arg: u64 (has a default)
+tui.Cmd.Work.id: u32
+tui.Cmd.Work.latest: bool (has a default)
+tui.Cmd.Work.stream: bool (has a default)
+tui.Cmd.Work: struct
+tui.Cmd.after: fn (u32, Io.Duration) Program.Cmd
+tui.Cmd.altScreen: fn (bool) Program.Cmd
+tui.Cmd.batch: fn ([]const Program.Cmd) Program.Cmd
+tui.Cmd.bell: Program.Cmd
+tui.Cmd.cancel: fn (u32) Program.Cmd
+tui.Cmd.cancelTimer: fn (u32) Program.Cmd
+tui.Cmd.capacity: comptime_int = 8
+tui.Cmd.clipboard: Program.Cmd
+tui.Cmd.every: fn (Io.Duration, u32) Program.Cmd
+tui.Cmd.handoff: fn (u32) Program.Cmd
+tui.Cmd.items: [8]Program.Cmd.Item (has a default)
+tui.Cmd.len: u8 (has a default)
+tui.Cmd.mouse: fn (Program.Cmd.Mouse) Program.Cmd
+tui.Cmd.none: Program.Cmd
+tui.Cmd.notify: Program.Cmd
+tui.Cmd.one: fn (Program.Cmd.Item) Program.Cmd
+tui.Cmd.paste: Program.Cmd
+tui.Cmd.quit: Program.Cmd
+tui.Cmd.slice: fn (*const Program.Cmd) []const Program.Cmd.Item
+tui.Cmd.stream: fn (u32, u64) Program.Cmd
+tui.Cmd.streamLatest: fn (u32, u64) Program.Cmd
+tui.Cmd.suspend_process: Program.Cmd
+tui.Cmd.tick: fn (Io.Duration, u32) Program.Cmd
+tui.Cmd.window_size: Program.Cmd
+tui.Cmd.work: fn (u32, u64) Program.Cmd
+tui.Cmd.workLatest: fn (u32, u64) Program.Cmd
+tui.Cmd: struct
+tui.Color = term.ansi.Color
+tui.Keymap: fn (type) type
+tui.Message: fn (type) type
+tui.Messages.Language.0: []const u8
+tui.Messages.Language.1: *const Messages
+tui.Messages.Language: struct
+tui.Messages.answer_yes_no: []const u8 (has a default)
+tui.Messages.answered_no: []const u8 (has a default)
+tui.Messages.answered_yes: []const u8 (has a default)
+tui.Messages.chat_placeholder: []const u8 (has a default)
+tui.Messages.chat_roles: []const u8 (has a default)
+tui.Messages.choose_again: []const u8 (has a default)
+tui.Messages.chosen_count: []const u8 (has a default)
+tui.Messages.chosen_of: []const u8 (has a default)
+tui.Messages.color_again: []const u8 (has a default)
+tui.Messages.color_label: []const u8 (has a default)
+tui.Messages.color_modes: []const u8 (has a default)
+tui.Messages.confirm_prompt: []const u8 (has a default)
+tui.Messages.date_again: []const u8 (has a default)
+tui.Messages.date_between: []const u8 (has a default)
+tui.Messages.date_label: []const u8 (has a default)
+tui.Messages.default_no: []const u8 (has a default)
+tui.Messages.default_yes: []const u8 (has a default)
+tui.Messages.done: []const u8 (has a default)
+tui.Messages.edit_column: []const u8 (has a default)
+tui.Messages.empty_directory: []const u8 (has a default)
+tui.Messages.english: Messages
+tui.Messages.enter_for: []const u8 (has a default)
+tui.Messages.enter_for_none: []const u8 (has a default)
+tui.Messages.eta: []const u8 (has a default)
+tui.Messages.filter_label: []const u8 (has a default)
+tui.Messages.filter_placeholder: []const u8 (has a default)
+tui.Messages.following: []const u8 (has a default)
+tui.Messages.forLocale: fn ([]const struct { []const u8, *const Messages }, *const process.Environ.Map) *const Messages
+tui.Messages.form_keys: []const u8 (has a default)
+tui.Messages.form_keys_confirm: []const u8 (has a default)
+tui.Messages.form_keys_file: []const u8 (has a default)
+tui.Messages.form_keys_multi_select: []const u8 (has a default)
+tui.Messages.form_keys_select: []const u8 (has a default)
+tui.Messages.form_keys_text: []const u8 (has a default)
+tui.Messages.image_label: []const u8 (has a default)
+tui.Messages.invalid_answer: []const u8 (has a default)
+tui.Messages.isOneOf: fn ([]const u8, []const u8) bool
+tui.Messages.lines_of: []const u8 (has a default)
+tui.Messages.loading: []const u8 (has a default)
+tui.Messages.month_names: []const u8 (has a default)
+tui.Messages.no: []const u8 (has a default)
+tui.Messages.no_differences: []const u8 (has a default)
+tui.Messages.no_match: []const u8 (has a default)
+tui.Messages.no_words: []const u8 (has a default)
+tui.Messages.none: []const u8 (has a default)
+tui.Messages.not_a_choice: []const u8 (has a default)
+tui.Messages.not_a_number: []const u8 (has a default)
+tui.Messages.number: []const u8 (has a default)
+tui.Messages.numbers: []const u8 (has a default)
+tui.Messages.pager_not_a_pattern: []const u8 (has a default)
+tui.Messages.pager_not_found: []const u8 (has a default)
+tui.Messages.pager_out_of_memory: []const u8 (has a default)
+tui.Messages.palette_placeholder: []const u8 (has a default)
+tui.Messages.path_again: []const u8 (has a default)
+tui.Messages.path_label: []const u8 (has a default)
+tui.Messages.print: fn (*Io.Writer, []const u8, anytype) !void
+tui.Messages.required: []const u8 (has a default)
+tui.Messages.required_label: []const u8 (has a default)
+tui.Messages.search_replace_all: []const u8 (has a default)
+tui.Messages.terminal_exited: []const u8 (has a default)
+tui.Messages.text: fn (mem.Allocator, []const u8, anytype) ![]const u8
+tui.Messages.text_how: []const u8 (has a default)
+tui.Messages.text_kept: []const u8 (has a default)
+tui.Messages.text_label: []const u8 (has a default)
+tui.Messages.too_few: []const u8 (has a default)
+tui.Messages.up_to: []const u8 (has a default)
+tui.Messages.weekday_names: []const u8 (has a default)
+tui.Messages.yes: []const u8 (has a default)
+tui.Messages.yes_words: []const u8 (has a default)
+tui.Messages: struct
+tui.Msg.app: void
+tui.Msg.base: fn (Program.Message(void)) ?Program.Message(void)
+tui.Msg.focus: bool
+tui.Msg.key: input.Key
+tui.Msg.mouse: input.Mouse
+tui.Msg.paste: []const u8
+tui.Msg.report: input.Report
+tui.Msg.resize: Terminal.Size
+tui.Msg.resumed: void
+tui.Msg.tick: u32
+tui.Msg: union
+tui.Options.alt_screen: bool (has a default)
+tui.Options.bracketed_paste: bool (has a default)
+tui.Options.capability: capability.Capability (has a default)
+tui.Options.clear_on_quit: bool (has a default)
+tui.Options.escape_timeout: Io.Duration (has a default)
+tui.Options.focus_events: bool (has a default)
+tui.Options.hide_cursor: bool (has a default)
+tui.Options.interrupt: bool (has a default)
+tui.Options.kitty_keyboard: bool (has a default)
+tui.Options.max_fps: u16 (has a default)
+tui.Options.messages: ?*const Messages (has a default)
+tui.Options.mouse: bool (has a default)
+tui.Options.queries: Program.Queries (has a default)
+tui.Options.read_clipboard: ?*const fn (Io, mem.Allocator) ?[]u8 (has a default)
+tui.Options.selection: ?Selection.Options (has a default)
+tui.Options.size: Terminal.Size (has a default)
+tui.Options.suspend_on_ctrl_z: bool (has a default)
+tui.Options.theme: ?Theme.Pair (has a default)
+tui.Options.timeout: ?Io.Duration (has a default)
+tui.Options: struct
+tui.Outcome.interrupted: bool
+tui.Outcome.timed_out: bool (has a default)
+tui.Outcome: struct
+tui.Program: fn (type) type
+tui.RunOptions.accessible: ?bool (has a default)
+tui.RunOptions.environ: *const process.Environ.Map
+tui.RunOptions.languages: []const struct { []const u8, *const Messages } (has a default)
+tui.RunOptions.program: Program.Options (has a default)
+tui.RunOptions.snapshot: bool (has a default)
+tui.RunOptions.snapshot_out: ?*Io.Writer (has a default)
+tui.RunOptions.snapshot_size: Terminal.Size (has a default)
+tui.RunOptions.system_clipboard: bool (has a default)
+tui.RunOptions: struct
+tui.Sink: fn (type) type
+tui.Size = term.Terminal.Size
+tui.Stack: fn (type) type
+tui.Style = term.Style
+tui.Terminal = term.Terminal
+tui.Theme.Pair.charm: Theme.Pair
+tui.Theme.Pair.dark: Theme
+tui.Theme.Pair.light: Theme
+tui.Theme.Pair.of: fn (Theme) Theme.Pair
+tui.Theme.Pair.pick: fn (Theme.Pair, bool) Theme
+tui.Theme.Pair: struct
+tui.Theme.accent: Style
+tui.Theme.base16: Theme
+tui.Theme.base: Theme
+tui.Theme.bolded: fn (Style) Style
+tui.Theme.border: Style
+tui.Theme.button: Style
+tui.Theme.button_blurred: Style
+tui.Theme.catppuccin: Theme
+tui.Theme.charm_dark: Theme
+tui.Theme.charm_light: Theme
+tui.Theme.colorOf: fn (Style) Style
+tui.Theme.cursor: Style
+tui.Theme.default: Theme
+tui.Theme.dracula: Theme
+tui.Theme.error: Style
+tui.Theme.info: Style
+tui.Theme.muted: Style
+tui.Theme.selected: Style
+tui.Theme.subtle: Style
+tui.Theme.success: Style
+tui.Theme.text: Style
+tui.Theme.title: Style
+tui.Theme.warning: Style
+tui.Theme: struct
+tui.input = term.input
+tui.interrupted_status: u8 = 130
+tui.keymap.FullHelpOptions.gap: usize (has a default)
+tui.keymap.FullHelpOptions.help_style: Style (has a default)
+tui.keymap.FullHelpOptions.key_style: Style (has a default)
+tui.keymap.FullHelpOptions.width: ?usize (has a default)
+tui.keymap.FullHelpOptions: struct
+tui.keymap.HelpOptions.help_style: Style (has a default)
+tui.keymap.HelpOptions.key_style: Style (has a default)
+tui.keymap.HelpOptions.separator: []const u8 (has a default)
+tui.keymap.HelpOptions.separator_style: Style (has a default)
+tui.keymap.HelpOptions.width: ?usize (has a default)
+tui.keymap.HelpOptions: struct
+tui.keymap.Keymap: fn (type) type
+tui.keymap.Override.action: []const u8
+tui.keymap.Override.keys: []const []const u8
+tui.keymap.Override: struct
+tui.keymap.Problem.Kind.invalid_key
+tui.keymap.Problem.Kind.malformed
+tui.keymap.Problem.Kind.no_keys
+tui.keymap.Problem.Kind.unknown_action
+tui.keymap.Problem.Kind: enum
+tui.keymap.Problem.format: fn (keymap.Problem, *Io.Writer) !void
+tui.keymap.Problem.kind: keymap.Problem.Kind
+tui.keymap.Problem.suggestion: ?[]const u8 (has a default)
+tui.keymap.Problem.text: []const u8
+tui.keymap.Problem: struct
+tui.keymap.checkOverrides: fn (mem.Allocator, []const keymap.Override, []const type, *array_list.Aligned(keymap.Problem,null)) !void
+tui.keymap.labelOf: fn ([]u8, []const []const u8) []const u8
+tui.keymap.parseOverrides: fn (mem.Allocator, []const u8, *array_list.Aligned(keymap.Problem,null)) ![]keymap.Override
+tui.keymap.useKeys: fn (anytype, mem.Allocator, []const keymap.Override) !void
+tui.keymap: struct
+tui.layout = term.layout
+tui.messages.all: [1]struct { []const u8, *const Messages }
+tui.messages.german: Messages
+tui.messages: struct
+tui.run: fn (mem.Allocator, Io, anytype, run.RunOptions) !u8
+tui.runSession: fn (mem.Allocator, Io, anytype, anytype, Program.Options) !u8
+tui.term = term
+tui.testing.Driver: fn (type) type
+tui.testing: struct
+tui.width = term.width
+tui: struct

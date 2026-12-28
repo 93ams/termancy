@@ -92,8 +92,10 @@ prompt: ?[]const u8 = null,
 secret: bool = false,
 /// For a secret with `.from_file`, and the `--<name>-file` flag beside it: reads the value
 /// `-` stands for, or the file (`secret_input.zig`). Internal: built by `cli.flags`.
+/// Experimental: see docs/stability.md.
 from_file: ?@import("secret_input.zig").Resolve = null,
 /// For a `--<name>-file` flag, `<name>`: the long name of the flag it gives a value to.
+/// Experimental: see docs/stability.md.
 file_of: ?[]const u8 = null,
 /// Where else the value can be set, for help: `$PORT, port in app.toml` (a command's
 /// `.settings` `.sources`).

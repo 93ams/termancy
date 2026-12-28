@@ -78,6 +78,7 @@ pub const Migration = struct {
 };
 
 /// The keys a settings type marks `.renamed_from`, for `Options.renamed`: new, then old.
+/// Experimental: see docs/stability.md.
 pub const renamedKeys = settings.renamedKeys;
 
 /// Where a document keeps its version, and what else an upgrade is told and tells.
@@ -317,6 +318,7 @@ fn pruneAbove(tree: *Value, key: []const u8) void {
 }
 
 /// A document brought up to date, by `document`.
+/// Experimental: see docs/stability.md.
 pub const Document = struct {
     /// Its version before, and after.
     from: u32,
@@ -341,6 +343,7 @@ pub const Document = struct {
 ///
 /// The version is written when it changed, except to a document that has none and that no
 /// step changed: it is as current as it was.
+/// Experimental: see docs/stability.md.
 pub fn document(
     arena: Allocator,
     format: Format,
@@ -426,6 +429,7 @@ fn inPlace(
 }
 
 /// How `Config` reads files of earlier versions, from `Config.useMigrations`.
+/// Experimental: see docs/stability.md.
 pub const Reading = struct {
     migrations: []const Migration,
     options: Options,
@@ -463,6 +467,7 @@ pub const Reading = struct {
 };
 
 /// A loaded file that is behind, and what bringing it up to date would do: from `plan`.
+/// Experimental: see docs/stability.md.
 pub const File = struct {
     /// As it was loaded, relative to `dir`.
     name: []const u8,
@@ -674,6 +679,7 @@ fn holdsSecretName(value: Value) bool {
 }
 
 /// What `plan` may do.
+/// Experimental: see docs/stability.md.
 pub const PlanOptions = struct {
     /// Where a file cannot be changed in place, write it whole in its format, losing its
     /// comments, instead of leaving it out. HCL cannot be written so.
@@ -685,6 +691,7 @@ pub const PlanOptions = struct {
 /// by the migrations of `Config.useMigrations`, and with the keys `X` marks `.renamed_from`
 /// renamed. Reads them again and writes nothing; `File.write` does. Empty when all are
 /// current. All it returns is in `arena`.
+/// Experimental: see docs/stability.md.
 pub fn plan(
     comptime X: type,
     config: *Config,

@@ -179,6 +179,7 @@ pub const Environment = struct {
     /// than this goes through the pager, with `App.pager`.
     rows: ?u16 = null,
     /// What `in` is to a secret flag given `-` (see `secret_input.zig`).
+    /// Experimental: see docs/stability.md.
     stdin: secret_input.Stdin = .free,
     /// Where `in` notes why it could not be read.
     in_err: ?*const ?Io.File.Reader.Error = null,

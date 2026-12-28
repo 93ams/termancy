@@ -57,6 +57,7 @@ pub const WriteError = std.Io.Writer.Error || error{Unrepresentable};
 /// Writes `value` on one line as a literal, for editing a document in place. A string with
 /// a `${` or `%{` in it is `error.Unrepresentable`: whether it is a template to evaluate is
 /// not for the text to say. So are numbers that are not finite, and text that is not UTF-8.
+/// Experimental: see docs/stability.md.
 pub fn writeLiteral(writer: *std.Io.Writer, value: Value) WriteError!void {
     switch (value) {
         .null => try writer.writeAll("null"),
@@ -94,6 +95,7 @@ pub fn writeLiteral(writer: *std.Io.Writer, value: Value) WriteError!void {
 }
 
 /// Whether `name` can be an attribute's: an ASCII identifier.
+/// Experimental: see docs/stability.md.
 pub fn isName(name: []const u8) bool {
     if (name.len == 0 or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
     for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;

@@ -698,6 +698,7 @@ fn runInstall(ctx: *Context, args: InstallArgs) !void {
 /// `--dry-run`), its comment naming `generator` as the command that prints it, and returns
 /// the path; null for PowerShell and nushell, which have no such place, or without
 /// `$HOME`. For `completion install` and `install.command`.
+/// Experimental: see docs/stability.md.
 pub fn installScript(ctx: *Context, shell: Shell, generator: []const u8) !?[]const u8 {
     const target = try installPath(ctx.arena, ctx.environ, shell, ctx.app_name) orelse
         return null;

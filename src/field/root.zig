@@ -51,8 +51,10 @@ pub const writeArg = check.writeArg;
 pub const shell = @import("shell.zig");
 /// A point in time as people type it (`tomorrow 9am`, `in 2h`, `next fri`), resolved
 /// against a given now and time zone; a flag type for `cli` and a value type for `cfg`.
+/// Experimental: see docs/stability.md.
 pub const When = @import("when.zig").When;
 /// Nanoseconds in `1h30m`, `90 minutes`, or ISO 8601's `PT1H30M`.
+/// Experimental: see docs/stability.md.
 pub const parseDuration = @import("when.zig").parseDuration;
 pub const isString = check.isString;
 pub const max_args = check.max_args;

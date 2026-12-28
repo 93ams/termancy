@@ -107,6 +107,7 @@ pub const Positional = struct {
 };
 
 /// What `--watch` does. Set through `cli.command`, so that only an app that uses it links it.
+/// Experimental: see docs/stability.md.
 pub const Watch = struct {
     /// The files and directories to watch.
     paths: *const fn (*Context) anyerror![]const []const u8,
@@ -119,6 +120,7 @@ pub const Watch = struct {
 /// How `cli.mcp.command` offers a command as a tool; see `mcp.zig`. The hints are what the
 /// client is told, for it to decide what to ask the user before; null leaves the protocol's
 /// default. They are promises about the command, checked by nobody.
+/// Experimental: see docs/stability.md.
 pub const Mcp = struct {
     /// A name for people; the tool's own is the command's path.
     title: ?[]const u8 = null,
@@ -171,23 +173,28 @@ exit_statuses: []const ExitStatus = &.{},
 /// The command has a `--dry-run` flag; `ctx.dry_run` says whether it was given.
 dry_run: bool = false,
 /// The command has a `--resume` flag, for a flow it runs with `Flow.runResumable`.
+/// Experimental: see docs/stability.md.
 resumable: bool = false,
 /// The fields of the flags struct marked `.secret`, `.internal` ones too, with `.resumable`.
 /// Internal.
 secret_state: []const []const u8 = &.{},
 /// The command has a `--watch` flag, which runs it again when files change; see
 /// `watching.zig`. In a spec: `.watch = .args`, or `fn (*cli.Context) ![]const []const u8`.
+/// Experimental: see docs/stability.md.
 watch: ?Watch = null,
 /// The command has `-o`/`--output text|json|yaml`; `ctx.render` writes a value in it.
 output: bool = false,
 /// The rows the command hands to `ctx.render` can be chosen from: `--fields`, `--sort`, and
 /// `-o csv`. `cli.command` builds it from `.columns = Row`, the rows' struct type.
+/// Experimental: see docs/stability.md.
 columns: ?*const @import("output.zig").Columns = null,
 /// The command reads standard input itself, so a secret flag cannot take its value from there
 /// (`--token -`, see `secret_input.zig`).
+/// Experimental: see docs/stability.md.
 reads_stdin: bool = false,
 /// The command is a tool for language models when the app has `cli.mcp.command`; null keeps
 /// it off the list.
+/// Experimental: see docs/stability.md.
 mcp: ?Mcp = null,
 /// Run without arguments at an interactive terminal, a command without a handler starts a
 /// shell (`repl.run`) on its subcommands instead of printing its help: `app` alone, or

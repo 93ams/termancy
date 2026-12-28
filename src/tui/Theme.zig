@@ -168,6 +168,7 @@ pub const Pair = struct {
 
     /// The themes named `name` (see `Theme.named`), or null; `charm` is `Pair.charm`, light
     /// or dark as the background is.
+    /// Experimental: see docs/stability.md.
     pub fn named(name: []const u8) ?Pair {
         if (std.ascii.eqlIgnoreCase(name, "charm")) return charm;
         return .of(Theme.named(name) orelse return null);
@@ -182,6 +183,7 @@ pub const Pair = struct {
 /// The theme named `name` (`charm` or `charm-dark`, `charm-light`, `dracula`, `catppuccin`,
 /// `base16`, `base`), or null: for a `--theme` flag or a setting. `Pair.named` also has
 /// `charm` follow the terminal's background.
+/// Experimental: see docs/stability.md.
 pub fn named(name: []const u8) ?Theme {
     const themes = [_]struct { []const u8, Theme }{
         .{ "charm", charm_dark },        .{ "charm-dark", charm_dark },

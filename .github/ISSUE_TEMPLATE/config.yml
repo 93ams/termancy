@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/93ams/termancy/blob/master/SECURITY.md
+    about: Please report it in private, as this says.

@@ -1,0 +1,11 @@
+name: A question
+description: How to do something, or why something is as it is
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you have tried, and where you looked, says what the documents should have.
+    validations:
+      required: true

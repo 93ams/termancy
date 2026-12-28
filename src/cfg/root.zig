@@ -64,6 +64,7 @@ pub const ByteSize = internal.scalar.ByteSize;
 pub const DateTime = internal.scalar.DateTime;
 /// A point in time as people write it (`tomorrow 9am`, `2 days ago`, `2026-12-24T10:00`),
 /// resolved with `resolve(now, zone)`; the same as `field.When` and `cli.When`.
+/// Experimental: see docs/stability.md.
 pub const When = @import("field").When;
 
 /// Decodes a tree into a settings type or a plain Zig type. See `decode.zig`.
@@ -98,6 +99,7 @@ pub const diff = differ.diff;
 /// One leaf that differs, as `diff` reports it.
 pub const Change = differ.Change;
 /// Three-way merges: a user's file brought up to new defaults. See `merge.zig`.
+/// Experimental: see docs/stability.md.
 pub const merge = @import("merge.zig");
 
 /// The tree: `Value` and its operations.
@@ -105,6 +107,7 @@ pub const value = @import("value.zig");
 /// Dotted key paths: `server.port`, `servers.0.host`, `"a.b".c`.
 pub const path = @import("path.zig");
 /// Queries over a tree: `.servers[*].host`, `..port`, `.servers[?(@.port > 1024)]`.
+/// Experimental: see docs/stability.md.
 pub const query = @import("query.zig");
 /// JSON, and JSON with comments.
 pub const json = @import("json.zig");
@@ -123,8 +126,10 @@ pub const kdl = @import("kdl.zig");
 /// HCL documents: read, and edited in place (`edit`), but not written whole.
 pub const hcl = @import("hcl.zig");
 /// CSV and TSV: arrays of rows.
+/// Experimental: see docs/stability.md.
 pub const csv = @import("csv.zig");
 /// Apple property lists, in XML.
+/// Experimental: see docs/stability.md.
 pub const plist = @import("plist.zig");
 /// JSON Schema for a settings struct, and checking a tree against one.
 pub const schema = @import("schema.zig");
@@ -133,20 +138,26 @@ pub const edit = @import("edit.zig");
 /// Where a key is written in a document: its line and column.
 pub const locate = @import("locate.zig");
 /// A language server: what is wrong in a file, completion, and hover, in any editor.
+/// Experimental: see docs/stability.md.
 pub const lsp = @import("lsp.zig");
 /// Encrypted configuration files.
 pub const encrypted = @import("encrypted.zig");
 /// The operating system's keychain, and `${secret:keychain:<service>/<account>}`.
+/// Experimental: see docs/stability.md.
 pub const keychain = @import("keychain.zig");
 /// `${secret:cmd:<command line>}`: secrets printed by a program (`Config.useSecretCommands`).
+/// Experimental: see docs/stability.md.
 pub const secret_command = @import("secret_command.zig");
 /// Upgrading documents between schema versions.
 pub const migrate = @import("migrate.zig");
 /// Configuration from a URL, as a `Config.Source`.
+/// Experimental: see docs/stability.md.
 pub const http = @import("http.zig");
 /// Reloading and decoding again as sources change. See `watch.zig`.
+/// Experimental: see docs/stability.md.
 pub const watch = @import("watch.zig");
 /// A watch over a `Config` for a settings type.
+/// Experimental: see docs/stability.md.
 pub const Watch = watch.Watch;
 const decoding = @import("decode.zig");
 const differ = @import("diff.zig");

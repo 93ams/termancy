@@ -1,0 +1,21 @@
+name: Something is missing
+description: A feature, a component, a document
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: >-
+        The program and the problem, before the solution. termancy stays small on purpose:
+        ROADMAP.md says what is left out, and why.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How you do it now
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help

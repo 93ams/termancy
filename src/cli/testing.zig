@@ -30,6 +30,7 @@ const transcript = @import("transcript.zig");
 
 /// The built program in a real terminal: for its questions, keys, and Ctrl-C, which `run`, in
 /// memory, does not reach.
+/// Experimental: see docs/stability.md.
 pub const Terminal = @import("term").TestTerminal;
 
 /// How `run` runs the application.
@@ -137,6 +138,7 @@ pub fn checkExamples(app: App) !void {
 var report_examples = true;
 
 /// How `checkTranscript` runs the application.
+/// Experimental: see docs/stability.md.
 pub const TranscriptOptions = struct {
     /// The whole environment the application sees, but for what a command sets itself
     /// (`$ PORT=9 app serve`).
@@ -160,6 +162,7 @@ pub const TranscriptOptions = struct {
 ///
 /// `zig build test` runs a test again only when its code changed; tell it of the document:
 /// `run_tests.addFileInput(b.path("README.md"))` in build.zig.
+/// Experimental: see docs/stability.md.
 pub fn checkTranscript(app: App, path: []const u8, options: TranscriptOptions) !void {
     const gpa = std.testing.allocator;
     const io = std.testing.io;

@@ -2,7 +2,8 @@
 //! (`termancy record`'s `Wait /pattern/`), matching lines in tests, and the patterns of
 //! TextMate grammars (`highlight.Grammar`), whose syntax is Oniguruma's. A backtracking
 //! matcher over a compiled program, with a step limit (and a depth limit) so a pathological
-//! pattern fails instead of hanging.
+//! pattern fails instead of hanging: it is then as if nothing matched, which can also happen to
+//! a match thousands of characters long that repeats a group (`(ab|c)*`).
 //!
 //! Syntax: literals and `\` escapes (`\n \t \r \e \f \v \a`, `\xHH`, `\x{H...}`, `\uHHHH`,
 //! `\0oo`); `.`; classes `[a-z]`, `[^0-9]`, `[[:alpha:]]`, `\d \w \s \h` (a hex digit, as in

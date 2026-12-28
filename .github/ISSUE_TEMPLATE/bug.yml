@@ -1,0 +1,38 @@
+name: Something is wrong
+description: A crash, a wrong result, a screen that does not look right
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem? Please report it [in private](https://github.com/93ams/termancy/blob/master/SECURITY.md) instead.
+        [Troubleshooting](https://github.com/93ams/termancy/blob/master/docs/troubleshooting.md) has the common ones.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should
+      description: The error message or a picture of the screen helps.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How to make it happen
+      description: The commands, or the smallest program that does it.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`termancy --version` (or the commit you depend on) and `zig version`"
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: System and terminal
+      placeholder: macOS 15 on ARM64, Ghostty, inside tmux
+    validations:
+      required: true

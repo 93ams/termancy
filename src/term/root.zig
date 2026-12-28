@@ -51,39 +51,67 @@
 
 const std = @import("std");
 
+/// Experimental: see docs/stability.md.
 pub const ansi = @import("ansi.zig");
+/// Experimental: see docs/stability.md.
 pub const capability = @import("capability.zig");
 pub const width = @import("width.zig");
+/// Experimental: see docs/stability.md.
 pub const bidi = @import("bidi.zig");
 pub const input = @import("input.zig");
+/// Experimental: see docs/stability.md.
 pub const Parser = @import("Parser.zig");
+/// Experimental: see docs/stability.md.
 pub const Pen = @import("Pen.zig");
+/// Experimental: see docs/stability.md.
 pub const vt = @import("vt.zig");
+/// Experimental: see docs/stability.md.
 pub const explain = @import("explain.zig");
+/// Experimental: see docs/stability.md.
 pub const Pty = @import("Pty.zig");
+/// Experimental: see docs/stability.md.
 pub const graphics = @import("graphics.zig");
+/// Experimental: see docs/stability.md.
 pub const golden = @import("golden.zig");
+/// Experimental: see docs/stability.md.
 pub const TestTerminal = @import("TestTerminal.zig");
+/// Experimental: see docs/stability.md.
 pub const diff = @import("diff.zig");
+/// Experimental: see docs/stability.md.
 pub const Buffer = @import("Buffer.zig");
 /// Somebody else's text, made fit for a terminal.
+/// Experimental: see docs/stability.md.
 pub const plain = @import("plain");
+/// Experimental: see docs/stability.md.
 pub const zone = @import("zone.zig");
+/// Experimental: see docs/stability.md.
 pub const wrap_mark = @import("wrap_mark.zig");
+/// Experimental: see docs/stability.md.
 pub const Renderer = @import("Renderer.zig");
+/// Experimental: see docs/stability.md.
 pub const Canvas = @import("Canvas.zig");
+/// Experimental: see docs/stability.md.
 pub const Layer = Canvas.Layer;
+/// Experimental: see docs/stability.md.
 pub const Table = @import("Table.zig");
+/// Experimental: see docs/stability.md.
 pub const List = @import("List.zig");
+/// Experimental: see docs/stability.md.
 pub const Tree = @import("Tree.zig");
 pub const highlight = @import("highlight.zig");
 pub const markdown = @import("markdown.zig");
+/// Experimental: see docs/stability.md.
 pub const TrueType = @import("TrueType.zig");
+/// Experimental: see docs/stability.md.
 pub const image = @import("image.zig");
+/// Experimental: see docs/stability.md.
 pub const raster = @import("raster.zig");
+/// Experimental: see docs/stability.md.
 pub const fonts = @import("fonts.zig");
+/// Experimental: see docs/stability.md.
 pub const Regex = @import("Regex.zig");
 pub const layout = @import("layout.zig");
+/// Experimental: see docs/stability.md.
 pub const i18n = @import("i18n.zig");
 pub const Style = @import("Style.zig");
 pub const live = @import("live.zig");

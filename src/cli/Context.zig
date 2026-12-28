@@ -48,6 +48,7 @@ occurrences: []const parse.Occurrence,
 /// The application's name, used to prefix messages.
 app_name: []const u8,
 /// `App.version`.
+/// Experimental: see docs/stability.md.
 version: ?[]const u8 = null,
 /// Set by `App.data`; read with `data`.
 user_data: ?*anyopaque = null,
@@ -63,6 +64,7 @@ translation: ?*const i18n.Translation = null,
 /// would change.
 dry_run: bool = false,
 /// `--resume` was given (a command with `.resumable = true`); `Flow.runResumable` obeys it.
+/// Experimental: see docs/stability.md.
 resuming: bool = false,
 /// `-y`/`--yes` was given (a command with `.confirm`): `confirm` asks nothing.
 yes: bool = false,
@@ -70,6 +72,7 @@ yes: bool = false,
 output: OutputFormat = .text,
 /// What `--fields`, `--sort`, or `-o csv` chose, for `render` to follow (a command with
 /// `.columns`); null when none was given.
+/// Experimental: see docs/stability.md.
 selection: ?output_zig.Selection = null,
 /// The least severe messages `log` writes: `--log-level`, else one step down from `warn`
 /// per `-v` (a command under one with `.logging = true`), else `error` with `-q`.
@@ -157,6 +160,7 @@ pub fn render(ctx: *Context, value: anytype) output_zig.RenderError!void {
 /// When the handler fails in between, the list is ended after the rows that came, so JSON
 /// stays JSON, and the exit status and the error say that it is not the whole one. A second
 /// `rows` ends the first. See `RowWriter` in `output.zig`.
+/// Experimental: see docs/stability.md.
 pub fn rows(
     ctx: *Context,
     comptime Row: type,
@@ -189,6 +193,7 @@ pub fn live(ctx: *Context, items: []const term.live.Item) term.live.Live {
 /// doing. `done` must grow. Costs nothing to call often: at most ten a second are sent.
 /// Does nothing in any other run, or when the client did not ask; `live` is for people. Call
 /// it from the handler's own task.
+/// Experimental: see docs/stability.md.
 pub fn progress(ctx: *Context, done: u64, total: ?u64, message: []const u8) void {
     progress_zig.write(ctx, .{ .done = done, .total = total, .message = message });
 }
@@ -198,6 +203,7 @@ pub fn progress(ctx: *Context, done: u64, total: ?u64, message: []const u8) void
 /// the failed ones once all have finished, or, where nothing is redrawn, after each line as
 /// it finishes. Ctrl-C (with `App.cancel_on_interrupt`) cancels the rest. One after another
 /// where `std.Io` has no concurrency. See `parallel.zig`.
+/// Experimental: see docs/stability.md.
 pub fn parallel(
     ctx: *Context,
     tasks: []const parallel_zig.Task,
@@ -396,6 +402,7 @@ pub fn configError(ctx: *Context, comptime fmt: []const u8, args: anytype) Confi
 /// context) and returns the error for its kind, as `fail`, `usageError`, and
 /// `configError` do: at a terminal `<app>: <code>: <message>` and the hint and link below
 /// it, under `-o json` one object (see `problem.zig`).
+/// Experimental: see docs/stability.md.
 pub fn report(ctx: *Context, p: problem.Problem) problem.Error {
     return problem.report(ctx, p);
 }

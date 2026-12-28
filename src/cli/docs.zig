@@ -387,10 +387,12 @@ pub fn writeManTree(
 }
 
 /// The file names `writeManTreeListed` adds to.
+/// Experimental: see docs/stability.md.
 pub const ManNames = struct { arena: std.mem.Allocator, list: *std.ArrayList([]const u8) };
 
 /// `writeManTree`, also adding the name of each page it writes to `names`; with a null
 /// `dir`, only the names. For `install.command`, which records what it wrote. Internal.
+/// Experimental: see docs/stability.md.
 pub fn writeManTreeListed(
     io: std.Io,
     dir: ?std.Io.Dir,

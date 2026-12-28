@@ -26,9 +26,11 @@ const namesMatch = @import("locate.zig").namesMatch;
 /// The root key with which a JSON file names its schema, for editors: not a setting.
 /// `Config` drops it on loading, and decoding, `validate`, and `infer` pass over it, when
 /// it holds a string.
+/// Experimental: see docs/stability.md.
 pub const reference_key = "$schema";
 
 /// The keyword under which `build` gives a value's environment variable: a place's `.env`.
+/// Experimental: see docs/stability.md.
 pub const env_key = "x-env";
 
 /// The JSON Schema draft the schemas follow.
@@ -296,6 +298,7 @@ fn regexGlob(arena: Allocator, regex: []const u8) Allocator.Error!?[]const u8 {
 }
 
 /// Whether an entry of a document's root is its schema reference.
+/// Experimental: see docs/stability.md.
 pub fn isReference(key: []const u8, value: Value) bool {
     return value == .string and std.mem.eql(u8, key, reference_key);
 }
@@ -304,6 +307,7 @@ pub fn isReference(key: []const u8, value: Value) bool {
 /// `# yaml-language-server: $schema=` in YAML, both among the comments the file starts
 /// with, or as its root key `$schema` (JSON's way, read in every format). Text that does
 /// not parse still names it, but for a key outside JSON. A path is relative to the file.
+/// Experimental: see docs/stability.md.
 pub fn reference(
     arena: Allocator,
     format: Format,
@@ -356,6 +360,7 @@ fn commentReference(format: Format, line: []const u8) ?[]const u8 {
 /// YAML file, and nothing in the other formats (in JSON the reference is a key). Spaces
 /// are written `%20`, as neither comment can hold them; a control character is
 /// `error.Unrepresentable`.
+/// Experimental: see docs/stability.md.
 pub fn writeReference(
     writer: *std.Io.Writer,
     format: Format,
@@ -375,6 +380,7 @@ pub fn writeReference(
 }
 
 /// What `writeStarter` adds to the values.
+/// Experimental: see docs/stability.md.
 pub const StarterOptions = struct {
     /// Names the schema in the file, so that editors complete and check it: a path
     /// relative to the file, or a URL. As a comment in TOML and YAML and as the key
@@ -384,6 +390,7 @@ pub const StarterOptions = struct {
 
 /// Writes a starter file in `format` for the tree `schema` (from `build`, say): every
 /// property it declares, set to its default or to an empty value of its type.
+/// Experimental: see docs/stability.md.
 pub fn writeStarter(
     arena: Allocator,
     writer: *std.Io.Writer,
@@ -567,6 +574,7 @@ pub const ValidateOptions = struct {
     /// Whether `text` matches the regular expression `pattern`, for those beyond the globs
     /// `build` writes: null when it cannot be read. None are checked without it, as `cfg`
     /// has no regular expressions (`term.Regex` has).
+    /// Experimental: see docs/stability.md.
     matches: ?*const fn (
         arena: Allocator,
         pattern: []const u8,
@@ -574,6 +582,7 @@ pub const ValidateOptions = struct {
     ) Allocator.Error!?bool = null,
     /// Gets what the schema asks of the document that was not checked, in `arena`, once
     /// each: `multipleOf`, `pattern ^\\p{Lu}`.
+    /// Experimental: see docs/stability.md.
     unchecked: ?*std.ArrayList([]const u8) = null,
 };
 
@@ -934,6 +943,7 @@ const Validator = struct {
 ///
 /// shortcut: every alternative counts, also those the document's other keys exclude, when
 /// `oneOf`s with a `const` to choose by are used a lot.
+/// Experimental: see docs/stability.md.
 pub const Rules = struct {
     root: Value,
     list: std.ArrayList(Table) = .empty,
@@ -1043,6 +1053,7 @@ pub const Rules = struct {
 };
 
 /// What `lint` reports.
+/// Experimental: see docs/stability.md.
 pub const LintOptions = struct {
     /// Every key the schema does not declare, rather than those close to one it does.
     /// Never one its `additionalProperties` or `patternProperties` are about.
@@ -1052,6 +1063,7 @@ pub const LintOptions = struct {
 /// Appends to `problems`, in `arena`, what conforms to `schema` but is likely a mistake:
 /// keys it does not declare, keys it marks deprecated, and, also without a schema, secrets
 /// in plain text (by their keys' names).
+/// Experimental: see docs/stability.md.
 pub fn lint(
     arena: Allocator,
     schema: ?Value,
@@ -1133,6 +1145,7 @@ const secret_words = [_][]const u8{
 };
 
 /// Whether a key named `name` (one part of a dotted key) looks like it holds a secret.
+/// Experimental: see docs/stability.md.
 pub fn isSecretName(name: []const u8) bool {
     for (secret_words) |word| {
         if (std.ascii.findIgnoreCase(name, word) != null) return true;
@@ -1199,6 +1212,7 @@ const List = struct {
 };
 
 /// How `writeEnvExample` names the variables.
+/// Experimental: see docs/stability.md.
 pub const EnvExampleOptions = struct {
     /// The prefix of `Config.useEnvPrefix`: with `APP`, the key `server.port` is
     /// `APP_SERVER_PORT`.
@@ -1210,6 +1224,7 @@ pub const EnvExampleOptions = struct {
 /// Writes a `.env.example` for the settings type `X`: every value it reads, under the
 /// variable it is read from, after its help as a comment, set to its default; a secret is
 /// left blank.
+/// Experimental: see docs/stability.md.
 pub fn envExample(
     comptime X: type,
     arena: Allocator,
@@ -1225,6 +1240,7 @@ pub fn envExample(
 /// each property that is not an object with properties of its own, at any depth, as
 /// `NAME=default` (the name after `x-env`, where it has that) after its `description` (and
 /// its `deprecationMessage`); a `writeOnly` one (a secret) or one without a default left blank.
+/// Experimental: see docs/stability.md.
 pub fn writeEnvExample(
     arena: Allocator,
     writer: *std.Io.Writer,

@@ -60,6 +60,7 @@ pub const Theme = @import("Theme.zig");
 pub const Candidate = Command.Candidate;
 /// Choosing fields, their order, and CSV for what `Context.render` writes: a command's
 /// `.columns = Row`.
+/// Experimental: see docs/stability.md.
 pub const Columns = @import("output.zig").Columns;
 
 /// Builds a `Command` from a declarative spec at compile time. See `spec.zig`.
@@ -83,16 +84,21 @@ pub const flagsOf = spec.flagsOf;
 
 /// A point in time as people type it, a flag type: `--since yesterday`, `--until "in 2h"`.
 /// The handler resolves it with `resolve(now, zone)`; the same as `field.When`.
+/// Experimental: see docs/stability.md.
 pub const When = @import("field").When;
 
 /// `install` and `uninstall` commands: the app copies itself, its completion script, and
 /// its man pages into the user's directories, and takes back what it recorded.
+/// Experimental: see docs/stability.md.
 pub const install = @import("install.zig");
 /// `login`, `logout`, and `whoami` commands over functions the app gives.
+/// Experimental: see docs/stability.md.
 pub const auth = @import("auth.zig");
 /// Structured errors: `Problem` (a code, a hint, a link, context) for `Context.report`,
 /// and `explainCommand` for `<app> explain <code>`.
+/// Experimental: see docs/stability.md.
 pub const problem = @import("problem.zig");
+/// Experimental: see docs/stability.md.
 pub const Problem = problem.Problem;
 
 /// Where flag defaults come from besides the command line and the environment, such as a
@@ -109,9 +115,11 @@ pub const docs = @import("docs.zig");
 /// A command tree as JSON, for tools that read it.
 pub const json = @import("json.zig");
 /// What changed between two versions of a command tree, and what of it breaks scripts.
+/// Experimental: see docs/stability.md.
 pub const compat = @import("compat.zig");
 /// The app's commands as tools for language models, over the Model Context Protocol:
 /// `mcp.command`.
+/// Experimental: see docs/stability.md.
 pub const mcp = @import("mcp.zig");
 /// What the terminal is: its width, its colors, whether the run is interactive.
 pub const terminal = @import("terminal.zig");
@@ -120,10 +128,13 @@ pub const interrupt = @import("interrupt.zig");
 /// Asking for missing flags: `App.prompter`.
 pub const prompt = @import("prompt.zig");
 /// Tasks run at once, each with a live line and its output kept apart: `Context.parallel`.
+/// Experimental: see docs/stability.md.
 pub const parallel = @import("parallel.zig");
 /// A report on the app and where it runs, to paste into an issue: `debug.command`.
+/// Experimental: see docs/stability.md.
 pub const debug = @import("debug.zig");
 /// A panic handler that saves a crash report: `pub const panic = cli.crash.handler(.{})`.
+/// Experimental: see docs/stability.md.
 pub const crash = @import("crash.zig");
 /// Running a command tree as an interactive shell.
 pub const repl = @import("repl.zig");
@@ -143,6 +154,7 @@ pub const version = @import("version.zig");
 /// Running an app in a test: `testing.run(app, args, .{ .env = ... })`.
 pub const testing = @import("testing.zig");
 /// Documents whose `console` blocks are tests: `testing.checkTranscript`.
+/// Experimental: see docs/stability.md.
 pub const transcript = @import("transcript.zig");
 
 /// The library's own parts, public for its files and for the curious, but not stable:

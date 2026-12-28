@@ -29,13 +29,16 @@ const Size = program_zig.Size;
 
 /// The virtual terminal the driver draws on: `term.vt.Screen`, which interprets every
 /// byte a program writes as a real terminal would.
+/// Experimental: see docs/stability.md.
 pub const Screen = @import("term").vt.Screen;
 
 /// The built program in a real terminal: for what `Driver`, in memory, leaves out, such as raw
 /// mode, the terminal given back at the end, and what `main` does around `tui.run`.
+/// Experimental: see docs/stability.md.
 pub const Terminal = @import("term").TestTerminal;
 
 /// How `Driver.init` sets up the program and the screen.
+/// Experimental: see docs/stability.md.
 pub const DriverOptions = struct {
     program: program_zig.Options = .{},
     /// Passed to `Model.handoff`.
@@ -421,6 +424,7 @@ pub fn Driver(comptime Model: type) type {
 }
 
 /// How `monkey` drives a model.
+/// Experimental: see docs/stability.md.
 pub fn MonkeyOptions(comptime Model: type) type {
     return struct {
         /// The same seed makes the same events, so a failure can be replayed.
@@ -455,6 +459,7 @@ pub fn MonkeyOptions(comptime Model: type) type {
 }
 
 /// One thing `monkey` does.
+/// Experimental: see docs/stability.md.
 pub const MonkeyEvent = union(enum) {
     key: input.Key,
     mouse: struct { x: u16, y: u16, button: input.Mouse.Button, action: input.Mouse.Action },
@@ -510,6 +515,7 @@ const long_paste: [300]u8 = @splat('w');
 /// quits starts again. On a failure it prints the seed, the step, and every event up to
 /// it, to replay. `init` is the model, copied for each start (so it must own no memory
 /// yet), or a function `fn (Allocator) !Model` that makes one.
+/// Experimental: see docs/stability.md.
 pub fn monkey(comptime Model: type, init: anytype, options: MonkeyOptions(Model)) !void {
     const gpa = options.gpa;
     var prng: std.Random.DefaultPrng = .init(options.seed);
@@ -687,6 +693,7 @@ fn printFailure(
 
 /// Writes a screen's `text` as lines without trailing spaces, each ending in a newline,
 /// leaving out the empty lines at the bottom.
+/// Experimental: see docs/stability.md.
 pub fn writeTrimmed(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
     const shown = std.mem.trimEnd(u8, text, "\n ");
     if (shown.len == 0) return;

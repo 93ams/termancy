@@ -117,6 +117,7 @@ pub fn applyAll(
 /// one table the key alone is rewritten, so the entry stays where it is; one that moves to
 /// another table takes the comment lines directly above it, and one after it, along. A table
 /// emptied by the move goes, if the format leaves it a place to be.
+/// Experimental: see docs/stability.md.
 pub fn rename(
     arena: Allocator,
     format: Format,

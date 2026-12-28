@@ -258,6 +258,7 @@ pub fn paint(style: Style, w: *Writer, text: []const u8) Writer.Error!void {
 
 /// `paint`, with `text` word-wrapped to `columns` when it is wider (null: never), each row
 /// painted on its own.
+/// Experimental: see docs/stability.md.
 pub fn paintWrapped(
     style: Style,
     w: *Writer,
@@ -278,6 +279,7 @@ pub fn paintWrapped(
 }
 
 /// `paint`, with the single line `text` cut to `columns` (null: never), "…" marking the cut.
+/// Experimental: see docs/stability.md.
 pub fn paintCut(
     style: Style,
     w: *Writer,
@@ -294,6 +296,7 @@ pub fn paintCut(
 
 /// This style, or when `text` rendered in it is wider than `columns` (null: never), with a
 /// `width` that wraps the text so the whole block, border and margin included, fits.
+/// Experimental: see docs/stability.md.
 pub fn within(style: Style, columns: ?usize, text: []const u8) Style {
     const limit = columns orelse return style;
     if (style.size(text).width <= limit) return style;

@@ -1,0 +1,39 @@
+# Builds with Zig's development version every week, to know early what the next release will
+# change (docs/upgrading-zig.md). Its result is the summary of the run: breaking is what Zig's
+# development version does, so that is no failure here.
+name: zig-next
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: master
+      - name: Build and test
+        shell: bash
+        run: |
+          status=0
+          zig build unit --summary failures --test-timeout 5m > next.log 2>&1 || status=$?
+          {
+            echo "### Zig $(zig version)"
+            if [ "$status" = 0 ]; then
+              echo "termancy builds, and its unit tests pass."
+            else
+              echo "$(grep -c 'error: ' next.log || true) lines with errors, the first of them:"
+              echo '```'
+              grep 'error: ' next.log | head -n 40 | cut -c 1-300 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat next.log

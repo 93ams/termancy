@@ -5,6 +5,9 @@ termancy builds with exactly one Zig release at a time, named in `build.zig.zon`
 a section here: what moved in the language and standard library, and what that means for
 code built on termancy. Newest first.
 
+Every Monday the `zig-next` workflow builds with Zig's development version. The summary of its
+run says whether that works, and what does not: what to expect of the next release.
+
 ## The copy of std's TLS client
 
 `src/sys/tls/Client.zig` is `lib/std/crypto/tls/Client.zig` of the release that its first line

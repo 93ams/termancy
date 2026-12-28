@@ -453,6 +453,7 @@ pub const Options = struct {
     /// request to (OSC 52) does not say so: `tui.clipboard.write` (which `tui.run` sets on
     /// the user's own machine), or a function of the program's own. Null copies only
     /// through the terminal, as `runSession` always does.
+    /// Experimental: see docs/stability.md.
     write_clipboard: ?WriteClipboard = null,
 };
 

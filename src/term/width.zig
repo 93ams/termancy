@@ -32,6 +32,7 @@ const tables = @import("unicode_tables.zig");
 pub const unicode_version = tables.version;
 
 /// The columns of a tab, everywhere text is measured, cut, wrapped, or drawn in cells.
+/// Experimental: see docs/stability.md.
 pub const tab_width = 4;
 
 /// The Grapheme_Cluster_Break property (UAX #29).
@@ -262,6 +263,7 @@ pub fn truncate(
 }
 
 /// One row of wrapped text: a slice of the line and its width.
+/// Experimental: see docs/stability.md.
 pub const Row = struct {
     bytes: []const u8,
     width: usize,
@@ -419,6 +421,7 @@ pub fn truncateLeft(
 
 /// How many bytes at the end of `text` start a UTF-8 sequence and do not finish it: what to
 /// hold back of text that comes in pieces.
+/// Experimental: see docs/stability.md.
 pub fn partialEnd(text: []const u8) usize {
     var back: usize = 1;
     while (back <= @min(text.len, 3)) : (back += 1) {
@@ -528,6 +531,7 @@ pub fn wrapStyled(w: *Writer, text: []const u8, limit: ?usize) Writer.Error!void
 }
 
 /// `wrapStyled`, the breaks marked (`wrap_mark`): for a frame, whose text can be selected.
+/// Experimental: see docs/stability.md.
 pub fn wrapStyledMarked(w: *Writer, text: []const u8, limit: ?usize) Writer.Error!void {
     return wrapWhole(w, text, limit, true);
 }
