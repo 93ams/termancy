@@ -506,7 +506,7 @@ by itself needs a `--client-id`, and one with a secret (`$TERMANCY_MCP_CLIENT_SE
 | command | |
 |---|---|
 | `serve -- command` | a terminal program over SSH, as [wish](https://github.com/charmbracelet/wish), or with `--web` in the browser, as [ttyd](https://github.com/tsl0922/ttyd) (a token link swapped for a cookie, loopback by default, at most 32 sessions; HTTPS with `--tls-cert` and `--tls-key`, read again when they are renewed); `--trusted-user-ca` for certificates, `--revoked-keys` for keys no longer good, `--post-quantum` to turn away clients without a post-quantum key exchange, `--agent-forwarding`, `--sftp <dir>` (and `--sftp-read-only`) for `sftp` and `scp` |
-| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, RSA, `mldsa44-ed25519`, and security keys (`id_ed25519_sk`; its PIN from `$TERMANCY_FIDO_PIN` or asked; the first one plugged in, on Linux and macOS, elsewhere through the ssh-agent), certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. Hosts are looked up in `~/.ssh/known_hosts` and the machine's `/etc/ssh/ssh_known_hosts`. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
+| `ssh keygen`, `fingerprint`, `melt`, `restore`, `sign`, `verify`, `run`, `get`, `put` | SSH keys as `ssh-keygen` makes them, backed up as 24 words ([melt](https://github.com/charmbracelet/melt)), and files signed as `ssh-keygen -Y` signs them; commands run on other machines, and files fetched and sent over SFTP, with Ed25519, ECDSA, RSA, `mldsa44-ed25519`, and security keys (`id_ed25519_sk`; its PIN from `$TERMANCY_FIDO_PIN` or asked, on Windows by Windows; [which one is asked](#security-keys-and-ssh)), certificates, and what the server asks at the terminal; the host looked up in an OpenSSH configuration if `-F` names one, jump hosts and `ProxyCommand` included. Hosts are looked up in `~/.ssh/known_hosts` and the machine's `/etc/ssh/ssh_known_hosts`. `ssh run -L`, `-R`, and `-D` forward ports as `ssh` does ([what differs](#forwarding-ports)) |
 | `passkey create`, `get` (`--origin`, `--pin`) | a WebAuthn client for scripts: the options a relying party sends in, the response's JSON out. Windows Hello asks on Windows, the first USB security key on Linux ([a udev rule](sys/security.md#security-keys-on-linux)) and macOS; its PIN comes from `$TERMANCY_FIDO_PIN` |
 | `release keygen`, `sign`, `verify`, `diff`, `manifest` | publish releases `sys.update` installs: Ed25519 signatures, patches from earlier versions, and package manifests |
 | `release package -f deb\|rpm <executable>` (`--man`, `--bash`, `--zsh`, `--fish`, `--license-file`, `--unit`, `--depends`, `--update-command`) | a `.deb` or `.rpm` from a Linux executable already built, without dpkg or rpm, the same bytes each time ([what goes where](sys/distribution.md#deb-and-rpm-packages)) |
@@ -532,6 +532,22 @@ leaves the key as it is, with a warning.
 `serve -v` logs who logs in, who fails to, and who is turned away. Told to stop, `serve` ends its
 sessions first, and all that they started.
 
+### Security keys and SSH
+
+`ssh run`, `get`, and `put` log in with a key that `ssh-keygen -t ed25519-sk` or `ecdsa-sk` made.
+On Linux and macOS, of several security keys plugged in, the one that holds the key is asked;
+which it is they say without a touch. Not so with a key made with `-O verify-required`, which a
+security key denies having until it is given the PIN, and no PIN goes to one that may be the
+wrong one: leave only the right one plugged in. On Windows, the system's own dialog asks for the
+security key, the touch, and the PIN, and always for a touch, `no-touch-required` or not. With
+`-i` the security key itself is asked; the keys in `~/.ssh` come after those of an ssh-agent.
+
+None of this has met a real security key yet: it is tested against simulated ones, and on Windows
+against a stand-in for `webauthn.dll`, made after what Win32-OpenSSH and libfido2 do
+([how to try one](development.md#trying-a-security-key)).
+
+A server's own host key can be one too, as `sshd` allows.
+
 ### Forwarding ports
 
 ```sh
@@ -544,7 +560,8 @@ curl --proxy socks5h://localhost:1080 http://intranet/                # through 
 
 `[bind:]port:host:hostport`, for `-D` `[bind:]port`, IPv6 addresses in brackets, each flag as often
 as wanted. What listens does so on the loopback unless a bind address is given (`*` or nothing
-before the first `:` for every address); for `-R`, the server's `GatewayPorts` has the last word.
+before the first `:` for every address, IPv4 and IPv6); for `-R`, the server's `GatewayPorts` has
+the last word.
 
 `-D` is a SOCKS proxy (versions 5, 4, and 4a) for programs that take one, a browser say: each
 connection goes from the server to where the program asks. With names left to the proxy, as
@@ -555,8 +572,8 @@ Other than `ssh`:
 
 - A port that cannot be had, here or there, is an error (status 1), as with
   `ExitOnForwardFailure=yes`.
-- `-L` and `-D` listen on 127.0.0.1 and not on ::1 as well, `*` is every IPv4 address, and port 0
-  has the system choose, as for `-R`.
+- `-L` and `-D` listen on 127.0.0.1 and not on ::1 as well, and port 0 has the system choose, as
+  for `-R`. With `*`, a port that is taken for IPv4 or for IPv6 is an error.
 - Without a command, Ctrl-C ends it with status 130, and a lost connection with 255. With one,
   connections still open are cut when it ends; `ssh` waits for them.
 - At most 64 are open at once (`--max-channels`), the command's included; the next is refused,

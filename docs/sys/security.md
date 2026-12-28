@@ -25,8 +25,9 @@ try policy.check(io, .cwd(), path); // "src/../build.zig": error.Traversal
   Suffix List), ES256 and EdDSA signatures from COSE keys, sign counts
 - **`ctap`**: CTAP2 over CTAPHID to a security key, with its PIN: `register` makes a credential,
   `assert` signs with it, after a touch unless `GetAssertion.user_presence` is false; `Hidraw`
-  reaches the key on Linux ([a udev rule](#security-keys-on-linux)), `IoHid` on macOS. On Windows,
-  `windows_hello` does both. Not tried with a real key yet
+  reaches the key on Linux ([a udev rule](#security-keys-on-linux)), `IoHid` on macOS (`openAll`
+  for all that are plugged in). On Windows, `windows_hello` does both, and signs what is not
+  WebAuthn's (`Api.assert`). Not tried with a real key yet
 - **`cbor`**: the encoding of security keys, read and written
 
 ## Security keys on Linux

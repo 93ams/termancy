@@ -28,8 +28,9 @@ defer result.deinit(gpa);
   - security keys (`sk-ssh-ed25519`, `sk-ecdsa-sha2-nistp256`), as they are or in a user
     certificate: a signature counts only if the key was touched, unless the caller says otherwise
     (`PublicKey.verifyWith`, `UserCheck`). `SecurityKey` is the file of one: a handle, with which
-    `SecurityKey.sign` asks the key over CTAP2. Only applications that begin with `ssh:` are
-    signed for
+    `SecurityKey.sign` asks the key over CTAP2, once `find` has told which of several holds it.
+    On Windows `signHello` has the system ask, through `webauthn.dll`. Only applications that
+    begin with `ssh:` are signed for
   - `ssh-keygen -Y` signatures made (not with a security key) and checked
   - no P-521: Zig's standard library has no such curve, and this library writes no cryptography
     of its own
@@ -53,7 +54,8 @@ defer result.deinit(gpa);
   - `Config.audit` hears of logins, first steps of two (`stepped`), those refused, those
     turned away, and what is run
 - **`Client`**:
-  - host keys and host certificates checked against `known_hosts`
+  - host keys and host certificates checked against `known_hosts`, those of security keys
+    included, which need not have been touched (`sshd` never asks for it)
   - logins with keys and user certificates from files or the ssh-agent, answers to the server's
     questions (`Config.interactive`: `keyboard-interactive`, as for two-factor codes), passwords,
     or several of these where the server wants several; with a security key through the agent, or
@@ -75,7 +77,8 @@ defer result.deinit(gpa);
   - re-keys as `Server` does
   - `postQuantum` says whether the key exchange was safe from quantum computers
 - **`Agent`**: ssh-agent at `$SSH_AUTH_SOCK`
-- **`forwarding`**, **`socks`**: what `-L`, `-R`, and `-D` take, parsed; the proxy's side of SOCKS
+- **`forwarding`**, **`socks`**: what `-L`, `-R`, and `-D` take, parsed (`Listen.everywhere` is
+  for `sys.listenEverywhere`); the proxy's side of SOCKS
 - **`known_hosts`**: which keys are whose: hashed names, wildcards, `@revoked`, and
   `@cert-authority`, whose certificates pass for the hosts named in them whole (an empty list of
   names is refused, where OpenSSH 10.0 takes it for any); several files at once

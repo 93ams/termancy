@@ -81,6 +81,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `more_paths` and `hash`, `sys.ssh.keys.MldsaEd25519`, `sys.files.readPrivate`, and every
   `kex_algorithms` and `post_quantum_host_key` in `sys.ssh` (OpenSSH's own ML-DSA keys follow a
   draft),
+  `sys.listenEverywhere`, `sys.windows_hello.Api`, `load`, and `FakeDll` (for tests),
   `sys.ctap.register`, `GetAssertion.user_presence`, `verification`, `FakeKey` (for tests), `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
   `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
   a `sys.watch` path that names a directory's contents (`"src/."`), and `sys.watch.Tree`.

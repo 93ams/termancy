@@ -212,7 +212,10 @@ These credentials take no room on the key (they are not discoverable), and nothi
    `t serve -l 127.0.0.1:2222 -k sk.pub -- echo in` in one terminal, and
    `t ssh run --accept-new --known-hosts ./kn -i sk -p 2222 127.0.0.1 -- x` in another: after a
    touch, "in". The same with `ssh -i sk -p 2222 127.0.0.1`, and with a key made with
-   `-O verify-required`, which asks for the PIN.
+   `-O verify-required`, which asks for the PIN. With a second security key plugged in, whichever
+   was first: only the one that holds the key blinks, and `verify-required` says to unplug one.
+10. On Windows, the third command of step 9 for a key that Windows' own `ssh-keygen` made:
+    Windows' dialog asks for the touch, and for the PIN only with `-O verify-required`.
 
 A signature is not checked by these commands; `sys.webauthn.verify` does it in a program. On
 macOS, say too which version it is and whether it asked for a permission.

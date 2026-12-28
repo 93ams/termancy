@@ -12,7 +12,8 @@ if (!result.success()) return ctx.fail("not a git repository", .{});
 - **`dirs`**: XDG, macOS, and Windows known folders
 - **`exe`**: where the program itself is
 - **`listen`**: a TCP port that no other program has, on every OS: std shares a taken one in
-  silence on Windows
+  silence on Windows. `listenEverywhere`: on every address, IPv4 and IPv6, or IPv4 alone where
+  there is no other
 - **`env`**: CI detection, `DO_NOT_TRACK`, elevation
 - **`process`**: capture, stream, `which`, `$EDITOR`, open a URL; a canceled or timed-out child
   gets `SIGTERM`, then `SIGKILL` after two seconds, and with `Options.reach = .tree`, or as a
