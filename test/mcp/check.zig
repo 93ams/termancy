@@ -446,11 +446,15 @@ fn waitForBeat(io: Io, path: []const u8) !void {
     return error.NeverStarted;
 }
 
-/// Waits until `path` stops growing: the command writing it is gone.
+/// Waits until `path` stops growing: the command writing it is gone. One stopped before it
+/// wrote anything, as on a busy machine, leaves no file, which must not appear later either.
 fn waitForSilence(io: Io, path: []const u8) !void {
-    var size: u64 = 0;
+    var size: ?u64 = null;
     for (0..60) |_| {
-        const now = (try Io.Dir.cwd().statFile(io, path, .{})).size;
+        const now = if (Io.Dir.cwd().statFile(io, path, .{})) |stat| stat.size else |err| switch (err) {
+            error.FileNotFound => 0,
+            else => return err,
+        };
         if (now == size) return;
         size = now;
         // Many times what the command waits between two writes.
