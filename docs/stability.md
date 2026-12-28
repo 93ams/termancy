@@ -70,7 +70,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   `term.width.tab_width`, `tui.plain.Lines.say`,
   `sys.secure.scrubbed`, `sys.tls`, `audit` in `sys.ssh.Server.Config` and `sys.web.Server.Config`, `sys.update_notice.Options.wait`,
   `sys.daemon.SystemdUnit.args`, `term.Pty.Typist`, `poll`, and `stop`,
-  `term.Regex.max_nesting`,
+  `term.Regex.max_nesting`, `term.highlight.Grammar.Tokenizer`,
   `sys.ssh.config`, `sys.ssh.SftpClient` (`ReadAhead` and `File.stat` among it), `sys.login`,
   in `sys.ssh.Client` `connectThrough`, `connectCommand`, `forwardRemote`, `forwardDynamic`, `ForwardFailure`, `wait`, `hangUp`,
   `Interactive`, `max_channels`, `one_task`, and the fields of `Config` for keys and certificates,

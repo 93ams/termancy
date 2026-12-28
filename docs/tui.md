@@ -209,8 +209,8 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   becomes motion with the button held (`start`, `move`) and where it is released (`drop`),
   with the part pressed and the part under the pointer. `Options.mouse` already reports
   motion while a button is held. A `reorderable` `list` moves items by dragging (and
-  alt+up, alt+down), and `split` resizes panes by dragging the border between them (and
-  alt+shift with the arrows).
+  alt+up, alt+down), scrolling when the drag reaches its first or last row, and
+  `split` resizes panes by dragging the border between them (and alt+shift with the arrows).
 - `tui.Hover` follows the part of a zone under the pointer, for hover styles and tooltips:
   fed `.mouse` messages, it says which part the pointer is over and that part's
   rectangle. Hovering is opt-in: a pointer moving with no button held is reported only
@@ -332,7 +332,7 @@ next to something that needs room), and `Flow` (items in rows, like words), with
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
 | `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
-| `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent, soft tabs, and find and replace |
+| `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed to where it is as before, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent, soft tabs, and find and replace |
 | `search` | a search bar to embed: smart case, regular expressions (`term.Regex`) or the text as typed, found as typed, the count ("3/17"), round either end, history (its `State`), and replacing one or all after a y; a host gives it its items' text (`searchItems`) and shows the matches. `pager`, `textarea`, `logview` (ctrl+f, beside its filter), and `diffview` have it; `table` and `tree` have the `searchItems` for a program to add it |
 | `treetable` | a `table` whose rows have children: an outline in the first column that expands and collapses (keys, or a click on ▸ and ▾), children loaded when first opened (⋯ meanwhile), sorted among their siblings, filtered with their ancestors shown, and edited as a table's, by stable row ids |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |
@@ -350,7 +350,7 @@ next to something that needs room), and `Flow` (items in rows, like words), with
 | `image` | a picture in a box of cells, to fill, contain, or cover it: kitty (by id), iTerm2, sixel, or half blocks, or its alt text without a protocol; drawn again only when it moves |
 | `logview` | a log fed line by line (`tui.sources.follow`): levels detected and colored, a typed filter, a lowest level, following the tail, a cap on lines kept |
 | `jsonview` | a `std.json.Value` as a tree that folds: types colored, all of it searched (`search`), folded parts included, y and p copy a value or its path (as `termancy cfg get` takes it); only the rows on the screen are written. `termancy cfg view` is it over every configuration format |
-| `chat` | a conversation: messages of a user, an assistant, and the system, Markdown or plain, each drawn as it arrives (`term.markdown.Stream`) with only those on the screen laid out; it follows the end until scrolled up; a box to write in (`textarea`), and y copies a message as it was written. It hands over what the user sends (`takeSent`) and knows no provider |
+| `chat` | a conversation: messages of a user, an assistant, and the system, Markdown or plain, each drawn as it arrives (`term.markdown.Stream`) with only those on or near the screen laid out; it follows the end until scrolled up; a box to write in (`textarea`), and y copies a message as it was written. It hands over what the user sends (`takeSent`) and knows no provider |
 | `tooltip`, `menu` | a note beside the part the pointer rests on, after a delay; a context menu opened by a right click or shift+f10, with separators, disabled items, and shortcuts, chosen by keys, a click, or the pointer, closed by esc or a click outside |
 | `hints` | keyboard hints, as vimium's: a key (ctrl+space) labels every clickable part of the screen (each zone's part) with home-row letters, and typing a label clicks it as the mouse would; `Hints.Wrap(App)` wraps a whole program |
 | `devtools` | a panel over a running program, toggled by f12: the last frame's bytes and time (`Model.frameDrawn`, measured only for a model that declares it), the terminal's size and what it shows, the last messages, the focused part, and every clickable part underlined; `DevTools.Wrap(App)` wraps a whole program |
