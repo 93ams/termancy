@@ -210,7 +210,8 @@ const status = try tui.run(gpa, io, &app, .{ .environ = environ });
   becomes motion with the button held (`start`, `move`) and where it is released (`drop`),
   with the part pressed and the part under the pointer. `Options.mouse` already reports
   motion while a button is held. A `reorderable` `list` moves items by dragging (and
-  alt+up, alt+down), scrolling when the drag reaches its first or last row, and
+  alt+up, alt+down), scrolling when the drag reaches its first or last row (and on while it
+  is held there, for a model that returns the list's command), and
   `split` resizes panes by dragging the border between them (and alt+shift with the arrows).
 - `tui.Hover` follows the part of a zone under the pointer, for hover styles and tooltips:
   fed `.mouse` messages, it says which part the pointer is over and that part's
@@ -328,13 +329,13 @@ next to something that needs room), and `Flow` (items in rows, like words), with
 |---|---|
 | `confirm` | yes or no |
 | `input` | a line of text, with suggestions |
-| `textarea` | several lines, with line numbers; with `searchable`, find (ctrl+f) and replace (ctrl+r), each replacing one undo step |
+| `textarea` | several lines, with line numbers, a text's tabs and `\r\n` kept; with `searchable`, find (ctrl+f) and replace (ctrl+r), each replacing one undo step |
 | `list`, `select`, `multiselect`, `filter` | choosing from items; mouse clicks and the wheel |
 | `combobox` | a line of text with a drop-down of the choices that match it, taken by keys or a click: one of them, or any text (`free_text`). Given, or loaded as you type by the model's `work`, once the typing pauses, only the last search's showing |
 | `spinner` | |
 | `progress`, `multiprogress` | gradients and spring animation |
-| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
-| `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed to where it is as before, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent, soft tabs, and find and replace |
+| `table`, `tree`, `chart` | data: `table` sorts (a click on a title, or s), resizes columns (< and >, or a drag), and edits cells in place (enter, or a double click; text, numbers, choices, toggles, each checked; the program applies each `Edit`, and ctrl+z undoes it); sparklines, bars, braille line charts and scatter plots with axes and legends, and heatmaps in `chart` |
+| `editor` | a code editor on `textarea`: highlighting (`term.highlight`, built-in languages or TextMate grammars) redone from what changed to where it is as before, line numbers, signs for the program's diagnostics with the cursor's line's message, matching brackets, auto-indent by spaces or tabs, and find and replace |
 | `search` | a search bar to embed: smart case, regular expressions (`term.Regex`) or the text as typed, found as typed, the count ("3/17"), round either end, history (its `State`), and replacing one or all after a y; a host gives it its items' text (`searchItems`) and shows the matches. `pager`, `textarea`, `logview` (ctrl+f, beside its filter), and `diffview` have it; `table` and `tree` have the `searchItems` for a program to add it |
 | `treetable` | a `table` whose rows have children: an outline in the first column that expands and collapses (keys, or a click on ▸ and ▾), children loaded when first opened (⋯ meanwhile), sorted among their siblings, filtered with their ancestors shown, and edited as a table's, by stable row ids |
 | `pager`, `viewport`, `markdown` | scrolling areas; `viewport` embeds, both ways, and glides with `smooth`; `pager` searches, with line numbers; `markdown` is a reader, which draws local pictures with `images` set |

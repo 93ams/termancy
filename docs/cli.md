@@ -647,7 +647,7 @@ Two more ways to run a tree:
   kill ring (kills in a row join), ctrl+y yanks the newest back and alt+y after it an older
   one, and ctrl+_ (or ctrl+/) undoes, typing a word at a time. `.editing_mode = .vi`, or
   `APP_EDITING_MODE=vi` in the environment, gives vi's keys instead: esc to normal mode
-  (`h l w b e 0 $ f t F T`, `x D C p P`, `d` and `c` with a motion or doubled, `i a I A`,
+  (`h l w b e W B E 0 $ f t F T`, `x D C p P`, `d` and `c` with a motion or doubled, `i a I A`,
   `u`, `.`, `k j`), the mode shown by the cursor's shape. Where standard error takes
   color, the newest history entry starting with the line is suggested after it, dimmed;
   right or end takes it (`.hints = false` turns this off). A line with an open quote or a trailing backslash
