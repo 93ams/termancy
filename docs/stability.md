@@ -83,7 +83,7 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
   draft),
   `sys.ctap.register`, `GetAssertion.user_presence`, `verification`, `FakeKey` (for tests), `makeCredential` (`MakeCredential`, `CredentialResponse`), `IoHid`, and
   `cancel_poll_ms`, `sys.webauthn.CreationOptions.ceremonyTimeoutMs`,
-  and a `sys.watch` path that names a directory's contents (`"src/."`).
+  a `sys.watch` path that names a directory's contents (`"src/."`), and `sys.watch.Tree`.
 - `cli.internal` (`spec`, `sets`, `parse`, `values`, `text`, `shell`, `output`) and
   `cfg.internal` (`format`, `scalar`, `blocks`, `outline`): the libraries' own parts, public so their
   files can share them. What they hold that is stable is re-exported above (`cli.command`,

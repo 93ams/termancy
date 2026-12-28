@@ -22,13 +22,17 @@
 //! knowing.
 //!
 //! Imported by `cfg` (`Watch`), `cli` (`.watch`), `tui` (`sources.follow`), and `sys`
-//! (`sys.watch`); it imports only `std`.
+//! (`sys.watch`). `Tree`, for all that is under a directory, is in `Tree.zig`; it alone imports
+//! `walk`, besides `std`.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const native_os = builtin.os.tag;
+
+/// Everything under some directories, without what git ignores.
+pub const Tree = @import("Tree.zig");
 
 /// A file to watch: `sub_path` relative to `dir`. It need not exist yet. `"src/."` is what
 /// happens in the directory `src`: files made, removed, and renamed there; their contents
@@ -663,4 +667,8 @@ test "a watched directory that goes away falls back to polling" {
     try tmp.dir.createDir(testing.io, "d", .default_dir);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "d/f", .data = "x" });
     try testing.expect(try w.wait(testing.io, .fromSeconds(5)));
+}
+
+test {
+    _ = Tree;
 }
