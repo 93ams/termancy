@@ -55,6 +55,16 @@ pub fn listenEverywhere(
     port: u16,
     out: *[2]Io.net.Server,
 ) IpAddress.ListenError![]Io.net.Server {
+    // macOS gives `::` a port that a server has on every IPv4 address: that server would go on
+    // getting the IPv4 connections, and this one none of them.
+    // shortcut: a port the system chooses (0) is not checked; it could be such a one, rarely.
+    if (comptime builtin.os.tag.isDarwin()) if (port != 0) {
+        const four: IpAddress = .{ .ip4 = .loopback(port) };
+        if (four.connect(io, .{ .mode = .stream })) |stream| {
+            stream.close(io);
+            return error.AddressInUse;
+        } else |err| if (err == error.Canceled) return error.Canceled;
+    };
     var n: usize = 0;
     errdefer if (n > 0) out[0].deinit(io);
     if (listen(io, .{ .ip6 = .unspecified(port) })) |six| {
