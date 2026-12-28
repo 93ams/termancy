@@ -251,6 +251,7 @@ fn splice(
     area.text.replaceRangeAssumeCapacity(from, to - from, with);
     area.cursor = from + with.len;
     area.edit_end = area.cursor;
+    if (area.searching()) area.search.?.find(area);
 }
 
 /// Records, before it is made, the edit that puts `len` bytes in place of those `from` to
@@ -317,6 +318,7 @@ fn swapStep(area: *Textarea, way: enum { undo, redo }) bool {
         return false;
     };
     area.recorded_len = area.text.items.len;
+    if (area.searching()) area.search.?.find(area);
     area.last_edit = .none;
     area.goal = null;
     area.scroll();
@@ -804,14 +806,12 @@ fn searchEvent(area: *Textarea, event: Search.Event) void {
         .replace => {
             const at = search.current.?;
             if (!area.replaceRanges(search.matches.items[at .. at + 1])) return;
-            search.find(area);
             if (search.go(.forward, .{ .at = area.cursor }) == .moved) {
                 area.cursor = search.currentMatch().?.start;
             }
         },
         .replace_all => {
             _ = area.replaceRanges(search.matches.items);
-            search.find(area);
         },
         .none, .closed => return,
     }
@@ -1349,6 +1349,22 @@ test "searchable: ctrl+f finds from the cursor, ctrl+r replaces, one undo step e
     try testing.expectEqualStrings("one 2\ntwo three two", d.model().value());
     try d.press("ctrl+z");
     try testing.expectEqualStrings("one two\ntwo three two", d.model().value());
+}
+
+test "a text the program changes under the open search bar is searched again" {
+    var area: Textarea = .{ .gpa = testing.allocator, .searchable = true };
+    defer area.deinit();
+    try area.setValue("one two\ntwo");
+    area.cursor = 0;
+    for ([_][]const u8{ "ctrl+r", "t", "w", "o", "enter" }) |key| {
+        _ = area.handleKey(try .parse(key));
+    }
+    try area.setValue("two");
+    _ = area.handleKey(try .parse("enter")); // to the match
+    _ = area.handleKey(try .parse("enter")); // replaced with nothing
+    try testing.expectEqualStrings("", area.value());
+    try testing.expect(area.undo());
+    try testing.expectEqual(1, area.search.?.matches.items.len);
 }
 
 test "without searchable, ctrl+f still moves right" {
