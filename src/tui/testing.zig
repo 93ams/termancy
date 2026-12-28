@@ -31,6 +31,10 @@ const Size = program_zig.Size;
 /// byte a program writes as a real terminal would.
 pub const Screen = @import("term").vt.Screen;
 
+/// The built program in a real terminal: for what `Driver`, in memory, leaves out, such as raw
+/// mode, the terminal given back at the end, and what `main` does around `tui.run`.
+pub const Terminal = @import("term").TestTerminal;
+
 /// How `Driver.init` sets up the program and the screen.
 pub const DriverOptions = struct {
     program: program_zig.Options = .{},

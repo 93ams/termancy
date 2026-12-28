@@ -597,6 +597,59 @@ is the build runner's protocol pipe, and bytes written there directly hang the b
 points it at a file meanwhile and fails with `error.WroteToStdout` instead. Example: the
 tests at the end of [`git-style`](../examples/git-style/main.zig).
 
+## Testing an app in a real terminal
+
+`cli.testing.Terminal` (also `tui.testing.Terminal`) starts the built program in a terminal of its
+own, types to it, and checks what the screen shows and how it ends. For questions, Ctrl-C, full
+screens, and all that `main` does; on Linux, macOS, and Windows, and for a program in any language:
+
+```zig
+const std = @import("std");
+const cli = @import("cli");
+const built = @import("built");
+
+const Terminal = cli.testing.Terminal;
+
+test "deploy asks what it was not told" {
+    const app: *Terminal = try .start(&.{ built.deploy, "run", "--version", "1.4.0" }, .{});
+    defer app.deinit();
+    try app.waitFor("Which service?");
+    try app.typeText("api");
+    try app.press("enter");
+    try app.waitFor("Where to?");
+    try app.press("enter");
+    try app.waitFor("api 1.4.0 is live on staging");
+    try app.expectExit(0);
+}
+```
+
+In `build.zig`, tell the test where the program is, which also builds it first:
+
+```zig
+const built = b.addOptions();
+built.addOptionPath("deploy", exe.getEmittedBin());
+const terminal_tests = b.addTest(.{ .root_module = b.createModule(.{
+    .root_source_file = b.path("test/terminal.zig"),
+    .target = b.graph.host,
+}) });
+terminal_tests.root_module.addOptions("built", built);
+terminal_tests.root_module.addImport("cli", termancy.module("cli"));
+const run_terminal_tests = b.addRunArtifact(terminal_tests);
+run_terminal_tests.setCwd(b.path("."));
+test_step.dependOn(&run_terminal_tests.step);
+```
+
+- **No sleeps:** `waitFor`, `waitGone`, `expectScreen`, `expectScreenGolden`, and `expectExit` wait
+  until they hold, 30 seconds at most (`Options.timeout`). One that fails prints the screen.
+- **Wait for what a program shows before you type:** until it reads keys, they are only a line of
+  text to it.
+- **Also:** `paste`, `mouse`, `resize`, and in the options the environment (without `HOME` and `CI`
+  unless you give them), the working directory, and the size.
+
+Example: [`test/terminal.zig`](../test/terminal.zig), which drives [`deploy`](../examples/deploy/main.zig)
+and [`monitor`](../examples/monitor/main.zig). What needs no terminal is quicker in memory:
+`cli.testing.run` and `tui.testing.Driver`.
+
 ## A TUI served over SSH
 
 `sys.ssh.Server` accepts sessions (by public key, or anyone for a demo), and

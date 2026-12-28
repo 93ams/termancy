@@ -27,6 +27,7 @@
 //! | `TrueType` | TrueType fonts: glyphs by codepoint, metrics, anti-aliased masks |
 //! | `image` | RGBA images; PNG and GIF written and read; JPEG read (baseline, progressive) |
 //! | `graphics` | images in the terminal: kitty, iTerm2, sixel, or half-block mosaic |
+//! | `TestTerminal` | a program started in a terminal by a test: keys, waiting for text, its status |
 //! | `golden` | output checked against golden files, rewritten on `TERMANCY_UPDATE_GOLDEN=1` |
 //! | `diff` | line diffs (Myers): `unified` writes `diff -u` output, colored or plain |
 //! | `raster` | a screen drawn as pixels in a font, and the window around it |
@@ -62,6 +63,7 @@ pub const explain = @import("explain.zig");
 pub const Pty = @import("Pty.zig");
 pub const graphics = @import("graphics.zig");
 pub const golden = @import("golden.zig");
+pub const TestTerminal = @import("TestTerminal.zig");
 pub const diff = @import("diff.zig");
 pub const Buffer = @import("Buffer.zig");
 /// Somebody else's text, made fit for a terminal.
@@ -126,6 +128,7 @@ test {
     std.testing.refAllDecls(Terminal);
     std.testing.refAllDecls(graphics);
     std.testing.refAllDecls(golden);
+    std.testing.refAllDecls(TestTerminal);
     std.testing.refAllDecls(diff);
     std.testing.refAllDecls(live);
     _ = @import("fuzz.zig");

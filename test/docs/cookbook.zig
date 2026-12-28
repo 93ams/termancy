@@ -296,6 +296,25 @@ fn serve(ctx: *cli.Context) !void {
     try ctx.out.print("listening on {s}\n", .{ctx.environ.get("PORT").?});
 }
 
+pub fn terminalTests(
+    b: *std.Build,
+    exe: *std.Build.Step.Compile,
+    termancy: *std.Build.Dependency,
+    test_step: *std.Build.Step,
+) void {
+    const built = b.addOptions();
+    built.addOptionPath("deploy", exe.getEmittedBin());
+    const terminal_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("test/terminal.zig"),
+        .target = b.graph.host,
+    }) });
+    terminal_tests.root_module.addOptions("built", built);
+    terminal_tests.root_module.addImport("cli", termancy.module("cli"));
+    const run_terminal_tests = b.addRunArtifact(terminal_tests);
+    run_terminal_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_terminal_tests.step);
+}
+
 test "serve uses PORT" {
     const app: cli.App = .{ .root = &root };
     const result = try cli.testing.run(app, &.{"serve"}, .{

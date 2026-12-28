@@ -128,6 +128,8 @@ in [machine-output.md](machine-output.md), its exit statuses, and the completion
 - `cli.mcp`, `.mcp`, `Command.Mcp`, `Context.progress`, and `sys.mcp`: new, they stay outside
   until they have been used for a release. The protocol's own revisions may be added and dropped
   in any release.
+- `term.TestTerminal` (`cli.testing.Terminal`, `tui.testing.Terminal`): new, it stays outside until
+  it has been used for a release.
 - `cli.compat`, `cli.transcript`, and `cli.testing.checkTranscript` (`TranscriptOptions`): new,
   they stay outside until they have been used for a release. What counts as breaking may be
   refined in any release.

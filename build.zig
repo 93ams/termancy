@@ -484,6 +484,41 @@ fn exampleModule(
     return module;
 }
 
+/// Runs `test/terminal.zig`, which is given the paths of the examples it starts.
+fn terminalTests(
+    b: *std.Build,
+    m: Modules,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Step {
+    const components = componentsModule(b, m, target, optimize);
+    const built = b.addOptions();
+    for (examples) |example| {
+        const driven = for ([_][]const u8{ "deploy", "monitor" }) |name| {
+            if (std.mem.eql(u8, name, example.name)) break true;
+        } else false;
+        if (!driven) continue;
+        const exe = b.addExecutable(.{
+            .name = example.name,
+            .root_module = exampleModule(b, example, m, components, target, optimize),
+        });
+        built.addOptionPath(example.name, exe.getEmittedBin());
+    }
+    const tests = b.addTest(.{
+        .name = "terminal",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/terminal.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "cli", .module = m.libs[library("cli")] }},
+        }),
+    });
+    tests.root_module.addOptions("built", built);
+    const run = b.addRunArtifact(tests);
+    run.setCwd(b.path("."));
+    return &run.step;
+}
+
 /// The libraries that import `watch` and `replace`.
 fn importsFiles(comptime name: []const u8) bool {
     return comptime std.mem.eql(u8, name, "cfg") or std.mem.eql(u8, name, "cli") or
@@ -752,7 +787,12 @@ pub fn build(b: *std.Build) void {
         console.dependOn(&check.step);
     }
 
+    // Examples in a real terminal, through `cli.testing.Terminal`; on Windows, that is a console.
+    if (target.result.os.tag == .windows) console.dependOn(terminalTests(b, host, target, optimize));
+
     const examples_step = b.step("examples", "Build, test, and run the apps in examples/");
+    if (target.result.os.tag != .windows)
+        examples_step.dependOn(terminalTests(b, host, target, optimize));
     const components = componentsModule(b, host, target, optimize);
     for (examples) |example| {
         const module = exampleModule(b, example, host, components, target, optimize);
@@ -808,6 +848,7 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "readme", "cookbook", "field", "reference" }) |name|
         compare.addFileArg(b.path(b.fmt("test/docs/{s}.zig", .{name})));
     compare.addFileArg(b.path("examples/first-app/main.zig"));
+    compare.addFileArg(b.path("test/terminal.zig"));
     compare.expectExitCode(0);
     examples_step.dependOn(&compare.step);
 

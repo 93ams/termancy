@@ -767,6 +767,9 @@ file descriptor 1 is the build runner's protocol pipe, and bytes written there d
 points it at a file while the app runs and fails with `error.WroteToStdout`, printing what
 was written, when anything lands there (not on Windows).
 
+`cli.testing.Terminal` tests the built program in a real terminal instead, keys and Ctrl-C included:
+[the recipe](cookbook.md#testing-an-app-in-a-real-terminal).
+
 ### Documentation that is tested
 
 `try cli.testing.checkTranscript(app, "README.md", .{})` runs the commands a document shows and

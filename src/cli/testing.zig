@@ -28,6 +28,10 @@ const App = @import("App.zig");
 const shell = @import("field").shell;
 const transcript = @import("transcript.zig");
 
+/// The built program in a real terminal: for its questions, keys, and Ctrl-C, which `run`, in
+/// memory, does not reach.
+pub const Terminal = @import("term").TestTerminal;
+
 /// How `run` runs the application.
 pub const Options = struct {
     /// The whole environment the application sees, as name/value pairs.

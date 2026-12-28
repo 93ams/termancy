@@ -280,6 +280,9 @@ model, or of the model and an allocator. One of any other shape does not compile
   for a panic. `zig build test` runs every component that runs on its own a little;
   `zig build monkey` runs them at length, seed after seed.
 
+`tui.testing.Terminal` tests the built program in a real terminal instead, `main` included:
+[the recipe](cookbook.md#testing-an-app-in-a-real-terminal).
+
 ## Components
 
 Components are not part of the module. `termancy tui add select` copies `select.zig` (and

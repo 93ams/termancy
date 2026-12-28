@@ -10,7 +10,7 @@ Charm's open-source terminal libraries and tools, and where each one's work is d
 | x/xpty, x/conpty | `term.Pty` |
 | x/mosaic, sixel, kitty graphics | `term.graphics`, `termancy image` |
 | x/editor | `sys.process.editAt` |
-| x/exp/golden, x/exp/teatest | `term.golden`, `tui.testing.Driver` |
+| x/exp/golden, x/exp/teatest | `term.golden`, `tui.testing.Driver`; `tui.testing.Terminal` for the built program |
 | bubbletea | `tui.Program` |
 | bubbles | the component registry (`termancy tui add`) |
 | huh | the `form` and `prompts` components, `cli.Flow` |

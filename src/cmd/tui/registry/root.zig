@@ -57,6 +57,7 @@ pub const Editor = @import("editor.zig");
 pub const Tree = @import("tree.zig");
 pub const Hints = @import("hints.zig");
 pub const DevTools = @import("devtools.zig");
+pub const Viewport = @import("viewport.zig");
 
 /// `registry.zon`, verbatim.
 pub const manifest: []const u8 = @embedFile("registry.zon");
@@ -704,7 +705,6 @@ fn everyComponent(comptime words: Words, drive: anytype) !void {
     const MultiSelect = @import("multiselect.zig");
     const MultiProgress = @import("multiprogress.zig");
     const Pager = @import("pager.zig");
-    const Viewport = @import("viewport.zig");
     const gpa = testing.allocator;
     const S = struct {
         const fruits = words.items;
@@ -1137,7 +1137,6 @@ fn expectSelectedWhole(comptime Model: type, model: Model, text: []const u8) !vo
 
 test "a line a component wraps is copied as one line" {
     const Pager = @import("pager.zig");
-    const Viewport = @import("viewport.zig");
     const Textarea = @import("textarea.zig");
     const gpa = testing.allocator;
     const text = "some words of a line,  then more\nand another";
