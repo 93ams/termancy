@@ -1,6 +1,7 @@
 //! `termancy cli init <name>`: a new application on the `cli` and `cfg` modules, laid out as
 //! termancy itself is: `build.zig`, `build.zig.zon`, `src/main.zig` holding `main` and the
-//! command tree, and an example command in `src/cmd/hello.zig`.
+//! command tree, and an example command in `src/cmd/hello.zig`; or, with `--tui`, a
+//! program on the screen in `src/App.zig`.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -8,9 +9,12 @@ const field = @import("field");
 const term = @import("term");
 const generate = @import("generate.zig");
 const templates = @import("templates.zig");
+const component = @import("../tui/add.zig");
+const manifest = @import("../tui/project/manifest.zig");
 
 const InitFlags = struct {
     dir: ?[]const u8 = null,
+    tui: bool = false,
     from: ?[]const u8 = null,
     proto_path: []const []const u8 = &.{},
     protocol: @FieldType(generate.Source, "protocol") = null,
@@ -18,10 +22,12 @@ const InitFlags = struct {
     exclude: []const []const u8 = &.{},
     module_path: ?[]const u8 = null,
     fetch: ?[]const u8 = null,
+    no_fetch: bool = false,
     force: bool = false,
 };
 const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fields = .{
     .dir = .{ .help = "Directory to create (default: the name)" },
+    .tui = .{ .help = "A program on the screen, on the tui module and its components" },
     .from = .{ .help = generate.from_help ++ "; the commands are its operations" },
     .proto_path = .{ .help = generate.proto_path_help },
     .protocol = .{ .help = generate.protocol_help },
@@ -30,7 +36,9 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
     .module_path = .{
         .help = "Depend on a termancy checkout at this path (for offline or local work)",
     },
-    .fetch = .{ .help = "Depend on termancy at this URL, recorded by zig fetch --save=termancy" },
+    .fetch = .{ .help = "Depend on termancy at this URL, recorded by zig fetch --save=termancy " ++
+        "(default: the release this termancy is)" },
+    .no_fetch = .{ .help = "Leave the dependency for you to add" },
     .force = .{ .help = "Write into a non-empty directory, replacing files" },
 } }}), .{ .fields = .{
     .dir = .{ .value_name = "path" },
@@ -40,17 +48,23 @@ const init_flags = cli.flags(InitFlags, field.Set(.{field.Spec(InitFlags){ .fiel
     .exclude = .{ .value_name = "pattern" },
     .module_path = .{ .value_name = "path" },
     .fetch = .{ .value_name = "url" },
-}, .exclusive = &.{&.{ .module_path, .fetch }} });
+}, .exclusive = &.{
+    &.{ .module_path, .fetch, .no_fetch },
+    &.{ .tui, .from },
+} });
 
 pub const command = cli.command(.{
     .name = "init",
     .summary = "Create a new application on the cli and cfg modules",
     .description =
     \\Write build.zig, build.zig.zon, src/main.zig, an example command in src/cmd/hello.zig,
-    \\README.md, and .gitignore for a new application called <name>. The termancy dependency is
-    \\a path with --module-path, or is fetched with --fetch (which runs zig fetch
-    \\--save=termancy <url>); with neither, add it yourself before building. Refuses to write
-    \\into a non-empty directory without --force.
+    \\README.md, and .gitignore for a new application called <name>, which depends on the
+    \\release of termancy that this one is: zig fetch --save=termancy gets it. --fetch takes
+    \\another URL, --module-path a checkout, and --no-fetch neither: add termancy yourself
+    \\before building. Refuses to write into a non-empty directory without --force.
+    \\
+    \\With --tui, the application is a program on the screen: src/App.zig, a component copied
+    \\into src/ui as termancy tui add does, and a test that starts it in a terminal.
     \\
     \\With --from, the application is a client of the API that the file describes: src/api/ has
     \\a command for each operation (see termancy cli generate), in place of the example.
@@ -58,12 +72,17 @@ pub const command = cli.command(.{
     .flags = init_flags,
     .args = .{ .min = 1, .max = 1, .usage = "<name>" },
     .examples =
+    \\termancy cli init demo
+    \\termancy cli init demo --tui
+    \\termancy cli init shop --from openapi.yaml
     \\termancy cli init demo --module-path ../termancy
-    \\termancy cli init shop --from openapi.yaml --module-path ../termancy
     \\termancy cli init demo --fetch git+https://github.com/93ams/termancy
     ,
     .run = run,
 });
+
+/// Where termancy's releases are.
+const repository = "git+https://github.com/93ams/termancy";
 
 /// Package names longer than this are rejected by the Zig package manager.
 const max_name_len = 32;
@@ -113,7 +132,7 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
         .{
             .path = "build.zig",
             .content = try templates.render(arena, templates.buildZig, .{
-                name, @as(templates.Kind, if (api) |made| made.kind else .plain),
+                name, @as(templates.Kind, if (api) |made| made.kind else if (flags.tui) .tui else .plain),
             }),
         },
         .{
@@ -136,6 +155,22 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
                 .content = try templates.render(arena, templates.apiReadme, .{name}),
             },
         });
+    } else if (flags.tui) {
+        inline for (.{
+            .{ "src/main.zig", templates.starter.tui_main },
+            .{ "src/App.zig", templates.starter.tui_app },
+            .{ "test/terminal.zig", templates.starter.tui_terminal },
+        }) |file| try files.append(arena, .{
+            .path = file[0],
+            .content = try templates.render(arena, templates.starterFile, .{ file[1], name }),
+        });
+        try files.appendSlice(arena, &.{
+            .{ .path = "tui.zon", .content = try manifest.render(arena, .{ .dir = manifest.default_dir }) },
+            .{
+                .path = "README.md",
+                .content = try templates.render(arena, templates.tuiReadme, .{name}),
+            },
+        });
     } else try files.appendSlice(arena, &.{
         .{
             .path = "src/main.zig",
@@ -143,11 +178,11 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
         },
         .{
             .path = "src/cmd/hello.zig",
-            .content = try templates.render(arena, templates.leaf, .{templates.hello}),
+            .content = try templates.render(arena, templates.starterFile, .{ templates.starter.hello, name }),
         },
         .{
             .path = "src/settings.zig",
-            .content = try templates.render(arena, templates.settingsZig, .{name}),
+            .content = try templates.render(arena, templates.starterFile, .{ templates.starter.settings, name }),
         },
         .{
             .path = "README.md",
@@ -157,14 +192,24 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
     try files.append(arena, .{ .path = ".gitignore", .content = templates.gitignore });
     for (files.items) |file|
         try writeFile(ctx, dir, dir_path, file.path, file.content, flags.force);
-    if (flags.fetch) |url| try fetch(ctx, dir_path, url);
-    if (flags.module_path == null and flags.fetch == null) {
+    if (flags.tui) try component.install(ctx, dir_path, &.{"list"});
+    if (flags.module_path == null and !flags.no_fetch) {
+        const url = flags.fetch orelse try std.fmt.allocPrint(arena, "{s}#v{s}", .{
+            repository, @import("build_options").version,
+        });
+        try fetch(ctx, dir_path, url, try std.fmt.allocPrint(arena, "\nThe project is there, but " ++
+            "does not depend on termancy yet: cd {s}" ++ then ++
+            "zig fetch --save=termancy <url or path of termancy>", .{dir_path}));
+    }
+    if (flags.no_fetch) {
         try ctx.out.print(
-            "next: cd {s}" ++ then ++ "zig fetch --save=termancy <url of termancy>\n",
+            "next: cd {s}" ++ then ++ "zig fetch --save=termancy <url or path of termancy>\n",
             .{dir_path},
         );
     } else {
-        try ctx.out.print("next: cd {s}" ++ then ++ "zig build run -- --help\n", .{dir_path});
+        try ctx.out.print("next: cd {s}" ++ then ++ "zig build run{s}\n", .{
+            dir_path, if (flags.tui) "" else " -- --help",
+        });
     }
 }
 
@@ -261,8 +306,13 @@ fn writeFile(
 }
 
 /// Runs `zig fetch --save=termancy <url>` in the new project, which records the URL and the
-/// package hash in `build.zig.zon`.
-pub fn fetch(ctx: *cli.Context, dir_path: []const u8, url: []const u8) !void {
+/// package hash in `build.zig.zon`. `advice` ends what is said when that fails.
+pub fn fetch(
+    ctx: *cli.Context,
+    dir_path: []const u8,
+    url: []const u8,
+    advice: []const u8,
+) !void {
     const argv = [_][]const u8{ "zig", "fetch", "--save=termancy", url };
     var spinner: term.live.Spinner = .{
         .title = try std.fmt.allocPrint(ctx.arena, "fetching termancy from {s}", .{url}),
@@ -276,12 +326,12 @@ pub fn fetch(ctx: *cli.Context, dir_path: []const u8, url: []const u8) !void {
     });
     try display.clear();
     const result = run_result catch |err|
-        return ctx.fail("cannot run zig fetch: {s}", .{@errorName(err)});
+        return ctx.fail("cannot run zig fetch --save=termancy {s}: {t}{s}", .{ url, err, advice });
     defer ctx.gpa.free(result.stdout);
     defer ctx.gpa.free(result.stderr);
     if (!result.term.success()) {
         try ctx.err.writeAll(result.stderr);
-        return ctx.fail("zig fetch --save=termancy {s} failed", .{url});
+        return ctx.fail("zig fetch --save=termancy {s} failed{s}", .{ url, advice });
     }
     try ctx.out.print("fetched termancy from {s}\n", .{url});
 }

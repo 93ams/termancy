@@ -87,7 +87,7 @@ fn run(ctx: *cli.Context, flags: InitFlags) !void {
         const zon = try root.read(ctx, "build.zig.zon") orelse
             return ctx.fail("{s}build.zig.zon: not found", .{root.prefix});
         if (std.mem.indexOf(u8, zon, ".termancy = .{") == null) {
-            try cli_init.fetch(ctx, root_path, url);
+            try cli_init.fetch(ctx, root_path, url, "");
         }
     }
     var build = (try root.read(ctx, "build.zig")).?;

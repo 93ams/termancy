@@ -196,7 +196,7 @@ An app offers the same for its own settings with a command of its own
 
 | command | |
 |---|---|
-| `cli init <name>`, `cli add <path...>` (`--flow`) | generate a project, and commands (or flows) in it |
+| `cli init <name>` (`--tui`), `cli add <path...>` (`--flow`) | generate a project (`--tui`: a program on the screen), and commands (or flows) in it |
 | `cli init <name> --from <description>`, `cli generate` | a program from an OpenAPI or Swagger document or `.proto` files, and again when they change ([below](#a-program-from-a-web-api)) |
 | `cli docs` (`--format markdown\|man\|html\|json`, `--dir`, `--stylesheet`), `cli completion <shell>` | documentation and shell completion |
 | `cli compat <old.json> (<new.json> \| -- command...)` | what a new version of a command line breaks, from its `docs --format json`; exit 1 if anything ([how](cli.md#breaking-changes)) |
@@ -208,7 +208,7 @@ An app offers the same for its own settings with a command of its own
 ### A program from a web API
 
 ```sh
-termancy cli init shop --from openapi.yaml --module-path /path/to/termancy
+termancy cli init shop --from openapi.yaml
 cd shop && zig build
 export SHOP_TOKEN=...                       # `--help` of a command names what it needs
 zig-out/bin/shop items list --limit 5 -o json

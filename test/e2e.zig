@@ -2747,6 +2747,8 @@ const ProjectStep = struct {
     args: []const []const u8,
     /// Appends `--module-path=<this checkout>`.
     module_path: bool = false,
+    /// The program's PATH, for one that looks for others.
+    path: ?[]const u8 = null,
     /// Appends `--from=` and this file of the checkout.
     from: ?[]const u8 = null,
     /// Null leaves the stream unchecked.
@@ -2865,7 +2867,7 @@ const project_chains = [_]ProjectChain{
                 .zig = true,
                 .cwd = "demo",
                 .args = &.{ "build", "run", "--", "hello" },
-                .stdout = "hello\nname=world\n",
+                .stdout = "hello, world\n",
                 .stderr = null,
             },
             .{ .zig = true, .cwd = "demo", .args = &.{ "build", "schema" }, .stderr = null },
@@ -2879,7 +2881,7 @@ const project_chains = [_]ProjectChain{
             .{ "demo/src/cmd/config/main.zig", "@import(\"get.zig\").command," },
             .{
                 "demo/demo.toml",
-                "log_level = \"info\"\n\n[server]\nhost = \"localhost\"\nport = 8080\n",
+                "greeting = \"hello\"\ntimes = 1\n",
             },
         },
     },
@@ -2905,7 +2907,7 @@ const project_chains = [_]ProjectChain{
                 .zig = true,
                 .cwd = "mine",
                 .args = &.{ "build", "run", "--", "hello" },
-                .stdout = "hello\nname=world\n",
+                .stdout = "hello, world\n",
                 .stderr = null,
             },
             .{
@@ -2946,9 +2948,40 @@ const project_chains = [_]ProjectChain{
         },
     },
     .{
+        .name = "init with a program on the screen, tested in a terminal",
+        .steps = &.{
+            .{
+                .args = &.{ "cli", "init", "a-tui", "--tui" },
+                .module_path = true,
+                .stdout =
+                \\created a-tui/build.zig
+                \\created a-tui/build.zig.zon
+                \\created a-tui/src/main.zig
+                \\created a-tui/src/App.zig
+                \\created a-tui/test/terminal.zig
+                \\created a-tui/tui.zon
+                \\created a-tui/README.md
+                \\created a-tui/.gitignore
+                \\created a-tui/src/ui/list.zig
+                \\
+                ++ "next: cd a-tui" ++ then ++ "zig build run\n",
+            },
+            .{ .args = &.{ "tui", "diff", "-C", "a-tui", "list" } },
+            .{ .args = &.{ "cli", "add", "-C", "a-tui", "greet" }, .stdout = null },
+            .{ .zig = true, .cwd = "a-tui", .args = &.{ "build", "test" }, .stderr = null },
+            .{
+                .zig = true,
+                .cwd = "a-tui",
+                .args = &.{ "build", "run", "--", "greet" },
+                .stdout = "greet\n",
+                .stderr = null,
+            },
+        },
+    },
+    .{
         .name = "init without a dependency",
         .steps = &.{.{
-            .args = &.{ "cli", "init", "z" },
+            .args = &.{ "cli", "init", "z", "--no-fetch" },
             .stdout =
             \\created z/build.zig
             \\created z/build.zig.zon
@@ -2958,7 +2991,22 @@ const project_chains = [_]ProjectChain{
             \\created z/README.md
             \\created z/.gitignore
             \\
-            ++ "next: cd z" ++ then ++ "zig fetch --save=termancy <url of termancy>\n",
+            ++ "next: cd z" ++ then ++ "zig fetch --save=termancy <url or path of termancy>\n",
+        }},
+        .files = &.{.{ "z/build.zig.zon", ".dependencies = .{}," }},
+    },
+    .{
+        // No `zig` on the PATH, so nothing is asked of the network.
+        .name = "init whose dependency cannot be fetched",
+        .steps = &.{.{
+            .args = &.{ "cli", "init", "z" },
+            .path = "nowhere",
+            .stdout = null,
+            .stderr = "termancy: cannot run zig fetch --save=termancy " ++
+                "git+https://github.com/93ams/termancy#v" ++ version ++ ": FileNotFound\n" ++
+                "The project is there, but does not depend on termancy yet: cd z" ++ then ++
+                "zig fetch --save=termancy <url or path of termancy>\n",
+            .status = 1,
         }},
         .files = &.{.{ "z/build.zig.zon", ".dependencies = .{}," }},
     },
@@ -3057,6 +3105,7 @@ fn projectRun(
     if (!project_step.zig) {
         const run = b.addRunArtifact(exe);
         run.clearEnvironment();
+        if (project_step.path) |path| run.setEnvironmentVariable("PATH", path);
         run.addArgs(project_step.args);
         if (project_step.module_path) run.addPrefixedDirectoryArg("--module-path=", b.path("."));
         if (project_step.from) |path| run.addPrefixedFileArg("--from=", b.path(path));

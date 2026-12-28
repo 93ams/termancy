@@ -184,7 +184,7 @@ An OpenAPI or Swagger document or `.proto` files are enough for a program with a
 operation:
 
 ```sh
-termancy cli init shop --from openapi.yaml --module-path /path/to/termancy
+termancy cli init shop --from openapi.yaml
 cd shop
 zig build run -- items list --limit 5 -o json     # SHOP_TOKEN has the credentials, if any
 ```

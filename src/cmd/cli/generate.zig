@@ -896,7 +896,7 @@ test "a project is generated again, but not over what was edited" {
     var buffer: [64 * 1024]u8 = undefined;
     const operations = "zoo/src/api/operations.zig";
     try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = small });
-    const made = try termancy(tmp.dir, &.{ "cli", "init", "zoo", "--from", "api.yaml" });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "zoo", "--from", "api.yaml" });
     defer made.deinit();
     try testing.expectEqual(0, made.status);
     try testing.expectEqualStrings("1 of 1 operations, in 1 groups\n", made.err);
@@ -943,7 +943,7 @@ test "an API is added to a project that is there" {
     const io = testing.io;
     try tmp.dir.createDirPath(io, "docs");
     try tmp.dir.writeFile(io, .{ .sub_path = "docs/api.yaml", .data = small });
-    const made = try termancy(tmp.dir, &.{ "cli", "init", "my-app" });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "my-app" });
     defer made.deinit();
     const none = try termancy(tmp.dir, &.{ "cli", "generate", "-C", "my-app" });
     defer none.deinit();
@@ -969,7 +969,7 @@ test "an API beside commands of the user's" {
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = small });
     for ([_][]const []const u8{
-        &.{ "cli", "init", "my-app" }, &.{ "cli", "add", "-C", "my-app", "pets" },
+        &.{ "cli", "init", "--no-fetch", "my-app" }, &.{ "cli", "add", "-C", "my-app", "pets" },
     }) |args| {
         const run_result = try termancy(tmp.dir, args);
         defer run_result.deinit();
@@ -1022,7 +1022,7 @@ test "where credentials go does not change unseen" {
         \\
     ;
     try tmp.dir.writeFile(io, .{ .sub_path = "api.yaml", .data = api });
-    const made = try termancy(tmp.dir, &.{ "cli", "init", "zoo", "--from", "api.yaml" });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "zoo", "--from", "api.yaml" });
     defer made.deinit();
     try testing.expectEqualStrings("1 of 1 operations, in 1 groups\n" ++
         "credentials go where the description says; see that these are right:\n" ++
@@ -1174,7 +1174,7 @@ test "some of the operations" {
 
     // Kept until it is given again; what only the others use is not there.
     const made = try termancy(tmp.dir, &.{
-        "cli", "init", "my-app", "--from", "api.yaml", "--exclude", "owners",
+        "cli", "init", "--no-fetch", "my-app", "--from", "api.yaml", "--exclude", "owners",
     });
     defer made.deinit();
     try testing.expectEqual(0, made.status);
@@ -1199,7 +1199,7 @@ test "native gRPC is another client, which is said to those who have one" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.proto", .data = "syntax = \"proto3\"; " ++
         "message M {} service S { rpc A(M) returns (M); rpc B(stream M) returns (M); " ++
         "rpc C(Gone) returns (M); }" });
-    const made = try termancy(tmp.dir, &.{ "cli", "init", "x", "--from", "a.proto" });
+    const made = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "x", "--from", "a.proto" });
     defer made.deinit();
     try testing.expectEqual(0, made.status);
     const more = try termancy(tmp.dir, &.{
@@ -1225,7 +1225,7 @@ test "native gRPC is another client, which is said to those who have one" {
     , listed.err);
 
     // In a group of a project that had no API.
-    const own = try termancy(tmp.dir, &.{ "cli", "init", "y" });
+    const own = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "y" });
     defer own.deinit();
     const joined = try termancy(tmp.dir, &.{
         "cli",        "generate", "-C",      "y",   "--from", "a.proto",
@@ -1252,7 +1252,7 @@ test "what cannot be read is said" {
         .{ "old.json", "it is not an OpenAPI document" },
         .{ "none.json", "cannot open" },
     }) |case| {
-        const result = try termancy(tmp.dir, &.{ "cli", "init", "x", "--from", case[0] });
+        const result = try termancy(tmp.dir, &.{ "cli", "init", "--no-fetch", "x", "--from", case[0] });
         defer result.deinit();
         try testing.expectEqual(1, result.status);
         if (std.mem.find(u8, result.err, case[1]) == null)

@@ -37,6 +37,8 @@ pub const gitignore =
 pub const Kind = enum {
     /// Commands written by hand, and a configuration file.
     plain,
+    /// A program on the screen.
+    tui,
     /// The operations of an API.
     api,
     /// The same, for an API whose users log in.
@@ -64,6 +66,7 @@ pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
     );
     const modules: []const []const u8 = switch (kind) {
         .plain => &.{ "cli", "cfg", "field" },
+        .tui => &.{ "cli", "field", "tui" },
         .api => &.{ "cli", "field", "sys" },
         .api_with_login => &.{ "cli", "cfg", "field", "sys" },
     };
@@ -83,9 +86,27 @@ pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
         \\    b.step("run", "Run {s}").dependOn(&run.step);
         \\
         \\    const tests = b.addTest(.{{ .root_module = root_module }});
-        \\    b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
+        \\    const test_step = b.step("test", "Run the tests");
+        \\    test_step.dependOn(&b.addRunArtifact(tests).step);
         \\
     , .{ name, name });
+    if (kind == .tui) try w.writeAll(
+        \\
+        \\    // The built program, in a terminal of its own.
+        \\    const built = b.addOptions();
+        \\    built.addOptionPath("exe", exe.getEmittedBin());
+        \\    const terminal_tests = b.addTest(.{ .root_module = b.createModule(.{
+        \\        .root_source_file = b.path("test/terminal.zig"),
+        \\        .target = target,
+        \\        .optimize = optimize,
+        \\        .imports = &.{.{ .name = "tui", .module = termancy.module("tui") }},
+        \\    }) });
+        \\    terminal_tests.root_module.addOptions("built", built);
+        \\    const run_terminal_tests = b.addRunArtifact(terminal_tests);
+        \\    run_terminal_tests.setCwd(b.path("."));
+        \\    test_step.dependOn(&run_terminal_tests.step);
+        \\
+    );
     if (kind == .plain) try w.writeAll(
         \\
         \\    // The settings' JSON Schema, built for this machine whatever the target.
@@ -97,6 +118,7 @@ pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
         \\            .target = b.graph.host,
         \\            .imports = &.{
         \\                .{ .name = "cfg", .module = host_termancy.module("cfg") },
+        \\                .{ .name = "cli", .module = host_termancy.module("cli") },
         \\                .{ .name = "field", .module = host_termancy.module("field") },
         \\            },
         \\        }),
@@ -104,6 +126,7 @@ pub fn buildZig(w: *Writer, name: []const u8, kind: Kind) Writer.Error!void {
         \\    const schema_json = b.addRunArtifact(schema).captureStdOut(.{});
         \\    b.step("schema", "Write the settings' JSON Schema to zig-out/schema.json")
         \\        .dependOn(&b.addInstallFile(schema_json, "schema.json").step);
+        \\
     );
     try w.writeAll("}\n");
 }
@@ -290,52 +313,36 @@ pub fn apiReadme(w: *Writer, name: []const u8) Writer.Error!void {
     , .{name});
 }
 
-/// `src/settings.zig`: what the configuration file holds, and a `main` that prints its JSON
-/// Schema for `zig build schema`.
-pub fn settingsZig(w: *Writer, name: []const u8) Writer.Error!void {
-    try w.print(
-        \\//! What `{s}`'s configuration file holds. `zig build schema` writes the JSON Schema of
-        \\//! `Settings` to `zig-out/schema.json`, from which
-        \\//! `termancy cfg init {s}.toml --schema zig-out/schema.json` writes a starter file and
-        \\//! `termancy cfg schema check` validates one.
-        \\
-        \\const std = @import("std");
-        \\const cfg = @import("cfg");
-        \\const field = @import("field");
-        \\
-        \\pub const Settings = struct {{
-        \\    log_level: enum {{ debug, info, warn, err }} = .info,
-        \\    server: struct {{
-        \\        host: []const u8 = "localhost",
-        \\        port: u16 = 8080,
-        \\    }} = .{{}},
-        \\}};
-        \\
-        \\/// What the settings mean: help for the schema, checks for decoding.
-        \\pub const settings = cfg.settings(Settings, Specs, .{{}});
-        \\
-        \\const Specs = field.Set(.{{field.Spec(Settings){{ .fields = .{{
-        \\    .log_level = .{{ .help = "How much to log" }},
-        \\}} }}}});
-        \\
-        \\/// For `zig build schema`: prints the JSON Schema of `Settings`.
-        \\pub fn main(init: std.process.Init) !void {{
-        \\    var buffer: [4096]u8 = undefined;
-        \\    var out = std.Io.File.stdout().writer(init.io, &buffer);
-        \\    try cfg.schema.write(settings, init.arena.allocator(), &out.interface);
-        \\    try out.interface.flush();
-        \\}}
-        \\
-        \\test "the defaults decode from an empty file" {{
-        \\    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-        \\    defer arena.deinit();
-        \\
-    ++ "    const decoded = try cfg.decode(settings, arena.allocator(), .empty_table, " ++
-        ".{{}}, null);\n" ++
-        \\    try std.testing.expectEqual(8080, decoded.server.port);
-        \\}}
-        \\
-    , .{ name, name });
+/// The files of a new project that hold more than a line or two of its own: Zig files with
+/// `app-name` where the name goes, and `APP_NAME` where the prefix of its environment variables
+/// does.
+pub const starter = struct {
+    pub const settings = @embedFile("starter/settings.zig");
+    pub const hello = @embedFile("starter/hello.zig");
+    pub const tui_app = @embedFile("starter/tui_app.zig");
+    pub const tui_main = @embedFile("starter/tui_main.zig");
+    pub const tui_terminal = @embedFile("starter/tui_terminal.zig");
+};
+
+/// A file of `starter`, for the application `name`.
+pub fn starterFile(w: *Writer, comptime source: []const u8, name: []const u8) Writer.Error!void {
+    var rest: []const u8 = source;
+    while (std.ascii.findIgnoreCase(rest, "app")) |at| {
+        const token = rest[at..@min(at + "app-name".len, rest.len)];
+        if (std.mem.eql(u8, token, "app-name")) {
+            try w.writeAll(rest[0..at]);
+            try w.writeAll(name);
+        } else if (std.mem.eql(u8, token, "APP_NAME")) {
+            try w.writeAll(rest[0..at]);
+            for (name) |c| try w.writeByte(if (c == '-') '_' else std.ascii.toUpper(c));
+        } else {
+            try w.writeAll(rest[0 .. at + 3]);
+            rest = rest[at + 3 ..];
+            continue;
+        }
+        rest = rest[at + token.len ..];
+    }
+    try w.writeAll(rest);
 }
 
 pub fn readme(w: *Writer, name: []const u8) Writer.Error!void {
@@ -351,8 +358,8 @@ pub fn readme(w: *Writer, name: []const u8) Writer.Error!void {
         \\```
         \\
         \\The command tree starts in `src/main.zig`; each command is a file under `src/cmd/`.
-        \\What the configuration file holds is `Settings` in `src/settings.zig`; for a starter
-        \\file with every setting:
+        \\What can be set is `Settings` in `src/settings.zig`: in a configuration file, in the
+        \\environment, and with flags. For a starter file with every setting:
         \\
         \\```sh
         \\zig build schema
@@ -360,6 +367,26 @@ pub fn readme(w: *Writer, name: []const u8) Writer.Error!void {
         \\```
         \\
     , .{ name, name });
+}
+
+pub fn tuiReadme(w: *Writer, name: []const u8) Writer.Error!void {
+    try w.print(
+        \\# {s}
+        \\
+        \\A terminal application built on the `cli` and `tui` modules of termancy.
+        \\
+        \\```sh
+        \\zig build run
+        \\zig build test
+        \\termancy tui dev         # run it, rebuilt as you edit it
+        \\termancy tui add table   # copy another component into src/ui
+        \\```
+        \\
+        \\What it shows and does is `src/App.zig`; `src/main.zig` starts it. The components in
+        \\`src/ui/` are yours to change. The tests in `src/` run on a screen in memory; the one in
+        \\`test/terminal.zig` starts the built program in a terminal of its own.
+        \\
+    , .{name});
 }
 
 /// A group: `src/cmd/<path>/main.zig`, a command with only subcommands.
@@ -402,20 +429,6 @@ pub const Leaf = struct {
     args_min: usize = 0,
     /// `null` for no limit.
     args_max: ?usize = 0,
-};
-
-/// The command `termancy cli init` starts a project with, in `src/cmd/hello.zig`.
-pub const hello: Leaf = .{
-    .path = &.{"hello"},
-    .summary = "Say hello",
-    .flags = &.{.{
-        .name = "name",
-        .field = "name",
-        .base = .string,
-        .default = "\"world\"",
-        .short = 'n',
-        .help = "Who to greet",
-    }},
 };
 
 /// A leaf: a `Flags` struct, the command, a handler that prints what it was given, and a
@@ -1065,4 +1078,36 @@ test "init templates" {
     try testing.expect(std.mem.indexOf(u8, build, "b.dependency(\"termancy\"") != null);
     const readme_text = try render(arena, readme, .{"demo"});
     try testing.expect(std.mem.startsWith(u8, readme_text, "# demo\n"));
+}
+
+test starterFile {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const text = try render(arena_state.allocator(), starterFile, .{ "App app-name $APP_NAME_X app", "a-b" });
+    try testing.expectEqualStrings("App a-b $A_B_X app", text);
+}
+
+test "what is written is formatted" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{
+        try render(arena, buildZig, .{ "demo", .plain }),
+        try render(arena, buildZig, .{ "demo", .api }),
+        try render(arena, buildZig, .{ "demo", .api_with_login }),
+        try render(arena, mainZig, .{"demo"}),
+        try render(arena, apiMainZig, .{"demo"}),
+        try render(arena, clientZig, .{ true, false }),
+        try render(arena, buildZig, .{ "demo", .tui }),
+        try render(arena, starterFile, .{ starter.settings, "a-demo" }),
+        try render(arena, starterFile, .{ starter.hello, "a-demo" }),
+        try render(arena, starterFile, .{ starter.tui_app, "a-demo" }),
+        try render(arena, starterFile, .{ starter.tui_main, "a-demo" }),
+        try render(arena, starterFile, .{ starter.tui_terminal, "a-demo" }),
+        try render(arena, leaf, .{Leaf{ .path = &.{"hello"}, .summary = "Say hello" }}),
+    }) |source| {
+        const tree: std.zig.Ast = try .parse(arena, try arena.dupeSentinel(u8, source, 0), .{});
+        try testing.expectEqual(0, tree.errors.len);
+        try testing.expectEqualStrings(try tree.renderAlloc(arena), source);
+    }
 }

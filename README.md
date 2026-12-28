@@ -170,7 +170,7 @@ serve`, or a `port = 9001` line in the file given with `-c`.
 ## Start a project
 
 ```sh
-termancy cli init demo --module-path /path/to/termancy   # or --fetch <url> to add it with zig fetch
+termancy cli init demo   # or --module-path /path/to/termancy, for a clone
 cd demo
 termancy cli add serve --flag 'port:u16=8080,short=p' --summary "Start serving"
 termancy cli add config get --flag 'key:string,required'
@@ -182,8 +182,10 @@ files included, with [a command for each operation](docs/termancy.md#a-program-f
 
 - `init` writes `build.zig`, `build.zig.zon`, `src/main.zig` (the entry point and the command
   tree), an example `hello` command in `src/cmd/hello.zig`, and `src/settings.zig`, whose
-  `Settings` struct is what the configuration file holds. Nothing reads one yet: that takes a
-  loader, such as `load` in the example above ([settings](docs/cli.md#settings)).
+  `Settings` struct is what can be set in a configuration file, in the environment, and with
+  the command's flags.
+- `init demo --tui` starts a program on the screen instead: `src/App.zig`, a component in
+  `src/ui`, and a test that starts the built program in a terminal.
 - `zig build schema` writes that struct's JSON Schema, from which `termancy cfg init demo.toml
   --schema zig-out/schema.json` writes a starter file.
 - `add` writes one file per command with a typed flags struct, a handler, and a test, and wires

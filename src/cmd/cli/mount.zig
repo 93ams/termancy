@@ -601,7 +601,7 @@ test commandName {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    const leaf = try templates.render(arena, templates.leaf, .{templates.hello});
+    const leaf = try templates.render(arena, templates.starterFile, .{ templates.starter.hello, "demo" });
     try testing.expectEqualStrings("hello", (try commandName(arena, leaf)).?);
     try testing.expectEqual(null, try commandName(arena, "pub const command = 1;"));
     const client = try templates.render(arena, templates.clientZig, .{ false, false });

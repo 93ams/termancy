@@ -69,6 +69,16 @@ pub const command = cli.command(.{
 });
 
 fn run(ctx: *cli.Context, flags: AddFlags) !void {
+    return add(ctx, flags, ctx.args);
+}
+
+/// Adds the components `names` to the project at `path`, which has a `tui.zon`.
+pub fn install(ctx: *cli.Context, path: []const u8, names: []const []const u8) !void {
+    return add(ctx, .{ .project = path }, names);
+}
+
+/// Adds the components `asked` for; with none, asks at the terminal.
+fn add(ctx: *cli.Context, flags: AddFlags, asked: []const []const u8) !void {
     // `tui.zon` marks the project, as for `diff` and `list`: build.zig may be further up.
     var ws: Workspace = try .open(ctx, flags.project, false);
     defer ws.close(ctx.io);
@@ -76,7 +86,7 @@ fn run(ctx: *cli.Context, flags: AddFlags) !void {
         "tui init first)", .{ ws.prefix, manifest.file_name });
     ws.manifest_before = try ws.loadManifest(ctx);
     const components = try Workspace.components(ctx);
-    const wanted = if (ctx.args.len > 0) ctx.args else try ask(ctx, components);
+    const wanted = if (asked.len > 0) asked else try ask(ctx, components);
     const order = try resolve(ctx, components, wanted);
 
     var report: std.Io.Writer.Allocating = .init(ctx.arena);

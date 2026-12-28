@@ -245,7 +245,7 @@ test "init, then add twice" {
     const base = ".zig-cache/tmp/" ++ tmp.sub_path;
     const project_dir = base ++ "/demo";
 
-    const init = try termancy(&.{ "cli", "init", "demo", "--dir", project_dir });
+    const init = try termancy(&.{ "cli", "init", "--no-fetch", "demo", "--dir", project_dir });
     defer init.deinit();
     try testing.expectEqualStrings("", init.err);
     try testing.expectEqual(0, init.status);
@@ -292,7 +292,7 @@ test "init, then add twice" {
         "termancy: src/cmd/config/get.zig: the command already exists\n",
         again.err,
     );
-    const not_empty = try termancy(&.{ "cli", "init", "demo", "--dir", project_dir });
+    const not_empty = try termancy(&.{ "cli", "init", "--no-fetch", "demo", "--dir", project_dir });
     defer not_empty.deinit();
     try testing.expectEqual(1, not_empty.status);
 }

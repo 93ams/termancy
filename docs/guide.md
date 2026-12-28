@@ -15,7 +15,7 @@ You need Zig 0.17 and `termancy` on your PATH (`zig build` in a termancy checkou
 `zig-out/bin`).
 
 ```sh
-termancy cli init brew --module-path /path/to/termancy   # or --fetch <url>
+termancy cli init brew   # or --module-path /path/to/termancy, for a clone
 cd brew
 termancy tui init --wire
 termancy tui add select
