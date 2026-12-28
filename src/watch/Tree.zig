@@ -19,13 +19,15 @@
 //!   A file over 1 MiB is compared by its size and time.
 //!
 //! No thread and no task: it looks only while `wait` runs. After something happened, that is
-//! a `stat` of every file, and a read of those that changed.
+//! a `stat` of every file, and a read of those that changed; a `wait` that ends before all
+//! were looked at leaves the rest to the next.
 
 const Tree = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const walk = @import("walk");
+const builtin = @import("builtin");
 const root_zig = @import("root.zig");
 const Path = root_zig.Path;
 const Watcher = root_zig.Watcher;
@@ -55,33 +57,44 @@ files: Files,
 /// What `files` held when a change was last told of.
 sum: u64,
 watcher: Watcher,
+/// What `watcher` was made for: `Look.shape`, and whether the kernel reported it.
+shape: u64,
+native: bool,
+with_files: bool,
+/// The look at the files that is under way.
+looking: ?Look = null,
 /// Something was reported, and not looked at yet: when first, and when last.
 stirred: ?struct { first: Io.Timestamp, last: Io.Timestamp },
 looked: Io.Timestamp,
 
+/// How long a `wait` that has no time left still looks at files.
+const slice: Io.Duration = .fromMilliseconds(5);
+
 /// Starts watching `roots` (copied): files, directories, or what is not there yet. The strings
 /// in `options` are not copied.
 pub fn init(io: Io, gpa: Allocator, roots: []const []const u8, options: Options) Error!Tree {
-    var files: Files = .{ .gpa = gpa, .ignore = options.ignore };
-    errdefer files.deinit();
-    const copy = try dupeAll(gpa, roots);
-    errdefer freeAll(gpa, copy);
-    const sum, const watcher = try arm(io, gpa, &files, copy);
     const now: Io.Timestamp = .now(io, .awake);
-    return .{
+    var tree: Tree = .{
         .gpa = gpa,
         .options = options,
-        .roots = copy,
-        .files = files,
-        .sum = sum,
-        .watcher = watcher,
-        // For what changed after the look and before the watcher was there.
-        .stirred = .{ .first = now, .last = now },
+        .roots = &.{},
+        .files = .{ .gpa = gpa, .ignore = options.ignore },
+        .sum = 0,
+        .watcher = try .init(io, gpa, &.{}, .{}),
+        .shape = 0,
+        .native = false,
+        // kqueue says of a directory only which names are in it.
+        .with_files = builtin.os.tag != .linux and builtin.os.tag != .windows,
+        .stirred = null,
         .looked = now,
     };
+    errdefer tree.deinit(io);
+    try tree.setRoots(io, roots);
+    return tree;
 }
 
 pub fn deinit(tree: *Tree, io: Io) void {
+    tree.endLook();
     tree.watcher.deinit(io);
     tree.files.deinit();
     freeAll(tree.gpa, tree.roots);
@@ -93,39 +106,70 @@ pub fn deinit(tree: *Tree, io: Io) void {
 pub fn setRoots(tree: *Tree, io: Io, roots: []const []const u8) Error!void {
     const copy = try dupeAll(tree.gpa, roots);
     errdefer freeAll(tree.gpa, copy);
-    try tree.rearm(io, copy);
+    var look: Look = .init(tree.gpa, tree.with_files);
+    defer look.deinit();
+    while (!try look.advance(io, &tree.files, copy, null)) {}
+    try tree.arm(io, &look);
+    tree.sum = look.sum;
+    // The one under way was at the roots before.
+    tree.endLook();
     freeAll(tree.gpa, tree.roots);
     tree.roots = copy;
 }
 
 /// Returns true once what is watched has changed since the last time it returned true, or
 /// since `init`; false when `timeout` passed first. A change not quiet yet is kept for the next
-/// call, so `.zero` asks without waiting: it returns at once, or, when there is something to look
-/// at or `look_again` has passed, after one look at the files. Canceled through `io`.
+/// call, so `.zero` asks without waiting: with files to look at, a call takes a few milliseconds
+/// (more while it starts to watch directories that are new), and the next goes on from there.
+/// Canceled through `io`.
 pub fn wait(tree: *Tree, io: Io, timeout: Io.Duration) Error!bool {
     const deadline = Io.Timestamp.now(io, .awake).addDuration(timeout);
     while (true) {
-        const due = tree.nextLook();
         const now: Io.Timestamp = .now(io, .awake);
-        if (now.nanoseconds >= due.nanoseconds) {
+        if (tree.looking == null and now.nanoseconds >= tree.nextLook().nanoseconds) {
             tree.stirred = null;
             tree.looked = now;
-            const sum = try tree.look(io);
+            tree.looking = .init(tree.gpa, tree.with_files);
+        }
+        if (tree.looking) |*look| {
+            const least = now.addDuration(slice);
+            const until = if (least.nanoseconds > deadline.nanoseconds) least else deadline;
+            if (!try tree.goOn(io, look, until)) return false;
+            const sum = look.sum;
+            tree.endLook();
             if (sum != tree.sum) {
-                // There may be directories that nobody watches yet.
-                try tree.rearm(io, tree.roots);
+                tree.sum = sum;
                 return true;
             }
         }
         const until = @min(deadline.nanoseconds, tree.nextLook().nanoseconds);
-        const left: Io.Duration = .fromNanoseconds(@max(0, until - now.nanoseconds));
-        if (try tree.watcher.wait(io, left)) {
+        const left = until - Io.Timestamp.now(io, .awake).nanoseconds;
+        if (try tree.watcher.wait(io, .fromNanoseconds(@max(0, left)))) {
             const at: Io.Timestamp = .now(io, .awake);
             if (tree.stirred) |*s| s.last = at else tree.stirred = .{ .first = at, .last = at };
         }
-        if (Io.Timestamp.now(io, .awake).nanoseconds >= deadline.nanoseconds and
-            tree.nextLook().nanoseconds > deadline.nanoseconds) return false;
+        if (Io.Timestamp.now(io, .awake).nanoseconds >= deadline.nanoseconds) return false;
     }
+}
+
+/// Goes on with `look`, the one under way, until `until`; true when it is done, and what it
+/// found is watched. On an error it is begun again by the next `wait`.
+fn goOn(tree: *Tree, io: Io, look: *Look, until: Io.Timestamp) Error!bool {
+    errdefer {
+        tree.endLook();
+        const now: Io.Timestamp = .now(io, .awake);
+        tree.stirred = .{ .first = now, .last = now };
+    }
+    if (!try look.advance(io, &tree.files, tree.roots, until)) return false;
+    // There may be directories that nobody watches yet, or the kernel gave one up.
+    if (look.shape != tree.shape or tree.native != tree.watcher.isNative())
+        try tree.arm(io, look);
+    return true;
+}
+
+fn endLook(tree: *Tree) void {
+    if (tree.looking) |*look| look.deinit();
+    tree.looking = null;
 }
 
 /// When to look at the files again.
@@ -136,32 +180,18 @@ fn nextLook(tree: *const Tree) Io.Timestamp {
     return if (quiet.nanoseconds < limit.nanoseconds) quiet else limit;
 }
 
-fn look(tree: *Tree, io: Io) Error!u64 {
-    var arena: std.heap.ArenaAllocator = .init(tree.gpa);
-    defer arena.deinit();
-    return tree.files.look(io, arena.allocator(), tree.roots, null);
-}
-
-fn rearm(tree: *Tree, io: Io, roots: []const []const u8) Error!void {
-    const sum, const watcher = try arm(io, tree.gpa, &tree.files, roots);
+/// Watches what `look` found.
+fn arm(tree: *Tree, io: Io, look: *const Look) Error!void {
+    const watcher: Watcher = try .init(io, tree.gpa, look.watched.items, .{});
     tree.watcher.deinit(io);
     tree.watcher = watcher;
-    tree.sum = sum;
+    tree.shape = look.shape;
+    tree.native = watcher.isNative();
+    // Without the kernel, each file must be looked at: the next look lists them.
+    if (!tree.native) tree.with_files = true;
+    // For what changed after the look and before the watcher was there.
     const now: Io.Timestamp = .now(io, .awake);
     tree.stirred = .{ .first = now, .last = now };
-}
-
-fn arm(
-    io: Io,
-    gpa: Allocator,
-    files: *Files,
-    roots: []const []const u8,
-) Error!struct { u64, Watcher } {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    var watched: std.ArrayList(Path) = .empty;
-    const sum = try files.look(io, arena.allocator(), roots, &watched);
-    return .{ sum, try .init(io, gpa, watched.items, .{}) };
 }
 
 fn dupeAll(gpa: Allocator, roots: []const []const u8) Allocator.Error![]const []const u8 {
@@ -212,32 +242,6 @@ const Files = struct {
         files.known.deinit(files.gpa);
     }
 
-    /// Adds what a watcher needs for `roots` to `watched`.
-    fn look(
-        files: *Files,
-        io: Io,
-        arena: Allocator,
-        roots: []const []const u8,
-        watched: ?*std.ArrayList(Path),
-    ) Error!u64 {
-        // The order in which a directory lists its files does not matter.
-        var sum: u64 = 0;
-        for (roots) |root| {
-            var under_root = files.walker(io, root) catch |err| {
-                switch (err) {
-                    error.Canceled, error.OutOfMemory => |e| return e,
-                    else => {},
-                }
-                sum +%= try files.one(io, root);
-                if (watched) |list| try list.append(arena, .{ .dir = .cwd(), .sub_path = root });
-                continue;
-            };
-            defer under_root.deinit();
-            sum +%= try files.under(io, arena, root, &under_root, watched);
-        }
-        return sum;
-    }
-
     fn walker(files: *const Files, io: Io, root: []const u8) walk.InitError!walk.Walker {
         return walk.Walker.init(files.gpa, io, .cwd(), root, files.ignore) catch |err| switch (err) {
             error.Canceled, error.OutOfMemory => err,
@@ -250,41 +254,6 @@ const Files = struct {
                 return .init(files.gpa, io, .cwd(), root, everything);
             },
         };
-    }
-
-    fn under(
-        files: *Files,
-        io: Io,
-        arena: Allocator,
-        root: []const u8,
-        entries: *walk.Walker,
-        watched: ?*std.ArrayList(Path),
-    ) Error!u64 {
-        var sum: u64 = 0;
-        if (watched) |list| try list.append(arena, try contentsOf(arena, root));
-        while (true) {
-            const entry = entries.next() catch |err| switch (err) {
-                error.Canceled, error.OutOfMemory => |e| return e,
-                else => continue, // Removed meanwhile, or not ours to read.
-            } orelse return sum;
-            const path = try std.fs.path.join(files.gpa, &.{ root, entry.path });
-            defer files.gpa.free(path);
-            if (entry.kind == .directory) {
-                sum +%= std.hash.Wyhash.hash(1, path);
-                if (watched) |list| try list.append(arena, try contentsOf(arena, path));
-                continue;
-            }
-            sum +%= try files.one(io, path);
-            if (watched) |list| try list.append(arena, .{
-                .dir = .cwd(),
-                .sub_path = try arena.dupe(u8, path),
-            });
-        }
-    }
-
-    /// The names in a directory.
-    fn contentsOf(arena: Allocator, path: []const u8) Allocator.Error!Path {
-        return .{ .dir = .cwd(), .sub_path = try std.fs.path.join(arena, &.{ path, "." }) };
     }
 
     fn one(files: *Files, io: Io, path: []const u8) Error!u64 {
@@ -336,7 +305,114 @@ const Files = struct {
     }
 };
 
+/// One look at everything, which can be done in parts.
+const Look = struct {
+    gpa: Allocator,
+    /// Holds what `watched` does.
+    arena: std.heap.ArenaAllocator,
+    /// The roots begun, and the walk of the last one.
+    begun: usize = 0,
+    entries: ?walk.Walker = null,
+    /// What the files hold. The order in which a directory lists them does not matter.
+    sum: u64 = 0,
+    /// What a watcher needs: the directories, and `with_files` the files too.
+    watched: std.ArrayList(Path) = .empty,
+    with_files: bool,
+    /// Which paths `watched` has, and which directories they were.
+    shape: u64 = 0,
+
+    fn init(gpa: Allocator, with_files: bool) Look {
+        return .{ .gpa = gpa, .arena = .init(gpa), .with_files = with_files };
+    }
+
+    fn deinit(l: *Look) void {
+        if (l.entries) |*entries| entries.deinit();
+        l.arena.deinit();
+        l.* = undefined;
+    }
+
+    /// Looks at one thing after another until `until`, if any, but at least at one; true when
+    /// it has seen all. `roots` must be the same each time.
+    fn advance(
+        l: *Look,
+        io: Io,
+        files: *Files,
+        roots: []const []const u8,
+        until: ?Io.Timestamp,
+    ) Error!bool {
+        while (try l.step(io, files, roots)) {
+            const end = until orelse continue;
+            if (Io.Timestamp.now(io, .awake).nanoseconds >= end.nanoseconds) return false;
+        }
+        return true;
+    }
+
+    /// Looks at one thing; false when there is none left.
+    fn step(l: *Look, io: Io, files: *Files, roots: []const []const u8) Error!bool {
+        if (l.entries) |*entries| {
+            const entry = entries.next() catch |err| switch (err) {
+                error.Canceled, error.OutOfMemory => |e| return e,
+                else => return true, // Removed meanwhile, or not ours to read.
+            } orelse {
+                entries.deinit();
+                l.entries = null;
+                return true;
+            };
+            const path = try std.fs.path.join(l.gpa, &.{ roots[l.begun - 1], entry.path });
+            defer l.gpa.free(path);
+            if (entry.kind == .directory) {
+                l.sum +%= std.hash.Wyhash.hash(1, path);
+                try l.watchDir(io, path);
+            } else {
+                l.sum +%= try files.one(io, path);
+                if (l.with_files) try l.watch(path, 0);
+            }
+            return true;
+        }
+        if (l.begun == roots.len) return false;
+        const root = roots[l.begun];
+        l.begun += 1;
+        l.entries = files.walker(io, root) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => |e| return e,
+            else => {
+                l.sum +%= try files.one(io, root);
+                try l.watch(root, 0);
+                return true;
+            },
+        };
+        try l.watchDir(io, root);
+        return true;
+    }
+
+    /// Watches what is in a directory. One that took the place of another is another.
+    fn watchDir(l: *Look, io: Io, path: []const u8) Error!void {
+        const inode: u64 = if (Io.Dir.cwd().statFile(io, path, .{})) |stat|
+            @truncate(@as(u128, @intCast(stat.inode)))
+        else |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => 0,
+        };
+        const contents = try std.fs.path.join(l.gpa, &.{ path, "." });
+        defer l.gpa.free(contents);
+        try l.watch(contents, inode);
+    }
+
+    fn watch(l: *Look, path: []const u8, inode: u64) Allocator.Error!void {
+        const arena = l.arena.allocator();
+        try l.watched.append(arena, .{ .dir = .cwd(), .sub_path = try arena.dupe(u8, path) });
+        l.shape +%= std.hash.Wyhash.hash(inode, path);
+    }
+};
+
 const testing = std.testing;
+
+/// One whole look, and how much there is to watch.
+fn lookAt(files: *Files, roots: []const []const u8) !struct { u64, usize } {
+    var look: Look = .init(testing.allocator, true);
+    defer look.deinit();
+    while (!try look.advance(testing.io, files, roots, null)) {}
+    return .{ look.sum, look.watched.items.len };
+}
 
 test "contents count, times and hidden files do not" {
     const io = testing.io;
@@ -352,18 +428,17 @@ test "contents count, times and hidden files do not" {
 
     var files: Files = .{ .gpa = testing.allocator };
     defer files.deinit();
-    var watched: std.ArrayList(Path) = .empty;
-    const first = try files.look(io, arena, &roots, &watched);
+    const first, const watched = try lookAt(&files, &roots);
     // The root, `src`, `src/a`, and `gone`.
-    try testing.expectEqual(4, watched.items.len);
-    try testing.expectEqual(first, try files.look(io, arena, &roots, null));
+    try testing.expectEqual(4, watched);
+    try testing.expectEqual(first, (try lookAt(&files, &roots))[0]);
 
     // Written again as it was, with another time.
     try tmp.dir.deleteFile(io, "src/a");
-    try testing.expect(first != try files.look(io, arena, &roots, null));
+    try testing.expect(first != (try lookAt(&files, &roots))[0]);
     try tmp.dir.writeFile(io, .{ .sub_path = "src/a", .data = "one" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/.git/index", .data = "x" });
-    try testing.expectEqual(first, try files.look(io, arena, &roots, null));
+    try testing.expectEqual(first, (try lookAt(&files, &roots))[0]);
 
     const Change = struct { path: []const u8, data: []const u8 };
     var last = first;
@@ -374,7 +449,7 @@ test "contents count, times and hidden files do not" {
         .{ .path = "gone", .data = &@as([max_compared + 1]u8, @splat(1)) },
     }) |change| {
         try tmp.dir.writeFile(io, .{ .sub_path = change.path, .data = change.data });
-        const now = try files.look(io, arena, &roots, null);
+        const now = (try lookAt(&files, &roots))[0];
         try testing.expect(now != last);
         last = now;
     }
@@ -422,19 +497,40 @@ test "what git ignores is not watched, unless it is named" {
         errdefer std.debug.print("{s}, {s}\n", .{ case.named, case.change });
         const roots = [_][]const u8{try std.fs.path.join(arena, &.{ root, case.named })};
         try tmp.dir.writeFile(io, .{ .sub_path = case.change, .data = "one" });
-        var watched: std.ArrayList(Path) = .empty;
-        const before = try files.look(io, arena, &roots, &watched);
-        try testing.expectEqual(case.watched, watched.items.len);
+        const before, const watched = try lookAt(&files, &roots);
+        try testing.expectEqual(case.watched, watched);
         try tmp.dir.writeFile(io, .{ .sub_path = case.change, .data = "two" });
-        try testing.expectEqual(case.seen, before != try files.look(io, arena, &roots, null));
+        try testing.expectEqual(case.seen, before != (try lookAt(&files, &roots))[0]);
     }
     // A `.gitignore` that cannot be read (here for its size) leaves nothing out.
     const large = try tmp.dir.createFile(io, ".gitignore", .{});
     defer large.close(io);
     try large.setLength(io, 32 << 20);
-    var watched: std.ArrayList(Path) = .empty;
-    _ = try files.look(io, arena, &.{root}, &watched);
-    try testing.expectEqual(9, watched.items.len);
+    try testing.expectEqual(9, (try lookAt(&files, &.{root}))[1]);
+}
+
+test "a look done in parts finds what one in a single go does" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    try tmp.dir.createDirPath(io, "a/b");
+    for ([_][]const u8{ "1", "a/2", "a/b/3" }) |path|
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = path });
+    var files: Files = .{ .gpa = testing.allocator };
+    defer files.deinit();
+    const roots = [_][]const u8{ root, "termancy-no-such" };
+    const sum, const watched = try lookAt(&files, &roots);
+
+    var look: Look = .init(testing.allocator, true);
+    defer look.deinit();
+    var parts: usize = 1;
+    // No time at all: one thing each.
+    while (!try look.advance(io, &files, &roots, .zero)) parts += 1;
+    try testing.expect(parts > 6);
+    try testing.expectEqual(sum, look.sum);
+    try testing.expectEqual(watched, look.watched.items.len);
 }
 
 test "a write in the same step of the file system's clock is seen" {
@@ -450,12 +546,12 @@ test "a write in the same step of the file system's clock is seen" {
 
     try tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "one" });
     const written = (try tmp.dir.statFile(io, "a", .{})).mtime;
-    const first = try files.look(io, arena, &roots, null);
+    const first = (try lookAt(&files, &roots))[0];
     const file = try tmp.dir.openFile(io, "a", .{ .mode = .read_write });
     defer file.close(io);
     try file.writePositionalAll(io, "two", 0);
     try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = written } });
-    try testing.expect(first != try files.look(io, arena, &roots, null));
+    try testing.expect(first != (try lookAt(&files, &roots))[0]);
 }
 
 test "a tree: changes anywhere below, in directories made later, and nothing else" {
@@ -503,6 +599,15 @@ test "a tree: changes anywhere below, in directories made later, and nothing els
         try testing.expectEqual(step.seen, try tree.wait(io, timeout));
         try testing.expect(!try tree.wait(io, .fromMilliseconds(300))); // told once
     }
+
+    // One directory in place of another, under the same name.
+    try tmp.dir.deleteTree(io, "new");
+    try tmp.dir.createDirPath(io, "new/deeper");
+    try tmp.dir.writeFile(io, .{ .sub_path = "new/deeper/b", .data = "3" });
+    try testing.expect(try tree.wait(io, .fromSeconds(20)));
+    while (try tree.wait(io, .fromMilliseconds(500))) {}
+    try tmp.dir.writeFile(io, .{ .sub_path = "new/deeper/b", .data = "4" });
+    try testing.expect(try tree.wait(io, .fromSeconds(20)));
 
     // Asked again and again without waiting, it comes through too.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/deep/a", .data = "three" });
