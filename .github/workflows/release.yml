@@ -87,6 +87,7 @@ jobs:
           date=$(git log -1 --format=%cs)
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) # what the packages' files are dated
           export SOURCE_DATE_EPOCH
+          sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
           mkdir dist
           termancy=zig-out/bin/termancy
           $termancy cli docs --format man --dir man
@@ -98,6 +99,10 @@ jobs:
               -Dcommit=$GITHUB_SHA -Ddate=$date --prefix "out/$target"
             cpu=${target%%-*}
             os=$(echo "$target" | cut -d- -f2)
+            if [ "$os" = linux ]; then
+              # Three quarters of the file. Crash reports keep the functions' names, not the lines.
+              "$cpu-linux-gnu-strip" -g "out/$target/bin/termancy"
+            fi
             if [ "$os" = windows ]; then
               if [ -f "$RUNNER_TEMP/windows.p12" ]; then
                 exe="out/$target/bin/termancy.exe"
