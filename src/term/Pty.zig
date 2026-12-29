@@ -412,6 +412,14 @@ fn child(
     for (streams, 0..) |stream, fd| _ = sys.dup2(stream orelse slave, @intCast(fd));
     if (slave > 2) _ = sys.close(slave);
     if (cwd) |dir| if (sys.chdir(dir) != 0) sys.fail(report);
+    // What a terminal sends acts as usual, though who started this program ignored it, as a
+    // shell does for a command with `&`: ignoring outlives `execve`.
+    const signals = [_]posix.SIG{ .HUP, .INT, .QUIT, .TSTP, .TTIN, .TTOU };
+    for (signals) |signal| posix.sigaction(signal, &.{
+        .handler = .{ .handler = posix.SIG.DFL },
+        .mask = posix.sigemptyset(),
+        .flags = 0,
+    }, null);
     _ = sys.execve(program, argv, envp);
     sys.fail(report);
 }
@@ -968,6 +976,26 @@ test "a program on a pseudo console sees its size and its input, on Windows" {
     const text = output.items;
     try testing.expect(std.mem.indexOf(u8, text, "33") != null); // `mode con`: Columns
     try testing.expect(std.mem.indexOf(u8, text, "got hello") != null);
+}
+
+test "Ctrl-C reaches a program whose parent ignores it" {
+    if (native_os == .windows or !supported) return error.SkipZigTest;
+    const ignore: posix.Sigaction = .{
+        .handler = .{ .handler = posix.SIG.IGN },
+        .mask = posix.sigemptyset(),
+        .flags = 0,
+    };
+    var previous: posix.Sigaction = undefined;
+    posix.sigaction(.INT, &ignore, &previous);
+    defer posix.sigaction(.INT, &previous, null);
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    var pty: Pty = spawn(testing.allocator, testing.io, .{
+        .argv = &.{ "/bin/sh", "-c", "kill -INT $$; exit 7" },
+        .environ = &environ,
+    }) catch return error.SkipZigTest;
+    defer pty.deinit();
+    try testing.expectEqual(128 + 2, (try pty.wait()).status());
 }
 
 test "a Typist does not wait for a program that does not read" {
